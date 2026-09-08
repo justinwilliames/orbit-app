@@ -310,6 +310,37 @@ The point is not decoration. A recommendation is worth exactly the lens behind i
 
 **The cheap win this unlocks:** most open questions in a session already have a drone with live context on them. Before escalating a question to the user, check whether a drone can simply answer it — §1c's cross-pollination applies here too. Ask the owning drone BY NAME, out loud via `say.sh`, and let it answer in its own voice.
 
+## 1e. Visual review is baked in — screenshots on every UX/UI seat and build (Justin's standing order, 8 Sep 2026)
+
+**The rule.** Any time the team is doing UX or UI work — an R1/R2 seat reviewing a surface, a
+build lane touching anything a reader sees, R5 signing off a visual change — the work ships
+with **screenshots from a served build**, not from reading the source. Minimum set:
+desktop (1280) and phone (375) for every touched route, captured **before** (main) and
+**after** (the branch) against the same seal, committed under
+`<review dir>/visual/<lane>-{before,after}-<route>-<width>.png` at ≤300 KB each. The
+drone writes a short **visual review** from the screenshots as a stranger would see them —
+element heights in px, lines of text per card, anything that reads bulky, crowded or
+repeated — and the **orchestrator opens the after-screenshots (Read the PNG) before
+landing**; a lane whose report has no screenshots is not landed.
+
+**Why (measured).** On 8 Sep 2026 the Source affordance landed with every rendered-markup
+gate green, and on the live home band each KPI tile stacked three identical
+"Source · [DATA HQ] … ↗ › SQL" blocks above its sparkline (tile 475 px, 218 px of source ink
+on the face). Justin: "the sources like this wreck the UX/UI, too bulky. Make sure the team
+is reviewing visually via screenshots." Markup gates count elements; they cannot see
+height, repetition or crowding. The compaction that followed measured its own result
+(475 → 300 px, 4 → 1 affordances per card, first-figure depth unchanged) from the same
+screenshots.
+
+**How.** The repo's harness is `e2e/look.spec.ts` (note its warning that full-page
+screenshots are blind to the app's own content — capture the way it does) and the
+`.local/visual/*.png` pattern in `e2e/collector-plain-english.spec.ts`; run against the seal
+on a served build (`next build && next start`, identity header as the dev server uses).
+Nova owns the capture on build lanes; Atlas owns the stranger's read of the pair; Nebula
+reads motion and hierarchy. Every UX/UI brief carries this block verbatim in its VERIFY
+section: *"served-build screenshots before/after at 1280 and 375 for every touched route,
+committed under visual/, with measured heights; the orchestrator looks before landing."*
+
 ## 2. The five rounds
 
 Pattern: **diagnose → cross-reference → converge → act → re-review**, hardening between rounds. Each round writes files to the output directory.
