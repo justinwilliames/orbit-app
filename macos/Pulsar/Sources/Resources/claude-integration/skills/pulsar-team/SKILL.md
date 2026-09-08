@@ -339,7 +339,7 @@ on a served build (`next build && next start`, identity header as the dev server
 Nova owns the capture on build lanes; Atlas owns the stranger's read of the pair; Nebula
 reads motion and hierarchy. Every UX/UI brief carries this block verbatim in its VERIFY
 section: *"served-build screenshots before/after at 1280 and 375 for every touched route,
-committed under visual/, with measured heights; the orchestrator looks before landing."*
+committed under visual/, with measured heights; the orchestrator looks before landing."* The lane also runs the chromium e2e project for `e2e/mobile-geometry.spec.ts` and `e2e/look.spec.ts` (webkit may be absent locally) and quotes the pass/fail lines — `npm test` is unit-only and cannot see a 375 px clip; the orchestrator lands nothing whose report lacks those lines.
 
 ## 2. The five rounds
 
