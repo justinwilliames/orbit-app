@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Pulsar — local-voice TTS skill for Claude Code. Agents speak aloud via a shared audio queue backed by an HTTP daemon. Voice is 100% local macOS `say`; no API key, no cost, nothing leaves the machine.
+Pulsar — local-voice TTS skill for Claude Code. Agents speak aloud via a shared audio queue backed by an HTTP daemon. Voice is 100% local on-device neural TTS (Kokoro-82M); no API key, no cost, nothing leaves the machine.
 
 ## Running
 
@@ -27,12 +27,12 @@ No API key required. Optional shell overrides:
 ## Architecture
 
 1. **`scripts/say.sh`** — Bash CLI. Parses args, POSTs to the app's HTTP server on 7865. No fallback — stays silent if the app is down (voice fires only when the app is running).
-2. **`macos/Pulsar/`** — the SwiftUI menu-bar app and sole listener on 7865. Embedded HTTP server (`Sources/HTTPServer/`), local TTS via `NativeVoiceClient` (calls `/usr/bin/say`, plays via `afplay`), audio queue, phrase cache (`Sources/Engine/`), SSE, and the popover dashboard. All queue logic lives here.
+2. **`macos/Pulsar/`** — the SwiftUI menu-bar app and sole listener on 7865. Embedded HTTP server (`Sources/HTTPServer/`), local TTS via `KokoroVoiceClient` (on-device Kokoro-82M, plays via `afplay`; `NativeVoiceClient` survives only for voice-name/rate resolution, not synthesis), audio queue, phrase cache (`Sources/Engine/`), SSE, and the popover dashboard. All queue logic lives here.
 3. **`cache/phrases/`** — dedupe phrase cache (LRU, 50 MB) for repeated canon lines. **`cache/history/`** — per-history-item audio keyed by entry id so every history line is replayable via `/history/replay`.
 
-## Voice — local macOS `say`, free, no key
+## Voice — on-device Kokoro, free, no key
 
-TTS uses `NativeVoiceClient`: synthesises to a temp AIFF via `/usr/bin/say`, plays via `afplay`. Free, unlimited, no network.
+`VoiceEngine` has ONE case: `.kokoro`. TTS synthesises to WAV via the bundled Kokoro-82M weights and plays via `afplay`. Free, unlimited, no network. If the weights are absent the app says so and offers the download — it never substitutes a voice nobody cast.
 
 - Default voice: **Daniel** (en-GB), Pulsar's character voice.
 - **Do not pass `--voice`** — voice is resolved per drone character, not per call.
@@ -40,17 +40,22 @@ TTS uses `NativeVoiceClient`: synthesises to a temp AIFF via `/usr/bin/say`, pla
 
 ## Drone Characters
 
-Seven characters with fixed voices:
+Ten characters with fixed roles and voices. `DroneRegistry.swift` is the source of truth —
+if a doc disagrees with it, the doc is stale. The **role** is printed in the app's subtitle
+bubble beside the name on every spoken line, so `--agent` must match the work.
 
-| Category  | Role        | Voice        |
-|-----------|-------------|--------------|
-| pulsar    | Orchestrator | Daniel (en-GB) |
-| voyager   | Explorer     | Fred (en-US)   |
-| sentinel  | Reviewer     | Karen (en-AU)  |
-| nova      | Builder      | Samantha (en-US) |
-| nebula    | Artist       | Moira (en-IE)  |
-| echo      | Writer       | Tessa (en-ZA)  |
-| atlas     | Generalist   | Rishi (en-IN)  |
+| Category  | Role                      | Voice    | Owns |
+|-----------|---------------------------|----------|------|
+| pulsar    | Chief of Staff            | Daniel   | orchestration / synthesis |
+| vector    | Product Manager           | Kore     | scope, PRD/spec, roadmap, ranking, prioritisation |
+| voyager   | Data & Analytics          | Fred     | explore / search / data pulls |
+| sentinel  | QA & Security             | Karen    | review / QA / audit / security |
+| nova      | Software Engineer         | Samantha | build / implement / refactor |
+| nebula    | Product Designer          | Moira    | design, visual, image — and all creative incl. docs |
+| echo      | Product Marketing & Docs  | Junior   | defined character; retired as an auto-category |
+| iris      | Growth & Lifecycle        | Tessa    | marketing — brand, paid, SEO, content, lifecycle/CRM |
+| meridian  | General Counsel           | Ralph    | legal / compliance / licensing |
+| atlas     | Platform & SRE            | Rishi    | platform, infra, ops — and the fallback of last resort |
 
 ## Session Attribution
 

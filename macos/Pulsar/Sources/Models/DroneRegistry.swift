@@ -73,9 +73,9 @@ enum DroneRegistry {
     ///     clear + warm, the welcoming communicator (took Tessa from Echo in the
     ///     2026-07-20 stock-voice shuffle)
     ///   • vector   (F, product manager)      → Kore     (af_kore) — clear, decisive; the
-///     tenth seat, added 2026-08-13. Earned the slot because no sibling reaches its
-///     evidence: Sentinel reads the numbers and Pulsar sequences the work, but nobody
-///     owned "should we build this, and what does done mean".
+    ///     tenth seat, added 2026-08-13. Earned the slot because no sibling reaches its
+    ///     evidence: Voyager reads the numbers and Pulsar sequences the work, but nobody
+    ///     owned "should we build this, and what does done mean".
 ///   • meridian (M, legal counsel)        → Ralph    (en-US) — deep, slow, measured;
     ///     legacy but whitelisted (like Junior), the last humanoid timbre in the stock
     ///     set. Fits the senior-counsel persona; speaks only when --with-legal summons
@@ -83,6 +83,7 @@ enum DroneRegistry {
     /// Colours: voyager/nova/nebula unchanged. echo/sentinel/atlas were
     /// re-separated (the old cyan/teal/slate blurred together) per the colour-
     /// distinctness review — echo → deeper teal, sentinel → bluer azure, atlas →
+    /// STALE as of 11 Sep 2026 — atlas is #E6194B (Trubetskoy red), not the grape below.
     /// deep grape #8040C0 (0.50 R, 0.25 G, 0.75 B), ΔE76 ≥ 34 from both
     /// pulsar-indigo (#818CF8) and nebula-magenta (#E95CD1) at thumbnail size.
     /// iris → warm coral-rose #F26178 (0.949 R, 0.380 G, 0.471 B), min ΔE76 ≥ 51
@@ -125,25 +126,25 @@ enum DroneRegistry {
         // second, duplicate Pulsar head. A real record is the fix, and it makes
         // him spawnable and interchangeable from any session like the rest.
         Drone(category: "pulsar",   role: "Chief of Staff",       color: Color(red: 0.263, green: 0.388, blue: 0.847), voice: "Daniel",   badge: "C",
-              motion: MotionTrait(bobAmplitude: 1.6, bobFrequency: 0.9,  activeScale: 2.4)),  // indigo — composed, unhurried
+              motion: MotionTrait(bobAmplitude: 1.6, bobFrequency: 0.9,  activeScale: 2.4)),  // blue #4363D8 — composed, unhurried
         Drone(category: "voyager",  role: "Data & Analytics",   color: Color(red: 0.961, green: 0.510, blue: 0.192), voice: "Fred",     badge: "E",
-              motion: MotionTrait(bobAmplitude: 3.4, bobFrequency: 1.35, activeScale: 2.5)),  // amber — restless, wide, fast
+              motion: MotionTrait(bobAmplitude: 3.4, bobFrequency: 1.35, activeScale: 2.5)),  // orange #F58231 — restless, wide, fast
         Drone(category: "sentinel", role: "QA & Security",    color: Color(red: 0.275, green: 0.941, blue: 0.941), voice: "Karen",    badge: "R",
-              motion: MotionTrait(bobAmplitude: 0.8, bobFrequency: 0.6,  activeScale: 2.3)),  // azure — still, minimal
+              motion: MotionTrait(bobAmplitude: 0.8, bobFrequency: 0.6,  activeScale: 2.3)),  // cyan #46F0F0 — still, minimal
         Drone(category: "nova",     role: "Software Engineer",    color: Color(red: 0.235, green: 0.706, blue: 0.294), voice: "Samantha", badge: "B",
-              motion: MotionTrait(bobAmplitude: 2.6, bobFrequency: 1.6,  activeScale: 2.45)), // green — busy, bouncy
+              motion: MotionTrait(bobAmplitude: 2.6, bobFrequency: 1.6,  activeScale: 2.45)), // green #3CB44B — busy, bouncy
         Drone(category: "nebula",   role: "Product Designer",     color: Color(red: 0.941, green: 0.196, blue: 0.902), voice: "Moira",    badge: "A",
-              motion: MotionTrait(bobAmplitude: 2.4, bobFrequency: 0.85, activeScale: 2.4)),  // magenta — smooth, flowing
+              motion: MotionTrait(bobAmplitude: 2.4, bobFrequency: 0.85, activeScale: 2.4)),  // magenta #F032E6 — smooth, flowing
         Drone(category: "echo",     role: "Product Marketing & Docs",     color: Color(red: 0.737, green: 0.965, blue: 0.047), voice: "Junior",   badge: "W",
-              motion: MotionTrait(bobAmplitude: 1.6, bobFrequency: 1.0,  activeScale: 2.4)),  // teal — steady
+              motion: MotionTrait(bobAmplitude: 1.6, bobFrequency: 1.0,  activeScale: 2.4)),  // lime #BCF60C — steady
         Drone(category: "atlas",    role: "Platform & SRE", color: Color(red: 0.902, green: 0.098, blue: 0.294), voice: "Rishi",    badge: "G",
-              motion: MotionTrait(bobAmplitude: 2.0, bobFrequency: 0.9,  activeScale: 2.4)),  // deep grape #8040C0 — ΔE>34 from both pulsar-indigo + nebula-magenta
+              motion: MotionTrait(bobAmplitude: 2.0, bobFrequency: 0.9,  activeScale: 2.4)),  // red #E6194B — the Trubetskoy red slot (NOT the deep grape this line claimed until 11 Sep 2026; the literal moved to the published palette and the comment did not)
         Drone(category: "iris",     role: "Growth & Lifecycle",   color: Color(red: 0.980, green: 0.745, blue: 0.745), voice: "Tessa",   badge: "M",
-              motion: MotionTrait(bobAmplitude: 2.2, bobFrequency: 1.15, activeScale: 2.45)), // coral-rose #F26178 — warm, rhythmic; ΔE76≥51 from every sibling
+              motion: MotionTrait(bobAmplitude: 2.2, bobFrequency: 1.15, activeScale: 2.45)), // pink #FABEBE — warm, rhythmic; separated from atlas-red by 36 points of lightness, not hue
         Drone(category: "meridian", role: "General Counsel",    color: Color(red: 0.000, green: 0.000, blue: 0.459), voice: "Ralph",   badge: "L",
-              motion: MotionTrait(bobAmplitude: 1.0, bobFrequency: 0.5,  activeScale: 2.3)),  // deep navy #24427A — near-still, slowest of the cast (counsel doesn't fidget); min ΔE76 41.8 vs pulsar-indigo
+              motion: MotionTrait(bobAmplitude: 1.0, bobFrequency: 0.5,  activeScale: 2.3)),  // navy #000075 — near-still, slowest of the cast (counsel doesn't fidget); min ΔE76 41.8 vs pulsar-indigo
         Drone(category: "vector",   role: "Product Manager",  color: Color(red: 1.000, green: 0.882, blue: 0.098), voice: "Kore",     badge: "P",
-              motion: MotionTrait(bobAmplitude: 1.8, bobFrequency: 0.8,  activeScale: 2.4)),  // signal red #FF3B1F — the only warm-red lane; min ΔE76 45.9 (nearest iris-coral), well clear of the 40 bar
+              motion: MotionTrait(bobAmplitude: 1.8, bobFrequency: 0.8,  activeScale: 2.4)),  // yellow #FFE119 — the only yellow lane (NOT the signal red this line claimed until 11 Sep 2026)
         // "unknown" — LEGACY. No longer reachable as a live category: every
         // entry point folds it into "atlas" (see AudioQueueActor.normalisedCategory
         // and the /speak + /subagent/start handlers), because it owns no portrait
