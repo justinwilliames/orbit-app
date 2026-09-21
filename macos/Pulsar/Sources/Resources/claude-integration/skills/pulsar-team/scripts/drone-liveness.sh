@@ -32,7 +32,9 @@ while IFS='|' read -r id label out; do
   [[ "$id" =~ ^# ]] && continue
   tp="$TASKS_DIR/$id.output"
   # transcript idle time
-  if [ -f "$tp" ]; then idle=$(( NOW - $(stat -f %m "$tp" 2>/dev/null || stat -c %Y "$tp") )); else idle=-1; fi
+  # -L follows the symlink: the tasks dir holds LINKS to the transcripts, and a link's own
+  # mtime never moves, which reported a live drone as STALLED (8 Sep 2026).
+  if [ -f "$tp" ]; then idle=$(( NOW - $(stat -L -f %m "$tp" 2>/dev/null || stat -L -c %Y "$tp") )); else idle=-1; fi
   # output-file completion proof (>200B = real content, not a stub)
   osize=0; [ -n "${out:-}" ] && [ -f "$out" ] && osize=$(wc -c < "$out" | tr -d ' ')
   if [ -n "${out:-}" ] && [ "$osize" -gt 200 ]; then
