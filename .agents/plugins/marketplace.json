@@ -1,0 +1,20 @@
+{
+  "name": "pulsar-local",
+  "interface": {
+    "displayName": "Pulsar Local"
+  },
+  "plugins": [
+    {
+      "name": "pulsar",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

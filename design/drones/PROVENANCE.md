@@ -1,6 +1,6 @@
 # Character art provenance
 
-All nine Pulsar character portraits and their lip-sync frame sets are
+All ten Pulsar character portraits and their lip-sync frame sets are
 **AI-generated**.
 
 | | |
@@ -18,9 +18,9 @@ All nine Pulsar character portraits and their lip-sync frame sets are
 
 Earlier revisions carried the sentence *"no real-person likeness; not modelled on a
 third-party copyrighted character"* as a flat assertion. That was written when the
-cast were stylised robots with lens faces. **The v8 cast are nine photoreal human
-faces**, and the same sentence over photoreal output from a model trained on
-photographs would be an untested claim presented as a verified one. It is therefore
+cast were stylised robots with lens faces. **The v8 cast are realistic android
+portraits**, and an absolute non-resemblance claim over generative output would be
+untested. It is therefore
 replaced by a description of what was actually done and what was and was not checked:
 
 - **What ran.** Image-to-image generation from this project's own prior masters for
@@ -106,6 +106,7 @@ cells) from the approved master, cropped, then registered with OpenCV
 | iris | `design/drones/iris.png` | `iris-mouth-0..4`, `iris-blink` |
 | atlas | `design/drones/atlas.png` | `atlas-mouth-0..4`, `atlas-blink` |
 | meridian | `design/drones/meridian.png` | `meridian-mouth-0..4`, `meridian-blink` |
+| vector | `design/drones/vector.png` | `vector-mouth-0..4`, `vector-blink` |
 | pulsar | `assets/readme/pulsar.png` | `pulsar-mouth-0..4`, `pulsar-blink` |
 
 ### Rev 9.1 — Pulsar re-centred (2026-08-04)
@@ -149,6 +150,6 @@ including every ruling that shaped these designs, is `design/FACTORY-STYLE.md`
 
 ## Characters are fictional
 
-The nine drones are invented cognitive frames — names, voices and faces given to
+The ten characters are invented cognitive frames — names, voices and faces given to
 sub-agents so a user can tell concurrent work apart by ear and on screen. None is
 a real person, an employee, or a portrait of anyone.

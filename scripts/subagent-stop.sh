@@ -36,7 +36,7 @@ pulsar_curl() {
 
 SPEAK_PORT="${SPEAK_PORT:-7865}"
 DAEMON="http://127.0.0.1:$SPEAK_PORT"
-FAIL_LOG="${PULSAR_HOOK_LOG:-$HOME/.claude/pulsar-hook-failures.log}"
+FAIL_LOG="${PULSAR_HOOK_LOG:-$HOME/.pulsar/hook-failures.log}"
 
 input=$(cat 2>/dev/null || true)
 

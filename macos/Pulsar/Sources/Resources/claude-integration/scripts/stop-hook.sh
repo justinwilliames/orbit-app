@@ -100,17 +100,24 @@ try:
 except: print("none")' 2>/dev/null || echo "none")
 [ "$RECENT" = "recent" ] && exit 0
 
-# 5. Detect context from the last assistant message in the transcript.
-#    Falls back to "neutral" if no transcript path or no tells matched.
+# 5. Detect context from the last assistant message. Codex includes it directly
+#    in the Stop payload; Claude Code provides a transcript path. Prefer the
+#    stable direct field and fall back to the transcript for Claude.
+#    Falls back to "neutral" if neither source has usable text.
 CONTEXT="neutral"
 TRANSCRIPT_PATH=""
+LAST_TEXT=""
 if [ -n "$EVENT_JSON" ]; then
-  TRANSCRIPT_PATH=$(echo "$EVENT_JSON" | python3 -c 'import sys,json
-try: print(json.load(sys.stdin).get("transcript_path",""))
-except: print("")' 2>/dev/null || echo "")
+  PARSED_EVENT=$(echo "$EVENT_JSON" | python3 -c 'import sys,json
+try:
+    d=json.load(sys.stdin)
+    print(json.dumps({"transcript_path": d.get("transcript_path") or "", "last_assistant_message": d.get("last_assistant_message") or ""}))
+except: print("{}")' 2>/dev/null || echo "{}")
+  TRANSCRIPT_PATH=$(echo "$PARSED_EVENT" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("transcript_path",""))' 2>/dev/null || echo "")
+  LAST_TEXT=$(echo "$PARSED_EVENT" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("last_assistant_message","").lower()[-4000:])' 2>/dev/null || echo "")
 fi
 
-if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
+if [ -z "$LAST_TEXT" ] && [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
   # Pull the last assistant text content. Read tail to stay fast on big
   # transcripts. Detection runs in lowercase; bash globbing handles substrings.
   LAST_TEXT=$(tail -c 200000 "$TRANSCRIPT_PATH" 2>/dev/null | python3 -c '
@@ -130,7 +137,9 @@ for raw in sys.stdin:
             if text: last = text
 print(last.lower()[-4000:])
 ' 2>/dev/null || echo "")
+fi
 
+if [ -n "$LAST_TEXT" ]; then
   # High precision, low recall: only fire a SPECIFIC context when the closing
   # message clearly signals it. Everything else falls through to "neutral" —
   # which the daemon now treats as a dedicated generic-acknowledgement pool,

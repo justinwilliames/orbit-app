@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# chime.sh — Pulsar's turn-end chime for Claude Code. Sound only, no voice.
+# chime.sh — Pulsar's turn-end chime for Claude Code and Codex. Sound only.
 #
 # DEFERS TO PULSAR: if the daemon is up AND not muted, voice speaks this
 # turn and IS the cue — the chime stays silent so the two never clash. The
@@ -11,7 +11,7 @@
 #   • long task    -> Hero flourish (paired with turn-start.sh, which stamps the
 #                     turn's start so we can tell long from short)
 #
-# Silence the chime on its own too:  touch ~/.claude/chime-off   (rm to restore).
+# Silence the chime on its own too: touch ~/.pulsar/chime-off.
 #
 # Wired in by install-hooks.sh as a Stop hook.
 
@@ -36,7 +36,8 @@ pulsar_curl() {
 }
 # ----------------------------------------------------------------------------
 
-[ -f "$HOME/.claude/chime-off" ] && exit 0
+[ -f "$HOME/.pulsar/chime-off" ] && exit 0
+[ -f "$HOME/.claude/chime-off" ] && exit 0  # legacy Claude install
 
 # Defer to Pulsar's voice. Daemon up AND not muted => it'll speak => no chime.
 # Read .muted literally: only an explicit "false" (unmuted) defers. "true",
@@ -52,7 +53,7 @@ input=$(cat 2>/dev/null)
 sid=$(printf '%s' "$input" | /usr/bin/jq -r '.session_id // "default"' 2>/dev/null)
 [ -z "$sid" ] && sid="default"
 
-stamp="$HOME/.claude/.cc-turn-$sid"
+stamp="$HOME/.pulsar/.turn-$sid"
 now=$(date +%s)
 start=$now
 [ -f "$stamp" ] && start=$(cat "$stamp" 2>/dev/null || echo "$now")

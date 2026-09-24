@@ -249,7 +249,8 @@ input=$(cat 2>/dev/null || true)
 
 # Diagnostic: keep the LAST raw hook payload on disk (single file, overwritten
 # each spawn) so payload-shape questions get answered by observation.
-printf '%s' "$input" > "$HOME/.claude/pulsar-last-subagent-payload.json" 2>/dev/null || true
+mkdir -p "$HOME/.pulsar" 2>/dev/null || true
+printf '%s' "$input" > "$HOME/.pulsar/last-subagent-payload.json" 2>/dev/null || true
 
 PARSED=$(categorise "$input")
 [ -z "$PARSED" ] && exit 0

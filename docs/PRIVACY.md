@@ -5,17 +5,17 @@ against the source in this repository.
 
 ## What Pulsar does with your data
 
-- **Voice is 100% local.** Every spoken line is synthesised on your machine by the
-  built-in macOS `say` engine. No account, no API key, no speech service, no network
-  call. (Verify: `grep -rn "URLSession\|dataTask" macos/Pulsar/Sources` returns
-  nothing — the app makes no HTTP client calls of its own. Bare `https://`
-  strings do appear, in comments and in the Sparkle feed URL below.)
+- **Voice synthesis is 100% local.** Every spoken line is generated on your machine
+  by Kokoro-82M through MLX. No account, API key, or speech service receives the
+  text. The model is downloaded once, on the user's request, from Hugging Face.
 - **No telemetry.** Pulsar collects no analytics, sends no usage data, and phones
   nothing home. There is no tracking code to opt out of because there is none at all.
-- **The only outbound connection is the update check.** Sparkle asks
+- **The other outbound connection is the update check.** Sparkle asks
   `github.com` whether a newer release exists (`SUFeedURL` in `macos/Pulsar/Info.plist`).
   Sparkle requests your permission for this on first launch; decline it and the only
   update check is the one you trigger yourself via "Check for Updates…".
+- **No conversation is uploaded by Pulsar.** Network activity is limited to the
+  one-time model download and update checks described above.
 
 ## What stays on your machine
 

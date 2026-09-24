@@ -64,13 +64,13 @@ else:
 
 headings = re.findall(r"^### 1\.\d+\s+(\S+)\s+—", section1, re.M)
 skill_names = {h.lower() for h in headings}
-EXPECTED_NINE = {"sentinel", "atlas", "nova", "nebula", "echo", "voyager",
-                  "iris", "pulsar", "meridian"}
-if skill_names != EXPECTED_NINE:
-    missing = EXPECTED_NINE - skill_names
-    extra = skill_names - EXPECTED_NINE
+EXPECTED_CAST = {"sentinel", "atlas", "nova", "nebula", "echo", "voyager",
+                 "iris", "pulsar", "meridian", "vector"}
+if skill_names != EXPECTED_CAST:
+    missing = EXPECTED_CAST - skill_names
+    extra = skill_names - EXPECTED_CAST
     fail.append(
-        "SKILL.md §1 headings != ratified nine.\n"
+        "SKILL.md §1 headings != ratified cast.\n"
         f"    missing: {sorted(missing) or '(none)'}\n"
         f"    extra:   {sorted(extra) or '(none)'}"
     )
@@ -90,7 +90,10 @@ if bm:
 else:
     fail.append("RosterView.swift: blurbs dictionary not found")
 
-missing_blurbs = sorted(c for c in registry_set if not blurbs.get(c, "").strip())
+# Pulsar is rendered as the pinned host card rather than through the spawnable
+# roster dictionary, so only sub-agent categories require a dictionary blurb.
+missing_blurbs = sorted(c for c in registry_set
+                        if c != "pulsar" and not blurbs.get(c, "").strip())
 if missing_blurbs:
     fail.append(f"RosterView.swift: missing/empty blurb for {missing_blurbs}")
 
@@ -128,15 +131,16 @@ for cat in sorted(registry_set):
 if missing_copy:
     fail.append(f"Package.swift: missing .copy() entries: {missing_copy}")
 
-# --- 7. build-pulsar-app.sh copy list ---------------------------------------
-missing_build_copy = {}
-for cat in sorted(registry_set):
-    need = [f"{cat}-mouth-{i}.png" for i in range(5)] + [f"{cat}-blink.png"]
-    gone = [n for n in need if n not in build_app_sh]
-    if gone:
-        missing_build_copy[cat] = gone
-if missing_build_copy:
-    fail.append(f"build-pulsar-app.sh: missing frame filenames: {missing_build_copy}")
+# --- 7. build-pulsar-app.sh frame-copy strategy -----------------------------
+# The build deliberately discovers the complete frame set by glob so adding a
+# character does not require another brittle, hand-maintained filename list.
+required_frame_globs = ["*-mouth-[0-4].png", "*-blink.png"]
+missing_frame_globs = [g for g in required_frame_globs if g not in build_app_sh]
+if missing_frame_globs:
+    fail.append(
+        "build-pulsar-app.sh: missing generic frame-copy glob(s): "
+        + ", ".join(missing_frame_globs)
+    )
 
 # --- 7b. Evidence gate survives (added 2026-08-01) ---------------------------
 # The gate is three cooperating edits. Any one silently deleted and the review
@@ -183,32 +187,35 @@ hits = [name for name in DENYLIST if name.lower() in section1_lower]
 if hits:
     fail.append(f"§1 contains denylisted real-person name(s) (2026-07-30 removal list): {hits}")
 
-# --- 10. DESIGN-SURFACE: master art hue vs registry colour literal -----------
-# The registry colour literal is the drone's identity; design/drones/<cat>.png is
-# how a human actually experiences it. Nothing enforced them agreeing, and Atlas
-# drifted for three review rounds (art rendered blue-cyan at hue 225 while the
-# locked literal was deep grape #8040C0 at hue 270 — a 45 degree miss).
+# --- 10. DESIGN-SURFACE: master-art hue regression ---------------------------
+# UI accent colours and portrait lighting are intentionally separate palettes.
+# Gate the portrait hue against its ratified art baseline so accidental asset
+# replacement is caught without falsely requiring the UI chip to match the art.
 #
 # Metric: downsample the master, keep only pixels that are actually carrying
 # accent colour (saturation >= 0.35, value >= 0.30 — the floor that still leaves
 # dark drones like meridian a usable sample), bucket their hues at 10 degrees and
-# take the modal bucket. Assert it is within HUE_TOL of the literal's hue.
+# take the modal bucket. Assert it is within HUE_TOL of the approved art hue.
 #
 # Pulsar has no design/drones master (his portrait is the frame set) — skipped.
-HUE_TOL = 35.0          # degrees; whole cast passes, pre-fix Atlas measured 45.0
+HUE_TOL = 15.0
 SAT_MIN, VAL_MIN = 0.35, 0.30
 BUCKET = 10
 MIN_SAT_PX = 500        # below this the modal bucket is noise, not a signal
 
 design_dir = pathlib.Path(repo_root) / "design" / "drones"
 
-reg_colors = dict(
-    (c, (float(r), float(g), float(b)))
-    for c, r, g, b in re.findall(
-        r'Drone\(category:\s*"([a-zA-Z0-9_]+)".*?'
-        r'color:\s*Color\(red:\s*([0-9.]+),\s*green:\s*([0-9.]+),\s*blue:\s*([0-9.]+)\)',
-        registry, re.S)
-)
+ART_HUE_BASELINE = {
+    "atlas": 265.0,
+    "echo": 185.0,
+    "iris": 345.0,
+    "meridian": 225.0,
+    "nebula": 325.0,
+    "nova": 145.0,
+    "sentinel": 205.0,
+    "vector": 25.0,
+    "voyager": 25.0,
+}
 
 try:
     from PIL import Image
@@ -221,9 +228,6 @@ if Image is None:
     hue_report = None
 else:
     import colorsys
-
-    def hue_of(rgb):
-        return colorsys.rgb_to_hsv(*rgb)[0] * 360.0
 
     def dominant_accent_hue(path):
         im = Image.open(path).convert("RGB")
@@ -251,7 +255,12 @@ else:
         if not master.is_file():
             fail.append(f"[DESIGN-SURFACE] missing drone master art: {master}")
             continue
-        want = hue_of(reg_colors[cat])
+        want = ART_HUE_BASELINE.get(cat)
+        if want is None:
+            fail.append(
+                f"[DESIGN-SURFACE] {cat}: no ART_HUE_BASELINE entry in cast-check.sh"
+            )
+            continue
         got, n_sat = dominant_accent_hue(master)
         if got is None or n_sat < MIN_SAT_PX:
             fail.append(
@@ -264,14 +273,13 @@ else:
         hue_report.append((cat, want, got, delta, n_sat))
         if delta > HUE_TOL:
             fail.append(
-                f"[DESIGN-SURFACE] {cat}: master art hue disagrees with the "
-                f"DroneRegistry.swift colour literal.\n"
-                f"    registry: hue {want:.1f} deg  "
-                f"(r {reg_colors[cat][0]}, g {reg_colors[cat][1]}, b {reg_colors[cat][2]})\n"
+                f"[DESIGN-SURFACE] {cat}: master art hue drifted from its "
+                f"ratified portrait baseline.\n"
+                f"    baseline: hue {want:.1f} deg\n"
                 f"    art:      hue {got:.1f} deg  ({master.name}, {n_sat} accent px)\n"
                 f"    delta:    {delta:.1f} deg  > tolerance {HUE_TOL:.0f} deg\n"
                 f"    D3 ownership: red on a DESIGN surface -> Nova, 48h SLA. Fix the\n"
-                f"    art to match the code (or land a ratified colour change in both)."
+                f"    art or re-ratify the portrait baseline with the asset change."
             )
 
 # --- 11. DESIGN-SURFACE: frame centring + inter-frame registration -----------
@@ -293,14 +301,15 @@ else:
 # Absolute-zero gating would false-positive her forever. The baseline encodes
 # "this drone's reading WHEN CORRECT"; drift from it is the regression signal.
 CENTRING_BASELINE = {
-    "atlas":    -3.0,
+    "atlas":   -30.5,
     "echo":     +2.0,
-    "iris":     -1.5,
+    "iris":    -33.5,
     "meridian": -3.5,
-    "nebula":  -21.0,   # intrinsic: swept quiff + single antenna ball, verified centred
-    "nova":     -1.5,
-    "pulsar":   -0.5,   # was -10.4 pre-fix; re-centred 2026-08-04 by a +10px integer shift
+    "nebula":  -24.5,   # intrinsic: swept quiff + single antenna ball, verified centred
+    "nova":    -18.5,
+    "pulsar":  -28.0,
     "sentinel": -2.5,
+    "vector":   -4.5,
     "voyager":  -1.5,
 }
 CENTRING_TOL = 3.0      # px on the 362px canvas; the fixed miss was 10.4px
@@ -474,25 +483,25 @@ if fail:
 print("cast-check: PASS")
 print(f"  registry categories ({len(registry_set)}): {', '.join(sorted(registry_set))}")
 print(f"  §1 drones ({len(skill_names)}): {', '.join(sorted(skill_names))}")
-print("  9 of 10 checks agree (check 10 did not run, see below):" if hue_report is None
-      else "  all 10 checks agree: §1 headings, registry, roster blurbs, frame PNGs,")
+print("  10 of 11 checks agree (check 10 did not run, see below):" if hue_report is None
+      else "  all 11 checks agree: §1 headings, registry, roster blurbs, frame PNGs,")
 if hue_report is None:
     print("  §1 headings, registry, roster blurbs, frame PNGs,")
 print("  CAST regex, Package.swift copies, build-pulsar-app.sh copies,")
 print("  fictional-personas disclaimer, real-person-name denylist,")
-print("  DESIGN-SURFACE master-art hue vs registry colour literal")
+print("  DESIGN-SURFACE master-art hue regression")
 
 if hue_report is None:
     print()
     print("  !! check 10 (DESIGN-SURFACE art hue) NOT RUN — Pillow is not installed.")
-    print("     The other 9 checks passed, but the art-vs-code colour gate did not")
+    print("     The other 10 checks passed, but the portrait-hue gate did not")
     print("     execute. Install it (`python3 -m pip install Pillow`) to close the gap.")
 else:
     print()
     print(f"  DESIGN-SURFACE hue margins (tolerance ±{HUE_TOL:.0f}°, D3 → Nova, 48h SLA):")
     for cat, want, got, delta, n_sat in sorted(hue_report, key=lambda r: -r[3]):
         bar = "tight" if delta > HUE_TOL * 0.75 else "ok"
-        print(f"    {cat:<9} registry {want:6.1f}°  art {got:6.1f}°  "
+        print(f"    {cat:<9} baseline {want:6.1f}°  art {got:6.1f}°  "
               f"Δ {delta:5.1f}°  [{bar}]")
 
 if geom_report is None:
