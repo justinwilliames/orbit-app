@@ -27,12 +27,16 @@ mkdir -p \
   "$DEST/.codex-plugin" \
   "$DEST/hooks" \
   "$DEST/skills/pulsar" \
+  "$DEST/skills/pulsar-team/scripts" \
   "$DEST/scripts"
 
 cp "$REPO_ROOT/.agents/plugins/marketplace.json" "$DEST/.agents/plugins/marketplace.json"
 cp "$REPO_ROOT/.codex-plugin/plugin.json" "$DEST/.codex-plugin/plugin.json"
 cp "$REPO_ROOT/hooks/hooks.json" "$DEST/hooks/hooks.json"
 cp "$REPO_ROOT/skills/pulsar/SKILL.md" "$DEST/skills/pulsar/SKILL.md"
+cp "$REPO_ROOT/skills/pulsar-team/SKILL.md" "$DEST/skills/pulsar-team/SKILL.md"
+cp "$REPO_ROOT/skills/pulsar-team/scripts/drone-liveness.sh" \
+  "$DEST/skills/pulsar-team/scripts/drone-liveness.sh"
 cp "$REPO_ROOT/CANON.md" "$DEST/CANON.md"
 cp "$REPO_ROOT/voices.json" "$DEST/voices.json"
 
@@ -41,12 +45,15 @@ for name in say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh \
   cp "$REPO_ROOT/scripts/$name" "$DEST/scripts/$name"
 done
 chmod +x "$DEST/scripts/"*.sh
+chmod +x "$DEST/skills/pulsar-team/scripts/drone-liveness.sh"
 
 for required in \
   "$DEST/.agents/plugins/marketplace.json" \
   "$DEST/.codex-plugin/plugin.json" \
   "$DEST/hooks/hooks.json" \
   "$DEST/skills/pulsar/SKILL.md" \
+  "$DEST/skills/pulsar-team/SKILL.md" \
+  "$DEST/skills/pulsar-team/scripts/drone-liveness.sh" \
   "$DEST/scripts/say.sh"; do
   if [ ! -s "$required" ]; then
     echo "Error: staged Codex payload is missing $required" >&2
