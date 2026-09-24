@@ -146,6 +146,12 @@ if [ -n "$RESOURCE_BUNDLE" ] && [ -d "$RESOURCE_BUNDLE" ]; then
   else
     echo "Warning: claude-integration payload not found in SPM bundle — in-app installer will be unavailable." >&2
   fi
+
+  # Codex plugin payload. Unlike the Claude payload this is assembled directly
+  # into the app bundle after compilation: it is a standalone local marketplace
+  # containing the Pulsar skill, lifecycle hooks, and their scripts.
+  "$SCRIPT_DIR/stage-codex-integration.sh" \
+    "$APP_BUNDLE/Contents/Resources/codex-integration"
 else
   echo "Warning: SPM resource bundle not found — OrbitLogo may not render." >&2
 fi

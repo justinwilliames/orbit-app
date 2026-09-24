@@ -58,13 +58,17 @@ The characters are fictional lenses for agent work, not real people or employees
 
 ## Connect Claude Code
 
-In Pulsar's **Settings** tab, choose **Set up Pulsar in Claude Code**, then restart Claude Code. The installer backs up `~/.claude/settings.json`, installs the skill and hooks, and preserves unrelated hooks.
+In Pulsar's **Settings** tab, choose **Set up Claude Code**, then restart Claude Code. The installer backs up `~/.claude/settings.json`, installs the skill and hooks, and preserves unrelated hooks.
 
-To remove the integration, use **Remove Pulsar from Claude Code** in the same panel.
+To remove the integration, use **Remove from Claude Code** in the same panel.
 
 ## Connect Codex
 
-Clone this repository once, then install its local Codex plugin:
+In Pulsar's **Settings** tab, choose **Set up Codex**. Pulsar installs its local plugin through the Codex CLI, which makes the Pulsar skill and lifecycle hooks available together. Review Codex's hook trust prompt, then start a new task.
+
+Choose **Set up both** to install the Claude Code and Codex integrations in one pass. Each integration can still be reinstalled or removed independently.
+
+For a manual Codex install from a source checkout:
 
 ```bash
 git clone https://github.com/justinwilliames/pulsar-by-orbit.git
@@ -73,7 +77,7 @@ codex plugin marketplace add "$PWD"
 codex plugin add pulsar@pulsar-local
 ```
 
-Accept the hook trust prompt and start a new Codex task. Pulsar's Codex integration uses the same local app and the same ten-character cast as Claude Code. The Claude buttons in the app manage only `~/.claude`; the Codex plugin is managed with `codex plugin` commands.
+Accept the hook trust prompt and start a new Codex task. Pulsar's Codex integration uses the same local app and the same ten-character cast as Claude Code.
 
 ## What it does
 

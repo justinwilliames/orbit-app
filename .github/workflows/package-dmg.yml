@@ -227,6 +227,11 @@ jobs:
           test -s "$CI_STAGE/skills/pulsar-team/SKILL.md" \
             || { echo "::error::pulsar-team skill missing from the DMG payload"; exit 1; }
 
+          # Codex plugin payload — a self-contained local marketplace used by
+          # the Settings screen's one-click Codex installer.
+          ./scripts/stage-codex-integration.sh \
+            "$APP_PATH/Contents/Resources/codex-integration"
+
           # Embed Sparkle.framework. The binary loads @rpath/Sparkle.framework
           # and carries an @executable_path/../Frameworks rpath (set in
           # Package.swift), so the framework must live at Contents/Frameworks

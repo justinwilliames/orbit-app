@@ -1,6 +1,6 @@
 {
   "name": "pulsar",
-  "version": "0.9.19",
+  "version": "0.9.20",
   "description": "Local macOS voice companion for Claude Code and Codex turn and subagent lifecycle events.",
   "author": {
     "name": "Orbit",

@@ -23,7 +23,7 @@ struct SettingsView: View {
                     kokoroSection
                 }
                 Divider()
-                claudeIntegrationSection
+                agentIntegrationsSection
                 Divider()
                 personaSection
                 Divider()
@@ -145,20 +145,30 @@ struct SettingsView: View {
     /// daemon's /settings PATCH — the model lives on this side of the process and
     /// the toggle must also warm/unload it, which the HTTP surface knows nothing about.
 
-    // MARK: - Claude Code integration (one-click installer)
+    // MARK: - Agent integrations (independent Claude/Codex installers)
 
-    @State private var isInstalling = false
+    @State private var isInstallingClaude = false
+    @State private var isUninstallingClaude = false
+    @State private var didInstallClaude = false
+    @State private var isInstallingCodex = false
+    @State private var isUninstallingCodex = false
+    @State private var isInstallingBoth = false
+
+    private var integrationOperationInProgress: Bool {
+        isInstallingClaude || isUninstallingClaude
+            || isInstallingCodex || isUninstallingCodex || isInstallingBoth
+    }
 
     @ViewBuilder
-    private var claudeIntegrationSection: some View {
+    private var agentIntegrationsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("CLAUDE CODE")
+            Text("AGENT INTEGRATIONS")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .tracking(0.5)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Set up Pulsar in Claude Code")
+                Text("Claude Code")
                     .font(.caption.weight(.medium))
                 Text("Installs Pulsar's skill + hooks into Claude Code so it speaks during your sessions.")
                     .font(.caption2)
@@ -166,24 +176,22 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if integrationInstalled && !isInstalling {
+            if claudeIntegrationInstalled && !isInstallingClaude {
                 doneBadge("Installed — skill and hooks are wired.")
                 Button("Re-install") { installClaudeIntegration() }
                     .buttonStyle(.borderless)
                     .controlSize(.small)
             } else {
                 Button(action: installClaudeIntegration) {
-                    Label(isInstalling ? "Installing…" : "Set up Pulsar in Claude Code",
+                    Label(isInstallingClaude ? "Installing…" : "Set up Claude Code",
                           systemImage: "wand.and.stars")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(isInstalling)
+                .disabled(integrationOperationInProgress)
             }
 
-            // After a successful install the one required action is a Claude Code
-            // restart — surface it as a one-click button, not just a sentence.
-            if didInstall {
+            if didInstallClaude {
                 Button(action: restartClaudeCode) {
                     Label("Restart Claude Code", systemImage: "arrow.clockwise")
                 }
@@ -194,19 +202,59 @@ struct SettingsView: View {
             // Reversibility — the installer edits a stranger's settings.json, so it
             // must be undoable in-app. Destructive tint; best-effort + non-fatal.
             Button(role: .destructive, action: uninstallClaudeIntegration) {
-                Label(isUninstalling ? "Removing…" : "Remove Pulsar from Claude Code",
+                Label(isUninstallingClaude ? "Removing…" : "Remove from Claude Code",
                       systemImage: "trash")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(isInstalling || isUninstalling)
+            .disabled(integrationOperationInProgress)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Codex")
+                    .font(.caption.weight(.medium))
+                Text("Installs Pulsar as a Codex plugin, including its skill and lifecycle hooks.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if codexIntegrationInstalled && !isInstallingCodex {
+                doneBadge("Installed — the Pulsar skill is available in Codex.")
+                Button("Re-install") { installCodexIntegration() }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+            } else {
+                Button(action: installCodexIntegration) {
+                    Label(isInstallingCodex ? "Installing…" : "Set up Codex",
+                          systemImage: "wand.and.stars")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(integrationOperationInProgress)
+            }
+
+            Button(role: .destructive, action: uninstallCodexIntegration) {
+                Label(isUninstallingCodex ? "Removing…" : "Remove from Codex",
+                      systemImage: "trash")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(integrationOperationInProgress)
+
+            if !claudeIntegrationInstalled || !codexIntegrationInstalled {
+                Divider()
+                Button(action: installBothIntegrations) {
+                    Label(isInstallingBoth ? "Installing both…" : "Set up both",
+                          systemImage: "person.2.badge.gearshape")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(integrationOperationInProgress)
+            }
         }
     }
-
-    /// True once a successful install has run this session — gates the Restart
-    /// button (no point offering a restart before anything's installed).
-    @State private var didInstall = false
-    @State private var isUninstalling = false
 
     /// Quit + relaunch the Claude Code desktop app if it's running. Best-effort:
     /// if it can't be found we no-op gracefully (the user restarts it themselves).
@@ -235,7 +283,7 @@ struct SettingsView: View {
     }
 
     private func uninstallClaudeIntegration() {
-        isUninstalling = true
+        isUninstallingClaude = true
         statusKind = .info
         statusMessage = "Removing Pulsar from Claude Code…"
         Task {
@@ -247,8 +295,8 @@ struct SettingsView: View {
                 await MainActor.run {
                     statusKind = .ok
                     statusMessage = "Removed Pulsar from Claude Code. Restart Claude Code to finish."
-                    didInstall = false
-                    isUninstalling = false
+                    didInstallClaude = false
+                    isUninstallingClaude = false
                     _ = result
                 }
             } catch {
@@ -256,14 +304,14 @@ struct SettingsView: View {
                     statusKind = .error
                     statusMessage = (error as? LocalizedError)?.errorDescription
                         ?? "Couldn't remove Pulsar from Claude Code: \(error.localizedDescription)"
-                    isUninstalling = false
+                    isUninstallingClaude = false
                 }
             }
         }
     }
 
     private func installClaudeIntegration() {
-        isInstalling = true
+        isInstallingClaude = true
         statusKind = .info
         statusMessage = "Installing Pulsar into Claude Code…"
         Task {
@@ -275,8 +323,8 @@ struct SettingsView: View {
                 await MainActor.run {
                     statusKind = .ok
                     statusMessage = "Pulsar is wired into Claude Code. Restart Claude Code to go live."
-                    didInstall = true
-                    isInstalling = false
+                    didInstallClaude = true
+                    isInstallingClaude = false
                     _ = result
                 }
             } catch {
@@ -284,7 +332,88 @@ struct SettingsView: View {
                     statusKind = .error
                     statusMessage = (error as? LocalizedError)?.errorDescription
                         ?? "Couldn't set up Pulsar in Claude Code: \(error.localizedDescription)"
-                    isInstalling = false
+                    isInstallingClaude = false
+                }
+            }
+        }
+    }
+
+    private func installCodexIntegration() {
+        isInstallingCodex = true
+        statusKind = .info
+        statusMessage = "Installing Pulsar into Codex…"
+        Task {
+            do {
+                let installer = CodexIntegrationInstaller()
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try installer.install()
+                }.value
+                await MainActor.run {
+                    statusKind = .ok
+                    statusMessage = "Pulsar is installed in Codex. Review the hook trust prompt, then start a new task."
+                    isInstallingCodex = false
+                    _ = result
+                }
+            } catch {
+                await MainActor.run {
+                    statusKind = .error
+                    statusMessage = (error as? LocalizedError)?.errorDescription
+                        ?? "Couldn't set up Pulsar in Codex: \(error.localizedDescription)"
+                    isInstallingCodex = false
+                }
+            }
+        }
+    }
+
+    private func uninstallCodexIntegration() {
+        isUninstallingCodex = true
+        statusKind = .info
+        statusMessage = "Removing Pulsar from Codex…"
+        Task {
+            do {
+                let installer = CodexIntegrationInstaller()
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try installer.uninstall()
+                }.value
+                await MainActor.run {
+                    statusKind = .ok
+                    statusMessage = "Removed Pulsar from Codex. Start a new task to finish."
+                    isUninstallingCodex = false
+                    _ = result
+                }
+            } catch {
+                await MainActor.run {
+                    statusKind = .error
+                    statusMessage = (error as? LocalizedError)?.errorDescription
+                        ?? "Couldn't remove Pulsar from Codex: \(error.localizedDescription)"
+                    isUninstallingCodex = false
+                }
+            }
+        }
+    }
+
+    private func installBothIntegrations() {
+        isInstallingBoth = true
+        statusKind = .info
+        statusMessage = "Installing Pulsar into Claude Code and Codex…"
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    _ = try ClaudeIntegrationInstaller().install()
+                    _ = try CodexIntegrationInstaller().install()
+                }.value
+                await MainActor.run {
+                    statusKind = .ok
+                    statusMessage = "Pulsar is installed in Claude Code and Codex. Restart Claude Code and start a new Codex task."
+                    didInstallClaude = true
+                    isInstallingBoth = false
+                }
+            } catch {
+                await MainActor.run {
+                    statusKind = .error
+                    statusMessage = (error as? LocalizedError)?.errorDescription
+                        ?? "Couldn't finish both integrations: \(error.localizedDescription)"
+                    isInstallingBoth = false
                 }
             }
         }
@@ -334,7 +463,7 @@ struct SettingsView: View {
     /// Checking only the skill directory would report success for a half-install
     /// where the files copied but the hook wiring failed — which is the failure
     /// mode most likely to leave Pulsar silent.
-    private var integrationInstalled: Bool {
+    private var claudeIntegrationInstalled: Bool {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let skill = home.appendingPathComponent(".claude/skills/pulsar/SKILL.md")
         guard FileManager.default.fileExists(atPath: skill.path) else { return false }
@@ -350,6 +479,10 @@ struct SettingsView: View {
                        "pulsar/scripts/session-start-voice.sh",
                        "pulsar/scripts/subagent-start.sh"]
         return markers.contains { text.contains($0) }
+    }
+
+    private var codexIntegrationInstalled: Bool {
+        CodexIntegrationInstaller.isInstalled()
     }
 
     /// The persona is installed when the user's CLAUDE.md carries the block this
