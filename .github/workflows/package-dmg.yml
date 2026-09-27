@@ -61,6 +61,8 @@ jobs:
         run: python3 -m pip install --quiet --break-system-packages Pillow numpy
       - name: Unit tests
         run: ./scripts/run-tests.sh
+      - name: Claude/Codex integration parity
+        run: ./scripts/test-integration-parity.sh
       - name: Cast checks
         run: ./scripts/cast-check.sh
 
@@ -208,7 +210,7 @@ jobs:
           cp voices.json "$CI_STAGE/voices.json"
           for f in say.sh session-start-voice.sh stop-hook.sh chime.sh \
                    turn-start.sh statusline.sh subagent-start.sh subagent-stop.sh \
-                   install-hooks.sh uninstall-hooks.sh; do
+                   runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
             cp "scripts/$f" "$CI_STAGE/scripts/$f"
           done
           chmod +x "$CI_STAGE/scripts/"*.sh 2>/dev/null || true
@@ -362,9 +364,15 @@ jobs:
           set -e
           DMG_PATH="${{ steps.dmg.outputs.dmg_path }}"
           DMG_NAME="${{ steps.dmg.outputs.dmg_name }}"
-          SHORT_VERSION="${GITHUB_REF_NAME#v}"
           VERSION="${{ steps.version.outputs.build_number }}"
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${DMG_NAME}"
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            RELEASE_TAG="latest"
+            SHORT_VERSION="0.0.${GITHUB_RUN_NUMBER}"
+          else
+            RELEASE_TAG="$GITHUB_REF_NAME"
+            SHORT_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${DMG_NAME}"
 
           KEY_FILE=$(mktemp)
           printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$KEY_FILE"
@@ -413,6 +421,7 @@ jobs:
           name: "Pulsar — latest dev build"
           files: |
             ${{ steps.dmg.outputs.dmg_path }}
+            dist/appcast.xml
           prerelease: true
           make_latest: "false"
           body: |

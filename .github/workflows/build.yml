@@ -65,6 +65,8 @@ jobs:
 
       - name: Run tests
         run: ./scripts/run-tests.sh
+      - name: Claude/Codex integration parity
+        run: ./scripts/test-integration-parity.sh
 
       - name: Install Pillow + numpy (cast-check design-surface assertions)
         # --break-system-packages: the runner's python3 is Homebrew's, which is

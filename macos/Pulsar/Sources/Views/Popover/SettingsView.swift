@@ -24,10 +24,9 @@ struct SettingsView: View {
                 }
                 Divider()
                 agentIntegrationsSection
+                statusBanner
                 Divider()
                 personaSection
-                Divider()
-                statusBanner
                 Divider()
                 CheckForUpdatesView(updater: updater)
             }
@@ -170,14 +169,14 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Claude Code")
                     .font(.caption.weight(.medium))
-                Text("Installs Pulsar's skill + hooks into Claude Code so it speaks during your sessions.")
+                Text("Installs the Pulsar and Pulsar Team skills plus lifecycle hooks into Claude Code.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if claudeIntegrationInstalled && !isInstallingClaude {
-                doneBadge("Installed — skill and hooks are wired.")
+                doneBadge("Installed — both skills and all hooks are wired.")
                 Button("Re-install") { installClaudeIntegration() }
                     .buttonStyle(.borderless)
                     .controlSize(.small)
@@ -214,14 +213,14 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Codex")
                     .font(.caption.weight(.medium))
-                Text("Installs Pulsar as a Codex plugin, including its skill and lifecycle hooks.")
+                Text("Installs Pulsar as a Codex plugin with both skills and lifecycle hooks.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if codexIntegrationInstalled && !isInstallingCodex {
-                doneBadge("Installed — the Pulsar skill is available in Codex.")
+                doneBadge("Installed — Pulsar, Pulsar Team, and hooks are available.")
                 Button("Re-install") { installCodexIntegration() }
                     .buttonStyle(.borderless)
                     .controlSize(.small)
@@ -397,24 +396,42 @@ struct SettingsView: View {
         statusKind = .info
         statusMessage = "Installing Pulsar into Claude Code and Codex…"
         Task {
-            do {
-                try await Task.detached(priority: .userInitiated) {
+            let outcome = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool, [String]) in
+                var claudeOK = false
+                var codexOK = false
+                var failures: [String] = []
+                do {
                     _ = try ClaudeIntegrationInstaller().install()
+                    claudeOK = true
+                } catch {
+                    failures.append("Claude Code: " + ((error as? LocalizedError)?.errorDescription
+                        ?? error.localizedDescription))
+                }
+                do {
                     _ = try CodexIntegrationInstaller().install()
-                }.value
-                await MainActor.run {
+                    codexOK = true
+                } catch {
+                    failures.append("Codex: " + ((error as? LocalizedError)?.errorDescription
+                        ?? error.localizedDescription))
+                }
+                return (claudeOK, codexOK, failures)
+            }.value
+            await MainActor.run {
+                if outcome.2.isEmpty {
                     statusKind = .ok
                     statusMessage = "Pulsar is installed in Claude Code and Codex. Restart Claude Code and start a new Codex task."
                     didInstallClaude = true
-                    isInstallingBoth = false
-                }
-            } catch {
-                await MainActor.run {
+                } else {
                     statusKind = .error
-                    statusMessage = (error as? LocalizedError)?.errorDescription
-                        ?? "Couldn't finish both integrations: \(error.localizedDescription)"
-                    isInstallingBoth = false
+                    let completed = [outcome.0 ? "Claude Code" : nil,
+                                     outcome.1 ? "Codex" : nil].compactMap { $0 }
+                    let prefix = completed.isEmpty
+                        ? "Neither integration completed. "
+                        : "Installed in \(completed.joined(separator: " and ")); the other setup failed. "
+                    statusMessage = prefix + outcome.2.joined(separator: " · ")
+                    didInstallClaude = outcome.0
                 }
+                isInstallingBoth = false
             }
         }
     }
@@ -465,8 +482,15 @@ struct SettingsView: View {
     /// mode most likely to leave Pulsar silent.
     private var claudeIntegrationInstalled: Bool {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let skill = home.appendingPathComponent(".claude/skills/pulsar/SKILL.md")
-        guard FileManager.default.fileExists(atPath: skill.path) else { return false }
+        let requiredFiles = [
+            ".claude/skills/pulsar/SKILL.md",
+            ".claude/skills/pulsar/scripts/runtime-python.sh",
+            ".claude/skills/pulsar-team/SKILL.md",
+            ".claude/skills/pulsar-team/scripts/drone-liveness.sh",
+        ]
+        guard requiredFiles.allSatisfy({
+            FileManager.default.fileExists(atPath: home.appendingPathComponent($0).path)
+        }) else { return false }
         let settings = home.appendingPathComponent(".claude/settings.json")
         guard let data = try? Data(contentsOf: settings),
               let text = String(data: data, encoding: .utf8) else { return false }
@@ -475,10 +499,9 @@ struct SettingsView: View {
         // (~/code/pulsar/scripts/...) rather than the copied skill directory, and a
         // marker that only recognised the copy reported "not installed" on a
         // machine that was fully, correctly wired.
-        let markers = ["skills/pulsar/scripts", "pulsar/scripts/stop-hook.sh",
-                       "pulsar/scripts/session-start-voice.sh",
-                       "pulsar/scripts/subagent-start.sh"]
-        return markers.contains { text.contains($0) }
+        let requiredHooks = ["stop-hook.sh", "chime.sh", "session-start-voice.sh",
+                             "turn-start.sh", "subagent-start.sh", "subagent-stop.sh"]
+        return requiredHooks.allSatisfy { text.contains($0) }
     }
 
     private var codexIntegrationInstalled: Bool {

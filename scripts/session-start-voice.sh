@@ -46,6 +46,7 @@ pulsar_curl() {
 DAEMON="http://127.0.0.1:7865"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SAY="$SCRIPT_DIR/say.sh"
+. "$SCRIPT_DIR/runtime-python.sh"
 
 # Daemon up? If not, stay dormant — emit nothing.
 #
@@ -66,22 +67,14 @@ done
 # One settings fetch; parse everything from it.
 SETTINGS=$(pulsar_curl -sf --connect-timeout 1 "$DAEMON/settings" 2>/dev/null || echo "{}")
 
-MUTED=$(printf '%s' "$SETTINGS" | python3 -c 'import sys,json
-try: print("true" if json.load(sys.stdin).get("muted") else "false")
-except: print("false")' 2>/dev/null || echo "false")
+MUTED=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .muted then "true" else "false" end' 2>/dev/null || echo "false")
 [ "$MUTED" = "true" ] && exit 0
 
-CANON=$(printf '%s' "$SETTINGS" | python3 -c 'import sys,json
-try: print("off" if json.load(sys.stdin).get("canon_enabled") is False else "on")
-except: print("on")' 2>/dev/null || echo "on")
+CANON=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .canon_enabled == false then "off" else "on" end' 2>/dev/null || echo "on")
 
-EXPLETIVES=$(printf '%s' "$SETTINGS" | python3 -c 'import sys,json
-try: print("true" if json.load(sys.stdin).get("expletives_enabled") else "false")
-except: print("false")' 2>/dev/null || echo "false")
+EXPLETIVES=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .expletives_enabled then "true" else "false" end' 2>/dev/null || echo "false")
 
-ENGINE=$(printf '%s' "$SETTINGS" | python3 -c 'import sys,json
-try: print(json.load(sys.stdin).get("voice_engine") or "native")
-except: print("native")' 2>/dev/null || echo "native")
+ENGINE=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r '.voice_engine // "native"' 2>/dev/null || echo "native")
 
 # Cadence follows the message-style toggle.
 if [ "$CANON" = "off" ]; then
@@ -105,13 +98,7 @@ THE CHARACTER (four pillars): (1) YOUR OWN REGISTER — the house robot-tic joke
 
 # Emit as SessionStart additionalContext (JSON on stdout). Pass the directive
 # via stdin so multi-line text with quotes can't be mangled by the shell.
-printf '%s' "$DIRECTIVE" | python3 -c 'import json,sys
-ctx = sys.stdin.read()
-print(json.dumps({
-    "hookSpecificOutput": {
-        "hookEventName": "SessionStart",
-        "additionalContext": ctx
-    }
-}))'
+printf '%s' "$DIRECTIVE" | /usr/bin/jq -Rsc \
+  '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
 
 exit 0

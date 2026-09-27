@@ -44,6 +44,7 @@ pulsar_curl() {
 DAEMON="http://127.0.0.1:7865"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SAY="$SCRIPT_DIR/say.sh"
+. "$SCRIPT_DIR/runtime-python.sh"
 
 # Read the Stop event from stdin (best-effort — older Claude Code versions
 # may not send anything). The `[ -t 0 ]` guard handles the no-producer case;
@@ -63,9 +64,7 @@ pulsar_curl -sf --connect-timeout 1 "$DAEMON/health" >/dev/null 2>&1 || exit 0
 
 # 2. Pull /settings once — check muted state
 SETTINGS=$(pulsar_curl -sf --connect-timeout 1 "$DAEMON/settings" 2>/dev/null || echo "{}")
-MUTED=$(echo "$SETTINGS" | python3 -c 'import sys,json
-try: print("true" if json.load(sys.stdin).get("muted") else "false")
-except: print("false")' 2>/dev/null || echo "false")
+MUTED=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .muted then "true" else "false" end' 2>/dev/null || echo "false")
 
 # Muted? Full silent mode — no playback, no fallback line.
 [ "$MUTED" = "true" ] && exit 0
@@ -75,29 +74,20 @@ except: print("false")' 2>/dev/null || echo "false")
 #    /queue returns {playing: Bool, queued: Int, ...}; we treat either
 #    as "busy" and back off.
 BUSY=$(pulsar_curl -sf --connect-timeout 1 "$DAEMON/queue" 2>/dev/null \
-  | python3 -c 'import sys,json
-try:
-    d = json.load(sys.stdin)
-    busy = bool(d.get("playing")) or int(d.get("queued", 0)) > 0
-    print("busy" if busy else "idle")
-except: print("idle")' 2>/dev/null || echo "idle")
+  | /usr/bin/jq -r 'if (.playing or ((.queued // 0) > 0)) then "busy" else "idle" end' 2>/dev/null || echo "idle")
 [ "$BUSY" = "busy" ] && exit 0
 
 # 4. Recent COMPLETED ping in the last 60 seconds? Skill fired and
 #    finished — still back off to avoid double-pings on close turns.
 #    NOTE: /history returns a bare JSON array, not {"entries":[…]}.
 #    Earlier code assumed an object and silently failed → no debounce.
+NOW=$(date +%s)
 RECENT=$(pulsar_curl -sf --connect-timeout 1 "$DAEMON/history?limit=1" 2>/dev/null \
-  | python3 -c 'import sys,json,time
-try:
-    d = json.load(sys.stdin)
-    entries = d if isinstance(d, list) else d.get("entries", [])
-    if not entries:
-        print("none")
-    else:
-        ts = entries[0].get("timestamp", 0)
-        print("recent" if (time.time() - ts) < 60 else "stale")
-except: print("none")' 2>/dev/null || echo "none")
+  | /usr/bin/jq -r --argjson now "$NOW" '
+      (if type == "array" then . else (.entries // []) end) as $entries
+      | if ($entries | length) == 0 then "none"
+        elif ($now - ($entries[0].timestamp // 0)) < 60 then "recent"
+        else "stale" end' 2>/dev/null || echo "none")
 [ "$RECENT" = "recent" ] && exit 0
 
 # 5. Detect context from the last assistant message. Codex includes it directly
@@ -108,35 +98,20 @@ CONTEXT="neutral"
 TRANSCRIPT_PATH=""
 LAST_TEXT=""
 if [ -n "$EVENT_JSON" ]; then
-  PARSED_EVENT=$(echo "$EVENT_JSON" | python3 -c 'import sys,json
-try:
-    d=json.load(sys.stdin)
-    print(json.dumps({"transcript_path": d.get("transcript_path") or "", "last_assistant_message": d.get("last_assistant_message") or ""}))
-except: print("{}")' 2>/dev/null || echo "{}")
-  TRANSCRIPT_PATH=$(echo "$PARSED_EVENT" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("transcript_path",""))' 2>/dev/null || echo "")
-  LAST_TEXT=$(echo "$PARSED_EVENT" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("last_assistant_message","").lower()[-4000:])' 2>/dev/null || echo "")
+  PARSED_EVENT=$(printf '%s' "$EVENT_JSON" | /usr/bin/jq -c \
+    '{transcript_path: (.transcript_path // ""), last_assistant_message: (.last_assistant_message // "")}' 2>/dev/null || echo "{}")
+  TRANSCRIPT_PATH=$(printf '%s' "$PARSED_EVENT" | /usr/bin/jq -r '.transcript_path // ""' 2>/dev/null || echo "")
+  LAST_TEXT=$(printf '%s' "$PARSED_EVENT" | /usr/bin/jq -r '(.last_assistant_message // "") | ascii_downcase | .[-4000:]' 2>/dev/null || echo "")
 fi
 
 if [ -z "$LAST_TEXT" ] && [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
   # Pull the last assistant text content. Read tail to stay fast on big
   # transcripts. Detection runs in lowercase; bash globbing handles substrings.
-  LAST_TEXT=$(tail -c 200000 "$TRANSCRIPT_PATH" 2>/dev/null | python3 -c '
-import sys, json
-last = ""
-for raw in sys.stdin:
-    raw = raw.strip()
-    if not raw or not raw.startswith("{"): continue
-    try:
-        ev = json.loads(raw)
-    except: continue
-    if ev.get("type") != "assistant": continue
-    msg = ev.get("message", {})
-    for chunk in msg.get("content", []):
-        if chunk.get("type") == "text":
-            text = chunk.get("text", "")
-            if text: last = text
-print(last.lower()[-4000:])
-' 2>/dev/null || echo "")
+  LAST_TEXT=$(tail -c 200000 "$TRANSCRIPT_PATH" 2>/dev/null | /usr/bin/jq -Rrs '
+    split("\n")
+    | map(try fromjson catch empty)
+    | map(select(.type == "assistant") | .message.content[]? | select(.type == "text") | .text)
+    | (last // "") | ascii_downcase | .[-4000:]' 2>/dev/null || echo "")
 fi
 
 if [ -n "$LAST_TEXT" ]; then

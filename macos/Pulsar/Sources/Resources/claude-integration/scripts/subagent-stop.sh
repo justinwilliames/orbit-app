@@ -13,6 +13,9 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/runtime-python.sh"
+
 # --- Pulsar daemon auth ------------------------------------------------------
 # The app mints a random token into ~/.pulsar/daemon-token (0600) when it starts
 # and requires it in the X-Pulsar-Token header on every route except GET /health.
@@ -40,26 +43,13 @@ FAIL_LOG="${PULSAR_HOOK_LOG:-$HOME/.pulsar/hook-failures.log}"
 
 input=$(cat 2>/dev/null || true)
 
-BODY=$(printf '%s' "$input" | AGENT_ID_FALLBACK="$(uuidgen 2>/dev/null || true)" python3 -c '
-import json, os, sys
-
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    d = {}
-
-# agent_id: prefer the real per-agent id. NEVER fall back to session_id — two
-# siblings share one session_id, so a session_id-keyed stop would evict BOTH
-# drones (one sibling finishing kills the other). A generated uuid can never
-# collide: worst case the stop no-ops (the staleness sweep is the backstop),
-# which is strictly safer than a shared-id double-eviction.
-agent_id = str(d.get("agent_id") or d.get("agentId") or os.environ.get("AGENT_ID_FALLBACK") or "").strip()
-print(json.dumps({"agent_id": agent_id}))
-' 2>/dev/null || true)
+AGENT_ID_FALLBACK="$(uuidgen 2>/dev/null || true)"
+BODY=$(printf '%s' "$input" | /usr/bin/jq -c --arg fallback "$AGENT_ID_FALLBACK" \
+  '{agent_id: (.agent_id // .agentId // $fallback)}' 2>/dev/null || true)
 
 [ -z "$BODY" ] && exit 0
 
-AGENT_ID=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("agent_id",""))' 2>/dev/null || true)
+AGENT_ID=$(printf '%s' "$BODY" | /usr/bin/jq -r '.agent_id // ""' 2>/dev/null || true)
 [ -z "$AGENT_ID" ] && exit 0
 
 # Clear the drone (orbit/swarm presence). NO say.sh call — the agent reports

@@ -9,19 +9,19 @@
 #   • UserPromptSubmit → turn-start.sh
 #   • SessionStart     → session-start-voice.sh
 #
-# EVERYTHING ELSE is left untouched — the statusLine (a setting, not a hook) and
-# any non-Pulsar hooks (claudata, delegation-ledger, etc.) sharing those events
-# all survive. Idempotent: re-running when the hooks are gone is a clean no-op.
+# EVERYTHING ELSE is left untouched. Pulsar's own statusLine is removed, while
+# custom status lines and non-Pulsar hooks sharing those events all survive.
 #
 # If install-hooks.sh left a backup (settings.json.pulsar-bak.*), we mention
 # the most recent one so the user can hand-restore if they want a full revert;
 # but the default action is a surgical removal of just the six hooks Pulsar
 # manages, not a blanket rollback (which would also nuke unrelated later
-# changes). Third-party hooks and the statusLine are left untouched.
+# changes). Third-party hooks and custom status lines are left untouched.
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/runtime-python.sh"
 SUBSTART_HOOK="$SCRIPT_DIR/subagent-start.sh"
 SUBSTOP_HOOK="$SCRIPT_DIR/subagent-stop.sh"
 SETTINGS="${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
@@ -93,8 +93,7 @@ def strip_event(event, target_abs):
 # script removed TWO, so a user reversing by hand was left with voice firing on
 # every turn and no indication the rollback was partial — while the in-app
 # "Remove Pulsar" button removed all six (found by adversarial review
-# 2026-07-30). Statusline is deliberately NOT touched here: it is a separate
-# setting, not a hook, and blanket-clearing it could take a non-Pulsar value.
+# 2026-07-30).
 script_dir = os.path.dirname(substart_cmd)
 MANAGED = [
     ("SubagentStart",    "subagent-start.sh"),
@@ -108,6 +107,18 @@ results = []
 for event, script in MANAGED:
     n = strip_event(event, os.path.join(script_dir, script))
     results.append((event, script, n))
+
+# Match the taskbar app's uninstaller: remove the top-level statusLine only
+# when it is Pulsar-owned. A custom status line remains untouched.
+status_result = "not present"
+status_line = data.get("statusLine")
+if isinstance(status_line, dict):
+    command = status_line.get("command")
+    if matches(command, os.path.join(script_dir, "statusline.sh")):
+        data.pop("statusLine", None)
+        status_result = "removed"
+    else:
+        status_result = "left as-is (custom)"
 removed_start = next((n for e, s, n in results if s == "subagent-start.sh"), 0)
 removed_stop = next((n for e, s, n in results if s == "subagent-stop.sh"), 0)
 
@@ -122,6 +133,7 @@ with open(settings_path, "w") as f:
 for event, script, n in results:
     label = f"{event} → {script}"
     print(f"{label:<44} {'removed' if n else 'not present'}")
+print(f"{'statusLine':<44} {status_result}")
 print(f"{'Settings:':<44} {settings_path}")
 PY
 
@@ -130,5 +142,5 @@ if [ -n "$LATEST_BAK" ]; then
   echo "A pre-install backup exists if you want a full revert instead:"
   echo "  $LATEST_BAK"
 fi
-echo "Done. Pulsar's hooks are removed; non-Pulsar hooks and the status line"
+echo "Done. Pulsar's hooks and status line are removed; non-Pulsar settings"
 echo "are untouched. Start a NEW Claude Code session (or open /hooks) to reload."

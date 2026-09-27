@@ -26,6 +26,9 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/runtime-python.sh"
+
 # --- Pulsar daemon auth ------------------------------------------------------
 # The app mints a random token into ~/.pulsar/daemon-token (0600) when it starts
 # and requires it in the X-Pulsar-Token header on every route except GET /health.
@@ -54,6 +57,26 @@ DAEMON="http://127.0.0.1:$SPEAK_PORT"
 # UP_AGENT_ID / UP_SESSION_ID / UP_TP env vars override the payload fields —
 # that is how --upgrade mode reuses this single categorisation path.
 categorise() {
+  if ! pulsar_has_python; then
+    printf '%s' "$1" | /usr/bin/jq -c --arg fallback "$(uuidgen 2>/dev/null || true)" '
+      . as $d
+      | ([.description, .prompt, .task, .message] | map(select(type == "string")) | join(" ") | ascii_downcase) as $text
+      | ((.agent_type // .agentType // .subagent_type // "general-purpose") | ascii_downcase) as $type
+      | (if $text | test("(^|[^a-z])(pulsar|voyager|sentinel|nova|nebula|echo|iris|atlas|meridian|vector)([^a-z]|$)")
+         then ($text | capture("(^|.*[^a-z])(?<drone>pulsar|voyager|sentinel|nova|nebula|echo|iris|atlas|meridian|vector)([^a-z].*|$)").drone)
+         elif $type | test("review|security|analyst|analysis") then "sentinel"
+         elif $type | test("explore|research") then "voyager"
+         elif $type | test("build|builder") then "nova"
+         elif $type | test("design|artist|writer") then "nebula"
+         elif $type | test("marketing|marketer") then "iris"
+         elif $type | test("legal|counsel|compliance") then "meridian"
+         elif $type | test("product|pm|spec|prd") then "vector"
+         else "atlas" end) as $category
+      | {agent_id: (.agent_id // .agentId // $fallback), category: $category}
+        + (if (.session_id // .sessionId // "") == "" then {}
+           else {session_id: (.session_id // .sessionId)} end)' 2>/dev/null || true
+    return 0
+  fi
   printf '%s' "$1" | AGENT_ID_FALLBACK="$(uuidgen 2>/dev/null || true)" python3 -c '
 import json, os, re, sys, time
 
@@ -221,7 +244,7 @@ post_registration() {
 }
 
 extract() { # $1 = json, $2 = field
-  printf '%s' "$1" | python3 -c "import json,sys; print(json.load(sys.stdin).get('$2',''))" 2>/dev/null || true
+  printf '%s' "$1" | /usr/bin/jq -r --arg field "$2" '.[$field] // ""' 2>/dev/null || true
 }
 
 # ── Background upgrade mode ─────────────────────────────────────────────────
@@ -266,8 +289,8 @@ post_registration "$PARSED"
 # upgrader — the per-agent task text usually lands within a second or two.
 CATEGORY=$(extract "$PARSED" category)
 if [ "$CATEGORY" = "atlas" ] || [ "$CATEGORY" = "unknown" ]; then
-  SESSION_ID=$(printf '%s' "$input" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("session_id") or d.get("sessionId") or "")' 2>/dev/null || true)
-  TP=$(printf '%s' "$input" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("transcript_path",""))' 2>/dev/null || true)
+  SESSION_ID=$(printf '%s' "$input" | /usr/bin/jq -r '.session_id // .sessionId // ""' 2>/dev/null || true)
+  TP=$(printf '%s' "$input" | /usr/bin/jq -r '.transcript_path // ""' 2>/dev/null || true)
   if [ -n "$TP" ]; then
     ( nohup "$0" --upgrade "$AGENT_ID" "$SESSION_ID" "$TP" >/dev/null 2>&1 & ) 2>/dev/null || true
   fi

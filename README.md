@@ -58,13 +58,13 @@ The characters are fictional lenses for agent work, not real people or employees
 
 ## Connect Claude Code
 
-In Pulsar's **Settings** tab, choose **Set up Claude Code**, then restart Claude Code. The installer backs up `~/.claude/settings.json`, installs the skill and hooks, and preserves unrelated hooks.
+In Pulsar's **Settings** tab, choose **Set up Claude Code**, then restart Claude Code. The installer backs up `~/.claude/settings.json`, installs the **Pulsar** and **Pulsar Team** skills plus all lifecycle hooks, and preserves unrelated hooks and settings.
 
 To remove the integration, use **Remove from Claude Code** in the same panel.
 
 ## Connect Codex
 
-In Pulsar's **Settings** tab, choose **Set up Codex**. Pulsar installs its local plugin through the Codex CLI, which makes the Pulsar skill and lifecycle hooks available together. Review Codex's hook trust prompt, then start a new task.
+In Pulsar's **Settings** tab, choose **Set up Codex**. Pulsar installs its local plugin through the Codex CLI, which makes the **Pulsar** and **Pulsar Team** skills plus lifecycle hooks available together. Review Codex's hook trust prompt, then start a new task.
 
 Choose **Set up both** to install the Claude Code and Codex integrations in one pass. Each integration can still be reinstalled or removed independently.
 
@@ -92,7 +92,7 @@ Accept the hook trust prompt and start a new Codex task. Pulsar's Codex integrat
 Speech text is synthesized locally and is not sent to a speech service. Pulsar makes network requests for:
 
 - the user-initiated first-time Kokoro model download from Hugging Face; and
-- update checks against the signed GitHub appcast, automatically only if the user enables them.
+- update checks against the signed GitHub appcast, automatically only if the user enables them. Private-repository builds require authenticated GitHub access and may need to be updated manually from Releases.
 
 See [docs/PRIVACY.md](docs/PRIVACY.md) for the full data-flow description.
 

@@ -34,6 +34,7 @@ pulsar_curl() {
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+. "$SCRIPT_DIR/runtime-python.sh"
 
 # Load .env if present (real env vars win via ${VAR:-} pattern)
 if [[ -f "$REPO_ROOT/.env" ]]; then
@@ -121,6 +122,10 @@ daemon_up() {
 # Sub-agents inherit both env vars, so a drone's line attributes to its parent
 # session, which is exactly the session a click should land on.
 resolve_session() {
+  if ! pulsar_has_python; then
+    printf '\n\n'
+    return 0
+  fi
   python3 - <<'PY' 2>/dev/null || true
 import glob, json, os, re
 
@@ -212,18 +217,14 @@ fill_session() {
 
 # Build JSON body with safe serialization
 json_body() {
-  python3 -c "
-import json, sys
-d = {}
-if sys.argv[1]: d['channel'] = sys.argv[1]
-print(json.dumps(d))
-" "$CHANNEL"
+  /usr/bin/jq -nc --arg channel "$CHANNEL" \
+    'if $channel == "" then {} else {channel: $channel} end'
 }
 
 # Dispatch actions
 case "${ACTION:-speak}" in
   status)
-    pulsar_curl -sf "$DAEMON/queue" | python3 -m json.tool
+    pulsar_curl -sf "$DAEMON/queue" | /usr/bin/jq .
     ;;
   skip)
     pulsar_curl -sf -X POST "$DAEMON/queue/skip"
@@ -238,22 +239,22 @@ case "${ACTION:-speak}" in
     pulsar_curl -sf -X POST -H "Content-Type: application/json" -d "$(json_body)" "$DAEMON/queue/resume"
     ;;
   history)
-    pulsar_curl -sf "$DAEMON/history?limit=$LIMIT" | python3 -m json.tool
+    pulsar_curl -sf "$DAEMON/history?limit=$LIMIT" | /usr/bin/jq .
     ;;
   replay)
-    REPLAY_BODY=$(python3 -c "import json, sys; print(json.dumps({'id': sys.argv[1]}))" "$REPLAY_ID")
+    REPLAY_BODY=$(/usr/bin/jq -nc --arg id "$REPLAY_ID" '{id: $id}')
     pulsar_curl -sf -X POST -H "Content-Type: application/json" \
       -d "$REPLAY_BODY" "$DAEMON/history/replay"
     ;;
   usage)
-    pulsar_curl -sf "$DAEMON/usage" | python3 -m json.tool
+    pulsar_curl -sf "$DAEMON/usage" | /usr/bin/jq .
     ;;
   settings)
-    pulsar_curl -sf "$DAEMON/settings" | python3 -m json.tool
+    pulsar_curl -sf "$DAEMON/settings" | /usr/bin/jq .
     ;;
   set-muted)
-    BODY=$(python3 -c "import json, sys; print(json.dumps({'muted': sys.argv[1] == 'true'}))" "$SETUP_VALUE")
-    pulsar_curl -sf -X POST -H "Content-Type: application/json" -d "$BODY" "$DAEMON/settings" | python3 -m json.tool
+    BODY=$(/usr/bin/jq -nc --arg value "$SETUP_VALUE" '{muted: ($value == "true")}')
+    pulsar_curl -sf -X POST -H "Content-Type: application/json" -d "$BODY" "$DAEMON/settings" | /usr/bin/jq .
     ;;
   canon)
     # Context-aware canon pick. The daemon picks a phrase tagged with the
@@ -269,13 +270,11 @@ case "${ACTION:-speak}" in
     # Canon fires from the Stop hook, which runs with the session's env — so the
     # most frequent line of all (the turn-end ping) is attributed too.
     fill_session
-    BODY=$(python3 -c "
-import json, sys
-d = {'context': sys.argv[1]}
-if sys.argv[2]: d['session'] = sys.argv[2]
-if sys.argv[3]: d['session_ref'] = sys.argv[3]
-print(json.dumps(d))
-" "$CANON_CONTEXT" "$SESSION" "$SESSION_REF")
+    BODY=$(/usr/bin/jq -nc \
+      --arg context "$CANON_CONTEXT" --arg session "$SESSION" --arg session_ref "$SESSION_REF" \
+      '{context: $context}
+       + (if $session == "" then {} else {session: $session} end)
+       + (if $session_ref == "" then {} else {session_ref: $session_ref} end)')
     pulsar_curl -sf --max-time 3 -X POST -H "Content-Type: application/json" \
       -d "$BODY" "$DAEMON/canon/pick" >/dev/null 2>&1 || true
     exit 0
@@ -311,42 +310,34 @@ print(json.dumps(d))
     # app can show WHICH session a drone is speaking from and take you there.
     fill_session
 
-    # Build JSON body using python3 for safe serialization.
+    # Build JSON with macOS's bundled jq so speaking works without developer
+    # tools, Homebrew, Codex, or a system Python installation.
     # CAP FOR LENGTH AT THE SOURCE: a spoken line is a glance, not a paragraph.
     # Trim to <= MAX_SPOKEN_CHARS, cut at the LAST sentence end within the budget
     # (else the last word boundary) so it always ends cleanly — NO ellipsis, ever.
     # Bounds both the audio and the subtitle bubble, so no line from Pulsar OR a
     # drone can overflow or need truncating downstream.
-    BODY=$(python3 -c "
-import json, sys, re
-MAX_SPOKEN_CHARS = 200
-# Cutting at the last sentence end inside the budget is right ONLY when that
-# end sits near the budget. When the line opens with a short sentence ('Done.')
-# and the substance runs past the cap, the sentence rule threw the substance
-# away and spoke the one word — the line came out mangled, not merely trimmed.
-# So: honour a sentence boundary only in the last quarter of the budget,
-# otherwise fall back to the word boundary and keep the meaning.
-MIN_KEEP = int(MAX_SPOKEN_CHARS * 0.75)
-text = sys.argv[1]
-if len(text) > MAX_SPOKEN_CHARS:
-    window = text[:MAX_SPOKEN_CHARS]
-    ends = [m for m in re.finditer(r'[.!?](?:\s|\$)', window) if m.end() >= MIN_KEEP]
-    if ends:
-        text = window[:ends[-1].end()].rstrip()
-    else:
-        sp = window.rfind(' ')
-        text = (window[:sp] if sp > 0 else window).rstrip()
-d = {'text': text}
-if sys.argv[2]: d['voice'] = sys.argv[2]
-if sys.argv[3]: d['channel'] = sys.argv[3]
-if sys.argv[4] == 'true': d['priority'] = True
-if sys.argv[5] == 'true': d['cacheable'] = True
-if sys.argv[6]: d['agent'] = sys.argv[6]
-if sys.argv[7]: d['session_id'] = sys.argv[7]
-if sys.argv[8]: d['session'] = sys.argv[8]
-if sys.argv[9]: d['session_ref'] = sys.argv[9]
-print(json.dumps(d))
-" "$TEXT" "$VOICE" "$CHANNEL" "$PRIORITY" "$CACHEABLE" "$AGENT" "$SESSION_ID" "$SESSION" "$SESSION_REF")
+    SPOKEN_TEXT="$TEXT"
+    if [ "${#SPOKEN_TEXT}" -gt 200 ]; then
+      SPOKEN_TEXT="${SPOKEN_TEXT:0:200}"
+      case "$SPOKEN_TEXT" in
+        *" "*) SPOKEN_TEXT="${SPOKEN_TEXT% *}" ;;
+      esac
+    fi
+    BODY=$(/usr/bin/jq -nc \
+      --arg text "$SPOKEN_TEXT" --arg voice "$VOICE" --arg channel "$CHANNEL" \
+      --arg agent "$AGENT" --arg session_id "$SESSION_ID" --arg session "$SESSION" \
+      --arg session_ref "$SESSION_REF" --argjson priority "$PRIORITY" \
+      --argjson cacheable "$CACHEABLE" \
+      '{text: $text}
+       + (if $voice == "" then {} else {voice: $voice} end)
+       + (if $channel == "" then {} else {channel: $channel} end)
+       + (if $priority then {priority: true} else {} end)
+       + (if $cacheable then {cacheable: true} else {} end)
+       + (if $agent == "" then {} else {agent: $agent} end)
+       + (if $session_id == "" then {} else {session_id: $session_id} end)
+       + (if $session == "" then {} else {session: $session} end)
+       + (if $session_ref == "" then {} else {session_ref: $session_ref} end)')
 
     # --max-time guards against curl hanging on a stale keep-alive
     # connection; output redirected to /dev/null so Claude Code's Bash

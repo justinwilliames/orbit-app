@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Static acceptance contract shared by the Claude and Codex installers.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+CLAUDE_PAYLOAD="$REPO_ROOT/macos/Pulsar/Sources/Resources/claude-integration"
+STAGE_PARENT="$(mktemp -d "${TMPDIR:-/tmp}/pulsar-parity.XXXXXX")"
+CODEX_PAYLOAD="$STAGE_PARENT/codex-integration"
+trap 'rm -rf "$STAGE_PARENT"' EXIT
+
+"$SCRIPT_DIR/stage-codex-integration.sh" "$CODEX_PAYLOAD" >/dev/null
+
+shared_scripts=(
+  say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh
+  statusline.sh subagent-start.sh subagent-stop.sh runtime-python.sh
+)
+
+for name in "${shared_scripts[@]}"; do
+  cmp "$REPO_ROOT/scripts/$name" "$CLAUDE_PAYLOAD/scripts/$name"
+  cmp "$REPO_ROOT/scripts/$name" "$CODEX_PAYLOAD/scripts/$name"
+  test -x "$CODEX_PAYLOAD/scripts/$name"
+done
+
+for payload in "$CLAUDE_PAYLOAD" "$CODEX_PAYLOAD"; do
+  test -s "$payload/skills/pulsar-team/SKILL.md"
+  test -x "$payload/skills/pulsar-team/scripts/drone-liveness.sh"
+done
+test -s "$CLAUDE_PAYLOAD/SKILL.md"
+test -s "$CODEX_PAYLOAD/skills/pulsar/SKILL.md"
+test -s "$CODEX_PAYLOAD/hooks/hooks.json"
+
+events="$(/usr/bin/jq -r '.hooks | keys[]' "$CODEX_PAYLOAD/hooks/hooks.json" | sort | tr '\n' ' ')"
+test "$events" = "SessionStart Stop SubagentStart SubagentStop UserPromptSubmit "
+
+installer="$REPO_ROOT/macos/Pulsar/Sources/Engine/ClaudeIntegrationInstaller.swift"
+for required in runtime-python.sh pulsar-team stop-hook.sh chime.sh \
+                session-start-voice.sh turn-start.sh subagent-start.sh subagent-stop.sh; do
+  grep -q "$required" "$installer"
+done
+
+echo "Integration parity checks passed."

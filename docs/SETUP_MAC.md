@@ -7,9 +7,9 @@ install.
 Pulsar is a SwiftUI menu-bar app. It serves the HTTP API on
 `127.0.0.1:7865` — it **is** the server. There is no Python process.
 
-The voice runs entirely on macOS's built-in `say` engine: lines are
-synthesised locally and played back with `afplay`. Nothing crosses the network,
-there's no account, and there's no key to configure.
+The voice runs locally through Kokoro-82M and MLX. Download the model once from
+Pulsar's Settings screen; spoken text is then synthesised on this Mac. Nothing
+is sent to a speech service, and there is no account or API key to configure.
 
 ## Install
 
@@ -23,6 +23,7 @@ there's no account, and there's no key to configure.
    ```bash
    xattr -dr com.apple.quarantine /Applications/Pulsar.app
    ```
+4. Launch Pulsar, open **Settings**, and choose **Download Kokoro (315 MB)**.
 
 ### Option B — build from source
 
@@ -119,23 +120,21 @@ system output volume and the selected output device apply as normal.
 
 Every line is spoken in a character voice — you don't pick one. Pulsar speaks as
 itself; when Claude Code spawns a sub-agent, that drone speaks in its own voice.
-All nine are standard macOS system voices, so they're already installed:
+The cast uses the locally downloaded Kokoro model with per-character voice
+profiles. The model is shared by Claude Code and Codex:
 
-| Character | Role | Voice |
-|-----------|------|-------|
-| Pulsar | Host / orchestrator | Daniel (en-GB) |
-| Voyager | Explorer | Fred (en-US) |
-| Sentinel | Reviewer | Karen (en-AU) |
-| Nova | Builder | Samantha (en-US) |
-| Nebula | Artist | Moira (en-IE) |
-| Echo | Writer | Junior (en-US) |
-| Iris | Marketer | Tessa (en-ZA) |
-| Atlas | Generalist | Rishi (en-IN) |
-| Meridian | Counsel | Ralph (en-US) |
-
-If a system voice isn't present, macOS resolves it to the closest installed
-variant. To add more, open **System Settings → Accessibility → Spoken Content →
-System Voice → Manage Voices**.
+| Character | Role |
+|-----------|------|
+| Pulsar | Host / orchestrator |
+| Voyager | Data & analytics |
+| Sentinel | QA & security |
+| Nova | Software engineering |
+| Nebula | Product design |
+| Echo | Product marketing & docs |
+| Iris | Growth & lifecycle |
+| Atlas | Platform & SRE |
+| Vector | Product management |
+| Meridian | Counsel (optional review lens) |
 
 ## Next Steps
 

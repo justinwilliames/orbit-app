@@ -20,6 +20,7 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/runtime-python.sh"
 STOP_HOOK="$SCRIPT_DIR/stop-hook.sh"
 SESSION_HOOK="$SCRIPT_DIR/session-start-voice.sh"
 CHIME_HOOK="$SCRIPT_DIR/chime.sh"

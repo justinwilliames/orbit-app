@@ -154,20 +154,30 @@ struct CodexIntegrationInstaller {
 
     static func isInstalled(homeDirectory: URL? = nil) -> Bool {
         let home = homeDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+        guard let resourceRoot = Bundle.main.resourceURL?
+                .appendingPathComponent("codex-integration", isDirectory: true),
+              let expectedVersion = pluginVersion(at: resourceRoot) else { return false }
         let cacheRoot = home
             .appendingPathComponent(".codex/plugins/cache/pulsar-local/pulsar", isDirectory: true)
         let fm = FileManager.default
-        guard let versions = try? fm.contentsOfDirectory(
-            at: cacheRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else { return false }
-
-        return versions.contains { version in
-            let legacy = version.appendingPathComponent(".codex-plugin/plugin.json")
-            let portable = version.appendingPathComponent("plugin.json")
-            return fm.fileExists(atPath: legacy.path) || fm.fileExists(atPath: portable.path)
+        let version = cacheRoot.appendingPathComponent(expectedVersion, isDirectory: true)
+        let required = [
+            ".codex-plugin/plugin.json", "hooks/hooks.json",
+            "skills/pulsar/SKILL.md", "skills/pulsar-team/SKILL.md",
+            "skills/pulsar-team/scripts/drone-liveness.sh",
+            "scripts/runtime-python.sh",
+        ]
+        return required.allSatisfy {
+            fm.fileExists(atPath: version.appendingPathComponent($0).path)
         }
+    }
+
+    private static func pluginVersion(at root: URL) -> String? {
+        let manifest = root.appendingPathComponent(".codex-plugin/plugin.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return object["version"] as? String
     }
 
     private func installPayload(from source: URL, to destination: URL) throws {
