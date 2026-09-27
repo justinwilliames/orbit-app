@@ -9,16 +9,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var aboutWindow: NSWindow?
     let viewModel = DashboardViewModel()
 
-    // Sparkle auto-update. `startingUpdater: true` begins the background
-    // scheduled check loop (interval governed by Sparkle defaults). Exposed
-    // so the popover's "Check for Updates" button can drive a manual check.
-    // The feed + EdDSA key live in Info.plist (SUFeedURL / SUPublicEDKey);
-    // CI signs each DMG with the matching private key.
+    // Private GitHub releases cannot serve Sparkle's unauthenticated feed.
+    // Keep Sparkle available for public distributions, but do not start its
+    // background checker in the current private build. Settings provides an
+    // authenticated GitHub Releases link instead.
     let updaterController = SPUStandardUpdaterController(
-        startingUpdater: true,
+        startingUpdater: !AppDelegate.isPrivateDistribution,
         updaterDelegate: nil,
         userDriverDelegate: nil
     )
+
+    static var isPrivateDistribution: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "PulsarPrivateDistribution") as? Bool ?? false
+    }
 
     // Tail after audio finishes — the head holds ~5s so there's a beat to read
     // the caption, then fades out (a longer hover reads as the speaker

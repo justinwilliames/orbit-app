@@ -8,14 +8,15 @@ against the source in this repository.
 - **Voice synthesis is 100% local.** Every spoken line is generated on your machine
   by Kokoro-82M through MLX. No account, API key, or speech service receives the
   text. The model is downloaded once, on the user's request, from Hugging Face.
-- **No telemetry.** Pulsar collects no analytics, sends no usage data, and phones
-  nothing home. There is no tracking code to opt out of because there is none at all.
-- **The other outbound connection is the update check.** Sparkle asks
-  `github.com` whether a newer release exists (`SUFeedURL` in `macos/Pulsar/Info.plist`).
-  Sparkle requests your permission for this on first launch; decline it and the only
-  update check is the one you trigger yourself via "Check for Updates…".
+- **No telemetry.** Pulsar collects no analytics and sends no usage data. There is
+  no tracking code to opt out of because there is none at all.
+- **Updates in the private build are manual.** Its Settings link opens the private
+  repository's authenticated GitHub Releases page. The build sets
+  `PulsarPrivateDistribution` in `macos/Pulsar/Info.plist`, which disables Sparkle's
+  background checker because a private GitHub feed cannot authenticate. A future
+  public distribution can clear that flag to use the signed Sparkle appcast.
 - **No conversation is uploaded by Pulsar.** Network activity is limited to the
-  one-time model download and update checks described above.
+  one-time model download and the user-opened update page described above.
 
 ## What stays on your machine
 
