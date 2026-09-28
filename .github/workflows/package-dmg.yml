@@ -394,7 +394,7 @@ jobs:
             <channel>
               <title>Pulsar</title>
               <link>https://github.com/${GITHUB_REPOSITORY}/releases/latest</link>
-              <description>Pulsar gives Claude Code a voice — free, fully local, no account, no API key, nothing leaving your machine.</description>
+              <description>Pulsar gives Claude Code and Codex a local voice. Speech stays on your Mac; model downloads and update links use the network.</description>
               <language>en</language>
               <item>
                 <title>Pulsar ${SHORT_VERSION}</title>
@@ -425,7 +425,7 @@ jobs:
           prerelease: true
           make_latest: "false"
           body: |
-            **Pulsar gives Claude Code a voice — free, fully local, no account, no API key, nothing leaving your machine.** Rolling latest dev build, refreshed on every push to `main`. For tagged stable releases see the [Releases list](https://github.com/justinwilliames/pulsar-by-orbit/releases).
+            **Pulsar gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and authenticated update page use the network. This rolling owner-beta build is refreshed on every push to `main`.
 
             Built from commit [`${{ github.sha }}`](https://github.com/justinwilliames/pulsar-by-orbit/commit/${{ github.sha }}).
 
@@ -447,7 +447,7 @@ jobs:
 
             ### 4. Launch from Applications
 
-            Pulsar runs from Applications and checks this feed for updates.
+            Pulsar runs from Applications. Its private-build Settings link opens this authenticated Releases page for updates.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -463,7 +463,7 @@ jobs:
           prerelease: false
           make_latest: "true"
           body: |
-            **Pulsar gives Claude Code a voice — free, fully local, no account, no API key, nothing leaving your machine.**
+            **Pulsar gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and update page use the network.
 
             > [!IMPORTANT]
             > **You MUST run a Terminal command before this app will open.**
@@ -489,11 +489,11 @@ jobs:
 
             ### 4. Launch from Applications
 
-            Pulsar runs from Applications and checks this feed for updates.
+            Pulsar runs from Applications. Private-repository builds open authenticated GitHub Releases for updates.
 
             ## What this is
 
-            Pulsar gives Claude Code a voice — free, fully local, no account, no API key, nothing leaving your machine. It lives in your menu bar and speaks the moment your code is done. Stop watching the screen.
+            Pulsar gives Claude Code and Codex a local voice with no speech account or API key. Speech stays on your Mac; model downloads and update links use the network. It lives in your menu bar and speaks when your coding agent is done.
 
             The `xattr` step above is required because Pulsar is open-source and unsigned — no Apple Developer ID, no $99/yr tax. Run it once. You're done.
         env:
