@@ -76,9 +76,10 @@ scripts/say.sh --clear
 # History
 scripts/say.sh --history --limit 10
 
-# Persona + mute
-scripts/say.sh --polite   # expletives off (default)
-scripts/say.sh --potty    # expletives on
+# Inspect app-managed voice settings
+scripts/say.sh --settings
+
+# Mute controls
 scripts/say.sh --mute
 scripts/say.sh --unmute
 ```
@@ -113,8 +114,9 @@ xattr -dr com.apple.quarantine /Applications/Pulsar.app
 
 ### No sound
 Check the popover isn't muted (the menu-bar icon shows mute state), and confirm
-the queue is moving with `scripts/say.sh --status`. The voice uses `afplay`, so
-system output volume and the selected output device apply as normal.
+the queue is moving with `scripts/say.sh --status`. Kokoro synthesizes speech
+locally and Pulsar plays the resulting audio through `afplay`, so system output
+volume and the selected output device apply as normal.
 
 ## The voice roster
 
