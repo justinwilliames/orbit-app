@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Rebuild assets/readme/drone-swarm.png — the README's "Meet the swarm" lineup.
+"""Rebuild assets/readme/drone-swarm.png from the frames the app ships.
 
-Composites the full cast (Pulsar + every drone) from their master portraits into
-colour-ringed rounded tiles with name + role labels, on the 3x3 grid the README
-actually ships. Run it after ANY cast change (new drone, recoloured drone, new
-master art):
+Composites the full ten-character cast from each character's production
+``mouth-0`` frame into colour-ringed rounded tiles with name + role labels.
+Using the production frames is deliberate: the README cannot keep showing an
+old master after the app has moved to a new cast. Run it after ANY cast change:
 
     python3 scripts/build-drone-swarm.py
 
@@ -16,8 +16,8 @@ shipped asset was the 1256x1548 grid — so running it would have silently
 regressed the README to an eight-drone lineup. Parsing the registry means a
 recolour or a tenth drone cannot desync the art from the code.
 
-Pulsar is not in the registry's drone list (he is the orchestrator, not a drone),
-so his row is declared here and his indigo is read from Support/OrbitColors.swift.
+Names, roles, colours, and membership come from DroneRegistry.swift. The only
+hand-authored value is reading order.
 """
 
 import re
@@ -26,28 +26,28 @@ from PIL import Image, ImageDraw, ImageFont
 
 REPO = Path(__file__).resolve().parent.parent
 REGISTRY = REPO / "macos/Pulsar/Sources/Models/DroneRegistry.swift"
-ORBIT_COLORS = REPO / "macos/Pulsar/Sources/Support/OrbitColors.swift"
+RESOURCES = REPO / "macos/Pulsar/Sources/Resources"
 
-# Grid geometry, measured off the shipped 1256x1548 asset.
-COLS, ROWS = 3, 3
-TILE = 354                  # portrait tile edge
-RADIUS = 74                 # tile corner radius
+# Wide two-row layout: readable at GitHub's 640px README width while showing
+# all ten current characters without a very tall page interruption.
+COLS, ROWS = 5, 2
+TILE = 280                  # portrait tile edge
+RADIUS = 58                 # tile corner radius
 BORDER = 4                  # ring width
-GAP_EDGE = 47               # left/right/top inset
+GAP_EDGE = 75               # left/right/top inset
 GAP_X = 50                  # horizontal gutter
-ROW_PITCH = 498             # tile-top to tile-top
-CANVAS_W = 2 * GAP_EDGE + COLS * TILE + (COLS - 1) * GAP_X      # 1256
-CANVAS_H = 1548
+ROW_PITCH = 400             # tile-top to tile-top
+CANVAS_W = 2 * GAP_EDGE + COLS * TILE + (COLS - 1) * GAP_X
+CANVAS_H = 820
 BG = (18, 18, 27)           # sampled from the shipped asset
 ROLE_GREY = (150, 150, 168)
-NAME_DY, ROLE_DY = 30, 79   # label tops, relative to the tile's bottom edge
-NAME_PT, ROLE_PT = 44, 32
+NAME_DY, ROLE_DY = 18, 57   # label tops, relative to the tile's bottom edge
+NAME_PT, ROLE_PT = 34, 22
 
-# Reading order of the shipped asset. Every name here must exist in the registry
-# (or be Pulsar); a registry drone missing from this list is a hard error.
-ORDER = ["voyager", "sentinel", "nova",
-         "nebula", "pulsar", "echo",
-         "atlas", "iris", "meridian"]
+# Reading order of the shipped asset. Every name must exist in the registry;
+# a registry character missing from this list is a hard error.
+ORDER = ["pulsar", "vector", "voyager", "sentinel", "nova",
+         "nebula", "echo", "atlas", "iris", "meridian"]
 
 OUT = REPO / "assets/readme/drone-swarm.png"
 
@@ -67,28 +67,14 @@ def parse_registry():
     return out
 
 
-def parse_pulsar_colour():
-    """Pulsar's indigo = OrbitColors.orbitLight, the on-dark accent (#818CF8)."""
-    m = re.search(r"`#([0-9A-Fa-f]{6})`[^`]*?static let orbitLight",
-                  ORBIT_COLORS.read_text(), re.S)
-    if not m:
-        raise SystemExit(f"orbitLight hex not found in {ORBIT_COLORS}")
-    h = m.group(1)
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-
-
 def build_cast():
     reg = parse_registry()
     cast = []
     for cat in ORDER:
-        if cat == "pulsar":
-            master, role, colour = REPO / "assets/readme/pulsar.png", "Orchestrator", parse_pulsar_colour()
-        else:
-            if cat not in reg:
-                raise SystemExit(f"{cat} is in ORDER but not in DroneRegistry.swift")
-            role, colour = reg[cat]
-            role = role.capitalize()
-            master = REPO / f"design/drones/{cat}.png"
+        if cat not in reg:
+            raise SystemExit(f"{cat} is in ORDER but not in DroneRegistry.swift")
+        role, colour = reg[cat]
+        master = RESOURCES / f"{cat}-mouth-0.png"
         if not master.is_file():
             raise SystemExit(f"missing master portrait: {master}")
         cast.append((cat.capitalize(), role, colour, master))
@@ -133,7 +119,7 @@ def main():
     for i, (name, role, colour, master) in enumerate(cast):
         col, row = i % COLS, i // COLS
         x = GAP_EDGE + col * (TILE + GAP_X)
-        y = GAP_EDGE + row * ROW_PITCH
+        y = 45 + row * ROW_PITCH
         tile = rounded_tile(master, colour)
         im.paste(tile, (x, y), tile)
         cx = x + TILE // 2

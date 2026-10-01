@@ -58,13 +58,18 @@ jobs:
       # numpy as well as Pillow: without it cast-check's portrait-geometry
       # assertion prints "NOT RUN" and exits 0, which is how it never ran once.
       - name: Install Pillow + numpy
-        run: python3 -m pip install --quiet --break-system-packages Pillow numpy
+        run: python3 -m pip install --quiet --break-system-packages Pillow==12.3.0 numpy
       - name: Unit tests
         run: ./scripts/run-tests.sh
       - name: Claude/Codex integration parity
         run: ./scripts/test-integration-parity.sh
       - name: Cast checks
         run: ./scripts/cast-check.sh
+      - name: README artwork matches shipped cast
+        run: |
+          python3 scripts/build-readme-header.py
+          python3 scripts/build-drone-swarm.py
+          git diff --exit-code -- assets/readme/pulsar-header.png assets/readme/drone-swarm.png
 
   build:
     needs: [decide, gates]

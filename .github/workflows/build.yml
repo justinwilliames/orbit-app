@@ -72,7 +72,13 @@ jobs:
         # --break-system-packages: the runner's python3 is Homebrew's, which is
         # PEP 668 externally-managed — a bare `pip install` hard-fails there and
         # took every CI run red on 2026-07-30 while the tests themselves passed.
-        run: python3 -m pip install --quiet --break-system-packages Pillow numpy
+        run: python3 -m pip install --quiet --break-system-packages Pillow==12.3.0 numpy
 
       - name: Cast-consistency check
         run: ./scripts/cast-check.sh
+
+      - name: README artwork matches shipped cast
+        run: |
+          python3 scripts/build-readme-header.py
+          python3 scripts/build-drone-swarm.py
+          git diff --exit-code -- assets/readme/pulsar-header.png assets/readme/drone-swarm.png
