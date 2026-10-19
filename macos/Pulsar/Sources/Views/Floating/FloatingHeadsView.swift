@@ -256,6 +256,12 @@ struct FloatingHeadsView: View {
         .onChange(of: currentSpeakerKey) { _, _ in clearHover() }
         .onChange(of: speaker == nil) { _, _ in clearHover() }
         .frame(width: Self.headZoneWidth, height: Self.headZoneHeight)
+        // Drag-anywhere for the swarm. Move-by-background is unreliable inside the
+        // hosting view — a drag on an orbiting drone moved the panel once and then
+        // never again — so the orbit thumbnails pass the mouse through to this
+        // AppKit area, which runs performDrag itself. The centre head keeps its
+        // own ClickOrDragArea on top for click-to-session.
+        .background(ClickOrDragArea())
         // [FIX 3 — Reduce Motion] All slot-glide springs are gated on
         // `reduceMotion`. When on, animations are nil (instant snap) so
         // participants teleport rather than spring — no vestibular motion.
@@ -888,7 +894,9 @@ private struct ParticipantSlotView: View {
                             .help(sessionName.map { "Open the “\($0)” session in Claude Code" }
                                   ?? "Open this session in Claude Code")
                     } else {
+                        // No session to open: still a drag handle, never a dead spot.
                         portrait
+                            .overlay(ClickOrDragArea())
                     }
                 }
                 // Hover is tracked over the FACE, not the portrait's full frame —
@@ -924,7 +932,9 @@ private struct ParticipantSlotView: View {
                 portraitManager: portraitManager
             )
             .opacity(isCentre ? 0 : 1)
-            .allowsHitTesting(!isCentre)
+            // Never a hit target: a drag on a drone falls through to the head
+            // zone's ClickOrDragArea and moves the panel.
+            .allowsHitTesting(false)
         }
         // Element scale: full at centre, thumbnail-fraction when orbiting. The
         // crossfade above swaps the visible treatment; this scale + the offset
@@ -1000,7 +1010,8 @@ private struct HoverTracker: NSViewRepresentable {
 /// it moves. Owning the mouseDown in AppKit is what lets one region do both: the
 /// panel's move-by-background never sees a mouseDown a control has taken.
 private struct ClickOrDragArea: NSViewRepresentable {
-    let onClick: () -> Void
+    /// nil = drag only; a click does nothing.
+    var onClick: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> AreaView {
         let view = AreaView()
