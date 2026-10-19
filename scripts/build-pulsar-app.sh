@@ -55,14 +55,21 @@ done
 echo "Building release binary (this can take a minute)..."
 swift build -c release
 
-BINARY="$APP_DIR/.build/release/Pulsar"
-if [ ! -f "$BINARY" ]; then
-  # Apple Silicon may put it under a triple-prefixed dir
-  BINARY="$(find "$APP_DIR/.build" -name Pulsar -type f -path "*/release/*" 2>/dev/null | head -1)"
-fi
+# Ask SwiftPM where it put the products rather than guessing. Older SwiftPM uses
+# .build/<triple>/release; the one in Xcode 27 uses .build/out/Products/Release and
+# leaves .build/release as a SYMLINK to it, which find does not descend — so every
+# find-based lookup came back empty and the app shipped with no faces.
+PRODUCTS_DIR="$(swift build -c release --show-bin-path)"
+BINARY="$PRODUCTS_DIR/Pulsar"
+
+# Resource bundles: flat on older SwiftPM, macOS layout (Contents/Resources/) on
+# newer. Print the directory that actually holds the files.
+bundle_resources() {
+  if [ -d "$1/Contents/Resources" ]; then echo "$1/Contents/Resources"; else echo "$1"; fi
+}
 
 if [ ! -f "$BINARY" ]; then
-  echo "Error: build did not produce a Pulsar binary under .build/" >&2
+  echo "Error: build did not produce a Pulsar binary in $PRODUCTS_DIR" >&2
   exit 1
 fi
 
@@ -115,8 +122,9 @@ fi
 
 # OrbitLogo PNGs — copied by SPM into the build's resource bundle; extract
 # them into Contents/Resources/ so Bundle.main can find them via NSImage(named:).
-RESOURCE_BUNDLE="$(find "$APP_DIR/.build" -name "Pulsar_Pulsar.bundle" -path "*/release/*" 2>/dev/null | head -1)"
-if [ -n "$RESOURCE_BUNDLE" ] && [ -d "$RESOURCE_BUNDLE" ]; then
+RESOURCE_BUNDLE="$PRODUCTS_DIR/Pulsar_Pulsar.bundle"
+if [ -d "$RESOURCE_BUNDLE" ]; then
+  RESOURCE_BUNDLE="$(bundle_resources "$RESOURCE_BUNDLE")"
   # Enumerate the frame assets by PATTERN, never by a hand-written list.
   #
   # This used to be an explicit list of nine characters x six frames. When the tenth
@@ -125,13 +133,21 @@ if [ -n "$RESOURCE_BUNDLE" ] && [ -d "$RESOURCE_BUNDLE" ]; then
   # shipped with 54 of 60 assets and one drone that could not open its mouth. A
   # hardcoded roster in a build script is a silent-failure generator; the glob cannot
   # miss a character nobody remembered to add.
+  copied=0
   for f in $(cd "$RESOURCE_BUNDLE" 2>/dev/null && ls OrbitLogo*.png *-mouth-[0-4].png *-blink.png 2>/dev/null); do
     src="$RESOURCE_BUNDLE/$f"
     if [ -f "$src" ]; then
       cp "$src" "$APP_BUNDLE/Contents/Resources/$f"
+      copied=$((copied + 1))
     fi
   done
-  echo "Copied OrbitLogo + pulsar-mouth + blink PNGs to Contents/Resources."
+  # Zero is a mis-located bundle, not an empty cast: this loop once copied
+  # nothing, reported success, and the app shipped with blank heads.
+  if [ "$copied" -eq 0 ]; then
+    echo "Error: no face PNGs found in $RESOURCE_BUNDLE — the heads would ship blank." >&2
+    exit 1
+  fi
+  echo "Copied $copied OrbitLogo + pulsar-mouth + blink PNGs to Contents/Resources."
 
   # Claude voice-integration payload: SPM copies the whole directory verbatim
   # into the resource bundle. Lift it into Contents/Resources/claude-integration/
@@ -153,7 +169,8 @@ if [ -n "$RESOURCE_BUNDLE" ] && [ -d "$RESOURCE_BUNDLE" ]; then
   "$SCRIPT_DIR/stage-codex-integration.sh" \
     "$APP_BUNDLE/Contents/Resources/codex-integration"
 else
-  echo "Warning: SPM resource bundle not found — OrbitLogo may not render." >&2
+  echo "Error: SPM resource bundle not found in $PRODUCTS_DIR — the heads would ship blank." >&2
+  exit 1
 fi
 
 # Misaki's G2P lexicon (us/gb gold+silver JSON) ships as its own SPM resource
@@ -165,9 +182,10 @@ fi
 # at synthesis, and a fresh launch crashed on its first word. Ship the bundle in
 # Contents/Resources, where MisakiResources looks first. Fatal if absent: Kokoro
 # is the only engine, so a missing lexicon is a mute app.
-MISAKI_BUNDLE="$(find "$APP_DIR/.build" -name "Misaki_Misaki.bundle" -path "*/release/*" 2>/dev/null | head -1)"
-if [ -z "$MISAKI_BUNDLE" ] || [ ! -d "$MISAKI_BUNDLE" ]; then
-  echo "Error: Misaki_Misaki.bundle not found under .build — Kokoro cannot phonemise without it." >&2
+# Copied whole: Bundle(url:) reads either layout, flat or Contents/Resources/.
+MISAKI_BUNDLE="$PRODUCTS_DIR/Misaki_Misaki.bundle"
+if [ ! -d "$MISAKI_BUNDLE" ]; then
+  echo "Error: Misaki_Misaki.bundle not found in $PRODUCTS_DIR — Kokoro cannot phonemise without it." >&2
   exit 1
 fi
 rm -rf "$APP_BUNDLE/Contents/Resources/Misaki_Misaki.bundle"

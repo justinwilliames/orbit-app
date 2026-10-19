@@ -55,8 +55,9 @@ jobs:
 
       - name: Verify binary
         run: |
-          BINARY=$(find macos/Pulsar/.build -name Pulsar -type f -path "*/release/*" | head -1)
-          if [ -z "$BINARY" ]; then
+          # SwiftPM's own answer, not a find: newer SwiftPM symlinks .build/release.
+          BINARY="$(cd macos/Pulsar && swift build -c release --show-bin-path)/Pulsar"
+          if [ ! -f "$BINARY" ]; then
             echo "::error::Build did not produce a Pulsar binary"
             exit 1
           fi

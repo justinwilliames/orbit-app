@@ -118,16 +118,17 @@ jobs:
         id: locate
         run: |
           set -e
-          # Exclude .dSYM bundles — they contain a DWARF copy of the binary
-          # that would otherwise match the find and produce a wrong path.
-          BINARY_PATH=$(find macos/Pulsar/.build -name "Pulsar" -type f -path "*/release/*" -not -path "*.dSYM*" | head -n 1)
-          if [ -z "$BINARY_PATH" ]; then
-            echo "::error::Could not find Pulsar binary under macos/Pulsar/.build"
+          # Ask SwiftPM where the products are instead of find-ing for them: newer
+          # SwiftPM builds into .build/out/Products/Release and leaves .build/release
+          # as a symlink find will not descend. Mirrors build-pulsar-app.sh.
+          RELEASE_DIR="$(cd macos/Pulsar && swift build -c release --show-bin-path)"
+          BINARY_PATH="$RELEASE_DIR/Pulsar"
+          if [ ! -f "$BINARY_PATH" ]; then
+            echo "::error::Could not find Pulsar binary in $RELEASE_DIR"
             find macos/Pulsar/.build -type f | sort
             exit 1
           fi
           echo "binary_path=$BINARY_PATH" >> "$GITHUB_OUTPUT"
-          RELEASE_DIR="$(dirname "$BINARY_PATH")"
           echo "release_dir=$RELEASE_DIR" >> "$GITHUB_OUTPUT"
           echo "Found binary at: $BINARY_PATH"
           echo "Release dir contents:"
@@ -162,10 +163,17 @@ jobs:
           # so Bundle.main / NSImage(named:) can find them. WITHOUT this the DMG
           # shipped with BLANK heads — the local build-pulsar-app.sh did this copy,
           # CI did not (a parity gap that blanked every public release's faces).
-          RES_BUNDLE=$(find macos/Pulsar/.build -name "Pulsar_Pulsar.bundle" -path "*/release/*" 2>/dev/null | head -1)
-          if [ -n "$RES_BUNDLE" ]; then
+          RES_BUNDLE="${{ steps.locate.outputs.release_dir }}/Pulsar_Pulsar.bundle"
+          if [ -d "$RES_BUNDLE" ]; then
+            # Flat on older SwiftPM, Contents/Resources/ on newer.
+            [ -d "$RES_BUNDLE/Contents/Resources" ] && RES_BUNDLE="$RES_BUNDLE/Contents/Resources"
             find "$RES_BUNDLE" -maxdepth 1 -name "*.png" -exec cp {} "$APP_PATH/Contents/Resources/" \;
-            echo "Copied $(ls "$APP_PATH/Contents/Resources/"*.png 2>/dev/null | wc -l | tr -d ' ') face/logo PNGs from the SPM resource bundle."
+            PNG_COUNT=$(ls "$APP_PATH/Contents/Resources/"*.png 2>/dev/null | wc -l | tr -d ' ')
+            if [ "$PNG_COUNT" -eq 0 ]; then
+              echo "::error::No face PNGs found in $RES_BUNDLE — heads would ship BLANK"
+              exit 1
+            fi
+            echo "Copied $PNG_COUNT face/logo PNGs from the SPM resource bundle."
           else
             echo "::error::SPM resource bundle (Pulsar_Pulsar.bundle) not found — heads would ship BLANK"
             exit 1
@@ -176,8 +184,8 @@ jobs:
           # a user's machine, so without this copy every Kokoro line fails at
           # synthesis and the app crashes on its first word (2026-09-02). Mirrors
           # build-pulsar-app.sh; MisakiResources reads Contents/Resources first.
-          MISAKI_BUNDLE=$(find macos/Pulsar/.build -name "Misaki_Misaki.bundle" -path "*/release/*" 2>/dev/null | head -1)
-          if [ -z "$MISAKI_BUNDLE" ]; then
+          MISAKI_BUNDLE="${{ steps.locate.outputs.release_dir }}/Misaki_Misaki.bundle"
+          if [ ! -d "$MISAKI_BUNDLE" ]; then
             echo "::error::Misaki_Misaki.bundle not found — Kokoro would ship MUTE"
             exit 1
           fi
