@@ -825,8 +825,6 @@ private struct ParticipantSlotView: View {
     /// addressable session — the portrait is then inert, as before.
     var openSession: (() -> Void)?
 
-    /// Set while the pointer is dragging, so mouse-up does not open a session.
-    @State private var didDrag = false
     /// That session's display name, for the portrait's tooltip.
     var sessionName: String?
     /// Pointer entered/left the CENTRE portrait — drives the session nameplate's
@@ -875,36 +873,18 @@ private struct ParticipantSlotView: View {
 
                 Group {
                     if let openSession {
-                        // Click the talking head → its session. A Button rather
-                        // than a tap gesture so the panel's move-by-background
-                        // doesn't swallow the mouseDown.
-                        //
-                        // A DRAG IS NOT A CLICK. The whole panel moves by its
-                        // background, and the portrait is most of that background,
-                        // so dragging the swarm out of the way fired the button on
-                        // mouse-up and yanked the user into Claude Code every time
-                        // they repositioned it. The gesture below runs BEFORE the
-                        // button and records how far the pointer travelled; the
-                        // action only fires if it stayed within a few points.
-                        //
-                        // 4pt, not 0: a real click always carries a pixel or two of
-                        // hand tremor, and a zero-tolerance test would make the
-                        // click feel broken instead.
-                        Button(action: { if !didDrag { openSession() } }) { portrait }
-                            .buttonStyle(.plain)
-                            .simultaneousGesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { g in
-                                        if abs(g.translation.width) > 4
-                                            || abs(g.translation.height) > 4 { didDrag = true }
-                                    }
-                                    .onEnded { _ in
-                                        // Clear on the NEXT runloop pass: the button's
-                                        // action fires after this, and resetting here
-                                        // would make every drag look like a click again.
-                                        DispatchQueue.main.async { didDrag = false }
-                                    }
-                            )
+                        // Click the talking head → its session; drag it → move
+                        // the panel. The portrait is most of the panel, so it has
+                        // to do both. A SwiftUI Button took the mouseDown away from
+                        // move-by-background, so with a session linked the panel
+                        // could not be dragged at all (the old DragGesture only
+                        // suppressed the click; nothing moved the window).
+                        // ClickOrDragArea decides in AppKit: past 4pt of travel it
+                        // hands the mouseDown to performDrag, otherwise mouse-up
+                        // is the click. 4pt, not 0: a real click carries a pixel
+                        // or two of hand tremor.
+                        portrait
+                            .overlay(ClickOrDragArea(onClick: openSession))
                             .help(sessionName.map { "Open the “\($0)” session in Claude Code" }
                                   ?? "Open this session in Claude Code")
                     } else {
@@ -1012,6 +992,52 @@ private struct HoverTracker: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window == nil { onChange?(false) }
+        }
+    }
+}
+
+/// A hit area that is a click when the pointer stays put and a window drag when
+/// it moves. Owning the mouseDown in AppKit is what lets one region do both: the
+/// panel's move-by-background never sees a mouseDown a control has taken.
+private struct ClickOrDragArea: NSViewRepresentable {
+    let onClick: () -> Void
+
+    func makeNSView(context: Context) -> AreaView {
+        let view = AreaView()
+        view.onClick = onClick
+        return view
+    }
+
+    func updateNSView(_ view: AreaView, context: Context) {
+        view.onClick = onClick
+    }
+
+    final class AreaView: NSView {
+        var onClick: (() -> Void)?
+        private var downEvent: NSEvent?
+        private static let dragThreshold: CGFloat = 4
+
+        /// The panel is non-activating; the first click must act, not just focus.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func mouseDown(with event: NSEvent) { downEvent = event }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let down = downEvent else { return }
+            let dx = event.locationInWindow.x - down.locationInWindow.x
+            let dy = event.locationInWindow.y - down.locationInWindow.y
+            guard abs(dx) > Self.dragThreshold || abs(dy) > Self.dragThreshold else { return }
+            // performDrag runs its own tracking loop and consumes the mouse-up,
+            // so clear first: this gesture can no longer become a click.
+            downEvent = nil
+            window?.performDrag(with: down)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard downEvent != nil else { return }
+            downEvent = nil
+            onClick?()
         }
     }
 }
