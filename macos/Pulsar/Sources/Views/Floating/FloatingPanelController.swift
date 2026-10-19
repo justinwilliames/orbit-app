@@ -46,6 +46,10 @@ final class FloatingPanelController: NSPanel {
     /// programmatic resizes don't get mistaken for a user drag).
     private var isAdjustingFrame = false
 
+    /// Every visible face's square, in the hosting view's top-left coordinates.
+    private var faceRects: [CGRect] = []
+    private var mouseRoutingTimer: Timer?
+
     init(viewModel: DashboardViewModel) {
         super.init(
             contentRect: NSRect(origin: .zero,
@@ -71,9 +75,25 @@ final class FloatingPanelController: NSPanel {
             },
             onCaptionText: { [weak self] text in
                 self?.lockPlacement(forFullCaptionHeight: Self.captionContentHeight(for: text))
+            },
+            onFaceRects: { [weak self] rects in
+                self?.faceRects = rects
             }
         )
         contentView = NSHostingView(rootView: rootView)
+
+        // Decide click-through ourselves. Left unset, a clear window falls back to
+        // per-pixel click-through, and the animated faces drop out of the window
+        // server's alpha map — so a face that is plainly on screen passes every
+        // click to the app behind it and can't be dragged (measured 2026-10-19:
+        // 0 of 25 points over a visible swarm routed to Pulsar). Faces catch the
+        // mouse; everything else stays click-through.
+        ignoresMouseEvents = true
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateMouseRouting() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        mouseRoutingTimer = timer
 
         // Re-evaluate placement after a user drag (the panel can be moved anywhere
         // via isMovableByWindowBackground).
@@ -83,6 +103,20 @@ final class FloatingPanelController: NSPanel {
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
+
+    // MARK: - Mouse routing
+
+    /// Catch the mouse only while the pointer is over a face. Left alone mid-press
+    /// so a drag or click that started on a face finishes on it.
+    private func updateMouseRouting() {
+        guard isVisible, NSEvent.pressedMouseButtons & 1 == 0,
+              let content = contentView else { return }
+        // NSHostingView is flipped, so this lands in the same top-left space the
+        // SwiftUI face rects were measured in.
+        let point = content.convert(convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let overFace = faceRects.contains { $0.contains(point) }
+        if ignoresMouseEvents == overFace { ignoresMouseEvents = !overFace }
+    }
 
     // MARK: - First show: sensible default top-left anchor
 

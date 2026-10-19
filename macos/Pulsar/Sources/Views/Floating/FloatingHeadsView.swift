@@ -16,6 +16,11 @@ struct FloatingHeadsView: View {
     /// long captions at ~3 lines.
     var onCaptionText: ((String) -> Void)?
 
+    /// Reports every visible face's square, in the hosting view's (top-left)
+    /// coordinates, so the panel can decide click-through itself — see
+    /// FloatingPanelController.updateMouseRouting.
+    var onFaceRects: (([CGRect]) -> Void)?
+
     /// Full centre portrait size (matches FloatingPortraitView.portraitSize).
     static let centrePortraitSize: CGFloat = 120
 
@@ -159,6 +164,7 @@ struct FloatingHeadsView: View {
         .onChange(of: currentSpeakerKey) { _, _ in updateCaption() }
         .onChange(of: subtitlesActive) { _, _ in updateCaption() }
         .onAppear { updateCaption() }
+        .onPreferenceChange(FaceRectsKey.self) { rects in onFaceRects?(rects) }
     }
 
     // MARK: - Head zone
@@ -936,6 +942,14 @@ private struct ParticipantSlotView: View {
             // zone's ClickOrDragArea and moves the panel.
             .allowsHitTesting(false)
         }
+        // The face's square, measured INSIDE the scale and offset below so the
+        // reported rect is where the face actually is — centre or orbit.
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: FaceRectsKey.self, value: [proxy.frame(in: .global)])
+            }
+            .frame(width: centrePortraitSize, height: centrePortraitSize)
+        )
         // Element scale: full at centre, thumbnail-fraction when orbiting. The
         // crossfade above swaps the visible treatment; this scale + the offset
         // below carry the single element between the two footprints.
@@ -1057,6 +1071,14 @@ private struct ClickOrDragArea: NSViewRepresentable {
 private struct DroneInFlight: Identifiable {
     let id: String        // agentId
     let category: String
+}
+
+/// Collects the on-screen square of every face in the swarm.
+private struct FaceRectsKey: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
 }
 
 /// Carries the caption's CURRENT (revealed) laid-out height to the controller.
