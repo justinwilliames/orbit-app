@@ -344,12 +344,16 @@ jobs:
           echo "dmg_name=${DMG_NAME}" >> "$GITHUB_OUTPUT"
           ls -la dist/
 
+      # A convenience copy only — the release asset and appcast are the product.
+      # Every main push stores a ~63 MB DMG, and a full artifact quota used to fail
+      # this step and with it the tagged release that comes after (2026-10-19).
       - name: Upload .dmg as workflow artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.dmg.outputs.dmg_name }}
           path: ${{ steps.dmg.outputs.dmg_path }}
-          retention-days: 30
+          retention-days: 7
 
       - name: Install Sparkle CLI tools (sign_update)
         if: env.SPARKLE_ED_PRIVATE_KEY != ''
