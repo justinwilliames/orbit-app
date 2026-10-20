@@ -10,11 +10,11 @@ against the source in this repository.
   text. The model is downloaded once, on the user's request, from Hugging Face.
 - **No telemetry.** Pulsar collects no analytics and sends no usage data. There is
   no tracking code to opt out of because there is none at all.
-- **Updates in the private build are manual.** Its Settings link opens the private
-  repository's authenticated GitHub Releases page. The build sets
-  `PulsarPrivateDistribution` in `macos/Pulsar/Info.plist`, which disables Sparkle's
-  background checker because a private GitHub feed cannot authenticate. A future
-  public distribution can clear that flag to use the signed Sparkle appcast.
+- **Updates are manual.** The Settings link opens the repository's public GitHub
+  Releases page. The build still sets `PulsarPrivateDistribution` in
+  `macos/Pulsar/Info.plist`, which keeps Sparkle's background checker off; a later
+  build can clear that flag to use the signed Sparkle appcast now that the
+  repository is public.
 - **No conversation is uploaded by Pulsar.** Network activity is limited to the
   one-time model download and the user-opened update page described above.
 
