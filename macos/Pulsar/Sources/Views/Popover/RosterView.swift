@@ -22,17 +22,17 @@ struct RosterView: View {
         var out: [CastMember] = [
             CastMember(id: "pulsar", name: "Pulsar", role: "Chief of Staff",
                        color: .pulsarGlowLight,
-                       blurb: "Runs the show — plans the work, delegates, and narrates the session.")
+                       blurb: "Runs the show — plans the work, delegates and narrates the session.")
         ]
         let blurbs: [String: String] = [
             "voyager":  "Gets the data out — searches the code, follows the pipelines, reports what's there.",
             "sentinel": "Checks the numbers — audits, catches bugs and security holes, tests every claim.",
-            "nova":     "Ships it — implements features, refactors, and gets the code compiling.",
-            "nebula":   "Makes it look right — design, images, icons, and visual polish.",
-            "echo":     "Finds the words — docs, changelogs, copy, and clear prose.",
+            "nova":     "Ships it — implements features, refactors and gets the code compiling.",
+            "nebula":   "Makes it look right — design, images, icons and visual polish.",
+            "echo":     "Finds the words — docs, changelogs, copy and clear prose.",
             "atlas":    "Fixes whatever's broken — the one who picks up the job nobody else has time for.",
-            "iris":     "Runs marketing — brand, paid media, search, SEO, content, and the full lifecycle.",
-            "meridian": "Keeps it defensible — legal, compliance, licences, and where the exposure hides.",
+            "iris":     "Runs marketing — brand, paid media, search, SEO, content and the full lifecycle.",
+            "meridian": "Keeps it defensible — legal, compliance, licences and where the exposure hides.",
             "vector":   "Decides what gets built — and, more often, what doesn't.",
         ]
         // `unknown` is an internal fallback for rendering an unrecognised agent in

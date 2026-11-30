@@ -127,7 +127,7 @@ struct SetupView: View {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Set up Pulsar").font(.system(size: 20, weight: .semibold))
-                    Text("One click each. Pulsar sits on top of Claude: it adds voice, named agents and this Command Centre, and never replaces anything you've set up.")
+                    Text("One click each. Pulsar adds voice, named agents and this Command Centre to Claude. It leaves everything you've set up alone.")
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
                 }
                 .padding(.bottom, 4)
