@@ -60,45 +60,77 @@ struct CommandCentreView: View {
     private var header: some View {
         let snap = store.snapshot
         let live = snap.allNodes.filter { $0.state != .archived }
-        return HStack(spacing: 14) {
-            PulsarMark(size: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Command Centre").font(.system(size: 15, weight: .semibold))
-                Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(snap.stalledCount) stalled")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+        let titleBlock = VStack(alignment: .leading, spacing: 2) {
+            Text("Command Centre").font(.system(size: 15, weight: .semibold))
+                .lineLimit(1).truncationMode(.tail)
+            Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(snap.stalledCount) stalled")
+                .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                .lineLimit(1).truncationMode(.tail)
+        }
+        .layoutPriority(1)
+        let tabPicker = Picker("", selection: $tab) {
+            ForEach(Tab.allCases, id: \.self) { t in
+                Text(t == .needs && !snap.needs.isEmpty ? "\(t.rawValue)  \(snap.needs.count)"
+                     : t == .setup && !setup.requiredDone ? "Setup  •" : t.rawValue).tag(t)
             }
-            Spacer(minLength: 12)
-            Picker("", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { t in
-                    Text(t == .needs && !snap.needs.isEmpty ? "\(t.rawValue)  \(snap.needs.count)"
-                         : t == .setup && !setup.requiredDone ? "Setup  •" : t.rawValue).tag(t)
-                }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                PulsarMark(size: 30)
+                titleBlock
+                Spacer(minLength: 12)
+                tabPicker.fixedSize()
+                Spacer(minLength: 12)
+                headerControls(showLabels: true)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            Spacer(minLength: 12)
-            HStack(spacing: 6) {
-                ChromeToggle(isOn: $store.speakUpdates, icon: "waveform", label: "Voice")
-                    .help("Drones say when something needs you or a session finishes.")
-                ChromeToggle(isOn: $showSlack, icon: "number", label: "Slack")
-                Button {
-                    Task { arranging = true; _ = await arrange(); arranging = false }
-                } label: {
-                    HStack(spacing: 5) {
-                        if arranging { ProgressView().controlSize(.mini) } else { Image(systemName: "rectangle.split.2x1") }
-                        Text("Arrange with Claude")
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Color.primary.opacity(0.07), in: Capsule())
+            HStack(spacing: 14) {
+                PulsarMark(size: 30)
+                titleBlock
+                Spacer(minLength: 12)
+                tabPicker.fixedSize()
+                Spacer(minLength: 12)
+                headerControls(showLabels: false)
+            }
+            VStack(spacing: 10) {
+                HStack(spacing: 14) {
+                    PulsarMark(size: 30)
+                    titleBlock
+                    Spacer(minLength: 12)
+                    headerControls(showLabels: false)
                 }
-                .buttonStyle(.plain)
-                .help("Place the Claude desktop app beside this window.")
+                tabPicker.frame(maxWidth: .infinity)
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func headerControls(showLabels: Bool) -> some View {
+        HStack(spacing: 6) {
+            ChromeToggle(isOn: $store.speakUpdates, icon: "waveform", label: "Voice", showLabel: showLabels)
+                .help("Voice: Drones say when something needs you or a session finishes.")
+            ChromeToggle(isOn: $showSlack, icon: "number", label: "Slack", showLabel: showLabels)
+                .help("Slack")
+            Button {
+                Task { arranging = true; _ = await arrange(); arranging = false }
+            } label: {
+                HStack(spacing: 5) {
+                    if arranging { ProgressView().controlSize(.mini) } else { Image(systemName: "rectangle.split.2x1") }
+                    if showLabels { Text("Arrange with Claude") }
+                }
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+                .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Arrange with Claude: Place the Claude desktop app beside this window.")
+            .accessibilityLabel("Arrange with Claude")
+        }
     }
 
     private func banner(_ o: WorkspaceArranger.Outcome) -> some View {
@@ -121,15 +153,21 @@ private struct ChromeToggle: View {
     @Binding var isOn: Bool
     let icon: String
     let label: String
+    var showLabel = true
     var body: some View {
         Button { isOn.toggle() } label: {
-            Label(label, systemImage: icon)
+            Group {
+                if showLabel { Label(label, systemImage: icon) }
+                else { Image(systemName: icon) }
+            }
                 .font(.system(size: 12, weight: .medium))
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .foregroundStyle(isOn ? Color.paper : Color.primary)
                 .background(isOn ? Color.ink : Color.primary.opacity(0.07), in: Capsule())
+                .fixedSize()
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
