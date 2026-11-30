@@ -17,6 +17,7 @@ struct CommandCentreView: View {
     @State private var tab: Tab = .needs
     @State private var previousTab: Tab = .needs
     @AppStorage("commandCentre.showSlack") private var showSlack = true
+    @AppStorage("onboarding.complete") private var onboardingComplete = false
 
     @AppStorage("commandCentre.slackWidth") private var slackWidth = 400.0
     @State private var windowWidth: CGFloat = 1280
@@ -39,7 +40,12 @@ struct CommandCentreView: View {
                         case .needs: NeedsYouView(store: store)
                         case .programs: ProgramsBoard(store: store)
                         case .map: RoutingFlowView()
-                        case .setup: SetupView(model: setup, store: store, slack: slack)
+                        case .setup:
+                            if !onboardingComplete {
+                                OnboardingView(setup: setup, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true })
+                            } else {
+                                SetupView(model: setup, store: store, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true })
+                            }
                         }
                     }
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)

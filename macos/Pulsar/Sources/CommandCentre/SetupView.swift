@@ -4,10 +4,6 @@ import SwiftUI
 /// The Claude desktop app, for "is it installed?" checks and opening it.
 enum ClaudeApp { static let bundleID = "com.anthropic.claudefordesktop" }
 
-/// First-run setup, rechecked every time the Command Centre opens:
-/// voice model → Claude → install Pulsar into Claude → workspace.
-/// Each step is one click, shows its real state, and can be undone. Nothing
-/// needs Terminal.
 @MainActor
 final class SetupModel: ObservableObject {
     @Published var claudeAppInstalled = false
@@ -30,16 +26,16 @@ final class SetupModel: ObservableObject {
 
     private var installer: ClaudeIntegrationInstaller { ClaudeIntegrationInstaller() }
 
-    /// Voice + Claude + integration are the required steps; the workspace is optional.
     var requiredDone: Bool {
-        KokoroVoiceClient.isInstalled() && claudeAppInstalled && claudeCodeReady && installed.contains(.voice)
+        UserDefaults.standard.bool(forKey: "onboarding.complete") && claudeAppInstalled && claudeCodeReady
+            && installed.isSuperset(of: [.voice, .drones]) && workspaceSkillInstalled && OnboardingModel.seatsExist()
     }
 
     func recheck() {
         if !checkedPluginSource { checkPluginSource() }
         KokoroModelManager.shared.refresh()
         claudeAppInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) != nil
-        claudeCodeReady = FileManager.default.fileExists(atPath: ClaudeAddOns.defaultClaudeDir.path)
+        claudeCodeReady = FileManager.default.fileExists(atPath: ClaudeAddOns.defaultClaudeDir.path) && ClaudeAddOns.claudeCLI() != nil
         installed = installer.installedGroups()
         // Start from what's already wired, so "Update" never looks like it would
         // drop something the user chose before (unticked groups are left alone anyway).
@@ -56,20 +52,8 @@ final class SetupModel: ObservableObject {
         guard !checkingPluginSource else { return }
         checkedPluginSource = true
         checkingPluginSource = true
-        let source = ClaudeAddOns.pluginSource
         Task {
-            let reachable = await Task.detached(priority: .utility) {
-                guard let url = URL(string: "https://github.com/" + source) else { return false }
-                let session = URLSession(configuration: .ephemeral)
-                defer { session.invalidateAndCancel() }
-                var request = URLRequest(url: url, timeoutInterval: 5)
-                request.httpMethod = "HEAD"
-                do {
-                    let (_, response) = try await session.data(for: request)
-                    guard let response = response as? HTTPURLResponse else { return false }
-                    return response.statusCode != 404
-                } catch { return false }
-            }.value
+            let reachable = await ClaudeAddOns.pluginSourceAvailable()
             pluginSourceReachable = reachable
             if !reachable { includePlugin = false; preview = nil }
             checkingPluginSource = false
@@ -97,7 +81,8 @@ final class SetupModel: ObservableObject {
                 if let b = report.backupPath { lines.append("Your previous settings are backed up at \(b).") }
                 if includePlugin && pluginSourceReachable && !pluginInstalled {
                     let r = await ClaudeAddOns.installPlugin()
-                    lines.append("Chief of Staff plugin: \(r.message)")
+                    lines.append("Orchestrator plugin: \(r.message)")
+                    if !r.ok { self.error = r.message }
                 }
                 message = lines.joined(separator: " ")
             } catch { self.error = error.localizedDescription }
@@ -133,7 +118,7 @@ final class SetupModel: ObservableObject {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) {
                 NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
             }
-            message = "Copied /pulsar-workspace. In Claude, start a new Code session, paste it and press Return — that session becomes your Chief of Staff and asks which areas you want."
+            message = "Copied /pulsar-workspace. In Claude, start a Code session, paste it and press Return to create or repair your two unpinned seats. Return here and choose Check again."
         } catch { self.error = error.localizedDescription }
         recheck()
     }
@@ -152,6 +137,9 @@ struct SetupView: View {
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
     @AppStorage("commandCentre.slackZoom") private var slackZoom = 0.85
+    var openPulsarTeam: (() -> Void)? = nil
+    var openSlack: (() -> Void)? = nil
+    @State private var panel: OnboardingPanel?
     private var kokoro: KokoroModelManager { .shared }
 
     var body: some View {
@@ -163,19 +151,32 @@ struct SetupView: View {
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
                 }
                 .padding(.bottom, 4)
-                voiceStep
-                claudeStep
-                integrationStep
-                workspaceStep
-                slackSection
-                if let m = model.message { note(m, icon: "checkmark.circle", tint: .green) }
-                if let e = model.error { note(e, icon: "exclamationmark.triangle.fill", tint: .orange) }
+                OnboardingView(setup: model, slack: slack,
+                    openPulsarTeam: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } },
+                    openSlack: { if let openSlack { openSlack() } else { panel = .slack } }, settings: true)
+                DisclosureGroup("Installation options and voice output") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        voiceStep
+                        integrationStep
+                        slackSection
+                    }.padding(.top, 10)
+                }
+                if let m = model.message { note(m, icon: "checkmark.circle", tint: .primary) }
+                if let e = model.error { note(e, icon: "exclamationmark.triangle.fill", tint: .primary) }
             }
             .padding(22)
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .tint(.primary)
         .onAppear { model.recheck(); slack.refreshSignIn() }
+        .sheet(item: $panel) { selected in
+            VStack {
+                Button("Back to setup") { panel = nil }.buttonStyle(.borderless)
+                if selected == .team { ChiefOfStaffPanel(model: .shared) }
+                else { SlackPanel(model: slack) }
+            }.padding().frame(width: 800, height: 640).tint(.primary)
+        }
     }
 
     private var slackSection: some View {
@@ -229,26 +230,6 @@ struct SetupView: View {
         }
     }
 
-    private var claudeStep: some View {
-        let done = model.claudeAppInstalled && model.claudeCodeReady
-        let status = !model.claudeAppInstalled ? "Claude isn't installed. Download it from Anthropic, install it and sign in."
-            : !model.claudeCodeReady ? "Claude is installed. Open it, sign in and start one Code session."
-            : "Claude is installed and Claude Code has run."
-        return StepCard(number: 2, title: "Claude", done: done, status: status) {
-            if !model.claudeAppInstalled {
-                Button("Get Claude") { NSWorkspace.shared.open(URL(string: "https://claude.ai/download")!) }
-                    .buttonStyle(InkCapsuleButton())
-            } else if !model.claudeCodeReady {
-                Button("Open Claude") {
-                    if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) {
-                        NSWorkspace.shared.openApplication(at: u, configuration: .init())
-                    }
-                }.buttonStyle(InkCapsuleButton())
-            }
-            Button("Check again") { model.recheck(); model.checkPluginSource() }.buttonStyle(.borderless)
-        }
-    }
-
     private var integrationStep: some View {
         let done = model.installed.contains(.voice)
         let groups = model.installed.map(\.title).sorted()
@@ -272,7 +253,7 @@ struct SetupView: View {
                     .disabled(!model.pluginSourceReachable)
                     .onChange(of: model.includePlugin) { model.preview = nil }
                 if !model.pluginSourceReachable {
-                    Text("The Chief of Staff plugin's source isn't reachable (it may be private), so it won't be installed.")
+                    Text("The Orchestrator plugin is missing or unreachable. Use a build with the plugin bundled, or configure commandCentrePluginSource in ~/.claude/command-centre.json, then check again.")
                         .font(.system(size: 11.5)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Check again") { model.checkPluginSource() }
@@ -287,19 +268,6 @@ struct SetupView: View {
                 if let p = model.preview { previewList(p) }
             }
             .toggleStyle(.checkbox)
-        }
-    }
-
-    private var workspaceStep: some View {
-        let done = CommandCentreConfig.load().0.chiefOfStaffSessionId != nil
-        return StepCard(number: 4, title: "Set up my workspace (optional)", done: done,
-                        status: done ? "Orchestrator session configured. \(store.snapshot.sections.count) sections."
-                                     : "Your Chief of Staff creates a Chief of Staff session and the sections you name, through Claude's own tools.") {
-            Button(done ? "Run again" : "Set up my workspace") { model.setUpWorkspace() }
-                .buttonStyle(InkCapsuleButton()).disabled(!model.installed.contains(.voice) && !model.claudeCodeReady)
-            if model.workspaceSkillInstalled {
-                Button("Remove starter") { model.removeWorkspaceSkill() }.buttonStyle(.borderless)
-            }
         }
     }
 
@@ -371,8 +339,8 @@ private struct StepCard<Actions: View, Extra: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
-                    Circle().fill(done ? Color.green : Color.primary.opacity(0.08)).frame(width: 26, height: 26)
-                    if done { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.white) }
+                    Circle().fill(done ? Color.primary : Color.primary.opacity(0.08)).frame(width: 26, height: 26)
+                    if done { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Color(nsColor: .windowBackgroundColor)) }
                     else { Text("\(number)").font(.system(size: 12, weight: .semibold)) }
                 }
                 VStack(alignment: .leading, spacing: 3) {
