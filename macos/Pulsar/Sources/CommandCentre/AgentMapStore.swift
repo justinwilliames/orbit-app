@@ -368,6 +368,7 @@ final class AgentMapReader: @unchecked Sendable {
             if s.awaitingPerson || !s.needsAction.isEmpty { return .waiting }
             if s.category == "completed" { return .done }
             if now - s.lastActivityAt < Self.runningWindowMs { return .running }
+            if let cli = s.cliSessionId, RecentTranscripts.activeCliIDs().contains(cli) { return .running }
             // Heuristic from files alone: a turn is open but nothing has been
             // written for a while. Can misfire on sessions the app left mid-edge.
             if s.turnOpen && now - s.lastActivityAt > config.stalledAfterMinutes * 60_000 { return .stalled }

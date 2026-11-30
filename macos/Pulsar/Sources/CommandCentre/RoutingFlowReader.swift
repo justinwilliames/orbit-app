@@ -228,7 +228,7 @@ actor RoutingFlowReader {
             let group = section(record)
             sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
                                               sectionEmoji: group.emoji, isRetired: retired.contains(record.id),
-                                              isRunning: record.isRunning, isArchived: record.isArchived,
+                                              isRunning: record.isRunning || !RecentTranscripts.activeCliIDs().isDisjoint(with: record.cliIDs), isArchived: record.isArchived,
                                               isTucked: cleared[record.id]?.tucked == true,
                                               isSuperseded: record.routine.map { record.createdAt < (newestRuns[$0] ?? 0) } ?? false)
         }
