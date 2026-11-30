@@ -234,8 +234,12 @@ struct ProgramsBoard: View {
                     ForEach(cards) { item in
                         WorkloadCard(item: item, selected: presentation.selection?.id == item.id,
                             open: { presentation.open(item, in: cards) }, focus: $focusedCard) {
-                                if let request = item.requestItems.first { WorkloadActions(item: request) }
-                                WorkloadRemoveButton(id: item.node.id, title: item.node.title, store: store)
+                                // One action row: Chat/Accept on the left, Remove as a quiet trailing action.
+                                HStack(spacing: DesignTokens.Space.sm) {
+                                    if let request = item.requestItems.first { WorkloadActions(item: request) }
+                                    Spacer(minLength: 0)
+                                    WorkloadRemoveButton(id: item.node.id, title: item.node.title, store: store)
+                                }
                             }.id(item.id).contextMenu { cardMenu(item.node) }
                     }
                 }
