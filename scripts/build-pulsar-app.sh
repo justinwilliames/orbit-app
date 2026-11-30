@@ -260,8 +260,22 @@ echo "Kokoro engine: Metal shaders embedded ($(du -h "$METALLIB_DEST" | cut -f1)
 # its signature seals the framework and resources. Ad-hoc (`--sign -`) is
 # sufficient: Sparkle validates updates via the EdDSA signature
 # (SUPublicEDKey), not a Developer ID.
-codesign --force --deep --sign - "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
-codesign --force --deep --sign - "$APP_BUNDLE"
+#
+# Local builds: if scripts/make-local-signing-identity.sh has created the
+# stable "Pulsar Local Signing" identity, use it instead, so Keychain
+# "Always Allow" grants survive rebuilds. CI and other machines stay ad-hoc.
+SIGN_ID="-"
+SIGN_KEYCHAIN_ARGS=()
+LOCAL_KC="$HOME/Library/Keychains/pulsar-local-signing.keychain-db"
+LOCAL_KC_PASS="$HOME/.pulsar/signing-keychain-pass"
+if [ -z "${CI:-}" ] && [ -f "$LOCAL_KC" ] && [ -f "$LOCAL_KC_PASS" ]; then
+  security unlock-keychain -p "$(cat "$LOCAL_KC_PASS")" "$LOCAL_KC"
+  SIGN_ID="Pulsar Local Signing"
+  SIGN_KEYCHAIN_ARGS=(--keychain "$LOCAL_KC")
+  echo "Signing with the local identity \"$SIGN_ID\"."
+fi
+codesign --force --deep --sign "$SIGN_ID" ${SIGN_KEYCHAIN_ARGS[@]+"${SIGN_KEYCHAIN_ARGS[@]}"} "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+codesign --force --deep --sign "$SIGN_ID" ${SIGN_KEYCHAIN_ARGS[@]+"${SIGN_KEYCHAIN_ARGS[@]}"} "$APP_BUNDLE"
 
 # Fail loudly on a broken signature — that is precisely the launch-time
 # regression Sparkle introduced last time.
