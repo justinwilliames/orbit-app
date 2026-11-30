@@ -79,13 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // under macOS control. Not DEBUG-gated: screenshots are taken of release builds.
         NSApp.appearance = (ProcessInfo.processInfo.environment["PULSAR_APPEARANCE"]
             .flatMap(AppearanceOverride.init(rawValue:)) ?? .system).appearance
-        #if DEBUG
+        // Dev-only live switch for testing (posted by a developer, unused otherwise).
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(debugAppearanceChanged(_:)),
             name: Notification.Name("team.yourorbit.Pulsar.debugAppearance"), object: nil,
             suspensionBehavior: .deliverImmediately
         )
-        #endif
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
         source.setEventHandler {
@@ -101,13 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         source.resume()
     }
 
-    #if DEBUG
     @objc nonisolated private func debugAppearanceChanged(_ notification: Notification) {
         guard let value = notification.object as? String,
               let override = AppearanceOverride(rawValue: value) else { return }
         Task { @MainActor in NSApp.appearance = override.appearance }
     }
-    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         BundledFonts.register()
