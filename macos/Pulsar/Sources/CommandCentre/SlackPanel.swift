@@ -123,13 +123,28 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         return host == "slack.com" || host.hasSuffix(".slack.com")
     }
 
+    private static var loggedRefusedSchemes = Set<String>()
+
+    /// mailto: and tel: leave the pane only on a user click; every other non-web scheme is
+    /// dropped. The first refusal of each scheme is logged (scheme only, never the URL).
+    private static func openExternalIfClicked(_ url: URL, clicked: Bool) {
+        let scheme = url.scheme?.lowercased() ?? "none"
+        if clicked, scheme == "mailto" || scheme == "tel" {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        if loggedRefusedSchemes.insert(scheme).inserted {
+            NSLog("[Pulsar] Slack panel refused a %@ link (%@)", scheme, clicked ? "clicked" : "not clicked")
+        }
+    }
+
     // Keep unrelated pages in the default browser until Pulsar's Browser feature exists.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
         guard ["https", "about", "blob"].contains(url.scheme ?? "") else {
             // Message links must never launch arbitrary apps (including slack:// and claude://).
-            if url.scheme == "mailto" || url.scheme == "tel" { NSWorkspace.shared.open(url) }
+            Self.openExternalIfClicked(url, clicked: action.navigationType == .linkActivated)
             return decisionHandler(.cancel)
         }
         let signInRedirect = action.navigationType != .linkActivated
@@ -254,7 +269,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let url = action.request.url else { return nil }
         guard ["https", "about", "blob"].contains(url.scheme ?? "") else {
-            if url.scheme == "mailto" || url.scheme == "tel" { NSWorkspace.shared.open(url) }
+            Self.openExternalIfClicked(url, clicked: action.navigationType == .linkActivated)
             return nil
         }
         if url.scheme == "about" || url.scheme == "blob" {

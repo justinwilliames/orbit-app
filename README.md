@@ -118,7 +118,8 @@ One place to work all day with your agents. Open it from the menu-bar popover.
 - **Drone cast.** Each top-level session in a section gets a drone voice. When a session
   becomes blocked, starts waiting on you, or finishes, its drone says so through the
   normal Kokoro queue. Turn this off with **Speak updates**.
-- **Slack.** app.slack.com in a panel. Sign in to any workspace once and it is remembered.
+- **Slack.** A Slack client in a side column, with its own sign-in kept separate from
+  everything else in Pulsar. Links that leave Slack open in your browser.
 - **Arrange with Claude.** Tiles the real Claude desktop app beside the Command Centre,
   so nothing Claude can do is lost. Needs a one-time Accessibility grant
   (System Settings → Privacy & Security → Accessibility → Pulsar).
