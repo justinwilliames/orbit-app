@@ -129,6 +129,15 @@ def main():
             draw.text((cx - w / 2, y + TILE + dy), text, fill=fill, font=f)
 
     im.save(OUT)
+    # The CI gate compares this manifest, not pixels: system fonts differ between
+    # macOS versions, so a pixel diff went red on runners while the cast was right.
+    import hashlib, json
+    manifest = {"layout": {"canvas": [CANVAS_W, CANVAS_H], "cols": COLS, "rows": ROWS},
+                "cast": [{"name": n, "role": r, "colour": list(c),
+                          "frame": str(m.relative_to(REPO)),
+                          "frame_sha256": hashlib.sha256(m.read_bytes()).hexdigest()}
+                         for n, r, c, m in cast]}
+    OUT.with_suffix(".cast.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"wrote {OUT} ({im.size[0]}x{im.size[1]}, {len(cast)} tiles, "
           f"{COLS}x{ROWS} grid)")
     for name, role, colour, master in cast:

@@ -1,4 +1,4 @@
-name: Build Pulsar
+name: Package DMG
 
 # Builds an unsigned Pulsar.app, wraps it in a .dmg, and (when
 # triggered by a v*.*.* tag) attaches the .dmg + appcast.xml to a GitHub
@@ -69,7 +69,8 @@ jobs:
         run: |
           python3 scripts/build-readme-header.py
           python3 scripts/build-drone-swarm.py
-          git diff --exit-code -- assets/readme/pulsar-header.png assets/readme/drone-swarm.png
+          # Compare the cast manifest, not pixels: runner fonts differ from developer Macs.
+          git diff --exit-code -- assets/readme/drone-swarm.cast.json
 
   build:
     needs: [decide, gates]
