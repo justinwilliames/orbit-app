@@ -16,12 +16,20 @@ struct SegmentedNav<Selection: Hashable>: View {
                         if item.2 > 0 { Chip(text: "\(item.2)") }
                     }
                     .pulsarText(.label)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, DesignTokens.Space.sm)
-                    .frame(height: 28)
-                    .background(selected ? DesignTokens.surface : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+                    .frame(height: DesignTokens.Layout.controlHeight)
+                    .background(selected ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
                     .overlay {
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
-                            .strokeBorder(selected ? DesignTokens.accent : .clear, lineWidth: 2)
+                            .strokeBorder(selected ? DesignTokens.border : .clear)
+                    }
+                    .overlay(alignment: .bottom) {
+                        // Selection remains distinct from AppKit's keyboard focus ring.
+                        Rectangle().fill(selected ? DesignTokens.accent : .clear)
+                            .frame(height: DesignTokens.Layout.selection)
+                            .padding(.horizontal, DesignTokens.Space.sm)
                     }
                 }
                 .buttonStyle(.plain)
@@ -31,6 +39,7 @@ struct SegmentedNav<Selection: Hashable>: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
         .background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
         .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: selection)
     }
@@ -85,7 +94,7 @@ struct Chip: View {
     var body: some View {
         HStack(spacing: DesignTokens.Space.xs) {
             if let status { StatusDot(color: status) }
-            Text(text).pulsarText(.label).monospacedDigit()
+            Text(text).pulsarText(.label).monospacedDigit().lineLimit(1)
         }
         .foregroundStyle(DesignTokens.textSecondary)
         .padding(.horizontal, DesignTokens.Space.sm)

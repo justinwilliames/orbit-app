@@ -23,11 +23,28 @@ enum BundledFonts {
                 NSLog("Pulsar fonts: %@ has no font descriptor; using system font", name)
                 continue
             }
-            registered[name] = postScriptName
-            NSLog("Pulsar fonts: registered %@ as %@", name, postScriptName)
+            let font = CTFontCreateWithFontDescriptor(descriptor, 13, nil)
+            let family = CTFontCopyFamilyName(font) as String
+            guard NSFont(name: family, size: 13)?.familyName == family else {
+                NSLog("Pulsar fonts: %@ family %@ did not resolve; using system font", name, family)
+                continue
+            }
+            registered[name] = family
+            NSLog("Pulsar fonts: registered %@ family=%@ (file face=%@)", name, family, postScriptName)
         }
         return registered
     }()
+
+    /// Use the OpenType weight axis when resolving a native font, never the
+    /// variable file's default (Thin) PostScript instance.
+    static func resolvedFont(_ name: String, size: CGFloat, weight: Int) -> NSFont? {
+        guard let family = faces[name] else { return nil }
+        let descriptor = NSFontDescriptor(fontAttributes: [
+            .family: family,
+            .variation: [NSNumber(value: 0x77676874): NSNumber(value: weight)]
+        ])
+        return NSFont(descriptor: descriptor, size: size)
+    }
 
     static func register() { _ = faces }
 

@@ -88,6 +88,36 @@ enum DesignTokens {
         static let display: CGFloat = 22
         static let hero: CGFloat = 32
     }
+    enum Layout {
+        static let controlHeight: CGFloat = 28
+        static let mark: CGFloat = 22
+        static let inlineIcon: CGFloat = 16
+        static let statusDot: CGFloat = 6
+        static let column: CGFloat = 300
+        static let foldedColumn: CGFloat = 160
+        static let inspector: CGFloat = 360
+        static let inspectorBreakpoint: CGFloat = 1100
+        static let minimumPane: CGFloat = 320
+        static let minimumWindow: CGFloat = 640
+        static let minimumHeight: CGFloat = 520
+        static let windowWidth: CGFloat = 1280
+        static let windowHeight: CGFloat = 820
+        static let settingsWidth: CGFloat = 560
+        static let settingsHeight: CGFloat = 680
+        static let setupWidth: CGFloat = 800
+        static let onboardingWidth: CGFloat = 760
+        static let zoomPicker: CGFloat = 230
+        static let progress: CGFloat = 140
+        static let stepNumber: CGFloat = 28
+        static let stepInset: CGFloat = 40
+        static let dividerHitArea: CGFloat = 12
+        static let dividerActive: CGFloat = 3
+        static let border: CGFloat = 1
+        static let selection: CGFloat = 2
+        static let faceRadiusRatio: CGFloat = 0.28
+        static let faceBorderRatio: CGFloat = 18
+        static let iconStroke: CGFloat = 1.5
+    }
     enum Opacity {
         static let pressed = 0.7
         static let subdued = 0.82

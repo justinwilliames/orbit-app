@@ -17,9 +17,9 @@ private enum MapStyle {
     static let travel = 2.4
     static let reveal = 0.5
     static let pulse = 0.4
-    static let title = Font.system(size: 15, weight: .semibold)
-    static let body = Font.system(size: 13)
-    static let lightCanvas = Color(red: 250.0 / 255, green: 250.0 / 255, blue: 250.0 / 255)
+    static let title = DesignTokens.Typography.title
+    static let body = DesignTokens.Typography.body
+    static let lightCanvas = DesignTokens.surfaceAlt
 
     // Invert Orbit's cubic-bezier(0.16, 1, 0.3, 1), then evaluate y.
     static func ease(_ progress: Double) -> Double {
@@ -209,16 +209,16 @@ struct MapConstellation: View {
                          with: .color(DesignTokens.accent.opacity(0.25)))
         }
         label(context, "Command Centre", at: CGPoint(x: centre.x, y: centre.y + 55),
-              font: .system(size: 15, weight: .medium), color: DesignTokens.textPrimary)
+              font: DesignTokens.Typography.display, color: DesignTokens.textPrimary)
         if !active {
             label(context, "Nothing routed in the last 10 minutes.", at: CGPoint(x: centre.x, y: centre.y + 84),
                   font: MapStyle.body, color: DesignTokens.textSecondary)
         }
         let live = metadata.allNodes.filter { $0.state != .archived }
-        context.draw(Text("\(snapshot.targets.count) active").font(.system(size: 11, weight: .semibold)).tracking(1.32)
+        context.draw(Text("\(snapshot.targets.count) active").font(DesignTokens.Typography.eyebrow).tracking(1.32)
             .foregroundStyle(DesignTokens.textSecondary), at: CGPoint(x: 20, y: 23), anchor: .leading)
         context.draw(Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(metadata.stalledCount) stalled")
-            .font(.system(size: 11)).foregroundStyle(DesignTokens.textTertiary), at: CGPoint(x: 20, y: 43), anchor: .leading)
+            .font(DesignTokens.Typography.mono).foregroundStyle(DesignTokens.textTertiary), at: CGPoint(x: 20, y: 43), anchor: .leading)
     }
 
     private func position(_ index: Int, count: Int, size: CGSize, centre: CGPoint) -> CGPoint {
@@ -238,7 +238,7 @@ struct MapConstellation: View {
         layer.translateBy(x: point.x, y: point.y)
         layer.scaleBy(x: scale, y: scale)
         let box = CGRect(x: -width / 2, y: -30, width: width, height: 60)
-        let path = Path(roundedRect: box, cornerRadius: 12)
+        let path = Path(roundedRect: box, cornerRadius: DesignTokens.Radius.large)
         layer.fill(path, with: .color(DesignTokens.surface))
         layer.stroke(path, with: .color(DesignTokens.border), lineWidth: 1)
         // No section colour taxonomy exists: stable section tones of the brand accent.
@@ -264,7 +264,7 @@ struct MapConstellation: View {
             context.draw(icon, in: rect(point, 14))
         }
         context.stroke(Path(ellipseIn: rect(point, 30)), with: .color(DesignTokens.border), lineWidth: 1)
-        label(context, title, at: CGPoint(x: point.x, y: point.y + 29), font: .system(size: 11), color: DesignTokens.textSecondary)
+        label(context, title, at: CGPoint(x: point.x, y: point.y + 29), font: DesignTokens.Typography.label, color: DesignTokens.textSecondary)
     }
 
     private func packet(_ context: GraphicsContext, route: Route, progress: Double, returning: Bool, real: Bool = false) {

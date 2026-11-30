@@ -80,32 +80,56 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
               window.makeFirstResponder(webView) else { return }
         pendingContext = nil
         Task { @MainActor in
-            // Focus only a single visible composer; ambiguous or signed-out pages keep the clipboard fallback.
-            guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else { return }
-            let focused = try? await webView.evaluateJavaScript("""
-                (() => {
-                    const editors = [...document.querySelectorAll('[contenteditable="true"][role="textbox"], textarea')]
-                        .filter(e => e.getClientRects().length && !e.disabled && !e.readOnly);
-                    if (editors.length !== 1) return false;
-                    editors[0].focus();
-                    return document.activeElement === editors[0];
-                })()
-                """) as? Bool
-            guard focused == true, self.webView === webView, window.isKeyWindow,
-                  NSPasteboard.general.string(forType: .string) == context,
-                  window.makeFirstResponder(webView),
-                  let responder = window.firstResponder as? NSView,
-                  responder === webView || responder.isDescendant(of: webView) else { return }
-            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-            guard let encoded = try? JSONSerialization.data(withJSONObject: [context]),
-                  let expected = String(data: encoded, encoding: .utf8) else { return }
-            let confirmed = try? await webView.evaluateJavaScript("""
-                (() => { const e = document.activeElement;
-                    return !!e && (e.isContentEditable || e.tagName === 'TEXTAREA')
-                        && (e.value || e.innerText || '').includes(\(expected)[0]); })()
-                """) as? Bool
-            if confirmed == true { self.pasteNotice = nil }
+            guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else {
+                self.copiedFallback(); return
+            }
+            let result = try? await webView.evaluateJavaScript(OrchestratorComposer.insertion(context)) as? String
+            if result == "inserted" { self.pasteNotice = nil; return }
+            // Native paste is safe only if the page reports that nothing was inserted.
+            if result == "unchanged", self.webView === webView, window.isKeyWindow,
+               NSPasteboard.general.string(forType: .string) == context,
+               window.makeFirstResponder(webView) {
+                NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                let confirmed = try? await webView.evaluateJavaScript("""
+                    (() => { const e = document.activeElement;
+                        return !!e && (e.isContentEditable || e.tagName === 'TEXTAREA')
+                            && (e.value || e.innerText || '').includes(\(OrchestratorComposer.encoded(context))); })()
+                    """) as? Bool
+                if confirmed == true { self.pasteNotice = nil; return }
+            }
+            self.copiedFallback()
         }
+    }
+
+    private func copiedFallback() {
+        pasteNotice = "Copied — paste into the Orchestrator"
+        NSLog("Pulsar Chat: composer insertion unavailable; copied context for manual paste")
+    }
+
+    /// Resolve the actual configured Orchestrator, including when another session was opened.
+    /// Never creates a conversation or sends to an arbitrary composer on the session list.
+    func acceptedWebView() async -> WKWebView? {
+        guard !signingOut, pendingContext == nil else { return nil }
+        let session = await Task.detached(priority: .utility) { Self.discoverSession() }.value
+        guard let url = session.url, Self.isClaude(url), url.path.hasPrefix("/code/") else { return nil }
+        chiefOfStaffSessionId = session.id
+        sessionURL = url
+        viewingSession = false
+        if webView == nil { createMainWebView(at: url) }
+        else if webView?.url != url { webView?.load(URLRequest(url: url)) }
+        let deadline = Date().addingTimeInterval(10)
+        while let webView, Date() < deadline {
+            guard !signingOut, pendingContext == nil else { return nil }
+            if webView.url == url && !webView.isLoading {
+                // The document can finish before the SPA mounts its composer.
+                let ready = try? await webView.evaluateJavaScript("""
+                    (() => { \(OrchestratorComposer.findEditor) return !!editor; })()
+                    """) as? Bool
+                if ready == true { return webView }
+            }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+        }
+        return nil
     }
 
     @Published var showSignInHint = false

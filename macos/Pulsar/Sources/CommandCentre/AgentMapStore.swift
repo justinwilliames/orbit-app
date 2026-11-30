@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -49,6 +50,8 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     let region: String?
     let state: State
     let detail: String
+    /// Complete supplied report fields, kept separately from the short board summary.
+    var sourceReport: String = ""
     let openPRs: Int
     var prs: [PR] = []
     /// Proposal cards this session put up that the user hasn't started or dismissed.
@@ -139,7 +142,7 @@ struct AgentMapSnapshot: Sendable {
         for n in allNodes where n.state != .archived && (n.lastActivityAt < quietCutoff) == quiet {
             if n.state == .blocked || n.state == .waiting {
                 out.append(NeedsItem(
-                    id: "\(n.id):ask:\(n.detail.hashValue)", kind: n.state == .blocked ? .blocked : (n.reviewReady ? .reviewReady : .question),
+                    id: "\(n.id):ask:\(Self.requestFingerprint(n.detail))", kind: n.state == .blocked ? .blocked : (n.reviewReady ? .reviewReady : .question),
                     session: n, text: n.detail.isEmpty ? "Waiting for your reply." : n.detail, since: n.lastActivityAt))
             }
             for p in n.proposals {
@@ -159,6 +162,11 @@ struct AgentMapSnapshot: Sendable {
             if $0.since != $1.since { return $0.since < $1.since }
             return $0.id < $1.id
         }
+    }
+
+    // Hasher is process-randomised; persisted acceptance needs a stable request id.
+    static func requestFingerprint(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
     func needsSessions() -> [AgentNode] {
@@ -261,6 +269,7 @@ final class AgentMapReader: @unchecked Sendable {
         let bridgeSessionId: String?
         let needsAction: String
         let detail: String
+        let sourceReport: String
         let openPRs: Int
         let cliSessionId: String?
         let cliIds: [String]
@@ -391,7 +400,7 @@ final class AgentMapReader: @unchecked Sendable {
             return AgentNode(
                 id: id, title: s.title, depth: depth,
                 role: depth == 0 ? .orchestrator : (region != nil ? .region : .program),
-                region: region, state: state(s), detail: s.detail, openPRs: s.openPRs,
+                region: region, state: state(s), detail: s.detail, sourceReport: s.sourceReport, openPRs: s.openPRs,
                 prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
                 reviewReady: s.category == "review_ready", cliIds: s.cliIds, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: children)
@@ -410,13 +419,13 @@ final class AgentMapReader: @unchecked Sendable {
         }
         snap.workloadNodes = S.values.filter { !$0.isArchived }.map { s in
             AgentNode(id: s.id, title: s.title, depth: 0, role: .program, region: nil,
-                state: state(s), detail: s.detail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
+                state: state(s), detail: s.detail, sourceReport: s.sourceReport, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
                 reviewReady: s.category == "review_ready", cliIds: s.cliIds, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
         }.sorted { $0.lastActivityAt > $1.lastActivityAt }
         snap.seatNodes = excluded.values.map { s in
             AgentNode(id: s.id, title: s.title, depth: 0, role: .orchestrator, region: nil,
-                state: state(s), detail: s.detail, openPRs: s.openPRs, proposals: s.proposals,
+                state: state(s), detail: s.detail, sourceReport: s.sourceReport, openPRs: s.openPRs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, cliIds: s.cliIds,
                 remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
         }
@@ -521,6 +530,8 @@ final class AgentMapReader: @unchecked Sendable {
         let detached = d["lineageDetached"] as? Bool ?? false
         let wrap = (d["turnWrapUp"] as? [String: Any])?["description"] as? String
         let detail = [needs, pts["status_detail"] as? String ?? "", wrap ?? ""].first { !$0.isEmpty } ?? ""
+        let sourceReport = [("Ask", needs), ("Status", pts["status_detail"] as? String ?? ""), ("Wrap-up", wrap ?? "")]
+            .filter { !$0.1.isEmpty }.map { "\($0.0): \($0.1)" }.joined(separator: "\n\n")
         let prs = d["prs"] as? [[String: Any]] ?? []
         return Slim(
             id: id,
@@ -534,7 +545,7 @@ final class AgentMapReader: @unchecked Sendable {
             category: pts["status_category"] as? String,
             remoteControl: d["remoteControlUserEnabled"] as? Bool,
             bridgeSessionId: (d["bridgeSessionIds"] as? [String])?.last,
-            needsAction: needs, detail: detail,
+            needsAction: needs, detail: detail, sourceReport: sourceReport,
             openPRs: prs.filter { ($0["state"] as? String) == "OPEN" }.count,
             cliSessionId: d["cliSessionId"] as? String,
             cliIds: Array(Set([d["cliSessionId"], d["lastAssistantCliSessionId"]].compactMap { $0 as? String })),

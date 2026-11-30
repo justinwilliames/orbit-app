@@ -16,6 +16,7 @@ struct CommandCentreView: View {
     @State private var tab = Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") ?? .chief
     @State private var showsSettings = false
     @State private var waitingRequest = 0
+    @StateObject private var workload = WorkloadPresentation()
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
@@ -24,26 +25,35 @@ struct CommandCentreView: View {
 
     /// Slack's share of the window (0.5 = 50/50), so the split holds as the window resizes.
     @AppStorage("commandCentre.slackRatio") private var slackRatio = 0.5
-    @State private var windowWidth: CGFloat = 1280
+    @State private var windowWidth: CGFloat = DesignTokens.Layout.windowWidth
     @State private var dragStartWidth: CGFloat?
     @State private var dividerHovered = false
 
     private var currentSlackWidth: CGFloat {
-        clampedSlackWidth(windowWidth * slackRatio)
+        Self.clampSplit(panesWidth * slackRatio, window: panesWidth)
+    }
+
+    private var panesWidth: CGFloat {
+        windowWidth - (inspectorVisible ? DesignTokens.Layout.inspector + DesignTokens.Space.sm : 0)
+            - (slackVisible && !onboarding ? DesignTokens.Layout.dividerHitArea : 0)
     }
 
     /// Either side can be the big one; each keeps at least 320pt.
     private func clampedSlackWidth(_ w: CGFloat) -> CGFloat {
-        Self.clampSplit(w, window: windowWidth)
+        Self.clampSplit(w, window: panesWidth)
     }
 
     static func clampSplit(_ w: CGFloat, window: CGFloat) -> CGFloat {
-        min(max(320, w), max(320, window - 320))
+        min(max(DesignTokens.Layout.minimumPane, w), max(DesignTokens.Layout.minimumPane, window - DesignTokens.Layout.minimumPane))
     }
 
     private var onboarding: Bool { !onboardingComplete && !onboardingSkipped }
     private var chiefVisible: Bool { onboarding ? onboardingPanel == .team : tab == .chief }
-    private var slackVisible: Bool { onboarding ? onboardingPanel == .slack : showSlack }
+    private var inspectorVisible: Bool { !onboarding && tab == .programs && workload.selection != nil }
+    private var slackVisible: Bool {
+        if onboarding { return onboardingPanel == .slack }
+        return showSlack && !WorkloadPresentation.replacesSlack(width: windowWidth, isOpen: inspectorVisible)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -54,7 +64,7 @@ struct CommandCentreView: View {
                     if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
                     Spacer()
                     Button("Skip setup for now") { onboardingSkipped = true }
-                }.padding(.horizontal, 22)
+                }.padding(.horizontal, DesignTokens.Space.twenty)
             }
             Divider()
             GeometryReader { geometry in
@@ -73,7 +83,7 @@ struct CommandCentreView: View {
                                         OnboardingView(setup: setup, slack: slack, store: store,
                                             openPulsarTeam: { tab = .chief; onboardingPanel = .team },
                                             openSlack: { onboardingPanel = .slack })
-                                            .frame(maxWidth: 760).frame(maxWidth: .infinity)
+                                            .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
                                     }
                                 }
                             } else {
@@ -83,7 +93,7 @@ struct CommandCentreView: View {
                                     if store.loading { SkeletonLayout(text: "Reading workload…") }
                                     else if let error = store.snapshot.error {
                                         ErrorState(text: error) { store.refresh() }
-                                    } else { ProgramsBoard(store: store, waitingRequest: waitingRequest) }
+                                    } else { ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest) }
                                 case .map:
                                     RoutingFlowView()
                                         .overlay(alignment: .bottomLeading) { mapStats.padding(DesignTokens.Space.twenty) }
@@ -94,6 +104,7 @@ struct CommandCentreView: View {
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                     .frame(width: onboarding && slackVisible ? 0 : nil)
                     .clipped()
+                    .overlay { outsideInspectorTarget }
                     if slackVisible && !onboarding { slackDivider }
                     SlackPanel(model: slack)
                         .frame(width: slackVisible ? (onboarding ? geometry.size.width : currentSlackWidth) : 0)
@@ -101,6 +112,13 @@ struct CommandCentreView: View {
                         .allowsHitTesting(slackVisible)
                         .accessibilityHidden(!slackVisible)
                         .clipped()
+                        .overlay { if slackVisible { outsideInspectorTarget } }
+                    if inspectorVisible, let item = workload.selection {
+                        WorkloadInspector(item: item, presentation: workload)
+                            .frame(width: DesignTokens.Layout.inspector)
+                            .padding(.vertical, DesignTokens.Space.sm)
+                            .padding(.trailing, DesignTokens.Space.sm)
+                    }
                 }
                 .coordinateSpace(name: "commandCentre")
                 .onAppear { windowWidth = geometry.size.width }
@@ -112,7 +130,7 @@ struct CommandCentreView: View {
             }.keyboardShortcut("r", modifiers: .command).hidden()
         }
         .background(UnifiedToolbar(title: tab.rawValue,
-            leading: AnyView(PulsarMark(size: 22).foregroundStyle(DesignTokens.text)),
+            leading: AnyView(PulsarMark(size: DesignTokens.Layout.mark).foregroundStyle(DesignTokens.text)),
             navigation: AnyView(SegmentedNav(selection: $tab, items: [
                 (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Map", 0)
             ])), trailing: AnyView(headerControls)))
@@ -137,7 +155,7 @@ struct CommandCentreView: View {
                     openPulsarTeam: { showsSettings = false; tab = .chief },
                     openSlack: { showsSettings = false; showSlack = true })
             }
-            .frame(width: 560, height: 680)
+            .frame(width: DesignTokens.Layout.settingsWidth, height: DesignTokens.Layout.settingsHeight)
             .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.xl))
             .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.xl))
         }
@@ -166,6 +184,7 @@ struct CommandCentreView: View {
             tab = .chief
             if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }
         }
+        .onChange(of: tab) { _, _ in workload.close() }
         .environment(viewModel)
         .task {
             let status = await setup.recheck(slack: slack)
@@ -177,30 +196,38 @@ struct CommandCentreView: View {
                 if status.requiredDone { onboardingComplete = true }
             }
         }
-        .frame(minWidth: 640, minHeight: 520)
+        .frame(minWidth: DesignTokens.Layout.minimumWindow, minHeight: DesignTokens.Layout.minimumHeight)
         .background(DesignTokens.surface)
         .foregroundStyle(DesignTokens.textPrimary)
         .tint(DesignTokens.accent)
     }
 
+    @ViewBuilder
+    private var outsideInspectorTarget: some View {
+        if inspectorVisible {
+            Color.clear.contentShape(Rectangle()).onTapGesture { workload.close() }
+                .accessibilityLabel("Close inspector").accessibilityAddTraits(.isButton)
+        }
+    }
+
     private var slackDivider: some View {
         let accent = DesignTokens.accent
         return Color.clear
-            .frame(width: 10)
+            .frame(width: DesignTokens.Layout.dividerHitArea)
             .overlay {
                 ZStack {
                     Rectangle()
                         .fill(dividerHovered || dragStartWidth != nil ? accent : DesignTokens.border)
-                        .frame(width: dividerHovered || dragStartWidth != nil ? 3 : 1)
+                        .frame(width: dividerHovered || dragStartWidth != nil ? DesignTokens.Layout.dividerActive : DesignTokens.Layout.border)
                     if dividerHovered || dragStartWidth != nil {
                         Icon(.gripVertical)
                         .foregroundStyle(DesignTokens.surface)
-                        .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.xxs)
+                        .padding(.vertical, DesignTokens.Space.xs).padding(.horizontal, DesignTokens.Space.xxs)
                         .background(accent, in: Capsule())
                         .transition(.opacity)
                     }
                 }
-                .animation(.easeOut(duration: 0.12), value: dividerHovered)
+                .animation(DesignTokens.Motion.easeOutExpo, value: dividerHovered)
             }
             .contentShape(Rectangle())
             .help("Drag to resize Slack, double-click for 50/50")
@@ -213,11 +240,11 @@ struct CommandCentreView: View {
             .onDisappear {
                 if dividerHovered { NSCursor.pop(); dividerHovered = false }
             }
-            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("commandCentre"))
+            .gesture(DragGesture(minimumDistance: DesignTokens.Layout.selection, coordinateSpace: .named("commandCentre"))
                 .onChanged { value in
                     if dragStartWidth == nil { dragStartWidth = currentSlackWidth }
                     let w = clampedSlackWidth(dragStartWidth! - value.translation.width)
-                    slackRatio = windowWidth > 0 ? Double(w / windowWidth) : 0.5
+                    slackRatio = panesWidth > 0 ? Double(w / panesWidth) : 0.5
                 }
                 .onEnded { _ in dragStartWidth = nil })
             // Simultaneous so the drag recogniser never swallows the double-click.
@@ -260,7 +287,7 @@ struct CommandCentreView: View {
             .accessibilityValue(viewModel.isMuted ? "Off" : "On")
             Button(action: toggleSlack) {
                 HStack(spacing: DesignTokens.Space.xs) {
-                    SlackAppIcon(size: 16)
+                    SlackAppIcon(size: DesignTokens.Layout.inlineIcon)
                     if slack.unread > 0 { Text("\(slack.unread)").pulsarText(.mono) }
                     else if slack.hasUnread { StatusDot(color: DesignTokens.accent) }
                 }
@@ -296,12 +323,12 @@ struct StatePill: View {
     let state: AgentNode.State
     var body: some View {
         HStack(spacing: DesignTokens.Space.xs) {
-            Circle().fill(state.color).frame(width: 6, height: 6)
+            StatusDot(color: state.color)
             Text(state.label)
         }
-        .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+        .pulsarText(.label)
         .foregroundStyle(DesignTokens.textSecondary)
-        .padding(.horizontal, 7).padding(.vertical, DesignTokens.Space.xxs)
+        .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
         .background(DesignTokens.raisedSurface, in: Capsule())
     }
 }
@@ -318,9 +345,9 @@ struct DroneFace: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-            .strokeBorder(droneColor(for: category), lineWidth: max(1, size / 18)))
+        .clipShape(RoundedRectangle(cornerRadius: size * DesignTokens.Layout.faceRadiusRatio, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: size * DesignTokens.Layout.faceRadiusRatio, style: .continuous)
+            .strokeBorder(droneColor(for: category), lineWidth: max(DesignTokens.Layout.border, size / DesignTokens.Layout.faceBorderRatio)))
         .help("\(category.capitalized) · \(droneRole(for: category))")
     }
 }
@@ -339,26 +366,26 @@ struct AgentChips: View {
                     if node.hasCodex { neutralChip("Codex") }
                 }
             }
-            .frame(height: 20)
+            .frame(height: DesignTokens.Space.twenty)
         }
     }
 
     private func neutralChip(_ name: String) -> some View {
-        Text(name).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-            .padding(.horizontal, 7).padding(.vertical, DesignTokens.Space.xxs)
+        Text(name).pulsarText(.label)
+            .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
             .background(DesignTokens.raisedSurface, in: Capsule())
             .lineLimit(1).fixedSize()
     }
 
     private func chip(_ c: String, speaking: Bool) -> some View {
         HStack(spacing: DesignTokens.Space.xs) {
-            DroneFace(category: c, size: 16)
-            Text(c.capitalized).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+            DroneFace(category: c, size: DesignTokens.Layout.inlineIcon)
+            Text(c.capitalized).pulsarText(.label)
             if speaking { Icon(.audioLines) }
         }
-        .padding(.leading, DesignTokens.Space.xxs).padding(.trailing, 7).padding(.vertical, DesignTokens.Space.xxs)
+        .padding(.leading, DesignTokens.Space.xxs).padding(.trailing, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
         .background(droneColor(for: c).opacity(speaking ? DesignTokens.Opacity.droneSpeaking : DesignTokens.Opacity.droneFill), in: Capsule())
-        .overlay(Capsule().strokeBorder(droneColor(for: c).opacity(speaking ? 1 : 0), lineWidth: 1.5))
+        .overlay(Capsule().strokeBorder(droneColor(for: c).opacity(speaking ? 1 : 0), lineWidth: DesignTokens.Layout.iconStroke))
         .lineLimit(1).fixedSize()
         .help("\(c.capitalized) is working in this session")
     }
@@ -368,309 +395,21 @@ private struct RunCount: View {
     let node: AgentNode
     var body: some View {
         if node.runCount > 1 {
-            Text("×\(node.runCount) runs").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+            Text("×\(node.runCount) runs").pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 .lineLimit(1).fixedSize()
         }
     }
 }
 
-private func ago(_ ms: Double) -> String {
-    let m = max(0, (Date().timeIntervalSince1970 * 1000 - ms) / 60_000)
-    if m < 1 { return "now" }
-    if m < 60 { return "\(Int(m))m" }
-    if m < 60 * 24 { return "\(Int(m / 60))h" }
-    return "\(Int(m / 1440))d"
-}
-
-private struct NeedsRow: View {
-    let item: NeedsItem
-    let source: SessionSource?
-    private var kindIcon: Icon.Name {
-        switch item.kind {
-        case .question: return .circleHelp
-        case .reviewReady, .pr: return .clipboardCheck
-        case .proposal: return .listTodo
-        case .blocked: return .ban
-        }
-    }
-
-    var body: some View {
-        let n = item.session
-        AgentCard {
-            HStack(alignment: .top, spacing: DesignTokens.Space.md) {
-                Icon(kindIcon, size: .medium)
-                    .foregroundStyle(item.kind == .blocked ? DesignTokens.danger : DesignTokens.textSecondary)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: DesignTokens.Space.sm) {
-                        Text(item.kind.rawValue.uppercased())
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .bold)).tracking(0.6)
-                            .foregroundStyle(item.kind == .blocked ? DesignTokens.danger : DesignTokens.textSecondary)
-                        Text("·").foregroundStyle(DesignTokens.textTertiary)
-                        Text(n.title).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)).lineLimit(1)
-                        RunCount(node: n)
-                        Spacer(minLength: 4)
-                        Text("waiting \(ago(item.since))").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).monospacedDigit()
-                    }
-                    Text(item.text).font(.system(size: DesignTokens.TypeSize.body)).lineLimit(1).fixedSize(horizontal: false, vertical: true)
-                    if let source, let section = source.section, section != n.title {
-                        SessionSourceChip(source: source, showsTitle: false)
-                    }
-                    if !n.detail.isEmpty && n.detail != item.text {
-                        Text(n.detail).font(.system(size: DesignTokens.TypeSize.caption)).lineLimit(1)
-                    }
-                    SessionActions(node: n, ask: item.text, suggestion: n.proposals.first { item.id.hasSuffix(":proposal:" + $0.id) }?.title)
-                    AgentChips(node: n)
-                }
-                VStack(spacing: 6) {
-                    if let link = item.link {
-                        Button("PR") { NSWorkspace.shared.open(link) }.buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption))
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct SessionActions: View {
-    let node: AgentNode
-    var ask: String? = nil
-    var section: String? = nil
-    var suggestion: String? = nil
-    @ObservedObject private var panel = ChiefOfStaffWebModel.shared
-
-    private func chat() {
-        var context = node.context
-        context.ask = ask ?? context.ask
-        context.section = section ?? context.section
-        context.suggestedReply = suggestion ?? context.suggestedReply
-        SessionLink.chat(context)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
-            if let suggested = suggestion ?? node.proposals.first?.title {
-                Text(suggested).font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
-            }
-            HStack(spacing: DesignTokens.Space.sm) {
-                Button { chat() } label: {
-                    HStack(spacing: DesignTokens.Space.xs) { Icon(.messagesSquare); Text("Chat") }
-                }.buttonStyle(SessionActionButton())
-                if !node.proposals.isEmpty { Button("Accept") { chat() }.buttonStyle(SessionActionButton()) }
-                if panel.contextSessionId == node.id, let notice = panel.pasteNotice {
-                    Text(notice).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
-                }
-                Spacer(minLength: 0)
-                Button { SessionLink.openInClaudeApp(node.id) } label: {
-                    Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
-                }
-                .buttonStyle(.plain).help("Open in Claude app").accessibilityLabel("Open in Claude app")
-            }
-        }
-    }
-}
-
+// Compatibility names for secondary surfaces still using these shared styles.
 struct SessionActionButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: DesignTokens.TypeSize.caption))
-            .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
-            .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small))
-            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.small).strokeBorder(DesignTokens.border))
-            .opacity(configuration.isPressed ? DesignTokens.Opacity.pressed : 1)
+        SecondaryButtonStyle().makeBody(configuration: configuration)
     }
 }
-
 struct InkCapsuleButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14).padding(.vertical, 5)
-            .background(DesignTokens.primaryButtonFill.opacity(configuration.isPressed ? DesignTokens.Opacity.pressed : 1), in: Capsule())
-    }
-}
-
-// MARK: - Programs board
-
-struct ProgramsBoard: View {
-    @ObservedObject var store: AgentMapStore
-    var waitingRequest = 0
-    @State private var expanded = Set<Column>()
-    @State private var filter: Filter = .active
-
-    private enum Filter: String, CaseIterable { case active = "Active", tucked = "Tucked away", all = "All" }
-    private enum Column: String, CaseIterable {
-        case waiting = "Waiting on you", moving = "Moving", stalled = "Stalled", idle = "Idle"
-        case done = "Done", quiet = "Gone quiet", tucked = "Tucked away"
-        var folded: Bool { self == .done || self == .quiet || self == .tucked }
-    }
-
-    private func column(_ node: AgentNode, needsIDs: Set<String>) -> Column {
-        if needsIDs.contains(node.id) { return .waiting }
-        if store.isTucked(node.id) { return .tucked }
-        if (node.state == .done || node.state == .idle),
-           Date().timeIntervalSince1970 * 1000 - node.lastActivityAt > TuckAway.quietPeriod { return .quiet }
-        switch node.state {
-        case .running: return .moving
-        case .stalled: return .stalled
-        case .done, .archived: return .done
-        case .idle: return .idle
-        case .waiting: return .idle
-        case .blocked: return .stalled
-        }
-    }
-
-    var body: some View {
-        let needs = store.snapshot.needsSessions()
-        let needsIDs = Set(needs.map(\.id))
-        let nodes = needs + store.snapshot.workloadNodes.filter { !needsIDs.contains($0.id) }
-        let tuckedCount = nodes.filter { store.isTucked($0.id) }.count
-        let links = CommandCentreConfig.load().0.programLinks
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Workload").font(.system(size: DesignTokens.TypeSize.title, weight: .semibold))
-                .padding(.horizontal, 18).padding(.top, 14)
-            Text("Your sessions, grouped")
-                .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
-                .padding(.horizontal, 18).padding(.top, 4)
-            if let error = store.tuckError {
-                HStack {
-                    Text(error).font(.system(size: DesignTokens.TypeSize.caption))
-                    Button("Retry") { store.windowOpened() }
-                }.padding(.horizontal, 18)
-            }
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(Column.allCases, id: \.self) { col in
-                            columnView(col, cards: nodes.filter { column($0, needsIDs: needsIDs) == col }, links: links)
-                                .id(col)
-                        }
-                    }.padding(DesignTokens.Space.lg)
-                }
-                .onAppear { if waitingRequest > 0 { filter = .active; proxy.scrollTo(Column.waiting, anchor: .leading) } }
-                .onChange(of: waitingRequest) { _, _ in filter = .active; proxy.scrollTo(Column.waiting, anchor: .leading) }
-            }
-            HStack(spacing: 6) {
-                ForEach(Filter.allCases, id: \.self) { choice in
-                    if choice != .active { Text("·").foregroundStyle(DesignTokens.textTertiary) }
-                    Button(choice == .tucked ? "Tucked away (\(tuckedCount))" : choice.rawValue) {
-                        filter = choice
-                        if choice == .tucked { expanded.insert(.tucked) }
-                    }
-                        .buttonStyle(.plain)
-                        .font(.system(size: DesignTokens.TypeSize.caption, weight: filter == choice ? .bold : .regular))
-                        .foregroundStyle(filter == choice ? DesignTokens.textPrimary : DesignTokens.textSecondary)
-                }
-            }.padding(.horizontal, 18).padding(.bottom, 10)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { _ in store.workloadScrolling(true) }
-        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didEndLiveScrollNotification)) { _ in store.workloadScrolling(false) }
-        .onDisappear { store.workloadScrolling(false) }
-    }
-
-    private func columnView(_ col: Column, cards: [AgentNode], links: [String: String]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                if expanded.contains(col) { expanded.remove(col) } else {
-                    expanded.insert(col)
-                    if (col == .tucked && filter == .active) || (col != .tucked && filter == .tucked) { filter = .all }
-                }
-            } label: {
-                HStack {
-                    Text("\(col.rawValue) (\(cards.count))")
-                    Spacer()
-                    if col.folded { Text(expanded.contains(col) ? "−" : "+") }
-                }
-                .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                .monospacedDigit()
-            }.buttonStyle(.plain).disabled(!col.folded)
-            if !cards.isEmpty && (!col.folded || expanded.contains(col)) && (filter == .all || (filter == .tucked ? col == .tucked : col != .tucked)) {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(cards) { node in
-                            VStack(spacing: 10) {
-                                if col == .waiting {
-                                    ForEach(store.snapshot.needs.filter { $0.session.id == node.id }) { item in
-                                        NeedsRow(item: item, source: store.snapshot.source(for: node.id))
-                                    }
-                                } else {
-                                    ProgramCard(section: section(node.id), node: node, state: node.state,
-                                                link: links[node.id].flatMap(URL.init(string:)))
-                                    ForEach(store.snapshot.quietNeeds.filter { $0.session.id == node.id }) { item in
-                                        NeedsRow(item: item, source: store.snapshot.source(for: node.id))
-                                    }
-                                }
-                            }.contextMenu { cardMenu(node) }
-                        }
-                    }
-                }
-            }
-        }.frame(width: cards.isEmpty ? 120 : 260, alignment: .topLeading)
-    }
-
-    private func section(_ id: String) -> String {
-        func contains(_ node: AgentNode) -> Bool {
-            node.id == id || node.olderRuns.contains { $0.id == id } || node.children.contains(where: contains)
-        }
-        return store.snapshot.sections.first { $0.roots.contains(where: contains) }?.name ?? "Session"
-    }
-
-    @ViewBuilder
-    private func cardMenu(_ node: AgentNode) -> some View {
-        if store.isTucked(node.id) {
-            Button("Bring back") { store.bringBack(node.id) }
-        } else {
-            Button("Tuck away") { store.tuck(node.id) }
-                .disabled(!store.snapshot.tuckSessions.contains { $0.id == node.id && TuckAway.canTuck($0, record: store.cleared[node.id]) })
-        }
-        Toggle("Keep", isOn: Binding(
-            get: { store.cleared[node.id]?.keep == true },
-            set: { _ in store.keep(node.id) }))
-    }
-
-}
-
-private struct ProgramCard: View {
-    let section: String
-    let node: AgentNode
-    let state: AgentNode.State
-    let link: URL?
-    var body: some View {
-        AgentCard(drone: node.agents.first) {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text(section.uppercased()).font(.system(size: DesignTokens.TypeSize.caption, weight: .bold)).tracking(0.6).foregroundStyle(DesignTokens.textSecondary)
-                    Spacer()
-                    StatePill(state: state)
-                }
-                HStack {
-                    Text(node.title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold)).lineLimit(2)
-                    RunCount(node: node)
-                }
-                if !node.detail.isEmpty {
-                    Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
-                }
-                SessionActions(node: node, section: section)
-                AgentChips(node: node)
-                HStack(spacing: DesignTokens.Space.sm) {
-                    Text(ago(node.lastActivityAt) == "now" ? "just now" : "\(ago(node.lastActivityAt)) ago").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textTertiary)
-                    if !node.children.isEmpty {
-                        Text("\(node.children.count) sub-session\(node.children.count == 1 ? "" : "s")")
-                            .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textTertiary)
-                    }
-                    Spacer()
-                    ForEach(node.prs.filter { $0.state == "OPEN" }, id: \.number) { pr in
-                        Button("#\(pr.number)") { if let u = pr.url.flatMap(URL.init(string:)) { NSWorkspace.shared.open(u) } }
-                            .buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                    }
-                    if let link {
-                        Button("Tracker") { NSWorkspace.shared.open(link) }
-                            .buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption))
-                    }
-                }
-            }
-        }
+        PrimaryButtonStyle().makeBody(configuration: configuration)
     }
 }
 
@@ -682,7 +421,7 @@ struct AgentMapList: View {
     var body: some View {
         let snap = store.snapshot
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
                 Legend()
                 if let error = snap.error { Text(error).foregroundStyle(DesignTokens.textSecondary) }
                 if let cos = snap.chiefOfStaff {
@@ -691,7 +430,7 @@ struct AgentMapList: View {
                 ForEach(snap.sections) { section in
                     group(section.name) {
                         if section.roots.isEmpty {
-                            Text("No sessions").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textTertiary)
+                            Text("No sessions").pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
                         }
                         ForEach(section.roots) { AgentTree(node: $0) }
                     }
@@ -703,7 +442,7 @@ struct AgentMapList: View {
 
     private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
-            Text(title).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)).foregroundStyle(DesignTokens.textSecondary)
+            Text(title).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
             content()
         }
     }
@@ -711,11 +450,11 @@ struct AgentMapList: View {
 
 private struct Legend: View {
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: DesignTokens.Space.md) {
             ForEach([AgentNode.State.running, .idle, .stalled, .waiting, .blocked, .done], id: \.self) { s in
-                HStack(spacing: 5) {
-                    Circle().fill(s.color).frame(width: 7, height: 7)
-                    Text(s.label).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                HStack(spacing: DesignTokens.Space.xs) {
+                    StatusDot(color: s.color)
+                    Text(s.label).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 }
             }
         }
@@ -725,13 +464,13 @@ private struct Legend: View {
 private struct AgentTree: View {
     let node: AgentNode
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
             AgentRow(node: node)
             if !node.children.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     ForEach(node.children) { AgentTree(node: $0) }
                 }
-                .padding(.leading, 18)
+                .padding(.leading, DesignTokens.Space.lg)
             }
         }
     }
@@ -743,24 +482,24 @@ struct AgentRow: View {
     var body: some View {
         Button { SessionLink.open(node) } label: {
             AgentCard(drone: node.agents.first, emphasis: node.state == .running) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     HStack(spacing: DesignTokens.Space.sm) {
-                        Text(node.title).font(.system(size: DesignTokens.TypeSize.body, weight: node.depth == 0 ? .semibold : .regular)).lineLimit(1)
+                        Text(node.title).pulsarText(.title).lineLimit(1)
                         RunCount(node: node)
                         if let r = node.region {
-                            Text(r).font(.system(size: DesignTokens.TypeSize.caption, weight: .bold))
-                                .padding(.horizontal, 5).padding(.vertical, 1)
+                            Text(r).pulsarText(.label)
+                                .padding(.horizontal, DesignTokens.Space.xs).padding(.vertical, DesignTokens.Space.xxs)
                                 .background(DesignTokens.raisedSurface, in: Capsule())
                         }
-                        Spacer(minLength: 6)
+                        Spacer(minLength: DesignTokens.Space.sm)
                         if node.openPRs > 0 {
                             HStack(spacing: DesignTokens.Space.xs) { Icon(.gitPullRequest); Text("\(node.openPRs)") }
-                                .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                                .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         }
                         StatePill(state: node.state)
                     }
                     if !node.detail.isEmpty {
-                        Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                        Text(node.detail).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }
                     AgentChips(node: node)
                 }
@@ -826,13 +565,13 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
 
     private func makeWindow() -> NSWindow {
         let w = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+            contentRect: NSRect(x: 0, y: 0, width: DesignTokens.Layout.windowWidth, height: DesignTokens.Layout.windowHeight),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         w.title = "Orchestrator"
         w.toolbarStyle = .unified
         w.titlebarAppearsTransparent = true
-        w.minSize = NSSize(width: 640, height: 520)
+        w.minSize = NSSize(width: DesignTokens.Layout.minimumWindow, height: DesignTokens.Layout.minimumHeight)
         installNavigationMenu()
         w.collectionBehavior = [.fullScreenPrimary, .managed]
         w.isReleasedWhenClosed = false

@@ -210,6 +210,7 @@ struct SetupView: View {
                     .pulsarText(.body).foregroundStyle(DesignTokens.textSecondary)
             }
         }
+        .buttonStyle(SecondaryButtonStyle())
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background(DesignTokens.raised)
@@ -228,38 +229,37 @@ struct SetupView: View {
         }
         .sheet(item: $panel) { selected in
             VStack {
-                Button("Back to setup") { panel = nil }.buttonStyle(.borderless)
+                Button("Back to setup") { panel = nil }.buttonStyle(GhostButtonStyle())
                 if selected == .team { ChiefOfStaffPanel(model: .shared) }
                 else { SlackPanel(model: slack) }
-            }.padding().frame(width: 800, height: 640).tint(DesignTokens.accent)
+            }.padding(DesignTokens.Space.lg).frame(width: DesignTokens.Layout.setupWidth, height: DesignTokens.Layout.minimumWindow).tint(DesignTokens.accent)
         }
     }
 
     private var slackSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
             Text("Slack").pulsarText(.body)
             HStack {
                 Text(slack.signedIn ? "Signed in to Slack" + (slack.workspaceName.map { " · \($0)" } ?? "") : "Not signed in")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
-                Spacer(minLength: 8)
+                Spacer(minLength: DesignTokens.Space.sm)
                 Button("Sign out of Slack") { slack.signOut() }.disabled(!slack.signedIn)
-                    .buttonStyle(.borderless).disabled(slack.signingOut)
+                    .buttonStyle(GhostButtonStyle()).disabled(slack.signingOut)
             }
             HStack {
                 Text("Text size").pulsarText(.label)
-                Spacer(minLength: 8)
+                Spacer(minLength: DesignTokens.Space.sm)
                 Picker("Text size", selection: $slackZoom) {
                     Text("Smaller").tag(0.8)
                     Text("Default").tag(0.85)
                     Text("Larger").tag(1.0)
                 }
                 .pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                .frame(width: 230)
+                .frame(width: DesignTokens.Layout.zoomPicker)
             }
         }
-        .padding(DesignTokens.Space.md)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous).strokeBorder(DesignTokens.border))
+        .padding(DesignTokens.Space.card)
+        .modifier(CardStyle())
     }
 
     // MARK: Steps
@@ -276,12 +276,12 @@ struct SetupView: View {
         return StepCard(number: 1, title: "Voice model (Kokoro)", done: done, status: status) {
             switch phase {
             case .installed:
-                Button("Remove") { kokoro.delete() }.buttonStyle(.borderless)
+                Button("Remove") { kokoro.delete() }.buttonStyle(GhostButtonStyle())
             case .downloading(let f):
-                ProgressView(value: f).frame(width: 140)
-                Button("Cancel") { kokoro.cancel() }.buttonStyle(.borderless)
+                ProgressView(value: f).frame(width: DesignTokens.Layout.progress)
+                Button("Cancel") { kokoro.cancel() }.buttonStyle(GhostButtonStyle())
             default:
-                Button("Download") { kokoro.download() }.buttonStyle(InkCapsuleButton())
+                Button("Download") { kokoro.download() }.buttonStyle(PrimaryButtonStyle())
             }
         }
     }
@@ -293,7 +293,7 @@ struct SetupView: View {
                         status: done ? "Wired in: \(groups.joined(separator: ", "))\(model.pluginInstalled ? ", Pulsar: Chief of Staff" : "")."
                                      : "Choose what to add. You'll see every change before anything is written, and your settings are backed up first.") {
             if done {
-                Button("Uninstall") { model.uninstall() }.buttonStyle(.borderless).disabled(model.busy)
+                Button("Uninstall") { model.uninstall() }.buttonStyle(GhostButtonStyle()).disabled(model.busy)
             }
         } extra: {
             VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
@@ -313,12 +313,12 @@ struct SetupView: View {
                         .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Check again") { model.checkPluginSource() }
-                        .buttonStyle(.borderless).disabled(model.checkingPluginSource)
+                        .buttonStyle(GhostButtonStyle()).disabled(model.checkingPluginSource)
                 }
                 HStack(spacing: DesignTokens.Space.sm) {
-                    Button("Preview changes") { model.makePreview() }.buttonStyle(.bordered).disabled(!model.claudeCodeReady)
+                    Button("Preview changes") { model.makePreview() }.buttonStyle(SecondaryButtonStyle()).disabled(!model.claudeCodeReady)
                     Button(done ? "Update" : "Install") { model.install() }
-                        .buttonStyle(InkCapsuleButton()).disabled(model.busy || !model.claudeCodeReady)
+                        .buttonStyle(PrimaryButtonStyle()).disabled(model.busy || !model.claudeCodeReady)
                     if model.busy { ProgressView().controlSize(.small) }
                 }
                 if let p = model.preview { previewList(p) }
@@ -341,7 +341,7 @@ struct SetupView: View {
     }
 
     private func optionLabel(_ g: SetupGroup, extra: String?) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
             Text(g.title).pulsarText(.body)
             Text([g.detail, extra].compactMap { $0 }.joined(separator: " ")).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -349,7 +349,7 @@ struct SetupView: View {
     }
 
     private func previewList(_ changes: [SetupChange]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
             Text(changes.contains { $0.isChange } ? "These changes will be made:" : "Nothing to change — already set up.")
                 .pulsarText(.label)
             ForEach(SetupGroup.allCases, id: \.self) { g in
@@ -357,7 +357,7 @@ struct SetupView: View {
                 if !items.isEmpty {
                     Text(g.title).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).padding(.top, DesignTokens.Space.xxs)
                     ForEach(items) { c in
-                        HStack(alignment: .top, spacing: 6) {
+                        HStack(alignment: .top, spacing: DesignTokens.Space.sm) {
                             Icon(c.isChange ? .circlePlus : .circleEqual).foregroundStyle(c.isChange ? DesignTokens.textPrimary : DesignTokens.textSecondary)
                             Text(c.text).pulsarText(.mono).foregroundStyle(c.isChange ? DesignTokens.textPrimary : DesignTokens.textSecondary)
                         }
@@ -365,8 +365,8 @@ struct SetupView: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.md)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
+        .padding(DesignTokens.Space.card)
+        .modifier(CardStyle())
     }
 
     private func note(_ text: String, icon: Icon.Name, tint: Color) -> some View {
@@ -392,24 +392,23 @@ private struct StepCard<Actions: View, Extra: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
             HStack(alignment: .top, spacing: DesignTokens.Space.md) {
                 ZStack {
-                    Circle().fill(done ? DesignTokens.textPrimary : DesignTokens.raisedSurface).frame(width: 26, height: 26)
+                    Circle().fill(done ? DesignTokens.textPrimary : DesignTokens.raisedSurface).frame(width: DesignTokens.Layout.stepNumber, height: DesignTokens.Layout.stepNumber)
                     if done { Icon(.check).foregroundStyle(DesignTokens.surface) }
                     else { Text("\(number)").pulsarText(.label) }
                 }
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
                     Text(title).pulsarText(.body)
                     Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: DesignTokens.Space.sm)
                 HStack(spacing: DesignTokens.Space.sm) { actions }
             }
-            extra.padding(.leading, 38)
+            extra.padding(.leading, DesignTokens.Layout.stepInset)
         }
-        .padding(DesignTokens.Space.md)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous).strokeBorder(DesignTokens.border))
+        .padding(DesignTokens.Space.card)
+        .modifier(CardStyle())
     }
 }
