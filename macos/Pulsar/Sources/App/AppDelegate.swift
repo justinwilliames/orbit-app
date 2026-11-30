@@ -63,14 +63,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // so launchd's KeepAlive{SuccessfulExit=false} won't relaunch it.
             exit(0)
         }
-        #if DEBUG
-        // Dev-only screenshot override; nil leaves appearance under macOS control.
+        // Dev-only screenshot override (unset in normal use); nil leaves appearance
+        // under macOS control. Not DEBUG-gated: screenshots are taken of release builds.
         switch ProcessInfo.processInfo.environment["PULSAR_APPEARANCE"] {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
         default: NSApp.appearance = nil
         }
-        #endif
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
         source.setEventHandler {
