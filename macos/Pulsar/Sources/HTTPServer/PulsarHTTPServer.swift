@@ -285,6 +285,16 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.json(StopResponse(stopped: true, dropped: dropped))
         }
 
+        // GET /drones — every in-flight sub-agent drone with the Claude Code
+        // session that spawned it, so the Command Centre can show which named
+        // agent is working in which session.
+        router.get("/drones") { _, _ -> Response in
+            let drones = await audioQueue.inFlightDronesDetailedSnapshot().map {
+                DroneInfo(agent_id: $0.agentId, category: $0.category, session_id: $0.sessionId)
+            }
+            return try Self.json(DronesResponse(drones: drones))
+        }
+
         router.get("/queue") { request, _ -> Response in
             return try await Self.handleQueue(request: request, audioQueue: audioQueue)
         }
@@ -1268,6 +1278,9 @@ final class PulsarHTTPServer: @unchecked Sendable {
         e.outputFormatting = []
         return e
     }()
+
+    struct DroneInfo: Encodable { let agent_id: String; let category: String; let session_id: String? }
+    struct DronesResponse: Encodable { let drones: [DroneInfo] }
 
     nonisolated private static func json<T: Encodable>(
         _ value: T,

@@ -133,7 +133,20 @@ struct DaemonAPI: Sendable {
 
     // MARK: - Private
 
-    @discardableResult
+    // MARK: - Drones
+
+    struct InFlightDrone: Decodable, Sendable {
+        let agent_id: String
+        let category: String
+        let session_id: String?
+    }
+    private struct DronesResponse: Decodable { let drones: [InFlightDrone] }
+
+    /// In-flight sub-agent drones with the Claude Code session that spawned each.
+    func fetchDrones() async -> [InFlightDrone] {
+        (try? await get(DronesResponse.self, url: baseURL.appendingPathComponent("drones")).drones) ?? []
+    }
+
     // MARK: - Speech
 
     /// Enqueue a line on Pulsar's own voice queue, tagged to a drone and the
@@ -149,6 +162,7 @@ struct DaemonAPI: Sendable {
         }
     }
 
+    @discardableResult
     private func post(_ path: String, body: [String: Any]? = nil) async throws -> Data {
         var request = Self.authorized(baseURL.appendingPathComponent(path))
         request.httpMethod = "POST"

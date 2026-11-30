@@ -7,7 +7,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var floatingPanel: FloatingPanelController?
     private var httpServer: PulsarHTTPServer?
     private var aboutWindow: NSWindow?
-    fileprivate lazy var commandCentre = CommandCentreWindowController()
+    /// Live map of the user's Claude sessions — polled for the whole app
+    /// lifetime so the menu-bar count and spoken updates work with the window closed.
+    let agentStore = AgentMapStore()
+    fileprivate lazy var commandCentre = CommandCentreWindowController(store: agentStore, viewModel: viewModel)
     /// Direct handle for SwiftUI views: under @NSApplicationDelegateAdaptor,
     /// `NSApp.delegate` is SwiftUI's proxy, so casting it to AppDelegate fails.
     private(set) static weak var shared: AppDelegate?
@@ -62,6 +65,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
+        agentStore.onChange = { snap in
+            let n = snap.needs.count
+            NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
+        }
+        agentStore.start()
         DistributedNotificationCenter.default().addObserver(
             forName: AppDelegate.openCommandCentreNotification, object: nil, queue: .main
         ) { note in

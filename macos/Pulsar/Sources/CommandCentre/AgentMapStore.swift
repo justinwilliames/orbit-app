@@ -16,11 +16,12 @@ import SwiftUI
 struct AgentNode: Identifiable, Hashable, Sendable {
     enum Role: String, Sendable { case chiefOfStaff, orchestrator, program, region }
     enum State: String, Sendable {
-        case running, waiting, blocked, done, idle, archived
+        case running, stalled, waiting, blocked, done, idle, archived
 
         var label: String {
             switch self {
-            case .running: return "Running"
+            case .running: return "Firing"
+            case .stalled: return "Stalled"
             case .waiting: return "Waiting on you"
             case .blocked: return "Blocked"
             case .done: return "Done"
@@ -31,6 +32,7 @@ struct AgentNode: Identifiable, Hashable, Sendable {
         var color: Color {
             switch self {
             case .running: return .green
+            case .stalled: return .yellow
             case .waiting: return .orange
             case .blocked: return .red
             case .done: return .blue
@@ -48,10 +50,40 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     let state: State
     let detail: String
     let openPRs: Int
+    var prs: [PR] = []
+    /// Proposal cards this session put up that the user hasn't started or dismissed.
+    var proposals: [Proposal] = []
     let lastActivityAt: Double
     /// The drone that speaks for this node's subtree (its orchestrator's drone).
     let drone: String
+    /// Claude Code (CLI) session ids behind this desktop session — how Pulsar's
+    /// sub-agent hooks and spoken lines name it.
+    var cliIds: [String] = []
+    /// Named Pulsar agents (sub-agent drones) working in this session right now.
+    var agents: [String] = []
     var children: [AgentNode]
+
+    /// True when a spoken line's `session_ref` (host id minus `local_`, or a
+    /// CLI session id) points at this session.
+    func matches(sessionRef ref: String?) -> Bool {
+        guard let ref, !ref.isEmpty else { return false }
+        return id == ref || id == "local_" + ref || cliIds.contains(ref)
+    }
+}
+
+struct PR: Hashable, Sendable { let number: Int; let url: String?; let state: String }
+struct Proposal: Hashable, Sendable { let id: String; let title: String; let createdAt: Double }
+
+/// One thing waiting on the user, from any session.
+struct NeedsItem: Identifiable, Hashable, Sendable {
+    enum Kind: String, Sendable { case question = "Question", blocked = "Blocked", proposal = "Proposal", pr = "Pull request" }
+    let id: String
+    let kind: Kind
+    let session: AgentNode
+    let text: String
+    /// ms since epoch — when it started waiting (best available signal).
+    let since: Double
+    var link: URL?
 }
 
 struct AgentSection: Identifiable, Hashable, Sendable {
@@ -70,6 +102,34 @@ struct AgentMapSnapshot: Sendable {
         allNodes.filter { $0.state == .waiting || $0.state == .blocked }
             .sorted { $0.lastActivityAt > $1.lastActivityAt }
     }
+
+    /// Everything waiting on the user, newest first: questions and blocks from
+    /// the session's own end-of-turn summary, unanswered proposal cards, and
+    /// open PRs on sessions that have finished their part.
+    var needs: [NeedsItem] {
+        var out: [NeedsItem] = []
+        for n in allNodes where n.state != .archived {
+            if n.state == .blocked || n.state == .waiting {
+                out.append(NeedsItem(
+                    id: "\(n.id):ask:\(n.detail.hashValue)", kind: n.state == .blocked ? .blocked : .question,
+                    session: n, text: n.detail.isEmpty ? "Waiting for your reply." : n.detail, since: n.lastActivityAt))
+            }
+            for p in n.proposals {
+                out.append(NeedsItem(id: "\(n.id):proposal:\(p.id)", kind: .proposal, session: n,
+                                     text: "Proposed a new session: \(p.title)", since: p.createdAt))
+            }
+            if n.state == .done || n.state == .idle {
+                for pr in n.prs where pr.state == "OPEN" {
+                    out.append(NeedsItem(id: "\(n.id):pr:\(pr.number)", kind: .pr, session: n,
+                                         text: "PR #\(pr.number) is open — review or merge.", since: n.lastActivityAt,
+                                         link: pr.url.flatMap(URL.init(string:))))
+                }
+            }
+        }
+        return out.sorted { $0.since > $1.since }
+    }
+
+    var stalledCount: Int { allNodes.filter { $0.state == .stalled }.count }
 
     var allNodes: [AgentNode] {
         var out: [AgentNode] = []
@@ -93,6 +153,11 @@ struct CommandCentreConfig: Sendable {
     var chiefOfStaffSessionId: String?
     var regions: [String] = []
     var drones: [String: String] = [:]
+    /// Minutes without activity mid-turn before a session counts as stalled.
+    var stalledAfterMinutes: Double = 10
+    /// Optional links from a program's session id to the user's own tracker
+    /// (Linear, Notion, Jira…). Shown on the Programs board; nothing is synced.
+    var programLinks: [String: String] = [:]
 
     static var url: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -107,6 +172,8 @@ struct CommandCentreConfig: Sendable {
         c.chiefOfStaffSessionId = raw["chiefOfStaffSessionId"] as? String
         c.regions = (raw["regions"] as? [String] ?? []).filter { !$0.isEmpty }
         c.drones = raw["drones"] as? [String: String] ?? [:]
+        c.stalledAfterMinutes = (raw["stalledAfterMinutes"] as? NSNumber)?.doubleValue ?? 10
+        c.programLinks = raw["programLinks"] as? [String: String] ?? [:]
         return (c, raw)
     }
 
@@ -139,6 +206,11 @@ final class AgentMapReader: @unchecked Sendable {
         let needsAction: String
         let detail: String
         let openPRs: Int
+        let cliIds: [String]
+        let prs: [PR]
+        let proposals: [Proposal]
+        let turnOpen: Bool
+        let awaitingPerson: Bool
     }
 
     /// A session counts as running when the app wrote its record this recently.
@@ -222,7 +294,10 @@ final class AgentMapReader: @unchecked Sendable {
             if s.isArchived { return .archived }
             if now - s.lastActivityAt < Self.runningWindowMs { return .running }
             if s.category == "blocked" { return .blocked }
-            if s.category == "needs_input" || s.category == "review_ready" || !s.needsAction.isEmpty { return .waiting }
+            if s.awaitingPerson || s.category == "needs_input" || s.category == "review_ready" || !s.needsAction.isEmpty { return .waiting }
+            // Heuristic from files alone: a turn is open but nothing has been
+            // written for a while. Can misfire on sessions the app left mid-edge.
+            if s.turnOpen && now - s.lastActivityAt > config.stalledAfterMinutes * 60_000 { return .stalled }
             if s.category == "completed" { return .done }
             return .idle
         }
@@ -246,15 +321,16 @@ final class AgentMapReader: @unchecked Sendable {
                 id: id, title: s.title, depth: depth,
                 role: depth == 0 ? .orchestrator : (region != nil ? .region : .program),
                 region: region, state: state(s), detail: s.detail, openPRs: s.openPRs,
-                lastActivityAt: s.lastActivityAt, drone: myDrone, children: children)
+                prs: s.prs, proposals: s.proposals,
+                lastActivityAt: s.lastActivityAt, drone: myDrone, cliIds: s.cliIds, children: children)
         }
 
         var snap = AgentMapSnapshot(sessionFileCount: S.count)
         if let cosId, let s = S[cosId] {
             snap.chiefOfStaff = AgentNode(
                 id: cosId, title: s.title, depth: 0, role: .chiefOfStaff, region: nil,
-                state: state(s), detail: s.detail, openPRs: s.openPRs,
-                lastActivityAt: s.lastActivityAt, drone: "pulsar", children: [])
+                state: state(s), detail: s.detail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
+                lastActivityAt: s.lastActivityAt, drone: "pulsar", cliIds: s.cliIds, children: [])
             seen.insert(cosId)
         }
 
@@ -302,7 +378,28 @@ final class AgentMapReader: @unchecked Sendable {
             parent: detached ? nil : sf?["sessionId"] as? String,
             category: pts["status_category"] as? String,
             needsAction: needs, detail: detail,
-            openPRs: prs.filter { ($0["state"] as? String) == "OPEN" }.count)
+            openPRs: prs.filter { ($0["state"] as? String) == "OPEN" }.count,
+            cliIds: Array(Set([d["cliSessionId"], d["lastAssistantCliSessionId"]].compactMap { $0 as? String })),
+            prs: prs.compactMap { p in
+                (p["prNumber"] as? Int).map { PR(number: $0, url: p["url"] as? String, state: p["state"] as? String ?? "") }
+            },
+            proposals: proposals(d),
+            // A turn the user started that hasn't reached its end edge yet.
+            turnOpen: ((d["latestUserFrameAt"] as? NSNumber)?.doubleValue ?? 0)
+                > ((d["lastTurnEdgeAt"] as? NSNumber)?.doubleValue ?? 0),
+            awaitingPerson: (d["interruptedAwaitingPerson"] as? Bool) ?? false)
+    }
+
+    /// Unresolved, unexpired proposal cards. Only ids, titles and times are
+    /// kept; the brief text is never read into the app.
+    private static func proposals(_ d: [String: Any]) -> [Proposal] {
+        let resolved = Set((d["resolvedBackgroundTaskSuggestions"] as? [String: Any])?.keys.map { $0 } ?? [])
+        let now = Date().timeIntervalSince1970 * 1000
+        return ((d["backgroundTaskSuggestions"] as? [[String: Any]]) ?? []).compactMap { t in
+            guard let id = t["id"] as? String, !resolved.contains(id) else { return nil }
+            if let exp = (t["expiresAt"] as? NSNumber)?.doubleValue, exp < now { return nil }
+            return Proposal(id: id, title: t["title"] as? String ?? "Untitled", createdAt: (t["createdAt"] as? NSNumber)?.doubleValue ?? 0)
+        }
     }
 
     /// The drone cast minus Pulsar (the Chief of Staff's own voice) and the
@@ -335,6 +432,9 @@ final class AgentMapStore: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var lastStates: [String: AgentNode.State]?
     private var lastSpoken: [String: Date] = [:]
+    private var announcedNeeds = Set<String>()
+    /// Called after every refresh (menu-bar and Dock badges).
+    var onChange: ((AgentMapSnapshot) -> Void)?
 
     func start() {
         guard pollTask == nil else { return }
@@ -342,8 +442,9 @@ final class AgentMapStore: ObservableObject {
             while !Task.isCancelled {
                 guard let reader = self?.reader else { return }
                 let snap = await Task.detached(priority: .utility) { reader.build() }.value
+                let drones = await DaemonAPI().fetchDrones()
                 guard let self else { return }
-                self.apply(snap)
+                self.apply(Self.attach(drones, to: snap))
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -358,35 +459,52 @@ final class AgentMapStore: ObservableObject {
         let reader = self.reader
         Task {
             let snap = await Task.detached(priority: .userInitiated) { reader.build() }.value
-            self.apply(snap)
+            let drones = await DaemonAPI().fetchDrones()
+            self.apply(Self.attach(drones, to: snap))
         }
+    }
+
+    /// Put each in-flight sub-agent drone on the session that spawned it.
+    nonisolated static func attach(_ drones: [DaemonAPI.InFlightDrone], to snap: AgentMapSnapshot) -> AgentMapSnapshot {
+        var bySession: [String: [String]] = [:]
+        for d in drones { if let sid = d.session_id { bySession[sid, default: []].append(d.category) } }
+        guard !bySession.isEmpty else { return snap }
+        func fill(_ n: AgentNode) -> AgentNode {
+            var n = n
+            n.agents = Array(Set(n.cliIds.flatMap { bySession[$0] ?? [] })).sorted()
+            n.children = n.children.map(fill)
+            return n
+        }
+        var out = snap
+        out.chiefOfStaff = out.chiefOfStaff.map(fill)
+        out.sections = out.sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill)) }
+        return out
     }
 
     private func apply(_ snap: AgentMapSnapshot) {
         let nodes = snap.allNodes
+        let needs = snap.needs
         if let previous = lastStates {
-            for n in nodes {
-                guard let was = previous[n.id], was != n.state else { continue }
-                announce(n, from: was)
+            // A session that just finished.
+            for n in nodes where n.state == .done && previous[n.id] == .running {
+                speak(n, "\(n.title) is done. \(n.detail)")
+            }
+            // Each new thing waiting on the user, announced once.
+            for item in needs where !announcedNeeds.contains(item.id) {
+                speak(item.session, "\(item.session.title): \(item.text)")
             }
         }
+        announcedNeeds.formUnion(needs.map(\.id))
         lastStates = Dictionary(nodes.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         snapshot = snap
         loading = false
+        onChange?(snap)
     }
 
-    /// Speak a transition worth hearing: an agent that now needs the user, or
-    /// one that finished. At most once a minute per session, so a session that
-    /// flaps between states doesn't talk over everyone else.
-    private func announce(_ n: AgentNode, from: AgentNode.State) {
+    /// Speak through Pulsar's own queue in the session's drone voice. At most
+    /// once a minute per session, so a busy session can't talk over the rest.
+    private func speak(_ n: AgentNode, _ line: String) {
         guard speakUpdates else { return }
-        let line: String
-        switch n.state {
-        case .blocked: line = "\(n.title) is blocked. \(n.detail)"
-        case .waiting: line = "\(n.title) is waiting on you. \(n.detail)"
-        case .done where from == .running: line = "\(n.title) is done. \(n.detail)"
-        default: return
-        }
         if let t = lastSpoken[n.id], Date().timeIntervalSince(t) < 60 { return }
         lastSpoken[n.id] = Date()
         let text = String(line.trimmingCharacters(in: .whitespacesAndNewlines).prefix(220))

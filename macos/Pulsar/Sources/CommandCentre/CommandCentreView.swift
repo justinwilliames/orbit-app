@@ -1,214 +1,159 @@
 import AppKit
 import SwiftUI
 
-/// The Command Centre window: the agent map (with each orchestrator's drone)
-/// beside Slack, and a toolbar that tiles the real Claude desktop app next to it.
+/// The Command Centre window. Black-and-white chrome; the only colour comes from
+/// the drones, so a card's border says which named agent it belongs to.
+///
+/// Three views over the same live data — Needs you (default), Programs, Map —
+/// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
+    enum Tab: String, CaseIterable { case needs = "Needs you", programs = "Programs", map = "Map" }
+
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var workspace: WorkspaceStatus
+    let viewModel: DashboardViewModel
     let arrange: () async -> WorkspaceArranger.Outcome
 
-    private var banner: WorkspaceArranger.Outcome? { workspace.outcome }
+    @State private var tab: Tab = .needs
     @State private var arranging = false
-    @State private var showSlack = true
+    @AppStorage("commandCentre.showSlack") private var showSlack = true
+
+    /// Phone width: Slack stays a slim side panel, never the main view.
+    static let slackWidth: CGFloat = 400
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-            if let banner, banner != .arranged { bannerView(banner) }
+            header
+            if let o = workspace.outcome, o != .arranged { banner(o) }
             Divider()
-            HSplitView {
-                AgentMapList(store: store)
-                    .frame(minWidth: 300, idealWidth: 380)
+            HStack(spacing: 0) {
+                Group {
+                    switch tab {
+                    case .needs: NeedsYouView(store: store)
+                    case .programs: ProgramsBoard(store: store)
+                    case .map: AgentMapList(store: store)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if showSlack {
-                    SlackPanel(model: slack)
-                        .frame(minWidth: 360)
+                    Divider()
+                    SlackPanel(model: slack).frame(width: Self.slackWidth)
                 }
             }
         }
-        .frame(minWidth: 680, minHeight: 480)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(viewModel)
+        .frame(minWidth: showSlack ? 820 : 520, minHeight: 520)
+        .background(Color.paper)
+        .tint(.primary)
     }
 
-    private var toolbar: some View {
+    // MARK: Header
+
+    private var header: some View {
         let snap = store.snapshot
-        let nodes = snap.allNodes.filter { $0.state != .archived }
-        return HStack(spacing: 10) {
-            PulsarMark(size: 26)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Command Centre").font(.headline)
-                Text("\(nodes.count) sessions · \(count(nodes, .running)) running · \(snap.attention.count) need you")
-                    .font(.caption).foregroundStyle(.secondary)
+        let live = snap.allNodes.filter { $0.state != .archived }
+        return HStack(spacing: 14) {
+            PulsarMark(size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Command Centre").font(.system(size: 15, weight: .semibold))
+                Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(snap.stalledCount) stalled")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
             }
-            Spacer()
-            Toggle(isOn: $store.speakUpdates) {
-                Label("Speak updates", systemImage: "waveform")
-            }
-            .toggleStyle(.button)
-            .help("Drones read out sessions that become blocked, wait on you, or finish.")
-            Toggle(isOn: $showSlack) { Label("Slack", systemImage: "number") }
-                .toggleStyle(.button)
-            Button {
-                Task {
-                    arranging = true
-                    _ = await arrange()
-                    arranging = false
-                }
-            } label: {
-                if arranging { ProgressView().controlSize(.small) } else {
-                    Label("Arrange with Claude", systemImage: "rectangle.split.2x1")
+            Spacer(minLength: 12)
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { t in
+                    Text(t == .needs && !snap.needs.isEmpty ? "\(t.rawValue)  \(snap.needs.count)" : t.rawValue).tag(t)
                 }
             }
-            .help("Place the Claude desktop app beside this window.")
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Spacer(minLength: 12)
+            HStack(spacing: 6) {
+                ChromeToggle(isOn: $store.speakUpdates, icon: "waveform", label: "Voice")
+                    .help("Drones say when something needs you or a session finishes.")
+                ChromeToggle(isOn: $showSlack, icon: "number", label: "Slack")
+                Button {
+                    Task { arranging = true; _ = await arrange(); arranging = false }
+                } label: {
+                    HStack(spacing: 5) {
+                        if arranging { ProgressView().controlSize(.mini) } else { Image(systemName: "rectangle.split.2x1") }
+                        Text("Arrange with Claude")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Place the Claude desktop app beside this window.")
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
     }
 
-    private func bannerView(_ o: WorkspaceArranger.Outcome) -> some View {
-        HStack(spacing: 8) {
+    private func banner(_ o: WorkspaceArranger.Outcome) -> some View {
+        HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(o.message).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text(o.message).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
             Spacer()
             if o == .needsAccessibility {
                 Button("Open Accessibility Settings") { WorkspaceArranger.openAccessibilitySettings() }
+                    .controlSize(.small)
             }
             Button { workspace.outcome = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.12))
-    }
-
-    private func count(_ nodes: [AgentNode], _ s: AgentNode.State) -> Int { nodes.filter { $0.state == s }.count }
-}
-
-// MARK: - Agent map
-
-struct AgentMapList: View {
-    @ObservedObject var store: AgentMapStore
-
-    var body: some View {
-        let snap = store.snapshot
-        List {
-            if store.loading {
-                HStack { ProgressView().controlSize(.small); Text("Reading Claude sessions…") }
-            } else if let error = snap.error {
-                Text(error).foregroundStyle(.secondary)
-            }
-            if let cos = snap.chiefOfStaff {
-                Section("Chief of Staff") { AgentRow(node: cos) }
-            }
-            if !snap.attention.isEmpty {
-                Section("Needs you") {
-                    ForEach(snap.attention.prefix(8)) { AgentRow(node: $0, flat: true) }
-                }
-            }
-            DroneCast(snapshot: snap)
-            ForEach(snap.sections) { section in
-                Section(section.name) {
-                    if section.roots.isEmpty {
-                        Text("No sessions").font(.caption).foregroundStyle(.tertiary)
-                    }
-                    ForEach(section.roots) { root in
-                        AgentTree(node: root)
-                    }
-                }
-            }
-        }
-        .listStyle(.sidebar)
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .background(Color.orange.opacity(0.10))
     }
 }
 
-private struct AgentTree: View {
-    let node: AgentNode
+private struct ChromeToggle: View {
+    @Binding var isOn: Bool
+    let icon: String
+    let label: String
     var body: some View {
-        AgentRow(node: node)
-        ForEach(node.children) { AgentTree(node: $0) }
-    }
-}
-
-struct AgentRow: View {
-    let node: AgentNode
-    var flat = false
-
-    var body: some View {
-        Button { SessionLink.openHostSession(node.id) } label: {
-            HStack(alignment: .top, spacing: 8) {
-                if node.role == .orchestrator || node.role == .chiefOfStaff || flat {
-                    DroneFace(category: node.role == .chiefOfStaff ? "pulsar" : node.drone, size: 22)
-                } else {
-                    Circle().fill(droneColor(for: node.drone).opacity(0.5)).frame(width: 6, height: 6)
-                        .padding(.top, 6)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(node.title).font(node.depth == 0 ? .callout.weight(.semibold) : .callout).lineLimit(1)
-                        if let r = node.region {
-                            Text(r).font(.caption2.weight(.bold))
-                                .padding(.horizontal, 4).background(Color.secondary.opacity(0.15), in: Capsule())
-                        }
-                        Spacer(minLength: 4)
-                        if node.openPRs > 0 {
-                            Label("\(node.openPRs)", systemImage: "arrow.triangle.pull")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        StatePill(state: node.state)
-                    }
-                    if !node.detail.isEmpty {
-                        Text(node.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                }
-            }
-            .padding(.leading, flat ? 0 : CGFloat(node.depth) * 16)
-            .contentShape(Rectangle())
+        Button { isOn.toggle() } label: {
+            Label(label, systemImage: icon)
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .foregroundStyle(isOn ? Color.paper : Color.primary)
+                .background(isOn ? Color.ink : Color.primary.opacity(0.07), in: Capsule())
         }
         .buttonStyle(.plain)
-        .help("Open “\(node.title)” in Claude")
+    }
+}
+
+// MARK: - Shared pieces
+
+/// A rounded card outlined in its agent's colour.
+struct AgentCard<Content: View>: View {
+    let drone: String
+    var emphasis = false
+    @ViewBuilder var content: Content
+    var body: some View {
+        content
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(droneColor(for: drone).opacity(emphasis ? 1 : 0.85), lineWidth: emphasis ? 2 : 1.5))
     }
 }
 
 struct StatePill: View {
     let state: AgentNode.State
     var body: some View {
-        Text(state.label)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(state.color)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(state.color.opacity(0.14), in: Capsule())
-    }
-}
-
-/// Which drone voices which orchestrator, so a spoken update is recognisable
-/// before the name is read out.
-private struct DroneCast: View {
-    let snapshot: AgentMapSnapshot
-    var body: some View {
-        let roots = snapshot.sections.flatMap(\.roots)
-        let byDrone = Dictionary(grouping: roots, by: \.drone)
-        if !roots.isEmpty {
-            Section("Drone cast") {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        if snapshot.chiefOfStaff != nil { castCell("pulsar", ["Chief of Staff"]) }
-                        ForEach(byDrone.keys.sorted(), id: \.self) { d in
-                            castCell(d, byDrone[d]!.map(\.title))
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
+        HStack(spacing: 4) {
+            Circle().fill(state.color).frame(width: 6, height: 6)
+            Text(state.label)
         }
-    }
-
-    private func castCell(_ drone: String, _ titles: [String]) -> some View {
-        VStack(spacing: 3) {
-            DroneFace(category: drone, size: 34)
-            Text(drone.capitalized).font(.caption2.weight(.semibold))
-            Text("\(titles.count) \(titles.count == 1 ? "lead" : "leads")").font(.caption2).foregroundStyle(.secondary)
-        }
-        .help(titles.joined(separator: "\n"))
+        .font(.system(size: 10.5, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Color.primary.opacity(0.06), in: Capsule())
     }
 }
 
@@ -224,8 +169,332 @@ struct DroneFace: View {
             }
         }
         .frame(width: size, height: size)
-        .background(droneColor(for: category).opacity(0.18), in: RoundedRectangle(cornerRadius: size * 0.28))
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+            .strokeBorder(droneColor(for: category), lineWidth: max(1, size / 18)))
         .help("\(category.capitalized) · \(droneRole(for: category))")
+    }
+}
+
+/// The named Pulsar agents on a session right now: its lead drone, the sub-agent
+/// drones in flight under it, and a ring on whichever one is speaking.
+struct AgentChips: View {
+    @Environment(DashboardViewModel.self) private var vm
+    let node: AgentNode
+    var body: some View {
+        let lead = node.role == .chiefOfStaff ? "pulsar" : node.drone
+        let speaking = node.matches(sessionRef: vm.playback.sessionRef) ? vm.playback.currentAgentCategory?.lowercased() : nil
+        HStack(spacing: 4) {
+            chip(lead, speaking: speaking == lead, lead: true)
+            ForEach(node.agents.filter { $0 != lead }, id: \.self) { chip($0, speaking: speaking == $0, lead: false) }
+            if let s = speaking, s != lead, !node.agents.contains(s) { chip(s, speaking: true, lead: false) }
+        }
+    }
+
+    private func chip(_ c: String, speaking: Bool, lead: Bool) -> some View {
+        HStack(spacing: 4) {
+            DroneFace(category: c, size: 16)
+            Text(c.capitalized).font(.system(size: 10.5, weight: .semibold))
+            if speaking { Image(systemName: "waveform").font(.system(size: 9, weight: .bold)).symbolEffect(.variableColor.iterative) }
+        }
+        .padding(.leading, 2).padding(.trailing, 7).padding(.vertical, 2)
+        .background(droneColor(for: c).opacity(speaking ? 0.28 : 0.12), in: Capsule())
+        .overlay(Capsule().strokeBorder(droneColor(for: c).opacity(speaking ? 1 : 0), lineWidth: 1.5))
+        .help(lead ? "\(c.capitalized) leads this session" : "\(c.capitalized) is working in this session")
+    }
+}
+
+private func ago(_ ms: Double) -> String {
+    let m = max(0, (Date().timeIntervalSince1970 * 1000 - ms) / 60_000)
+    if m < 1 { return "now" }
+    if m < 60 { return "\(Int(m))m" }
+    if m < 60 * 24 { return "\(Int(m / 60))h" }
+    return "\(Int(m / 1440))d"
+}
+
+private struct EmptyState: View {
+    let icon: String, title: String, detail: String
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon).font(.system(size: 28)).foregroundStyle(.tertiary)
+            Text(title).font(.system(size: 14, weight: .semibold))
+            Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: 360).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Needs you
+
+struct NeedsYouView: View {
+    @ObservedObject var store: AgentMapStore
+    var body: some View {
+        let items = store.snapshot.needs
+        if store.loading {
+            ProgressView("Reading Claude sessions…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if items.isEmpty {
+            EmptyState(icon: "checkmark.circle", title: "Nothing needs you",
+                       detail: "Questions, blocks, proposals and PRs from any session show up here.")
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(items) { item in NeedsRow(item: item) }
+                }
+                .padding(18)
+            }
+        }
+    }
+}
+
+private struct NeedsRow: View {
+    let item: NeedsItem
+    var body: some View {
+        let n = item.session
+        AgentCard(drone: n.role == .chiefOfStaff ? "pulsar" : n.drone, emphasis: item.kind == .blocked) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(item.kind.rawValue.uppercased())
+                            .font(.system(size: 9.5, weight: .bold)).tracking(0.6)
+                            .foregroundStyle(item.kind == .blocked ? Color.red : .secondary)
+                        Text("·").foregroundStyle(.tertiary)
+                        Text(n.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("waiting \(ago(item.since))").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Text(item.text).font(.system(size: 13)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    AgentChips(node: n)
+                }
+                VStack(spacing: 6) {
+                    Button("Open") { SessionLink.openHostSession(n.id) }
+                        .buttonStyle(InkCapsuleButton())
+                    if let link = item.link {
+                        Button("PR") { NSWorkspace.shared.open(link) }.buttonStyle(.borderless).font(.system(size: 11))
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct InkCapsuleButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Color.paper)
+            .padding(.horizontal, 14).padding(.vertical, 5)
+            .background(Color.ink.opacity(configuration.isPressed ? 0.7 : 1), in: Capsule())
+    }
+}
+
+// MARK: - Programs board
+
+/// One card per program (a section's top-level session), in columns by state.
+/// Read-only; links out to the user's own tracker when they've configured one.
+struct ProgramsBoard: View {
+    @ObservedObject var store: AgentMapStore
+
+    private enum Column: String, CaseIterable {
+        case moving = "Moving", stalled = "Stalled", waiting = "Waiting on you", idle = "Idle", done = "Done"
+        static func of(_ s: AgentNode.State) -> Column {
+            switch s {
+            case .running: return .moving
+            case .stalled: return .stalled
+            case .waiting, .blocked: return .waiting
+            case .done, .archived: return .done
+            case .idle: return .idle
+            }
+        }
+    }
+
+    var body: some View {
+        let programs = store.snapshot.sections.flatMap { sec in sec.roots.map { (sec.name, $0) } }
+        let links = CommandCentreConfig.load().0.programLinks
+        if programs.isEmpty && !store.loading {
+            EmptyState(icon: "square.grid.2x2", title: "No programs yet",
+                       detail: "Group sessions into sidebar sections in Claude; each top-level session there becomes a program card.")
+        } else {
+            GeometryReader { geo in
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(Column.allCases, id: \.self) { col in
+                        let cards = programs.filter { Column.of(rollup($0.1)) == col }
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text(col.rawValue).font(.system(size: 12, weight: .semibold))
+                                Text("\(cards.count)").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            .padding(.horizontal, 4)
+                            ScrollView {
+                                VStack(spacing: 10) {
+                                    ForEach(cards, id: \.1.id) { pair in
+                                        ProgramCard(section: pair.0, node: pair.1, state: rollup(pair.1),
+                                                    link: links[pair.1.id].flatMap(URL.init(string:)))
+                                    }
+                                }
+                            }
+                        }
+                        .frame(width: columnWidth(geo.size.width), alignment: .topLeading)
+                    }
+                }
+                .padding(18)
+            }
+            }
+        }
+    }
+
+    /// Columns share the width; below 220pt each, the board scrolls sideways.
+    private func columnWidth(_ total: CGFloat) -> CGFloat {
+        let n = CGFloat(Column.allCases.count)
+        return max(220, (total - 36 - 14 * (n - 1)) / n)
+    }
+
+    /// A program is as urgent as its most urgent session.
+    private func rollup(_ n: AgentNode) -> AgentNode.State {
+        var all: [AgentNode.State] = []
+        func walk(_ x: AgentNode) { all.append(x.state); x.children.forEach(walk) }
+        walk(n)
+        for s in [AgentNode.State.blocked, .waiting, .stalled, .running] where all.contains(s) { return s }
+        return n.state
+    }
+}
+
+private struct ProgramCard: View {
+    let section: String
+    let node: AgentNode
+    let state: AgentNode.State
+    let link: URL?
+    var body: some View {
+        AgentCard(drone: node.drone) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text(section.uppercased()).font(.system(size: 9.5, weight: .bold)).tracking(0.6).foregroundStyle(.secondary)
+                    Spacer()
+                    StatePill(state: state)
+                }
+                Button { SessionLink.openHostSession(node.id) } label: {
+                    Text(node.title).font(.system(size: 13, weight: .semibold)).multilineTextAlignment(.leading)
+                }.buttonStyle(.plain)
+                if !node.detail.isEmpty {
+                    Text(node.detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(3)
+                }
+                AgentChips(node: node)
+                HStack(spacing: 8) {
+                    Text("\(ago(node.lastActivityAt)) ago").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    if !node.children.isEmpty {
+                        Text("\(node.children.count) sub-session\(node.children.count == 1 ? "" : "s")")
+                            .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    ForEach(node.prs.filter { $0.state == "OPEN" }, id: \.number) { pr in
+                        Button("#\(pr.number)") { pr.url.flatMap(URL.init(string:)).map { NSWorkspace.shared.open($0) } }
+                            .buttonStyle(.borderless).font(.system(size: 10.5, weight: .semibold))
+                    }
+                    if let link {
+                        Button { NSWorkspace.shared.open(link) } label: { Image(systemName: "arrow.up.right.square") }
+                            .buttonStyle(.borderless).help("Open in your tracker")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Map
+
+struct AgentMapList: View {
+    @ObservedObject var store: AgentMapStore
+
+    var body: some View {
+        let snap = store.snapshot
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Legend()
+                if let error = snap.error { Text(error).foregroundStyle(.secondary) }
+                if let cos = snap.chiefOfStaff {
+                    group("Chief of Staff") { AgentRow(node: cos) }
+                }
+                ForEach(snap.sections) { section in
+                    group(section.name) {
+                        if section.roots.isEmpty {
+                            Text("No sessions").font(.system(size: 12)).foregroundStyle(.tertiary)
+                        }
+                        ForEach(section.roots) { AgentTree(node: $0) }
+                    }
+                }
+            }
+            .padding(18)
+        }
+    }
+
+    private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+            content()
+        }
+    }
+}
+
+private struct Legend: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            ForEach([AgentNode.State.running, .idle, .stalled, .waiting, .blocked, .done], id: \.self) { s in
+                HStack(spacing: 5) {
+                    Circle().fill(s.color).frame(width: 7, height: 7)
+                    Text(s.label).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct AgentTree: View {
+    let node: AgentNode
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AgentRow(node: node)
+            if !node.children.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(node.children) { AgentTree(node: $0) }
+                }
+                .padding(.leading, 18)
+            }
+        }
+    }
+}
+
+struct AgentRow: View {
+    let node: AgentNode
+
+    var body: some View {
+        Button { SessionLink.openHostSession(node.id) } label: {
+            AgentCard(drone: node.role == .chiefOfStaff ? "pulsar" : node.drone, emphasis: node.state == .running) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(node.title).font(.system(size: 13, weight: node.depth == 0 ? .semibold : .regular)).lineLimit(1)
+                        if let r = node.region {
+                            Text(r).font(.system(size: 9.5, weight: .bold))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                        }
+                        Spacer(minLength: 6)
+                        if node.openPRs > 0 {
+                            Label("\(node.openPRs)", systemImage: "arrow.triangle.pull")
+                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
+                        StatePill(state: node.state)
+                    }
+                    if !node.detail.isEmpty {
+                        Text(node.detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    AgentChips(node: node)
+                }
+            }
+            .opacity(node.state == .idle || node.state == .done ? 0.82 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open “\(node.title)” in Claude")
     }
 }
 
@@ -241,9 +510,15 @@ final class WorkspaceStatus: ObservableObject {
 @MainActor
 final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
-    private let store = AgentMapStore()
+    private let store: AgentMapStore
+    private let viewModel: DashboardViewModel
     private let slack = SlackWebModel()
     private let workspace = WorkspaceStatus()
+
+    init(store: AgentMapStore, viewModel: DashboardViewModel) {
+        self.store = store
+        self.viewModel = viewModel
+    }
 
     func show(arrangeWithClaude: Bool, activate: Bool = true) {
         let window = self.window ?? makeWindow()
@@ -251,7 +526,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         // A menu-bar (accessory) app can't own a full-screen window or appear in
         // the Dock / ⌘-Tab, so become a regular app while the window is open.
         NSApp.setActivationPolicy(.regular)
-        store.start()
+        store.refresh()
         window.orderFrontRegardless()
         guard activate else { return }
         // The policy change only takes effect on the next run-loop pass; activating
@@ -266,9 +541,9 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
                     NSApp.activate()
                     window.makeKeyAndOrderFront(nil)
                 }
-                // Tiling Claude only when asked from the menu, and without
-                // macOS's permission prompt: that appears only from the explicit
-                // Arrange button, so opening the window never pops a dialog.
+                // Tile Claude only when asked from the menu, and without macOS's
+                // permission prompt: that appears only from the explicit Arrange
+                // button, so opening the window never pops a dialog.
                 if arrangeWithClaude, WorkspaceArranger.isTrusted(prompt: false) {
                     Task { _ = await self.arrange(prompt: false) }
                 } else if arrangeWithClaude {
@@ -297,16 +572,15 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         w.delegate = self
         w.setFrameAutosaveName("PulsarCommandCentre")
         w.contentView = NSHostingView(rootView: CommandCentreView(
-            store: store, slack: slack, workspace: workspace, arrange: { [weak self] in
-                await self?.arrange() ?? .noClaudeWindow
-            }))
+            store: store, slack: slack, workspace: workspace, viewModel: viewModel,
+            arrange: { [weak self] in await self?.arrange() ?? .noClaudeWindow }))
         if !w.setFrameUsingName("PulsarCommandCentre") { w.center() }
         return w
     }
 
     func windowWillClose(_ notification: Notification) {
-        store.stop()
-        // Back to a menu-bar-only app once the window is gone.
+        // Back to a menu-bar-only app once the window is gone. The store keeps
+        // polling: the menu-bar count and spoken updates don't need the window.
         NSApp.setActivationPolicy(.accessory)
     }
 }
