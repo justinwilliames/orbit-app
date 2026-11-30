@@ -413,7 +413,9 @@ struct AcceptStatusBanner: View {
             if let error = store.removalError {
                 HStack { Text(error); Button("Retry removals") { store.loadRemoved() } }
             }
-            ForEach(sender.phases.keys.sorted(), id: \.self) { id in
+            // Only the newest action that can still be undone; outcomes and old failures stay in
+            // the journal, never stacked in the window.
+            ForEach(sender.phases.filter { $0.value == .undoable }.keys.sorted().suffix(1), id: \.self) { id in
                 if let phase = sender.phases[id], phase != .sent {
                     HStack {
                         let isRemove = sender.entries.values.contains { $0.requestID == id && $0.kind == .remove }
@@ -436,6 +438,9 @@ struct AcceptStatusBanner: View {
             }
         }
         .pulsarText(.label).padding(.horizontal, 16)
+        .padding(.vertical, sender.phases.values.contains(.undoable) || sender.journalError != nil || store.removalError != nil ? 10 : 0)
+        .background(sender.phases.values.contains(.undoable) || sender.journalError != nil || store.removalError != nil ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+        .frame(maxWidth: 420, alignment: .trailing)
         .accessibilityElement(children: .contain)
         .background {
             Button("Undo queued actions") {

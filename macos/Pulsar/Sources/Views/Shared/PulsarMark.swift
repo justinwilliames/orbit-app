@@ -1,15 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// Original 1024px Orbit assets, selected without tinting or redrawing.
+/// The transparent 1024px Orbit mark. orbit-icon.png is a white mark on an opaque black tile,
+/// so it is never used; light mode tints the transparent white mark to ink instead (the real
+/// shape, recoloured, not redrawn or upscaled).
 struct BrandMark: View {
     @Environment(\.colorScheme) private var colorScheme
     var size: CGFloat = 34
 
-    private static let lightImage = load("orbit-icon")
-    private static let darkImage = load("orbit-icon-white")
+    private static let mark = load("orbit-icon-white")
 
-    static func image(dark: Bool) -> NSImage? { dark ? darkImage : lightImage }
+    static func image(dark: Bool) -> NSImage? { mark }
 
     private static func load(_ name: String) -> NSImage? {
         guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Brand")
@@ -20,7 +21,12 @@ struct BrandMark: View {
     var body: some View {
         Group {
             if let image = Self.image(dark: colorScheme == .dark) {
-                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                if colorScheme == .dark {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                } else {
+                    Image(nsImage: image).renderingMode(.template).resizable().interpolation(.high).scaledToFit()
+                        .foregroundStyle(DesignTokens.textPrimary)
+                }
             }
         }
         .frame(width: size, height: size)

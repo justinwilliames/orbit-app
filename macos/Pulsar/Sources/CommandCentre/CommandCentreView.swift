@@ -61,8 +61,6 @@ struct CommandCentreView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SpeakingStrip(activeCount: store.snapshot.runningSessions(tucked: store.isTucked).count, viewModel: viewModel)
-                .padding(.horizontal, DesignTokens.Space.lg)
             if onboarding {
                 HStack {
                     if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
@@ -77,7 +75,6 @@ struct CommandCentreView: View {
                     Spacer()
                 }.padding(.horizontal, 16)
             }
-            AcceptStatusBanner(store: store)
             Divider()
             GeometryReader { geometry in
                 HStack(spacing: 0) {
@@ -111,21 +108,26 @@ struct CommandCentreView: View {
                 .onAppear { windowWidth = geometry.size.width }
                 .onChange(of: geometry.size.width) { _, width in windowWidth = width }
             }
+            // Speech and action outcomes overlay the content; the header never changes height.
+            .overlay(alignment: .topLeading) { SpeakingPanel(viewModel: viewModel) }
+            .overlay(alignment: .bottomTrailing) { AcceptStatusBanner(store: store).padding(DesignTokens.Space.lg) }
         }
         .background {
             Button("Reload panel") { reloadPanel()
             }.keyboardShortcut("r", modifiers: .command).hidden()
         }
         .background(UnifiedToolbar(title: tab.rawValue,
-            leading: AnyView(CommandCentreMark(size: DesignTokens.Layout.mark)),
+            // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses
+            // for flexible SwiftUI content and clipped the tabs.
+            leading: AnyView(CommandCentreMark(size: DesignTokens.Layout.mark).fixedSize()),
             navigation: AnyView(SegmentedNav(selection: $tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Map", 0)
-            ])), trailing: AnyView(headerControls)))
+                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Command Centre", 0)
+            ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
         .background {
             Group {
                 Button("Orchestrator") { tab = .chief }.keyboardShortcut("1", modifiers: .command)
                 Button("Workload") { tab = .programs }.keyboardShortcut("2", modifiers: .command)
-                Button("Map") { tab = .map }.keyboardShortcut("3", modifiers: .command)
+                Button("Command Centre") { tab = .map }.keyboardShortcut("3", modifiers: .command)
                 Button("Toggle Slack", action: toggleSlack).keyboardShortcut("\\", modifiers: .command)
                 Button("Settings") { showsSettings = true }.keyboardShortcut(",", modifiers: .command)
             }.hidden()
@@ -647,7 +649,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         guard menu.item(withTitle: "View") == nil else { return }
         let item = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "View")
-        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Map", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r"), ("Undo queued actions", "z")] {
+        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Command Centre", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r"), ("Undo queued actions", "z")] {
             let command = NSMenuItem(title: title, action: #selector(navigate(_:)), keyEquivalent: key)
             command.keyEquivalentModifierMask = title == "Undo queued actions" ? [.command, .shift] : .command
             command.target = self
