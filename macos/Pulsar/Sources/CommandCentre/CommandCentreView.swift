@@ -7,7 +7,7 @@ import SwiftUI
 /// Three views over the same live data — Needs you (default), Workload, Map —
 /// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Pulsar Team", needs = "Needs you", programs = "Workload", map = "Command Centre", setup = "Setup" }
+    enum Tab: String, CaseIterable { case chief = "Orchestrator", needs = "Needs you", programs = "Workload", map = "Command Centre", setup = "Setup" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
@@ -18,29 +18,40 @@ struct CommandCentreView: View {
     @State private var previousTab: Tab = .needs
     @AppStorage("commandCentre.showSlack") private var showSlack = true
 
-    /// Phone width: Slack stays a slim side panel, never the main view.
-    static let slackWidth: CGFloat = 400
+    @AppStorage("commandCentre.slackWidth") private var slackWidth = 400.0
+    @State private var windowWidth: CGFloat = 1280
+    @State private var dragStartWidth: CGFloat?
+    @State private var dividerHovered = false
+
+    private var currentSlackWidth: CGFloat {
+        min(max(320, slackWidth), max(320, min(720, windowWidth / 2)))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
-            HStack(spacing: 0) {
-                Group {
-                    switch tab {
-                    case .chief: ChiefOfStaffPanel(model: .shared)
-                    case .needs: NeedsYouView(store: store)
-                    case .programs: ProgramsBoard(store: store)
-                    case .map: RoutingFlowView()
-                    case .setup: SetupView(model: setup, store: store, slack: slack)
+            GeometryReader { geometry in
+                HStack(spacing: 0) {
+                    Group {
+                        switch tab {
+                        case .chief: ChiefOfStaffPanel(model: .shared)
+                        case .needs: NeedsYouView(store: store)
+                        case .programs: ProgramsBoard(store: store)
+                        case .map: RoutingFlowView()
+                        case .setup: SetupView(model: setup, store: store, slack: slack)
+                        }
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    if showSlack {
+                        slackDivider
+                        SlackPanel(model: slack).frame(width: currentSlackWidth)
                     }
                 }
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-                if showSlack {
-                    Divider()
-                    SlackPanel(model: slack).frame(width: Self.slackWidth)
-                }
+                .coordinateSpace(name: "commandCentre")
+                .onAppear { windowWidth = geometry.size.width }
+                .onChange(of: geometry.size.width) { _, width in windowWidth = width }
             }
         }
         .environment(viewModel)
@@ -49,9 +60,33 @@ struct CommandCentreView: View {
             setup.recheck()
             if !setup.requiredDone { tab = .setup }
         }
-        .frame(minWidth: showSlack ? 820 : 520, minHeight: 520)
+        .frame(minWidth: showSlack ? 420 + currentSlackWidth : 520, minHeight: 520)
         .background(Color.paper)
         .tint(.primary)
+    }
+
+    private var slackDivider: some View {
+        Color.clear
+            .frame(width: 6)
+            .overlay { Rectangle().fill(Color.primary.opacity(0.2)).frame(width: 1) }
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                guard hovering != dividerHovered else { return }
+                dividerHovered = hovering
+                if hovering { NSCursor.resizeLeftRight.push() }
+                else { NSCursor.pop() }
+            }
+            .onDisappear {
+                if dividerHovered { NSCursor.pop(); dividerHovered = false }
+            }
+            .gesture(DragGesture(coordinateSpace: .named("commandCentre"))
+                .onChanged { value in
+                    if dragStartWidth == nil { dragStartWidth = currentSlackWidth }
+                    slackWidth = min(max(320, dragStartWidth! - value.translation.width),
+                                     max(320, min(720, windowWidth / 2)))
+                }
+                .onEnded { _ in dragStartWidth = nil })
+            .onTapGesture(count: 2) { slackWidth = 400 }
     }
 
     // MARK: Header
@@ -113,7 +148,7 @@ struct CommandCentreView: View {
                 get: { !viewModel.isMuted },
                 set: { enabled in Task { await viewModel.saveSettings(muted: !enabled) } }
             ), icon: "waveform", label: "Voice", showLabel: showLabels)
-                .help("Voice: hear the Pulsar Team when it speaks.")
+                .help("Voice: hear the Orchestrator when it speaks.")
             Button { showSlack.toggle(); AppLedger.panel(surface: "slack", visible: showSlack) } label: {
                 SlackAppIcon(size: 18)
                     .frame(height: 14)
@@ -411,7 +446,7 @@ struct ProgramsBoard: View {
                 if n.state != .archived { result.append((section, n)) }
                 n.children.forEach { walk($0, section: section) }
             }
-            if let chief = snap.chiefOfStaff { walk(chief, section: "Chief of Staff") }
+            if let chief = snap.chiefOfStaff { walk(chief, section: "Orchestrator") }
             snap.sections.forEach { section in section.roots.forEach { walk($0, section: section.name) } }
             return result
         }
@@ -537,7 +572,7 @@ struct AgentMapList: View {
                 Legend()
                 if let error = snap.error { Text(error).foregroundStyle(.secondary) }
                 if let cos = snap.chiefOfStaff {
-                    group("Chief of Staff") { AgentRow(node: cos) }
+                    group("Orchestrator") { AgentRow(node: cos) }
                 }
                 ForEach(snap.sections) { section in
                     group(section.name) {
@@ -649,6 +684,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         // the Dock / ⌘-Tab, so become a regular app while the window is open.
         NSApp.setActivationPolicy(.regular)
         store.refresh()
+        ChiefOfStaffWebModel.shared.refreshSeat()
         setup.recheck()
         window.orderFrontRegardless()
         guard activate else { return }

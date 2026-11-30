@@ -22,6 +22,8 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var signInSheets: [ObjectIdentifier: NSWindow] = [:]
 
+    private var defaultsObservation: NSObjectProtocol?
+    private weak var loadedWebView: WKWebView?
     private var titleObservation: NSKeyValueObservation?
     private var urlObservation: NSKeyValueObservation?
     var store: WKWebsiteDataStore { webView.configuration.websiteDataStore }
@@ -37,6 +39,14 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     override init() {
         super.init()
+        defaultsObservation = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let webView = self?.loadedWebView, webView.pageZoom != Self.pageZoom else { return }
+                webView.pageZoom = Self.pageZoom
+            }
+        }
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
         let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
         for (path, permissions) in [("WebKit/\(bundleID)", 0o700),
@@ -47,17 +57,29 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
     }
 
+    deinit {
+        if let defaultsObservation { NotificationCenter.default.removeObserver(defaultsObservation) }
+    }
+
+    private static var pageZoom: Double {
+        if let zoom = ProcessInfo.processInfo.environment["PULSAR_SLACK_ZOOM"].flatMap(Double.init),
+           zoom > 0.3, zoom < 2 { return zoom }
+        let zoom = (UserDefaults.standard.object(forKey: "commandCentre.slackZoom") as? NSNumber)?.doubleValue ?? 0.85
+        return min(1, max(0.7, zoom))
+    }
+
     lazy var webView: WKWebView = {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: SlackWebModel.storeID)
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        let wv = WKWebView(frame: .zero, configuration: config)
+        let wv = PanelWebView(frame: .zero, configuration: config)
         wv.customUserAgent = Self.userAgent
         // Dev-only layout experiments (unset in normal use): PULSAR_SLACK_UA replaces the
         // user agent for the Slack panel; PULSAR_SLACK_ZOOM sets its page zoom.
         let env = ProcessInfo.processInfo.environment
         if let ua = env["PULSAR_SLACK_UA"], !ua.isEmpty { wv.customUserAgent = ua }
-        if let z = env["PULSAR_SLACK_ZOOM"].flatMap(Double.init), z > 0.3, z < 2 { wv.pageZoom = z }
+        wv.pageZoom = Self.pageZoom
+        loadedWebView = wv
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = false
@@ -417,6 +439,19 @@ struct SlackAppIcon: View {
     }
 }
 
+final class PanelWebView: WKWebView {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "r",
+           let responder = window?.firstResponder as? NSView,
+           responder === self || responder.isDescendant(of: self) {
+            reload()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 struct SlackWebView: NSViewRepresentable {
     let webView: WKWebView
     func makeNSView(context: Context) -> WKWebView { webView }
@@ -435,6 +470,11 @@ struct SlackPanel: View {
                     Text(workspace).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                Button { model.webView.reload() } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .font(.system(size: 12)).buttonStyle(.borderless)
+                .help("Reload")
                 if model.signedIn {
                     Menu {
                         Text(model.workspaceName.map { "Signed in · \($0)" } ?? "Signed in")

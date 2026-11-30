@@ -7,8 +7,9 @@ struct SessionSourceChip: View {
     var body: some View {
         Button { SessionLink.open(source.openRef) } label: {
             HStack(spacing: 4) {
-                if source.title != nil {
-                    Text(source.section ?? "source unknown").foregroundStyle(.secondary).lineLimit(1)
+                // The section is extra context; a resolved title without one is still a known source.
+                if let section = source.section {
+                    Text(section).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Text(source.label).fontWeight(source.title == nil ? .regular : .semibold)
                     .lineLimit(1).truncationMode(.tail)

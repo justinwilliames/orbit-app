@@ -151,6 +151,7 @@ struct SetupView: View {
     @ObservedObject var model: SetupModel
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
+    @AppStorage("commandCentre.slackZoom") private var slackZoom = 0.85
     private var kokoro: KokoroModelManager { .shared }
 
     var body: some View {
@@ -186,6 +187,17 @@ struct SetupView: View {
                 Spacer(minLength: 8)
                 Button("Sign out of Slack") { slack.signOut() }.disabled(!slack.signedIn)
                     .buttonStyle(.borderless).disabled(slack.signingOut)
+            }
+            HStack {
+                Text("Text size").font(.system(size: 12))
+                Spacer(minLength: 8)
+                Picker("Text size", selection: $slackZoom) {
+                    Text("Smaller").tag(0.8)
+                    Text("Default").tag(0.85)
+                    Text("Larger").tag(1.0)
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                .frame(width: 230)
             }
         }
         .padding(14)
@@ -279,9 +291,9 @@ struct SetupView: View {
     }
 
     private var workspaceStep: some View {
-        let done = store.snapshot.chiefOfStaff != nil
+        let done = CommandCentreConfig.load().0.chiefOfStaffSessionId != nil
         return StepCard(number: 4, title: "Set up my workspace (optional)", done: done,
-                        status: done ? "Chief of Staff: \(store.snapshot.chiefOfStaff!.title). \(store.snapshot.sections.count) sections."
+                        status: done ? "Orchestrator session configured. \(store.snapshot.sections.count) sections."
                                      : "Your Chief of Staff creates a Chief of Staff session and the sections you name, through Claude's own tools.") {
             Button(done ? "Run again" : "Set up my workspace") { model.setUpWorkspace() }
                 .buttonStyle(InkCapsuleButton()).disabled(!model.installed.contains(.voice) && !model.claudeCodeReady)

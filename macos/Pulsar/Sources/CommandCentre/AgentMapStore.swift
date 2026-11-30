@@ -176,6 +176,8 @@ struct AgentMapSnapshot: Sendable {
 /// is missing and it detected one, and preserves every other key it finds.
 struct CommandCentreConfig: Sendable {
     var chiefOfStaffSessionId: String?
+    var commandCentreSessionId: String?
+    var retiredSessionIds: [String] = []
     var regions: [String] = []
     var drones: [String: String] = [:]
     /// Minutes without activity mid-turn before a session counts as stalled.
@@ -195,6 +197,8 @@ struct CommandCentreConfig: Sendable {
         else { return (CommandCentreConfig(), [:]) }
         var c = CommandCentreConfig()
         c.chiefOfStaffSessionId = raw["chiefOfStaffSessionId"] as? String
+        c.commandCentreSessionId = raw["commandCentreSessionId"] as? String
+        c.retiredSessionIds = raw["retiredSessionIds"] as? [String] ?? []
         c.regions = (raw["regions"] as? [String] ?? []).filter { !$0.isEmpty }
         c.drones = raw["drones"] as? [String: String] ?? [:]
         c.stalledAfterMinutes = (raw["stalledAfterMinutes"] as? NSNumber)?.doubleValue ?? 10
@@ -232,6 +236,7 @@ final class AgentMapReader: @unchecked Sendable {
         let needsAction: String
         let detail: String
         let openPRs: Int
+        let cliSessionId: String?
         let cliIds: [String]
         let prs: [PR]
         let proposals: [Proposal]
@@ -297,6 +302,15 @@ final class AgentMapReader: @unchecked Sendable {
             S[slim.id] = slim
         }
 
+        let excludedIds = Set(([config.chiefOfStaffSessionId, config.commandCentreSessionId]
+            .compactMap { $0 } + config.retiredSessionIds).filter { !$0.isEmpty })
+        let excluded = S.filter { id, session in
+            excludedIds.contains(id)
+                || excludedIds.contains(String(id.dropFirst(id.hasPrefix("local_") ? 6 : 0)))
+                || session.cliSessionId.map { excludedIds.contains($0) } == true
+        }
+        for id in excluded.keys { S.removeValue(forKey: id) }
+
         var kids: [String: [String]] = [:]
         for s in S.values {
             if let p = s.parent, S[p] != nil { kids[p, default: []].append(s.id) }
@@ -304,15 +318,6 @@ final class AgentMapReader: @unchecked Sendable {
         func live(_ id: String) -> Bool {
             guard let s = S[id] else { return false }
             return !s.isArchived || (kids[id] ?? []).contains(where: live)
-        }
-
-        // Chief of Staff: configured, else a starred session named for the role.
-        var cosId = config.chiefOfStaffSessionId.flatMap { S[$0] != nil ? $0 : nil }
-        if cosId == nil {
-            cosId = S.values
-                .filter { $0.isStarred && !$0.isArchived && $0.title.localizedCaseInsensitiveContains("chief of staff") }
-                .max { $0.lastActivityAt < $1.lastActivityAt }?.id
-            if let cosId { CommandCentreConfig.remember(chiefOfStaff: cosId) }
         }
 
         let regionRegex: NSRegularExpression? = config.regions.isEmpty ? nil : try? NSRegularExpression(
@@ -343,7 +348,6 @@ final class AgentMapReader: @unchecked Sendable {
                 return String(s.title[rr])
             }
             let children = (kids[id] ?? [])
-                .filter { $0 != cosId }
                 .sorted { (S[$0]?.createdAt ?? 0) < (S[$1]?.createdAt ?? 0) }
                 .compactMap { node($0, depth: depth + 1) }
             return AgentNode(
@@ -356,15 +360,6 @@ final class AgentMapReader: @unchecked Sendable {
         }
 
         var snap = AgentMapSnapshot(sessionFileCount: S.count)
-        if let cosId, let s = S[cosId] {
-            snap.chiefOfStaff = AgentNode(
-                id: cosId, title: s.title, depth: 0, role: .chiefOfStaff, region: nil,
-                state: state(s), detail: s.detail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
-                lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
-                reviewReady: s.category == "review_ready", cliIds: s.cliIds, children: [])
-            seen.insert(cosId)
-        }
-
         // Section order from the sidebar config; membership from group assignments.
         let sectionsCfg = (((prefs["dframe-code-sections"] as? [String: Any])?[key] as? [String: Any])?["sections"]
             as? [[String: Any]]) ?? []
@@ -372,15 +367,28 @@ final class AgentMapReader: @unchecked Sendable {
         for s in sectionsCfg { if let id = s["id"] as? String { order[id] = s["order"] as? Int ?? 99 } }
         let groups = ((slot["groups"] as? [[String: Any]]) ?? [])
             .sorted { (order[$0["id"] as? String ?? ""] ?? 99) < (order[$1["id"] as? String ?? ""] ?? 99) }
-        let assignments = slot["assignments"] as? [String: String] ?? [:]
+        var assignments = slot["assignments"] as? [String: String] ?? [:]
+        // Removing a seat must preserve its children and their section.
+        for session in S.values where assignments["code:" + session.id] == nil
+            && session.parent.map({ excluded[$0] != nil }) == true {
+            var parent = session.parent
+            var visited = Set<String>()
+            while let id = parent, visited.insert(id).inserted {
+                if let group = assignments["code:" + id] {
+                    assignments["code:" + session.id] = group
+                    break
+                }
+                parent = excluded[id]?.parent ?? S[id]?.parent
+            }
+        }
         for g in groups {
             guard let gid = g["id"] as? String else { continue }
             let roots = assignments
                 .filter { $0.value == gid }
                 .map { $0.key.split(separator: ":", maxSplits: 1).last.map(String.init) ?? $0.key }
-                .filter { S[$0] != nil && $0 != cosId }
+                .filter { S[$0] != nil }
                 .filter { id in
-                    guard let p = S[id]?.parent else { return true }
+                    guard let p = S[id]?.parent, S[p] != nil else { return true }
                     return assignments["code:" + p] != gid
                 }
                 .sorted { (S[$0]?.lastActivityAt ?? 0) > (S[$1]?.lastActivityAt ?? 0) }
@@ -391,7 +399,7 @@ final class AgentMapReader: @unchecked Sendable {
         // Recent sessions that weren't placed in a sidebar section.
         let recentCutoff = now - 7 * 24 * 60 * 60 * 1000
         let otherRoots = S.values
-            .filter { !seen.contains($0.id) && $0.id != cosId && !$0.isArchived && $0.lastActivityAt >= recentCutoff }
+            .filter { !seen.contains($0.id) && !$0.isArchived && $0.lastActivityAt >= recentCutoff }
             .filter { s in
                 guard let parent = s.parent else { return true }
                 return !seen.contains(parent)
@@ -464,6 +472,7 @@ final class AgentMapReader: @unchecked Sendable {
             category: pts["status_category"] as? String,
             needsAction: needs, detail: detail,
             openPRs: prs.filter { ($0["state"] as? String) == "OPEN" }.count,
+            cliSessionId: d["cliSessionId"] as? String,
             cliIds: Array(Set([d["cliSessionId"], d["lastAssistantCliSessionId"]].compactMap { $0 as? String })),
             prs: prs.compactMap { p in
                 (p["prNumber"] as? Int).map { PR(number: $0, url: p["url"] as? String, state: p["state"] as? String ?? "") }
@@ -608,7 +617,7 @@ final class AgentMapStore: ObservableObject {
     }
 
     private func apply(_ snap: AgentMapSnapshot) {
-        // State announcements belong to the Pulsar Team seat's digest; the app never speaks on its own.
+        // State announcements belong to the Orchestrator seat's digest; the app never speaks on its own.
         snapshot = snap
         loading = false
         onChange?(snap)

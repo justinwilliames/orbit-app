@@ -22,6 +22,9 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var blankPopupBootstraps: Set<ObjectIdentifier> = []
     private var urlObservation: NSKeyValueObservation?
     private var signInGeneration = 0
+    private var seatGeneration = 0
+    private var seatWatcher: DispatchSourceFileSystemObject?
+    private var seatDebounce: Task<Void, Never>?
     private let websiteDataStore = WKWebsiteDataStore(forIdentifier: ChiefOfStaffWebModel.storeID)
     var store: WKWebsiteDataStore { websiteDataStore }
 
@@ -41,22 +44,68 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     override init() {
         super.init()
         store.httpCookieStore.add(self)
+        watchSeatConfig()
+        refreshSeat()
+    }
+
+    deinit {
+        seatDebounce?.cancel()
+        seatWatcher?.cancel()
+    }
+
+    func refreshSeat() { refreshSeat(openSession: false) }
+
+    private func refreshSeat(openSession: Bool) {
+        if seatWatcher == nil { watchSeatConfig() }
+        seatGeneration += 1
+        let generation = seatGeneration
         Task { @MainActor [weak self] in
             let session = await Task.detached(priority: .utility) {
                 Self.discoverSession()
             }.value
-            guard let self else { return }
+            guard let self, self.seatGeneration == generation else { return }
+            let url = session.url ?? Self.home
+            let changed = self.sessionURL != url
             self.chiefOfStaffSessionId = session.id
-            self.sessionURL = session.url ?? Self.home
-            if !self.signingOut, self.webView == nil { self.createMainWebView() }
+            self.sessionURL = url
+            guard !self.signingOut else { return }
+            if self.webView == nil { self.createMainWebView() }
+            else if changed || openSession { self.webView?.load(URLRequest(url: url)) }
         }
+    }
+
+    private func watchSeatConfig() {
+        seatWatcher?.cancel()
+        seatWatcher = nil
+        let directory = CommandCentreConfig.url.deletingLastPathComponent()
+        let descriptor = Darwin.open(directory.path, O_EVTONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return }
+        // Watching the parent keeps atomic replacements of command-centre.json observable.
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor, eventMask: [.write, .rename, .delete, .revoke], queue: .main)
+        source.setCancelHandler { Darwin.close(descriptor) }
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.seatDebounce?.cancel()
+                self.seatDebounce = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                    catch { return }
+                    guard let self else { return }
+                    self.watchSeatConfig()
+                    self.refreshSeat()
+                }
+            }
+        }
+        seatWatcher = source
+        source.resume()
     }
 
     private func createMainWebView(at url: URL? = nil) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        let wv = WKWebView(frame: .zero, configuration: config)
+        let wv = PanelWebView(frame: .zero, configuration: config)
         wv.customUserAgent = Self.userAgent
         wv.navigationDelegate = self
         wv.uiDelegate = self
@@ -73,7 +122,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     func goHome() {
         guard !signingOut else { return }
-        webView?.load(URLRequest(url: sessionURL))
+        refreshSeat(openSession: true)
     }
 
     // MARK: Session lookup (read-only)
@@ -419,7 +468,7 @@ struct ChiefOfStaffPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "person.crop.circle.badge.checkmark").font(.system(size: 12))
-                Text(model.chiefOfStaffSessionId != nil ? "Pulsar Team" : "Claude")
+                Text(model.chiefOfStaffSessionId != nil ? "Orchestrator" : "Claude")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer(minLength: 0)
                 if model.needsReconnect {
@@ -429,8 +478,13 @@ struct ChiefOfStaffPanel: View {
                 if model.chiefOfStaffSessionId != nil {
                     Button("Open session") { model.goHome() }
                         .font(.system(size: 11)).buttonStyle(.borderless)
-                        .help("Reload the Pulsar Team session.")
+                        .help("Reload the Orchestrator session.")
                 }
+                Button { model.webView?.reload() } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .font(.system(size: 12)).buttonStyle(.borderless)
+                .help("Reload")
                 if model.signedIn {
                     Menu {
                         Text("Signed in").disabled(true)
