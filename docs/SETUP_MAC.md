@@ -18,12 +18,67 @@ is sent to a speech service, and there is no account or API key to configure.
 1. Download the latest `Pulsar-*.dmg` from
    [GitHub releases](https://github.com/justinwilliames/pulsar-by-orbit/releases).
 2. Mount it and drag `Pulsar.app` into `/Applications`.
-3. The build is unsigned (no Apple Developer ID), so strip the quarantine flag
-   or Gatekeeper will block it:
+3. Open Pulsar. The release is unsigned (no Apple Developer ID). If macOS blocks it,
+   review the Gatekeeper prompt and **Privacy & Security** settings.
+   **TODO `GATEKEEPER_ROUTE_VERIFIED`: test and document the exact first-open route on each supported macOS version before release.**
+   If that route fails, use this fallback only for a download you trust:
    ```bash
-   xattr -dr com.apple.quarantine /Applications/Pulsar.app
+   xattr -dr com.apple.quarantine "/Applications/Pulsar.app"
    ```
-4. Launch Pulsar, open **Settings**, and choose **Download Kokoro (315 MB)**.
+
+4. Follow the setup walkthrough (each step reports **Done**, **Skipped**, or **Failed** with a fix):
+   - **0 — Welcome:** read the unsigned-app and Gatekeeper note.
+   - **1 — Connect to Claude:** install [Claude desktop](https://claude.ai/download), sign in,
+     and start a Code session. Pulsar checks the desktop app, `~/.claude` and the Claude CLI.
+   - **2 — Your two seats:** choose **Set up my workspace**, paste `/pulsar-workspace` into
+     a Claude Code session and run it. It creates two unpinned seats in **🛰️**:
+     **🧭 Pulsar Team** (voice and front door) and **🛰️ Command Centre** (router).
+     Pulsar Team enables Remote Control on itself using the desktop session tool.
+     The skill discovers both ids and merges `chiefOfStaffSessionId` and `commandCentreSessionId`
+     into `~/.claude/command-centre.json`, preserving other keys. Return and **Check again**;
+     both ids and their session files must exist.
+   - **3 — Install into Claude:** install the hooks, skills and Pulsar Team plugin.
+     Settings are backed up and merged. Reload plugins or start a new Claude session afterward.
+     A bundled plugin marketplace is preferred; if absent, configure an accessible marketplace
+     with `commandCentrePluginSource` in `~/.claude/command-centre.json`. Missing or unreachable
+     plugin sources (including HTTP 404) show a fix and do not count as Done.
+   - **4 — Notifications:** turn notifications on to request permission, or **Skip**.
+   - **5 — Microphone:** enable voice input features to request permission, or **Skip**.
+     Voice output does not need the microphone.
+   - **6 — Claude sign-in:** open the **Pulsar Team** tab and sign in to claude.ai;
+     completion follows the panel's sign-in status.
+   - **7 — Slack (optional):** show the Slack panel and sign in to your own workspace, or **Skip**.
+5. In Settings → **Installation options and voice output**, download **Kokoro (315 MB)** for local voice output.
+
+Every walkthrough step is available in Settings/Setup with **Run again**.
+The walkthrough View still needs mounting by the app integrator; see below.
+This checkout contains a plugin payload placeholder rather than the separate plugin's source;
+release packaging must supply that marketplace for a complete download-only install.
+
+### Walkthrough integration
+
+The integrator mounts `OnboardingView`; the existing Command Centre routing is untouched.
+Add `@AppStorage("onboarding.complete") private var onboardingComplete = false` alongside
+Command Centre's existing view state. Replace its `.setup` switch case with this one-line hook:
+
+```swift
+case .setup: if !onboardingComplete { OnboardingView(setup: setup, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true }) } else { SetupView(model: setup, store: store, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true }) }
+```
+
+Keeping the walkthrough inside `.setup` lets the sign-in button switch to `.chief` while
+setup is incomplete. Return to Setup after signing in; the last walkthrough step is retained.
+The Settings/Setup call passes the same navigation callbacks. Without callbacks,
+Setup presents the same sign-in panels in a sheet. Setup lists every step with **Run again**.
+The walkthrough persists acknowledgements and skips, refreshes permissions and sign-in state,
+and records completion only when all required steps are Done and optional steps are Done or Skipped.
+The opt-in flags `onboarding.notificationsEnabled` and `onboarding.voiceInputEnabled` record
+permission choices; feature owners should honor those choices when enabling their features.
+
+The plugin's source is absent from this repository. See the bundled
+[plugin payload instructions](../macos/Pulsar/Sources/Resources/claude-integration/plugin/README.md).
+A README placeholder is not treated as an installable marketplace. Supply its content before
+release; otherwise only an explicitly configured `commandCentrePluginSource` is tried.
+The build already copies the entire integration directory, including the plugin payload.
 
 ### Option B — build from source
 

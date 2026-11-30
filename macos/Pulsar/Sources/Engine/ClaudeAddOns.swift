@@ -71,12 +71,37 @@ enum ClaudeAddOns {
     static let pluginName = "pulsar-chief-of-staff"
     static let pluginRef = "pulsar-chief-of-staff@pulsar-chief-of-staff"
 
-    /// Where the plugin comes from. `commandCentrePluginSource` in
-    /// ~/.claude/command-centre.json overrides it (a local path or owner/repo).
+    static var bundledPlugin: URL? {
+        let roots = [Bundle.main.resourceURL, Bundle.module.resourceURL].compactMap { $0 }
+        return roots.map { $0.appendingPathComponent("claude-integration/plugin", isDirectory: true) }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent(".claude-plugin/marketplace.json").path) }
+    }
+
     static var pluginSource: String {
+        if let bundledPlugin { return bundledPlugin.path }
         let raw = (try? Data(contentsOf: CommandCentreConfig.url))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        return (raw?["commandCentrePluginSource"] as? String) ?? "justinwilliames/pulsar-chief-of-staff"
+        return (raw?["commandCentrePluginSource"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    static func pluginSourceAvailable() async -> Bool {
+        let source = pluginSource
+        guard !source.isEmpty else { return false }
+        if source.hasPrefix("/") {
+            return FileManager.default.fileExists(atPath: URL(fileURLWithPath: source)
+                .appendingPathComponent(".claude-plugin/marketplace.json").path)
+        }
+        guard source.split(separator: "/").count == 2,
+              let url = URL(string: "https://github.com/" + source) else { return false }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.httpMethod = "HEAD"
+        do {
+            let (_, response) = try await session.data(for: request)
+            guard let response = response as? HTTPURLResponse else { return false }
+            return (200..<400).contains(response.statusCode)
+        } catch { return false }
     }
 
     static func isPluginInstalled() async -> Bool {
@@ -86,6 +111,9 @@ enum ClaudeAddOns {
 
     /// Add the marketplace (no-op if already added) and install the plugin.
     static func installPlugin() async -> (ok: Bool, message: String) {
+        guard await pluginSourceAvailable() else {
+            return (false, "Plugin source is missing or unreachable (including GitHub 404). Use a build with the bundled plugin, or set commandCentrePluginSource in ~/.claude/command-centre.json to an accessible marketplace path or owner/repo.")
+        }
         let add = await run(["plugin", "marketplace", "add", pluginSource])
         let addOK = add.status == 0 || add.output.localizedCaseInsensitiveContains("already")
         guard addOK else {
@@ -145,45 +173,46 @@ enum ClaudeAddOns {
         markManifest(claudeDir: claudeDir) { $0.workspaceSkill = false }
     }
 
-    /// The one-time skill. Generic for any user and any kind of work; it only
-    /// uses the Claude desktop app's own session and sidebar tools, so it keeps
-    /// working when Claude updates (no hand-edited app config).
     static let workspaceSkill = """
     ---
     name: pulsar-workspace
-    description: One-time setup for Pulsar's Command Centre. Makes this session the Chief of Staff, asks the user which areas of work they want, and creates a sidebar section for each (plus an optional lead session per area). Use when the user runs /pulsar-workspace or asks to set up their Pulsar workspace.
+    description: Set up the two Pulsar seats and optional work areas using Claude desktop tools. Use for /pulsar-workspace or a request to set up the Pulsar workspace.
     ---
 
     # Set up the Pulsar workspace
 
-    The only structure Pulsar needs is one **Chief of Staff** session. Everything
-    else is the user's choice. Never assume their areas, team or company.
+    Discover the available desktop session and sidebar tools, loading deferred tools
+    before use. Never assume session ids, accounts, Slack workspaces or identity
+    provider hosts. Never edit Claude desktop's own configuration files.
 
-    Use only the Claude desktop app's own tools (session, sidebar and window tools).
-    Never edit the Claude app's configuration files by hand. If a tool you need is
-    only listed as deferred, load it first.
-
-    1. **Chief of Staff.** Make this session the Chief of Staff:
-       - Rename it "🧭 Chief of Staff" (the session title tool).
-       - Record its id so Pulsar finds it: read `~/.claude/command-centre.json` if it
-         exists, set `chiefOfStaffSessionId` to this session's id (the
-         `CLAUDE_CODE_HOST_SESSION_ID` environment variable, keeping its `local_`
-         prefix), keep every other key, and write it back.
-       If the user already has a different session they want as Chief of Staff, ask
-       and use that one instead.
-    2. **Areas.** Ask the user, in one short question, which areas of work they want
-       as sidebar sections (for example the teams, clients, products or projects they
-       look after). Offer "none for now" as a valid answer. Do not suggest a set of
-       your own.
-    3. **Sections.** Create one sidebar section per area with the sidebar section tool,
-       using the user's exact names. Skip any that already exist.
-    4. **Lead sessions (optional).** Ask once whether they want a lead session started
-       in each area. If yes, start each one with a one-line brief naming its area, and
-       move it into that area's section.
-    5. **Report** in two or three sentences: what was created, and that Pulsar's
-       Command Centre (menu bar → Open Command Centre) now shows it.
-
-    Running this again only adds what is missing.
+    1. Discover the current session and existing sessions and sections. Read
+       `~/.claude/command-centre.json` if present; invalid JSON must be repaired
+       with the user, never replaced. Validate any configured seat ids against
+       actual sessions. Reuse existing seats; if multiple candidates exist, ask.
+    2. Create or reuse a section named "🛰️". Create or reuse two DISTINCT Code
+       sessions in it, both UNPINNED (use the desktop sidebar/session tools):
+       - "🧭 Pulsar Team": the user's voice and front door. It talks with the user
+         and delegates routing to Command Centre.
+       - "🛰️ Command Centre": the router for work and agents.
+       This setup session may become Pulsar Team if it is not already the router.
+       Move both seats into the section and explicitly unpin them.
+    3. In the Pulsar Team seat, use the desktop session tool `set_remote_control`
+       on ITSELF to turn Remote Control on. If running in another seat, ask the
+       Pulsar Team seat to do this and confirm the result. Do not claim success
+       if the tool is unavailable or fails; explain the fix and allow a retry.
+    4. Discover both actual desktop host session ids, preserving any `local_`
+       prefix. Confirm their session records exist under
+       `~/Library/Application Support/Claude/claude-code-sessions/` (discover the
+       account and organization directories). Re-read the latest
+       `~/.claude/command-centre.json`, merge `chiefOfStaffSessionId` (Pulsar Team)
+       and `commandCentreSessionId` (Command Centre), preserve ALL other keys,
+       and write atomically. Create a new object only if the file is absent.
+    5. Ask which additional work areas the user wants as sidebar sections; "none
+       for now" is valid. Never invent their team, company or areas. Create only
+       missing sections with their exact names; offer lead sessions optionally.
+    6. Report the two seats, Remote Control outcome, and any fix needed. Ask the
+       user to return to Pulsar and choose Check again. Re-running repairs or
+       adds only what is missing; never duplicate the seats.
     """
 
     // MARK: - Helpers
