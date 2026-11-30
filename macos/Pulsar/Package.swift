@@ -51,6 +51,7 @@ let package = Package(
             path: "Sources",
             resources: [
                 .copy("Resources/Icons"),
+                .copy("Resources/Fonts"),
                 .copy("Resources/AppIcon.icns"),
                 // OrbitLogo images — copied as plain PNGs to the resource bundle,
                 // then explicitly placed in Contents/Resources/ by build-pulsar-app.sh

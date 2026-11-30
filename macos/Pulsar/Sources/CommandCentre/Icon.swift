@@ -58,31 +58,14 @@ struct Icon: View {
     }
 }
 
+// RoutingFlowView belongs to the Map lane; preserve its call sites during migration.
 struct SurfaceLoading: View {
     let message: String
-    var body: some View {
-        HStack(spacing: DesignTokens.Space.sm) {
-            ProgressView().controlSize(.small)
-            Text(message).font(.system(size: DesignTokens.TypeSize.caption))
-        }
-        .foregroundStyle(DesignTokens.textSecondary)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DesignTokens.surface)
-    }
+    var body: some View { SkeletonLayout(text: message) }
 }
 
 struct SurfaceError: View {
     let message: String
     let retry: () -> Void
-    var body: some View {
-        VStack(spacing: DesignTokens.Space.sm) {
-            Text(message).font(.system(size: DesignTokens.TypeSize.body))
-                .multilineTextAlignment(.center)
-            Button("Retry", action: retry).buttonStyle(.borderless)
-        }
-        .foregroundStyle(DesignTokens.textSecondary)
-        .padding(DesignTokens.Space.xl)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DesignTokens.surface)
-    }
+    var body: some View { ErrorState(text: message, retry: retry) }
 }

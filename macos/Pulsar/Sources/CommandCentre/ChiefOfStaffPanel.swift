@@ -551,14 +551,14 @@ private struct SignInLinkField: View {
     var body: some View {
         HStack(spacing: 6) {
             TextField("Paste a sign-in link from your email", text: $text)
-                .textFieldStyle(.roundedBorder).font(.system(size: DesignTokens.TypeSize.caption))
+                .textFieldStyle(.roundedBorder).pulsarText(.label)
                 .onSubmit(submit)
-            Button("Open", action: submit).font(.system(size: DesignTokens.TypeSize.caption)).disabled(text.isEmpty)
+            Button("Open", action: submit).pulsarText(.label).disabled(text.isEmpty)
         }
         .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
         .overlay(alignment: .bottomLeading) {
             if rejected {
-                Text("Only claude.ai sign-in links work here.").font(.system(size: DesignTokens.TypeSize.caption))
+                Text("Only claude.ai sign-in links work here.").pulsarText(.label)
                     .foregroundStyle(DesignTokens.textSecondary).offset(x: 10, y: 12)
             }
         }
@@ -578,25 +578,25 @@ struct ChiefOfStaffPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if model.viewingSession {
-                    Button("Back to Orchestrator") { model.goHome() }.buttonStyle(.borderless)
+                    Button("Back to Orchestrator") { model.goHome() }.buttonStyle(GhostButtonStyle())
                 }
                 Icon(.userRoundCheck)
                 Text(model.chiefOfStaffSessionId != nil ? "Orchestrator" : "Claude")
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                    .pulsarText(.label)
                 Spacer(minLength: 0)
                 if model.needsReconnect {
                     Button("Reconnect") { model.goHome() }
-                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 }
                 if model.chiefOfStaffSessionId != nil {
                     Button("Open session") { model.goHome() }
-                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
                         .help("Reload the Orchestrator session.")
                 }
                 Button { model.webView?.reload() } label: {
                     Icon(.rotateCw)
                 }
-                .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 .help("Reload").accessibilityLabel("Reload")
                 if model.signedIn {
                     Menu {
@@ -606,26 +606,27 @@ struct ChiefOfStaffPanel: View {
                     } label: {
                         Icon(.circleUserRound)
                     }
-                    .font(.system(size: DesignTokens.TypeSize.caption)).menuStyle(.borderlessButton)
+                    .pulsarText(.label).menuStyle(.borderlessButton)
                     .menuIndicator(.hidden).fixedSize()
                     .help("Account").accessibilityLabel("Account")
                     .disabled(model.signingOut)
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(height: 36)
+            .background(DesignTokens.surfaceAlt)
             Divider()
             if let notice = model.pasteNotice {
-                Text(notice).font(.system(size: DesignTokens.TypeSize.caption))
+                Text(notice).pulsarText(.label)
                     .foregroundStyle(DesignTokens.textSecondary).padding(6)
             }
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
-                    .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.xs)
-                    .background(.regularMaterial)
+                    .background(DesignTokens.surfaceAlt)
                 SignInLinkField { model.openSignInLink($0) }
             }
             if model.signedIn && !sidebarHintDismissed {
@@ -633,14 +634,14 @@ struct ChiefOfStaffPanel: View {
                 // hiding it once with claude.ai's own button sticks. Pulsar never scripts it.
                 HStack(spacing: 6) {
                     Text("Hide claude.ai's sidebar with its own button. It stays hidden here.")
-                        .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                        .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
                     Button("Got it") { sidebarHintDismissed = true }
-                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 }
                 .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.sm)
-                .background(.regularMaterial)
+                .background(DesignTokens.surfaceAlt)
             }
             if let webView = model.webView {
                 SlackWebView(webView: webView)
@@ -648,12 +649,14 @@ struct ChiefOfStaffPanel: View {
                     .onAppear { model.pasteContextIfReady() }
                     .overlay {
                         if model.needsReconnect {
-                            SurfaceError(message: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }
-                        } else if !model.hasFinishedInitialLoad { SurfaceLoading(message: "Loading Orchestrator…") }
+                            ErrorState(text: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }
+                        } else if !model.hasFinishedInitialLoad { SkeletonLayout(text: "Loading Orchestrator…") }
                     }
             } else {
-                SurfaceLoading(message: "Loading Orchestrator…")
+                SkeletonLayout(text: "Loading Orchestrator…")
             }
         }
+        .background(DesignTokens.surface)
+        .foregroundStyle(DesignTokens.text)
     }
 }

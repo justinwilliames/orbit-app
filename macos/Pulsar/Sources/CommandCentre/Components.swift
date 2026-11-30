@@ -1,0 +1,162 @@
+import SwiftUI
+
+struct SegmentedNav<Selection: Hashable>: View {
+    @Binding var selection: Selection
+    let items: [(Selection, String, Int)]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { index in
+                let item = items[index]
+                let selected = selection == item.0
+                Button { selection = item.0 } label: {
+                    HStack(spacing: DesignTokens.Space.xs) {
+                        Text(item.1)
+                        if item.2 > 0 { Chip(text: "\(item.2)") }
+                    }
+                    .pulsarText(.label)
+                    .padding(.horizontal, DesignTokens.Space.sm)
+                    .frame(height: 28)
+                    .background(selected ? DesignTokens.surface : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
+                            .strokeBorder(selected ? DesignTokens.accent : .clear, lineWidth: 2)
+                    }
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled(false)
+                .accessibilityLabel(item.1)
+                .accessibilityValue(item.2 > 0 ? "\(item.2) waiting on you" : "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+        .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: selection)
+    }
+}
+
+private struct ControlButton: View {
+    enum Kind { case primary, secondary, ghost }
+    let configuration: ButtonStyle.Configuration
+    let kind: Kind
+    var selected = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        configuration.label
+            .pulsarText(.label)
+            .padding(.horizontal, DesignTokens.Space.sm)
+            .frame(height: 28)
+            .foregroundStyle(kind == .primary ? .white : selected ? DesignTokens.accent : DesignTokens.text)
+            .background(kind == .primary ? DesignTokens.primaryButtonFill : selected ? DesignTokens.accentTint : kind == .secondary ? DesignTokens.fill : .clear,
+                        in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
+                    .strokeBorder(selected ? DesignTokens.accent : kind == .secondary ? DesignTokens.border : .clear,
+                                  lineWidth: selected ? 2 : 1)
+            }
+            .focusEffectDisabled(false)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(enabled ? 1 : 0.5)
+            .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: configuration.isPressed)
+    }
+}
+
+struct PrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { ControlButton(configuration: configuration, kind: .primary) }
+}
+struct SecondaryButtonStyle: ButtonStyle {
+    var selected = false
+    func makeBody(configuration: Configuration) -> some View { ControlButton(configuration: configuration, kind: .secondary, selected: selected) }
+}
+struct GhostButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { ControlButton(configuration: configuration, kind: .ghost) }
+}
+
+struct StatusDot: View {
+    let color: Color
+    var body: some View { Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true) }
+}
+struct Chip: View {
+    let text: String
+    var status: Color? = nil
+    var body: some View {
+        HStack(spacing: DesignTokens.Space.xs) {
+            if let status { StatusDot(color: status) }
+            Text(text).pulsarText(.label).monospacedDigit()
+        }
+        .foregroundStyle(DesignTokens.textSecondary)
+        .padding(.horizontal, DesignTokens.Space.sm)
+        .padding(.vertical, DesignTokens.Space.xs)
+        .background(DesignTokens.fill, in: Capsule())
+    }
+}
+
+struct CardStyle: ViewModifier {
+    var selected = false
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        content
+            .background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large))
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.large)
+                    .strokeBorder(hovered ? DesignTokens.borderStrong : DesignTokens.border)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.large)
+                    .strokeBorder(selected ? DesignTokens.accent : .clear, lineWidth: 2)
+            }
+            .offset(y: hovered && !reduceMotion ? -1 : 0)
+            .onHover { hovered = $0 }
+            .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: hovered)
+    }
+}
+
+struct SkeletonBlock: View {
+    var height: CGFloat = 16
+    var body: some View {
+        RoundedRectangle(cornerRadius: DesignTokens.Radius.small)
+            .fill(DesignTokens.fill).frame(height: height).accessibilityHidden(true)
+    }
+}
+struct SkeletonLayout: View {
+    let text: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
+            SkeletonBlock(height: 28).frame(maxWidth: 200)
+            ForEach(0..<3) { _ in
+                VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                    SkeletonBlock().frame(maxWidth: 320)
+                    SkeletonBlock(height: 64)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(DesignTokens.Space.twenty)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.surface)
+        .accessibilityElement(children: .ignore).accessibilityLabel(text)
+    }
+}
+struct EmptyState: View {
+    let text: String
+    let action: () -> Void
+    var actionLabel = "Reload"
+    var body: some View {
+        HStack(spacing: DesignTokens.Space.sm) {
+            Text(text).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary)
+            Button(actionLabel, action: action).buttonStyle(SecondaryButtonStyle())
+        }
+        .padding(DesignTokens.Space.twenty)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.surface)
+    }
+}
+struct ErrorState: View {
+    let text: String
+    let retry: () -> Void
+    var body: some View { EmptyState(text: text, action: retry, actionLabel: "Retry") }
+}

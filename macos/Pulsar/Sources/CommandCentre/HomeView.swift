@@ -7,7 +7,7 @@ struct HomeView: View {
 
     var body: some View {
         Group {
-            if store.loading { SurfaceLoading(message: "Reading Home…") }
+            if store.loading { SkeletonLayout(text: "Reading Home…") }
             else { content }
         }
         .background(DesignTokens.surface)
@@ -20,7 +20,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
                 Text("Home").font(.system(size: DesignTokens.TypeSize.title, weight: .semibold))
                 ForEach(Array(store.errors.enumerated()), id: \.offset) { _, error in
-                    SurfaceError(message: error) { store.reload() }
+                    ErrorState(text: error) { store.reload() }
                 }
                 if let error = store.actionError {
                     Text(error).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)

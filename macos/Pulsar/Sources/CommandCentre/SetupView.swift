@@ -180,14 +180,10 @@ struct SetupView: View {
     private var kokoro: KokoroModelManager { .shared }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
-                    Text("Set up Pulsar").font(.system(size: DesignTokens.TypeSize.heading, weight: .semibold))
-                    Text("One click each. Pulsar adds voice, named agents and this Command Centre to Claude. It leaves everything you've set up alone.")
-                        .font(.system(size: DesignTokens.TypeSize.body)).foregroundStyle(DesignTokens.textSecondary)
-                }
-                .padding(.bottom, DesignTokens.Space.xs)
+        Form {
+            Section("Voice") { voiceStep }
+            Section("Panels") { slackSection }
+            Section("Setup") {
                 OnboardingView(setup: model, slack: slack, store: store,
                     openPulsarTeam: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } },
                     openSlack: { if let openSlack { openSlack() } else { panel = .slack } }, settings: true)
@@ -198,27 +194,26 @@ struct SetupView: View {
                     }
                 }
                 if let seat = model.replacementSeat {
-                    Text("Opens Claude once to create your \(seat.title) seat")
-                        .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                    Text("Opens Claude once to create your \(seat.title) seat").pulsarText(.label)
                     Button("Set up \(seat.title)") {
                         model.setUpWorkspace(sections: store.snapshot.sections.map(\.name), replacing: seat,
                             openOrchestrator: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } })
                     }.disabled(!model.status.claudeReady)
                 }
-                DisclosureGroup("Installation options and voice output") {
-                    VStack(alignment: .leading, spacing: 14) {
-                        voiceStep
-                        integrationStep
-                        slackSection
-                    }.padding(.top, 10)
-                }
-                if let m = model.message { note(m, icon: .circleCheck, tint: DesignTokens.success) }
+                DisclosureGroup("Installation options") { integrationStep }
+                if let m = model.message { note(m, icon: .circleCheck, tint: DesignTokens.done) }
                 if let e = model.error { note(e, icon: .triangleAlert, tint: DesignTokens.danger) }
             }
-            .padding(22)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            Section("About") {
+                LabeledContent("Pulsar", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")
+                Text("On-device voice and a shared view of your agents.")
+                    .pulsarText(.body).foregroundStyle(DesignTokens.textSecondary)
+            }
         }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(DesignTokens.raised)
+        .pulsarText(.body)
         .tint(DesignTokens.accent)
         .task { await model.recheck(slack: slack) }
         .alert("Replace \(seatToReplace?.title ?? "seat")?", isPresented: Binding(
@@ -242,16 +237,16 @@ struct SetupView: View {
 
     private var slackSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Slack").font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+            Text("Slack").pulsarText(.body)
             HStack {
                 Text(slack.signedIn ? "Signed in to Slack" + (slack.workspaceName.map { " · \($0)" } ?? "") : "Not signed in")
-                    .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: 8)
                 Button("Sign out of Slack") { slack.signOut() }.disabled(!slack.signedIn)
                     .buttonStyle(.borderless).disabled(slack.signingOut)
             }
             HStack {
-                Text("Text size").font(.system(size: DesignTokens.TypeSize.caption))
+                Text("Text size").pulsarText(.label)
                 Spacer(minLength: 8)
                 Picker("Text size", selection: $slackZoom) {
                     Text("Smaller").tag(0.8)
@@ -315,7 +310,7 @@ struct SetupView: View {
                     .onChange(of: model.includePlugin) { model.preview = nil }
                 if !model.pluginSourceReachable {
                     Text("Orchestrator plugin unavailable. Setup can continue without it. Use a build with a bundled plugin or configure an accessible commandCentrePluginSource to add it later.")
-                        .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                        .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Check again") { model.checkPluginSource() }
                         .buttonStyle(.borderless).disabled(model.checkingPluginSource)
@@ -347,8 +342,8 @@ struct SetupView: View {
 
     private func optionLabel(_ g: SetupGroup, extra: String?) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(g.title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-            Text([g.detail, extra].compactMap { $0 }.joined(separator: " ")).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+            Text(g.title).pulsarText(.body)
+            Text([g.detail, extra].compactMap { $0 }.joined(separator: " ")).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -356,15 +351,15 @@ struct SetupView: View {
     private func previewList(_ changes: [SetupChange]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(changes.contains { $0.isChange } ? "These changes will be made:" : "Nothing to change — already set up.")
-                .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                .pulsarText(.label)
             ForEach(SetupGroup.allCases, id: \.self) { g in
                 let items = changes.filter { $0.group == g }
                 if !items.isEmpty {
-                    Text(g.title).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)).foregroundStyle(DesignTokens.textSecondary).padding(.top, DesignTokens.Space.xxs)
+                    Text(g.title).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).padding(.top, DesignTokens.Space.xxs)
                     ForEach(items) { c in
                         HStack(alignment: .top, spacing: 6) {
                             Icon(c.isChange ? .circlePlus : .circleEqual).foregroundStyle(c.isChange ? DesignTokens.textPrimary : DesignTokens.textSecondary)
-                            Text(c.text).font(.system(size: DesignTokens.TypeSize.caption, design: .monospaced)).foregroundStyle(c.isChange ? DesignTokens.textPrimary : DesignTokens.textSecondary)
+                            Text(c.text).pulsarText(.mono).foregroundStyle(c.isChange ? DesignTokens.textPrimary : DesignTokens.textSecondary)
                         }
                     }
                 }
@@ -377,7 +372,7 @@ struct SetupView: View {
     private func note(_ text: String, icon: Icon.Name, tint: Color) -> some View {
         HStack(alignment: .top, spacing: DesignTokens.Space.sm) {
             Icon(icon).foregroundStyle(tint)
-            Text(text).font(.system(size: DesignTokens.TypeSize.caption)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Text(text).pulsarText(.label).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
     }
 }
@@ -402,11 +397,11 @@ private struct StepCard<Actions: View, Extra: View>: View {
                 ZStack {
                     Circle().fill(done ? DesignTokens.textPrimary : DesignTokens.raisedSurface).frame(width: 26, height: 26)
                     if done { Icon(.check).foregroundStyle(DesignTokens.surface) }
-                    else { Text("\(number)").font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)) }
+                    else { Text("\(number)").pulsarText(.label) }
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    Text(status).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    Text(title).pulsarText(.body)
+                    Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 HStack(spacing: DesignTokens.Space.sm) { actions }
