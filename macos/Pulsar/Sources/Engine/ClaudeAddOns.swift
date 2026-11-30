@@ -151,12 +151,12 @@ enum ClaudeAddOns {
     static let workspaceSkill = """
     ---
     name: pulsar-workspace
-    description: One-time setup for Pulsar's Command Centre. Makes this session the pinned Chief of Staff, asks the user which areas of work they want, and creates a sidebar section for each (plus an optional lead session per area). Use when the user runs /pulsar-workspace or asks to set up their Pulsar workspace.
+    description: One-time setup for Pulsar's Command Centre. Makes this session the Chief of Staff, asks the user which areas of work they want, and creates a sidebar section for each (plus an optional lead session per area). Use when the user runs /pulsar-workspace or asks to set up their Pulsar workspace.
     ---
 
     # Set up the Pulsar workspace
 
-    The only structure Pulsar needs is one pinned **Chief of Staff** session. Everything
+    The only structure Pulsar needs is one **Chief of Staff** session. Everything
     else is the user's choice. Never assume their areas, team or company.
 
     Use only the Claude desktop app's own tools (session, sidebar and window tools).
@@ -165,7 +165,6 @@ enum ClaudeAddOns {
 
     1. **Chief of Staff.** Make this session the Chief of Staff:
        - Rename it "🧭 Chief of Staff" (the session title tool).
-       - Pin it in the sidebar (the sidebar pin tool).
        - Record its id so Pulsar finds it: read `~/.claude/command-centre.json` if it
          exists, set `chiefOfStaffSessionId` to this session's id (the
          `CLAUDE_CODE_HOST_SESSION_ID` environment variable, keeping its `local_`

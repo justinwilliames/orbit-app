@@ -20,6 +20,9 @@ final class SetupModel: ObservableObject {
     @Published var options = SetupOptions.recommended { didSet { touchedOptions = true } }
     private var touchedOptions = false
     @Published var includePlugin = true
+    @Published private(set) var pluginSourceReachable = true
+    @Published private(set) var checkingPluginSource = false
+    private var checkedPluginSource = false
     @Published var preview: [SetupChange]?
     @Published var busy = false
     @Published var message: String?
@@ -33,6 +36,7 @@ final class SetupModel: ObservableObject {
     }
 
     func recheck() {
+        if !checkedPluginSource { checkPluginSource() }
         KokoroModelManager.shared.refresh()
         claudeAppInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) != nil
         claudeCodeReady = FileManager.default.fileExists(atPath: ClaudeAddOns.defaultClaudeDir.path)
@@ -48,11 +52,35 @@ final class SetupModel: ObservableObject {
         Task { pluginInstalled = await ClaudeAddOns.isPluginInstalled() }
     }
 
+    func checkPluginSource() {
+        guard !checkingPluginSource else { return }
+        checkedPluginSource = true
+        checkingPluginSource = true
+        let source = ClaudeAddOns.pluginSource
+        Task {
+            let reachable = await Task.detached(priority: .utility) {
+                guard let url = URL(string: "https://github.com/" + source) else { return false }
+                let session = URLSession(configuration: .ephemeral)
+                defer { session.invalidateAndCancel() }
+                var request = URLRequest(url: url, timeoutInterval: 5)
+                request.httpMethod = "HEAD"
+                do {
+                    let (_, response) = try await session.data(for: request)
+                    guard let response = response as? HTTPURLResponse else { return false }
+                    return response.statusCode != 404
+                } catch { return false }
+            }.value
+            pluginSourceReachable = reachable
+            if !reachable { includePlugin = false; preview = nil }
+            checkingPluginSource = false
+        }
+    }
+
     func makePreview() {
         error = nil
         do {
             var list = try installer.apply(options: effectiveOptions, dryRun: true).changes
-            if includePlugin && !pluginInstalled {
+            if includePlugin && pluginSourceReachable && !pluginInstalled {
                 list.append(SetupChange(group: .commandCentre,
                     text: "Install the Pulsar: Chief of Staff plugin through Claude's plugin manager (\(ClaudeAddOns.pluginSource))", isChange: true))
             }
@@ -67,7 +95,7 @@ final class SetupModel: ObservableObject {
                 let report = try installer.apply(options: effectiveOptions, dryRun: false)
                 var lines = [report.anyChange ? "Pulsar is wired into Claude." : "Already set up — nothing changed."]
                 if let b = report.backupPath { lines.append("Your previous settings are backed up at \(b).") }
-                if includePlugin && !pluginInstalled {
+                if includePlugin && pluginSourceReachable && !pluginInstalled {
                     let r = await ClaudeAddOns.installPlugin()
                     lines.append("Chief of Staff plugin: \(r.message)")
                 }
@@ -205,7 +233,7 @@ struct SetupView: View {
                     }
                 }.buttonStyle(InkCapsuleButton())
             }
-            Button("Check again") { model.recheck() }.buttonStyle(.borderless)
+            Button("Check again") { model.recheck(); model.checkPluginSource() }.buttonStyle(.borderless)
         }
     }
 
@@ -229,7 +257,15 @@ struct SetupView: View {
                     optionLabel(.statusLine, extra: model.foreignStatusLine ? "You have your own status line; Pulsar will add itself after it." : nil)
                 }
                 Toggle(isOn: $model.includePlugin) { optionLabel(.commandCentre, extra: model.pluginInstalled ? "Installed." : nil) }
+                    .disabled(!model.pluginSourceReachable)
                     .onChange(of: model.includePlugin) { model.preview = nil }
+                if !model.pluginSourceReachable {
+                    Text("The Chief of Staff plugin's source isn't reachable (it may be private), so it won't be installed.")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Check again") { model.checkPluginSource() }
+                        .buttonStyle(.borderless).disabled(model.checkingPluginSource)
+                }
                 HStack(spacing: 8) {
                     Button("Preview changes") { model.makePreview() }.buttonStyle(.bordered).disabled(!model.claudeCodeReady)
                     Button(done ? "Update" : "Install") { model.install() }
@@ -246,7 +282,7 @@ struct SetupView: View {
         let done = store.snapshot.chiefOfStaff != nil
         return StepCard(number: 4, title: "Set up my workspace (optional)", done: done,
                         status: done ? "Chief of Staff: \(store.snapshot.chiefOfStaff!.title). \(store.snapshot.sections.count) sections."
-                                     : "Your Chief of Staff creates a pinned session and the sections you name, through Claude's own tools.") {
+                                     : "Your Chief of Staff creates a Chief of Staff session and the sections you name, through Claude's own tools.") {
             Button(done ? "Run again" : "Set up my workspace") { model.setUpWorkspace() }
                 .buttonStyle(InkCapsuleButton()).disabled(!model.installed.contains(.voice) && !model.claudeCodeReady)
             if model.workspaceSkillInstalled {
