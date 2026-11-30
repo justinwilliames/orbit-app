@@ -554,15 +554,28 @@ final class AgentMapStore: ObservableObject {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let reader = self?.reader else { return }
-                let snap = await Task.detached(priority: .utility) { reader.build() }.value
-                let drones = await DaemonAPI().fetchDrones()
-                guard let self else { return }
-                let codexSessions = await self.codexProbe.sessions()
-                self.apply(Self.attach(drones, to: snap, codexSessions: codexSessions))
-                try? await Task.sleep(for: .seconds(5))
+                await self?.pollOnce()
+                // Non-generic sleep on purpose: two overlapping polls through the generic
+                // Task.sleep(for:) aborted with "freed pointer was not the last allocation"
+                // (30 Nov 2026). pollOnce() also never overlaps itself now.
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
+    }
+
+    private var polling = false
+
+    /// One read of the session files, the drones and Codex, published. The 5s loop and
+    /// refresh() share it, and a second caller while one is running is a no-op.
+    private func pollOnce(priority: TaskPriority = .utility) async {
+        guard !polling else { return }
+        polling = true
+        defer { polling = false }
+        let reader = self.reader
+        let snap = await Task.detached(priority: priority) { reader.build() }.value
+        let drones = await DaemonAPI().fetchDrones()
+        let codexSessions = await codexProbe.sessions()
+        apply(Self.attach(drones, to: snap, codexSessions: codexSessions))
     }
 
     func stop() {
@@ -571,13 +584,7 @@ final class AgentMapStore: ObservableObject {
     }
 
     func refresh() {
-        let reader = self.reader
-        Task {
-            let snap = await Task.detached(priority: .userInitiated) { reader.build() }.value
-            let drones = await DaemonAPI().fetchDrones()
-            let codexSessions = await self.codexProbe.sessions()
-            self.apply(Self.attach(drones, to: snap, codexSessions: codexSessions))
-        }
+        Task { await pollOnce(priority: .userInitiated) }
     }
 
     /// Put each in-flight sub-agent drone on the session that spawned it.
