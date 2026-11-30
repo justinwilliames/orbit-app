@@ -1,4 +1,5 @@
 import AppKit
+import MLX
 import Sparkle
 import SwiftUI
 
@@ -6,6 +7,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var floatingPanel: FloatingPanelController?
     private var httpServer: PulsarHTTPServer?
+    private var terminationSignal: DispatchSourceSignal?
     private var aboutWindow: NSWindow?
     /// Live map of the user's Claude sessions — polled for the whole app
     /// lifetime so the menu-bar count and spoken updates work with the window closed.
@@ -61,6 +63,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // so launchd's KeepAlive{SuccessfulExit=false} won't relaunch it.
             exit(0)
         }
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
+        source.setEventHandler {
+            // The fallback must run even if AppKit's main queue stalls in teardown.
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3) {
+                exit(0)
+            }
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
+        }
+        terminationSignal = source
+        source.resume()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -128,6 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // MLX's default handler traps on unscoped errors during teardown.
+        // This callback runs under MLX's lock and must not re-enter MLX.
+        MLX.setErrorHandler { _, _ in }
         try? FileManager.default.createDirectory(at: Self.cleanExitMarker.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: Self.cleanExitMarker.path, contents: nil)
