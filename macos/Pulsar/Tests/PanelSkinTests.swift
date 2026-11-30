@@ -101,48 +101,40 @@ extension PanelSkinTests {
         context.exceptionHandler = { _, error in XCTFail(error?.toString() ?? "JavaScript exception") }
         context.evaluateScript("""
         const rect = (left, top, width, height) => ({left, top, width, height, right: left + width, bottom: top + height});
-        const logs = [];
-        const console = {log: value => logs.push(value)};
-        const report = value => {};
-        function element(position, box, options = {}) {
-            const values = {visibility: options.visibility || ''}, priorities = {};
-            return {position, options, children: [],
-                style: {getPropertyValue: k => values[k] || '', getPropertyPriority: k => priorities[k] || '',
-                    setProperty: (k, v, p) => { values[k] = v; priorities[k] = p; }, removeProperty: k => { delete values[k]; }},
+        const logs = []; const console = {log: v => logs.push(v)}; const report = v => {};
+        function node(position, box, opts = {}) {
+            const values = {}, pr = {};
+            return {position, box, parentElement: opts.parent || null, popup: !!opts.popup, rail: !!opts.rail,
+                style: {getPropertyValue: k => values[k] || '', getPropertyPriority: k => pr[k] || '',
+                    setProperty: (k, v, p) => { values[k] = v; pr[k] = p; }, removeProperty: k => { delete values[k]; }},
                 getBoundingClientRect: () => box,
-                closest: selector => selector === '.p-tab_rail' ? options.rail : options.popup,
-                querySelector: selector => options.popupChild || null,
-                contains: other => options.ancestor ? other === composer : false};
+                closest(sel) { for (let e = this; e; e = e.parentElement) { if (sel.includes('dialog') && e.popup) return e; if (sel === '.p-message_pane_input' && e === area) return e; } return null; },
+                contains(o) { for (let e = o; e; e = e.parentElement) if (e === this) return true; return false; }};
         }
-        const composer = element('relative', rect(0, 300, 600, 80));
-        const overlap = element('fixed', rect(20, 320, 40, 40), {visibility: 'visible'});
-        const absolute = element('absolute', rect(480, 330, 30, 30));
-        const pinned = element('fixed', rect(10, 390, 40, 10));
-        const rail = element('absolute', rect(10, 10, 40, 40), {rail: true});
-        const popup = element('fixed', rect(20, 320, 100, 50), {popup: true});
-        const menuAncestor = element('absolute', rect(20, 320, 100, 50), {popupChild: true});
-        const composerAncestor = element('fixed', rect(0, 0, 600, 400), {ancestor: true});
-        const composerChild = element('absolute', rect(20, 320, 20, 20));
-        composer.contains = el => el === composerChild;
-        const normal = element('relative', rect(200, 320, 30, 30));
-        const separate = element('fixed', rect(400, 40, 30, 30));
-        const elements = [composer, overlap, absolute, pinned, rail, popup, menuAncestor, composerAncestor, composerChild, normal, separate];
-        const document = {
-            querySelector: selector => selector.includes('textbox') ? composer : {getBoundingClientRect: () => rect(0, 0, 600, 400)},
-            querySelectorAll: selector => elements
-        };
+        const body = node('static', rect(0, 0, 800, 600));
+        const area = node('relative', rect(0, 300, 600, 80), {parent: body});
+        const composer = node('relative', rect(10, 310, 580, 60), {parent: area});
+        const container = node('absolute', rect(0, 330, 60, 60), {parent: body});
+        const avatar = node('static', rect(5, 335, 40, 40), {parent: container});
+        const popup = node('fixed', rect(500, 300, 100, 40), {popup: true, parent: body});
+        const rail = node('absolute', rect(0, 0, 70, 600), {rail: true, parent: body});
+        const stack = [composer, avatar, popup];
+        const inside = (b, x, y) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+        const document = { body,
+            querySelector: sel => sel.includes('textbox') ? composer : {getBoundingClientRect: () => rect(0, 0, 800, 600)},
+            querySelectorAll: sel => sel === '.p-tab_rail' ? [rail] : [],
+            elementFromPoint: (x, y) => { for (let i = stack.length - 1; i >= 0; i--) if (inside(stack[i].box, x, y)) return stack[i]; return area; } };
         const getComputedStyle = el => ({position: el.position});
         """)
         context.evaluateScript(probe + "\nhideOverlappingControls();")
-        for name in ["overlap", "absolute", "pinned", "rail"] {
+        for name in ["container", "rail"] {
             XCTAssertEqual(context.evaluateScript("\(name).style.getPropertyValue('visibility')")?.toString(), "hidden", name)
         }
-        for name in ["composer", "popup", "menuAncestor", "composerAncestor", "composerChild", "normal", "separate"] {
+        for name in ["composer", "popup", "area", "avatar"] {
             XCTAssertEqual(context.evaluateScript("\(name).style.getPropertyValue('visibility')")?.toString(), "", name)
         }
-        XCTAssertEqual(context.evaluateScript("logs[0]")?.toString(), "[Pulsar] slack hid 2 overlapping controls")
+        XCTAssertEqual(context.evaluateScript("logs[0]")?.toString(), "[Pulsar] slack hid 1 overlapping controls")
         context.evaluateScript("restoreControls();")
-        XCTAssertEqual(context.evaluateScript("overlap.style.getPropertyValue('visibility')")?.toString(), "visible")
-        XCTAssertEqual(context.evaluateScript("absolute.style.getPropertyValue('visibility')")?.toString(), "")
+        XCTAssertEqual(context.evaluateScript("container.style.getPropertyValue('visibility')")?.toString(), "")
     }
 }

@@ -143,20 +143,32 @@ enum PanelSkin {
                 const popup = '[role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"], .c-popover';
                 const intersects = (a, b) => a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
                     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-                let overlaps = 0;
-                for (const el of document.querySelectorAll('body *')) {
-                    if (el === composer || composer?.contains(el) || (composer && el.contains(composer)) ||
-                        el.closest(popup) || el.querySelector(popup)) continue;
-                    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
-                    const positioned = cs.position === 'fixed' || cs.position === 'absolute';
-                    const rail = el.closest('.p-tab_rail');
-                    const bottomLeft = positioned && client && r.width > 0 && r.width <= 160 && r.height > 0 && r.height <= 200 &&
-                        r.left >= client.left - 4 && r.left < client.left + 90 && r.bottom > client.bottom - 120;
-                    const overlap = positioned && box && intersects(r, box);
-                    if (!rail && !bottomLeft && !overlap) continue;
-                    if (overlap) overlaps++;
+                // Rail controls stay hidden; anything else sitting on top of the composer is found
+                // by sampling points over it (cheap, and catches static children of positioned parents).
+                for (const el of document.querySelectorAll('.p-tab_rail')) {
                     hiddenControls.set(el, {value: el.style.getPropertyValue('visibility'), priority: el.style.getPropertyPriority('visibility')});
                     el.style.setProperty('visibility', 'hidden', 'important');
+                }
+                let overlaps = 0;
+                const area = composer?.closest('.p-message_pane_input') || composer;
+                const zone = area?.getBoundingClientRect();
+                if (zone && zone.width > 0 && zone.height > 0) {
+                    const seen = new Set();
+                    for (let i = 0; i < 6; i++) for (let j = 0; j < 3; j++) {
+                        const x = zone.left + 6 + (zone.width - 12) * i / 5, y = zone.top + 4 + (zone.height - 8) * j / 2;
+                        const top = document.elementFromPoint(x, y);
+                        if (!top || area.contains(top) || top.closest(popup)) continue;
+                        let target = top;
+                        for (let el = top; el && el !== document.body; el = el.parentElement) {
+                            if (el.contains(area)) break;
+                            const pos = getComputedStyle(el).position;
+                            if (pos === 'fixed' || pos === 'absolute' || pos === 'sticky') { target = el; break; }
+                        }
+                        if (target.contains(area) || seen.has(target)) continue;
+                        seen.add(target); overlaps++;
+                        hiddenControls.set(target, {value: target.style.getPropertyValue('visibility'), priority: target.style.getPropertyPriority('visibility')});
+                        target.style.setProperty('visibility', 'hidden', 'important');
+                    }
                 }
                 console.log('[Pulsar] slack hid ' + overlaps + ' overlapping controls');
                 report({overlappingControls: overlaps});
