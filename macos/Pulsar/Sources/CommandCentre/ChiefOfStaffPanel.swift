@@ -21,7 +21,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 
     let skin = PanelSkinController(panel: .claude)
-    /// One model for the window's lifetime, so switching tabs keeps the chat loaded.
+    /// The main web view survives for the app lifetime.
     static let shared = ChiefOfStaffWebModel()
     static let home = URL(string: "https://claude.ai/code")!
     // Fixed so the login survives rebuilds; distinct from Slack's store identifier.
@@ -29,6 +29,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
+    private var navigationReasons: [ObjectIdentifier: String] = [:]
     private var signInSheets: [ObjectIdentifier: (window: NSWindow, webView: WKWebView)] = [:]
     private var blankPopupBootstraps: Set<ObjectIdentifier> = []
     private var urlObservation: NSKeyValueObservation?
@@ -138,12 +139,11 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             }.value
             guard let self, self.seatGeneration == generation else { return }
             let url = session.url ?? Self.home
-            let changed = self.sessionURL != url
             self.chiefOfStaffSessionId = session.id
             self.sessionURL = url
             guard !self.signingOut else { return }
             if self.webView == nil { self.createMainWebView() }
-            else if openSession || (changed && !self.viewingSession) { self.webView?.load(URLRequest(url: url)) }
+            else if openSession { self.webView?.load(URLRequest(url: url)) }
             self.pasteContextIfReady()
         }
     }
@@ -176,6 +176,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func createMainWebView(at url: URL? = nil) {
+        guard webView == nil else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -296,15 +297,13 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         }
         signInSheets.removeAll()
         blankPopupBootstraps.removeAll()
-        if let webView { stopAndDetach(webView) }
-        webView = nil
-        urlObservation = nil
+        webView?.stopLoading()
         showSignInHint = false
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
             guard let self else { return }
             self.signedIn = false
             self.signingOut = false
-            self.createMainWebView(at: URL(string: "https://claude.ai/login")!)
+            self.webView?.load(URLRequest(url: URL(string: "https://claude.ai/login")!))
         }
     }
 
@@ -371,6 +370,9 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        if action.targetFrame?.isMainFrame == true {
+            navigationReasons[ObjectIdentifier(webView)] = String(describing: action.navigationType)
+        }
         guard !signingOut, let url = action.request.url else { return decisionHandler(.cancel) }
         let childID = ObjectIdentifier(webView)
         // Blank and srcdoc subframes inherit the page's origin; claude.ai's sign-in check
@@ -496,6 +498,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        NSLog("[Pulsar] Orchestrator navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
         loading = true
         needsReconnect = false

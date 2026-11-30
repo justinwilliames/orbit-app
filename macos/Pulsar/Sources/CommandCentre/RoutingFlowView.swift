@@ -32,20 +32,16 @@ struct RoutingFlowView: View {
                 HStack {
                     Text("ROUTING FLOW").font(.system(size: DesignTokens.TypeSize.caption, weight: .bold)).tracking(0.8)
                     Spacer()
-                    Text(pulses.isEmpty ? "Idle" : "Routing")
+                    Text(snapshot.status)
                         .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 }
                 RoutingDiagram(snapshot: snapshot, now: now, pulses: pulses,
                                reduceMotion: reduceMotion, visible: visible)
-                HStack(spacing: DesignTokens.Space.sm) {
-                    if let team = snapshot.team { SessionSourceChip(source: team) }
-                    if let seat = snapshot.seat { SessionSourceChip(source: seat) }
-                }
                 Divider()
                 if let reason = snapshot.reason {
                     Text(reason).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 }
-                if !snapshot.hops.contains(where: {
+                if snapshot.targets.isEmpty && !snapshot.hops.contains(where: {
                     let age = now.timeIntervalSince($0.timestamp)
                     return age >= 0 && age < 600
                 }) {
@@ -154,27 +150,12 @@ private struct RoutingDiagram: View {
     let reduceMotion: Bool
     let visible: Bool
 
-    private struct Target: Identifiable {
-        let id: String
-        let label: String
-        let isRetired: Bool
-    }
-
     private func key(_ hop: RoutingHop) -> String {
         let source = snapshot.source(for: hop)
         return source.id.isEmpty ? hop.id : source.id
     }
 
-    private var targets: [Target] {
-        var seen = Set<String>()
-        return Array(snapshot.hops.compactMap { hop in
-            let id = key(hop)
-            guard id != snapshot.team?.id, id != snapshot.seat?.id, seen.insert(id).inserted else { return nil }
-            let source = snapshot.source(for: hop)
-            let label = source.sectionEmoji.map { "\($0) \(source.label)" } ?? source.label
-            return Target(id: id, label: label, isRetired: source.isRetired)
-        }.prefix(12))
-    }
+    private var targets: [SessionSource] { snapshot.targets }
 
     var body: some View {
         let targets = targets
@@ -218,13 +199,13 @@ private struct RoutingDiagram: View {
                     layer.opacity = reduceMotion ? sin(progress * .pi) : 1
                     layer.fill(Path(ellipseIn: CGRect(x: dot.x - 3, y: dot.y - 3, width: 6, height: 6)), with: .color(DesignTokens.textPrimary))
                 }
-                node(context, at: user, title: "You", glyph: "person", width: 45)
-                node(context, at: team, title: "Orchestrator", glyph: "🧭", width: 76)
-                node(context, at: centre, title: "Command Centre", glyph: "🛰", width: 90)
+                node(context, at: user, title: RoutingFlowSnapshot.fixedNodes[0], glyph: "person", width: 45)
+                node(context, at: team, title: RoutingFlowSnapshot.fixedNodes[1], glyph: "🧭", width: 76)
+                node(context, at: centre, title: RoutingFlowSnapshot.fixedNodes[2], glyph: "🛰", width: 90)
                 for target in targets {
                     if let point = points[target.id] {
                         context.fill(Path(ellipseIn: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4)), with: .color(target.isRetired ? DesignTokens.textSecondary : DesignTokens.textPrimary))
-                        let label = context.resolve(Text(target.label).font(.system(size: DesignTokens.TypeSize.caption))
+                        let label = context.resolve(Text(target.sectionEmoji.map { "\($0) \(target.label)" } ?? target.label).font(.system(size: DesignTokens.TypeSize.caption))
                             .foregroundStyle(target.isRetired ? DesignTokens.textSecondary : DesignTokens.textPrimary))
                         context.draw(label, in: CGRect(x: point.x + 7, y: point.y - 12,
                                                        width: max(35, size.width - point.x - 9), height: 25))
@@ -234,7 +215,7 @@ private struct RoutingDiagram: View {
         }
         .frame(height: max(280, CGFloat(targets.count) * 38 + 40))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Routing from you through the Orchestrator and Command Centre. \(targets.count) recent target sessions. \(pulses.isEmpty ? "Idle." : "Routing.")")
+        .accessibilityLabel("Routing from you through the Orchestrator and Command Centre. \(snapshot.status).")
     }
 
     private func stroke(_ context: GraphicsContext, from: CGPoint, to: CGPoint, dashed: Bool = false, retired: Bool = false) {

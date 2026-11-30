@@ -1,10 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Three views over the same live data — Needs you (default), Workload, Map —
-/// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Orchestrator", home = "Home", needs = "Needs you", programs = "Workload", map = "Command Centre", setup = "Setup" }
+    enum Tab: String, CaseIterable { case chief = "Orchestrator", home = "Home", programs = "Workload", map = "Command Centre", setup = "Setup" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
@@ -13,9 +11,12 @@ struct CommandCentreView: View {
 
     // Dev-only screenshot aid (unset in normal use): PULSAR_CC_TAB selects a Tab rawValue
     // when the Command Centre window opens; the selection is never persisted.
+    static let showWaiting = Notification.Name("Pulsar.showWaiting")
     static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
     @State private var tab = Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") ?? .chief
-    @State private var previousTab: Tab = .needs
+    @State private var previousTab: Tab = .programs
+    @AppStorage("feature.home") private var homeEnabled = false
+    @State private var waitingRequest = 0
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
@@ -41,87 +42,104 @@ struct CommandCentreView: View {
         min(max(320, w), max(320, window - 320))
     }
 
+    private var onboarding: Bool { !onboardingComplete && !onboardingSkipped }
+    private var chiefVisible: Bool { onboarding ? onboardingPanel == .team : tab == .chief }
+    private var slackVisible: Bool { onboarding ? onboardingPanel == .slack : showSlack }
+
     var body: some View {
-        Group {
-            if !onboardingChecked && !onboardingComplete && !onboardingSkipped {
-                VStack {
-                    SpeakingStrip(viewModel: viewModel)
-                    HStack {
-                        Spacer()
-                        Button("Skip setup for now") { onboardingSkipped = true }
-                    }
-                    ProgressView("Checking setup…").frame(maxWidth: .infinity, maxHeight: .infinity)
-                }.padding(22)
-            } else if !onboardingComplete && !onboardingSkipped {
-                VStack(alignment: .leading, spacing: 14) {
-                    SpeakingStrip(viewModel: viewModel)
-                    HStack {
-                        if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
-                        Spacer()
-                        Button("Skip setup for now") { onboardingSkipped = true }
-                    }
-                    if onboardingPanel == .team {
-                        if setup.message == "Paste into the Orchestrator and send" {
-                            Text("Paste into the Orchestrator and send").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
-                        }
+        VStack(spacing: 0) {
+            if !onboarding { header }
+            SpeakingStrip(viewModel: viewModel)
+                .padding(.horizontal, DesignTokens.Space.lg)
+                .padding(.bottom, DesignTokens.Space.sm)
+            if onboarding {
+                HStack {
+                    if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
+                    Spacer()
+                    Button("Skip setup for now") { onboardingSkipped = true }
+                }.padding(.horizontal, 22)
+            }
+            Divider()
+            GeometryReader { geometry in
+                HStack(spacing: 0) {
+                    ZStack {
                         ChiefOfStaffPanel(model: .shared)
-                    } else if onboardingPanel == .slack {
-                        SlackPanel(model: slack)
-                    } else {
-                        ScrollView {
-                            OnboardingView(setup: setup, slack: slack, store: store,
-                                openPulsarTeam: { tab = .chief; onboardingPanel = .team },
-                                openSlack: { onboardingPanel = .slack })
-                                .frame(maxWidth: 760).frame(maxWidth: .infinity)
-                        }
-                    }
-                }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 0) {
-                    header
-                    SpeakingStrip(viewModel: viewModel)
-                        .padding(.horizontal, DesignTokens.Space.lg)
-                        .padding(.bottom, DesignTokens.Space.sm)
-                    Divider()
-                    GeometryReader { geometry in
-                        HStack(spacing: 0) {
-                            Group {
-                                switch tab {
-                                case .chief:
-                                    VStack(spacing: DesignTokens.Space.sm) {
-                                        if setup.message == "Paste into the Orchestrator and send" {
-                                            Text("Paste into the Orchestrator and send").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
-                                        }
-                                        ChiefOfStaffPanel(model: .shared)
+                            .opacity(chiefVisible ? 1 : 0)
+                            .allowsHitTesting(chiefVisible)
+                            .accessibilityHidden(!chiefVisible)
+                        Group {
+                            if onboarding {
+                                if !onboardingChecked {
+                                    ProgressView("Checking setup…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                                } else if onboardingPanel == nil {
+                                    ScrollView {
+                                        OnboardingView(setup: setup, slack: slack, store: store,
+                                            openPulsarTeam: { tab = .chief; onboardingPanel = .team },
+                                            openSlack: { onboardingPanel = .slack })
+                                            .frame(maxWidth: 760).frame(maxWidth: .infinity)
                                     }
-                                case .home: HomeView(snapshot: store.snapshot)
-                                case .needs: NeedsYouView(store: store)
+                                }
+                            } else {
+                                switch tab {
+                                case .chief: EmptyView()
+                                case .home:
+                                    if homeEnabled { HomeView(snapshot: store.snapshot) }
                                 case .programs:
                                     if store.loading { SurfaceLoading(message: "Reading workload…") }
                                     else if let error = store.snapshot.error {
                                         SurfaceError(message: error) { store.refresh() }
-                                    } else { ProgramsBoard(store: store) }
+                                    } else { ProgramsBoard(store: store, waitingRequest: waitingRequest) }
                                 case .map: RoutingFlowView()
                                 case .setup:
                                     SetupView(model: setup, store: store, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true })
                                 }
                             }
-                            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                            .clipped()
-                            if showSlack {
-                                slackDivider
-                                SlackPanel(model: slack).frame(width: currentSlackWidth)
-                            }
                         }
-                        .coordinateSpace(name: "commandCentre")
-                        .onAppear { windowWidth = geometry.size.width }
-                        .onChange(of: geometry.size.width) { _, width in windowWidth = width }
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: onboarding && slackVisible ? 0 : nil)
+                    .clipped()
+                    if slackVisible && !onboarding { slackDivider }
+                    SlackPanel(model: slack)
+                        .frame(width: slackVisible ? (onboarding ? geometry.size.width : currentSlackWidth) : 0)
+                        .opacity(slackVisible ? 1 : 0)
+                        .allowsHitTesting(slackVisible)
+                        .accessibilityHidden(!slackVisible)
+                        .clipped()
                 }
+                .coordinateSpace(name: "commandCentre")
+                .onAppear { windowWidth = geometry.size.width }
+                .onChange(of: geometry.size.width) { _, width in windowWidth = width }
             }
         }
+        .background {
+            Button("Reload panel") {
+                if slackVisible, let responder = NSApp.keyWindow?.firstResponder as? NSView,
+                   responder === slack.webView || responder.isDescendant(of: slack.webView) {
+                    slack.webView.reload()
+                } else if chiefVisible { ChiefOfStaffWebModel.shared.webView?.reload() }
+                else if slackVisible { slack.webView.reload() }
+            }.keyboardShortcut("r", modifiers: .command).hidden()
+        }
+        .onAppear { if tab == .home && !homeEnabled { tab = .chief } }
+        .onChange(of: homeEnabled) { _, enabled in
+            if !enabled {
+                if tab == .home { tab = .chief }
+                if previousTab == .home { previousTab = .chief }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Self.showWaiting)) { _ in
+            tab = .programs
+            waitingRequest += 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("Pulsar.showNeedsYou"))) { _ in
+            tab = .programs
+            waitingRequest += 1
+        }
         .onReceive(NotificationCenter.default.publisher(for: Self.windowOpened)) { _ in
-            if let selected = Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") { tab = selected }
+            let route = ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? ""
+            if route == "Needs you" { tab = .programs; waitingRequest += 1 }
+            else if let selected = Tab(rawValue: route), selected != .home || homeEnabled { tab = selected }
         }
         .onReceive(NotificationCenter.default.publisher(for: SessionLink.showOrchestrator)) { _ in
             tab = .chief
@@ -199,9 +217,8 @@ struct CommandCentreView: View {
         }
         .layoutPriority(1)
         let tabPicker = Picker("", selection: $tab) {
-            ForEach(Tab.allCases.filter { $0 != .setup }, id: \.self) { t in
-                Text(t == .needs && snap.needsSessionCount > 0 ? "\(t.rawValue)  \(snap.needsSessionCount)"
-                     : t.rawValue).tag(t)
+            ForEach(Tab.allCases.filter { $0 != .setup && ($0 != .home || homeEnabled) }, id: \.self) { t in
+                Text(t.rawValue).tag(t)
             }
         }
         .pickerStyle(.segmented)
@@ -439,40 +456,6 @@ private struct EmptyState: View {
     }
 }
 
-// MARK: - Needs you
-
-struct NeedsYouView: View {
-    @ObservedObject var store: AgentMapStore
-    @State private var quietExpanded = false
-    var body: some View {
-        let items = store.snapshot.needs
-        let quietItems = store.snapshot.quietNeeds
-        if store.loading {
-            SurfaceLoading(message: "Reading sessions…")
-        } else if let error = store.snapshot.error {
-            SurfaceError(message: error) { store.refresh() }
-        } else if items.isEmpty && quietItems.isEmpty {
-            EmptyState(icon: .circleCheck, title: "Nothing needs you",
-                       detail: "Questions, blocks, proposals and PRs from any session show up here.")
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(items) { item in NeedsRow(item: item, source: store.snapshot.source(for: item.session.id)) }
-                    if !quietItems.isEmpty {
-                        DisclosureGroup("Gone quiet (\(Set(quietItems.map { $0.session.id }).count))", isExpanded: $quietExpanded) {
-                            LazyVStack(spacing: 10) {
-                                ForEach(quietItems) { item in NeedsRow(item: item, source: store.snapshot.source(for: item.session.id)) }
-                            }
-                            .padding(.top, 10)
-                        }
-                    }
-                }
-                .padding(DesignTokens.Space.lg)
-            }
-        }
-    }
-}
-
 private struct NeedsRow: View {
     let item: NeedsItem
     let source: SessionSource?
@@ -586,6 +569,7 @@ struct InkCapsuleButton: ButtonStyle {
 
 struct ProgramsBoard: View {
     @ObservedObject var store: AgentMapStore
+    var waitingRequest = 0
     @State private var expanded = Set<Column>()
     @State private var filter: Filter = .active
 
@@ -629,12 +613,17 @@ struct ProgramsBoard: View {
                     Button("Retry") { store.windowOpened() }
                 }.padding(.horizontal, 18)
             }
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(Column.allCases, id: \.self) { col in
-                        columnView(col, cards: nodes.filter { column($0, needsIDs: needsIDs) == col }, links: links)
-                    }
-                }.padding(DesignTokens.Space.lg)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(Column.allCases, id: \.self) { col in
+                            columnView(col, cards: nodes.filter { column($0, needsIDs: needsIDs) == col }, links: links)
+                                .id(col)
+                        }
+                    }.padding(DesignTokens.Space.lg)
+                }
+                .onAppear { if waitingRequest > 0 { filter = .active; proxy.scrollTo(Column.waiting, anchor: .leading) } }
+                .onChange(of: waitingRequest) { _, _ in filter = .active; proxy.scrollTo(Column.waiting, anchor: .leading) }
             }
             HStack(spacing: 6) {
                 ForEach(Filter.allCases, id: \.self) { choice in
@@ -674,9 +663,19 @@ struct ProgramsBoard: View {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(cards) { node in
-                            ProgramCard(section: section(node.id), node: node, state: node.state,
-                                        link: links[node.id].flatMap(URL.init(string:)))
-                                .contextMenu { cardMenu(node) }
+                            VStack(spacing: 10) {
+                                if col == .waiting {
+                                    ForEach(store.snapshot.needs.filter { $0.session.id == node.id }) { item in
+                                        NeedsRow(item: item, source: store.snapshot.source(for: node.id))
+                                    }
+                                } else {
+                                    ProgramCard(section: section(node.id), node: node, state: node.state,
+                                                link: links[node.id].flatMap(URL.init(string:)))
+                                    ForEach(store.snapshot.quietNeeds.filter { $0.session.id == node.id }) { item in
+                                        NeedsRow(item: item, source: store.snapshot.source(for: node.id))
+                                    }
+                                }
+                            }.contextMenu { cardMenu(node) }
                         }
                     }
                 }
@@ -861,7 +860,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     }
     private let store: AgentMapStore
     private let viewModel: DashboardViewModel
-    private let slack = SlackWebModel()
+    private let slack = SlackWebModel.shared
     private let setup = SetupModel()
 
     init(store: AgentMapStore, viewModel: DashboardViewModel) {
@@ -879,7 +878,6 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         // the Dock / ⌘-Tab, so become a regular app while the window is open.
         NSApp.setActivationPolicy(.regular)
         store.windowOpened()
-        ChiefOfStaffWebModel.shared.refreshSeat()
         Task { await setup.recheck(slack: slack) }
         window.orderFrontRegardless()
         NotificationCenter.default.post(name: CommandCentreView.windowOpened, object: nil)

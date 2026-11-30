@@ -162,7 +162,7 @@ let package = Package(
             dependencies: ["Pulsar"],
             path: "Tests",
             exclude: ["DroneLifecycleTests.swift"],
-            sources: ["SetupStatusTests.swift", "PanelSkinTests.swift", "SpeechSurfaceTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift"],
+            sources: ["InflightFixTests.swift", "SetupStatusTests.swift", "PanelSkinTests.swift", "SpeechSurfaceTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

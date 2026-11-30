@@ -30,6 +30,8 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
+    static let shared = SlackWebModel()
+    private var navigationReasons: [ObjectIdentifier: String] = [:]
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var signInSheets: [ObjectIdentifier: NSWindow] = [:]
 
@@ -205,6 +207,9 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     // Keep unrelated pages in the default browser until Pulsar's Browser feature exists.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        if action.targetFrame?.isMainFrame == true {
+            navigationReasons[ObjectIdentifier(webView)] = String(describing: action.navigationType)
+        }
         guard let url = action.request.url else { return decisionHandler(.cancel) }
         guard ["https", "about", "blob"].contains(url.scheme ?? "") else {
             // Message links must never launch arbitrary apps (including slack:// and claude://).
@@ -402,6 +407,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        NSLog("[Pulsar] Slack navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
         loading = true
         needsReconnect = false

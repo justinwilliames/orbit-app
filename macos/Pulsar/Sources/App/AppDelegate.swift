@@ -102,6 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let opts = (note.object as? String ?? "").split(separator: ",").map(String.init)
             MainActor.assumeIsolated {
                 AppDelegate.shared?.commandCentre.show(activate: !opts.contains("nofocus"))
+                if opts.contains("needs") || opts.contains("needs-you") || opts.contains("waiting") {
+                    NotificationCenter.default.post(name: CommandCentreView.showWaiting, object: nil)
+                }
             }
         }
         floatingPanel = FloatingPanelController(viewModel: viewModel)
@@ -166,9 +169,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Open the Command Centre window.
-    func openCommandCentre() {
+    func openCommandCentre(waiting: Bool = false) {
         NSLog("[Pulsar] opening Command Centre")
         commandCentre.show()
+        if waiting { NotificationCenter.default.post(name: CommandCentreView.showWaiting, object: nil) }
     }
 
     func showAbout() {

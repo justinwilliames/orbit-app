@@ -146,7 +146,7 @@ struct PopoverRootView: View {
 
     private var commandCentreButton: some View {
         Button {
-            AppDelegate.shared?.openCommandCentre()
+            AppDelegate.shared?.openCommandCentre(waiting: true)
         } label: {
             Label("Open Command Centre", systemImage: "rectangle.split.2x1.fill")
                 .font(.callout.weight(.semibold))

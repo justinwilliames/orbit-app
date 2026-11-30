@@ -101,6 +101,10 @@ native full screen) and back to menu-bar-only when it closes.
   commit user data: the repo is public.
 - State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`
   with the orchestrator's drone; at most once a minute per session.
+- **Workload → Waiting on you** is the single inbox for questions, blocks, proposals and PRs, with Chat and Accept.
+- **Home** is gated by `feature.home` (default false); its readers and watchers stay off while hidden.
+- The routing Map shows running sessions or hops from the last ten minutes, excluding retired, archived, tucked and superseded routine runs.
+- The Orchestrator and Slack panels stay mounted across tab changes; refresh or ⌘R reloads the visible panel.
 - `SlackPanel` is a top-level WKWebView (Slack sends `X-Frame-Options: SAMEORIGIN`, so no iframe).
 - There is no "Arrange with Claude": Pulsar never tiles or docks the Claude app (removed
   30 Nov 2026; the point is not to need Claude in the foreground).

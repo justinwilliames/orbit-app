@@ -13,18 +13,18 @@ import Security
 enum WebCryptoMasterKey {
     private static let size = 16
     private static let lock = NSLock()
-    private nonisolated(unsafe) static var cached: Data?
+    private nonisolated(unsafe) static var cached: [URL: Data] = [:]
 
     static var url: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Pulsar/webcrypto-master-key")
     }
 
-    static func key() -> Data? {
+    static func key(at url: URL = url) -> Data? {
         lock.lock(); defer { lock.unlock() }
-        if let cached { return cached }
+        if let data = cached[url] { return data }
         if let data = try? Data(contentsOf: url), data.count == size {
-            cached = data
+            cached[url] = data
             return data
         }
         var bytes = [UInt8](repeating: 0, count: size)
@@ -38,7 +38,7 @@ enum WebCryptoMasterKey {
             NSLog("[Pulsar] could not save the WebCrypto master key: %@", error.localizedDescription)
             return nil
         }
-        cached = data
+        cached[url] = data
         return data
     }
 }

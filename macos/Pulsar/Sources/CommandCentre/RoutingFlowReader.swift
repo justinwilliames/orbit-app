@@ -6,6 +6,12 @@ struct SessionSource: Hashable, Sendable {
     var section: String?
     var sectionEmoji: String? = nil
     var isRetired = false
+    var isRunning = false
+    var isArchived = false
+    var isTucked = false
+    var isSuperseded = false
+
+    var excludedFromFlow: Bool { isRetired || isArchived || isTucked || isSuperseded }
 
     var label: String { title ?? "source unknown" }
     var openRef: String { id.hasPrefix("local_") ? String(id.dropFirst(6)) : id }
@@ -28,6 +34,25 @@ struct RoutingFlowSnapshot: Sendable {
     var hops: [RoutingHop] = []
     var reason: String?
 
+    static let fixedNodes = ["You", "Orchestrator", "Command Centre"]
+
+    var targets: [SessionSource] {
+        let routed = Set(hops.compactMap(\.partyID))
+        return sources.values.filter {
+            !$0.excludedFromFlow && $0.id != seat?.id && $0.id != team?.id
+                && ($0.isRunning || routed.contains($0.id))
+        }.sorted { $0.id < $1.id }
+    }
+
+    var status: String { "\(targets.count) active" }
+
+    mutating func activeOnly(now: Date = Date()) {
+        hops = hops.filter {
+            let age = now.timeIntervalSince($0.timestamp)
+            return age >= 0 && age < 600 && !source(for: $0).excludedFromFlow
+        }
+    }
+
     func source(for hop: RoutingHop) -> SessionSource {
         if let id = hop.partyID, let source = sources[id] { return source }
         return SessionSource(id: hop.partyID ?? hop.name ?? "", title: hop.name ?? hop.partyID, section: nil)
@@ -46,6 +71,10 @@ actor RoutingFlowReader {
         let names: [String]
         let scope: String
         let parent: String?
+        let isRunning: Bool
+        let isArchived: Bool
+        let routine: String?
+        let createdAt: Double
     }
     /// IDs always win over names. A name is evidence only when it identifies
     /// exactly one desktop session; duplicate titles must never merge sessions.
@@ -187,6 +216,9 @@ actor RoutingFlowReader {
         let retired = Set((config["retiredSessionIds"] as? [String] ?? []).map {
             resolver.resolve([$0]) ?? $0
         })
+        let cleared = (try? TuckAway.load(from: home.appendingPathComponent("Library/Application Support/Pulsar/cleared.json"))) ?? [:]
+        let newestRuns = Dictionary(grouping: byID.values.filter { $0.routine != nil }, by: { $0.routine! })
+            .mapValues { $0.map(\.createdAt).max() ?? 0 }
         var sources: [String: SessionSource] = [:]
         var titleCounts: [String: Int] = [:]
         for record in byID.values.sorted(by: { $0.id < $1.id }) {
@@ -195,11 +227,14 @@ actor RoutingFlowReader {
             let title = record.title + (count == 1 ? "" : " · \(count)")
             let group = section(record)
             sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
-                                              sectionEmoji: group.emoji, isRetired: retired.contains(record.id))
+                                              sectionEmoji: group.emoji, isRetired: retired.contains(record.id),
+                                              isRunning: record.isRunning, isArchived: record.isArchived,
+                                              isTucked: cleared[record.id]?.tucked == true,
+                                              isSuperseded: record.routine.map { record.createdAt < (newestRuns[$0] ?? 0) } ?? false)
         }
         func source(_ raw: String) -> SessionSource {
             let id = resolver.resolve([raw]) ?? raw
-            return sources[id] ?? SessionSource(id: id, title: nil, section: nil, isRetired: retired.contains(id))
+            return sources[id] ?? SessionSource(id: id, title: nil, section: nil, isRetired: retired.contains(id), isTucked: cleared[id]?.tucked == true)
         }
         var snapshot = RoutingFlowSnapshot(
             seat: source(seat),
@@ -207,7 +242,8 @@ actor RoutingFlowReader {
         guard let resolvedSeat = resolver.resolve([seat]), let record = byID[resolvedSeat],
               let cli = record.cliIDs.first, let url = findTranscript(cli: cli) else {
             reset()
-            snapshot.reason = "Transcript not found"
+            snapshot.activeOnly()
+            if snapshot.targets.isEmpty { snapshot.reason = "Transcript not found" }
             return snapshot
         }
         do {
@@ -222,7 +258,7 @@ actor RoutingFlowReader {
                     hop.partyID = id
                     if snapshot.sources[id] == nil {
                         snapshot.sources[id] = SessionSource(id: id, title: hop.name ?? raw, section: nil,
-                                                             isRetired: retired.contains(id))
+                                                             isRetired: retired.contains(id), isTucked: cleared[id]?.tucked == true)
                     }
                 }
                 return hop
@@ -233,6 +269,8 @@ actor RoutingFlowReader {
             reset()
             snapshot.reason = "Transcript not found"
         }
+        snapshot.activeOnly()
+        if !snapshot.targets.isEmpty { snapshot.reason = nil }
         return snapshot
     }
 
@@ -270,7 +308,11 @@ actor RoutingFlowReader {
                                             .compactMap { $0 as? String }.filter { !$0.isEmpty },
                                         scope: account.lastPathComponent + "/" + org.lastPathComponent,
                                         parent: raw["lineageDetached"] as? Bool == true ? nil
-                                            : (raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String)
+                                            : (raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
+                                        isRunning: raw["isRunning"] as? Bool ?? false,
+                                        isArchived: raw["isArchived"] as? Bool ?? false,
+                                        routine: (raw["scheduledTaskId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                                        createdAt: (raw["createdAt"] as? NSNumber)?.doubleValue ?? 0)
                     records[url.path] = CachedRecord(modified: modified, size: size, record: record)
                     result.append(record)
                 }

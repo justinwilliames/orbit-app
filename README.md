@@ -145,9 +145,10 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   `/pulsar-workspace` skill. Your Orchestrator session runs it, files both seats in a 🛰️ section, asks which areas
   you want, and creates those sections with Claude's own tools.
 - **Orchestrator** (the default once set up): the embedded chat and front door for session context.
-- **Needs you**: every question, block, proposal card and open PR
-  across your sessions, ordered by urgency then longest waiting, with Chat and suggested actions.
-- **Workload**: one card per session, in columns by state.
+- **Workload**: sessions in columns by state. **Waiting on you** collects questions, blocks,
+  proposals and open PRs, with a session count, kind icons, Chat and Accept.
+- **Command Centre**: running sessions and routing hops from the last ten minutes.
+- **Home** is hidden unless the `feature.home` UserDefaults flag is enabled.
 
 - **Sessions.** Your Claude desktop app's Code sessions, grouped by its own sidebar
   sections, with orchestrators, their programs, and state (running, waiting on you,

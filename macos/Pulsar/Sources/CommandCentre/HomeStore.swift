@@ -77,12 +77,14 @@ final class HomeStore: ObservableObject {
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         files = HomeFiles(home: home)
+        guard UserDefaults.standard.bool(forKey: "feature.home") else { return }
         monitor = HomeDirectoryMonitor(home: home) { [weak self] in
             Task { @MainActor [weak self] in self?.reload() }
         }
     }
 
     func reload() {
+        guard UserDefaults.standard.bool(forKey: "feature.home") else { monitor = nil; return }
         loading = true
         revision += 1
         let requestedRevision = revision
@@ -106,7 +108,7 @@ final class HomeStore: ObservableObject {
     func start(_ item: HomeItem) { perform(.start, item: item) }
 
     private func perform(_ action: HomeAction.Kind, item: HomeItem) {
-        guard workingItemID == nil, statuses[item.id] == nil else { return }
+        guard UserDefaults.standard.bool(forKey: "feature.home"), workingItemID == nil, statuses[item.id] == nil else { return }
         workingItemID = item.id
         actionError = nil
         Task {
