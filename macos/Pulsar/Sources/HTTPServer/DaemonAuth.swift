@@ -213,25 +213,42 @@ enum DaemonAuth {
     private static let commandCentreLock = NSLock()
     private static var commandCentreCheckedAt: TimeInterval = -.infinity
     private static var commandCentreSessionId: String?
+    private static var chiefOfStaffSessionId: String?
+    private static var speechDropCounts: [String: Int] = [:]
 
-    static func isCommandCentreSeat(_ sessionRef: String?) -> Bool {
-        guard let sessionRef else { return false }
+    static func speechDropSource(sessionRef: String?, source: String?) -> String? {
         commandCentreLock.lock()
         defer { commandCentreLock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
         if now - commandCentreCheckedAt >= 30 {
             commandCentreCheckedAt = now
             commandCentreSessionId = nil
+            chiefOfStaffSessionId = nil
             let file = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".claude/command-centre.json")
             if let data = try? Data(contentsOf: file),
-               let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let id = body["commandCentreSessionId"] as? String {
-                commandCentreSessionId = normalizedSeatRef(id)
+               let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                commandCentreSessionId = (body["commandCentreSessionId"] as? String).flatMap(normalizedSeatRef)
+                chiefOfStaffSessionId = (body["chiefOfStaffSessionId"] as? String).flatMap(normalizedSeatRef)
             }
         }
-        guard let seat = commandCentreSessionId else { return false }
-        return normalizedSeatRef(sessionRef) == seat
+        // Fresh installs must still speak until the Pulsar Team seat is configured.
+        guard let seat = chiefOfStaffSessionId else { return nil }
+        let ref = sessionRef.flatMap(normalizedSeatRef)
+        guard ref != seat else { return nil }
+        var label = ref == nil ? "no-ref" : ref == commandCentreSessionId ? "command-centre" : "session"
+        if let source, !source.isEmpty, source.count <= 32,
+           source.allSatisfy({ $0.isASCII && ($0 >= "a" && $0 <= "z" || $0 == "-") }) {
+            label = source
+        }
+        speechDropCounts[label, default: 0] += 1
+        return label
+    }
+
+    static var speechDrops: [String: Int] {
+        commandCentreLock.lock()
+        defer { commandCentreLock.unlock() }
+        return speechDropCounts
     }
 
     private static func normalizedSeatRef(_ raw: String) -> String? {
@@ -244,13 +261,14 @@ enum DaemonAuth {
 
     private static let speechLogLock = NSLock()
 
-    static func appendMutedSpeechRecord(sessionRef: String) {
+    static func appendMutedSpeechRecord(sessionRef: String?, source: String) {
         appendSpeechRecord([
             "ts": ISO8601DateFormatter().string(from: Date()),
             "status": "muted",
             "muted": true,
-            "reason": "command-centre-seat",
-            "session_ref": sessionRef,
+            "reason": "not-pulsar-team",
+            "source": source,
+            "session_ref": sessionRef ?? NSNull(),
         ])
     }
 

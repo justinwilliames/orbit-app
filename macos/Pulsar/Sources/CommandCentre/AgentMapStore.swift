@@ -530,23 +530,15 @@ actor CodexProbe {
 
 // MARK: - Store
 
-/// Polls the reader every few seconds off the main thread, publishes the tree,
-/// and speaks state changes through Pulsar's own voice queue.
+/// Polls the reader every few seconds off the main thread and publishes the tree.
 @MainActor
 final class AgentMapStore: ObservableObject {
     @Published private(set) var snapshot = AgentMapSnapshot()
     @Published private(set) var loading = true
-    @Published var speakUpdates: Bool =
-        UserDefaults.standard.object(forKey: "commandCentre.speakUpdates") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(speakUpdates, forKey: "commandCentre.speakUpdates") }
-    }
 
     private let reader = AgentMapReader()
     private let codexProbe = CodexProbe()
     private var pollTask: Task<Void, Never>?
-    private var lastStates: [String: AgentNode.State]?
-    private var lastSpoken: [String: Date] = [:]
-    private var announcedNeeds = Set<String>()
     /// Called after every refresh (menu-bar and Dock badges).
     var onChange: ((AgentMapSnapshot) -> Void)?
 
@@ -616,32 +608,9 @@ final class AgentMapStore: ObservableObject {
     }
 
     private func apply(_ snap: AgentMapSnapshot) {
-        let nodes = snap.allNodes
-        let needs = snap.needs
-        if let previous = lastStates {
-            // A session that just finished.
-            for n in nodes where n.state == .done && previous[n.id] == .running {
-                speak(n, "\(n.title) is done. \(n.detail)")
-            }
-            // Each new thing waiting on the user, announced once.
-            for item in needs where !announcedNeeds.contains(item.id) {
-                speak(item.session, "\(item.session.title): \(item.text)")
-            }
-        }
-        announcedNeeds.formUnion(needs.map(\.id))
-        lastStates = Dictionary(nodes.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
+        // State announcements belong to the Pulsar Team seat's digest; the app never speaks on its own.
         snapshot = snap
         loading = false
         onChange?(snap)
-    }
-
-    /// Speak through Pulsar's own voice queue. At most
-    /// once a minute per session, so a busy session can't talk over the rest.
-    private func speak(_ n: AgentNode, _ line: String) {
-        guard speakUpdates else { return }
-        if let t = lastSpoken[n.id], Date().timeIntervalSince(t) < 60 { return }
-        lastSpoken[n.id] = Date()
-        let text = String(line.trimmingCharacters(in: .whitespacesAndNewlines).prefix(220))
-        Task { await DaemonAPI().speak(text: text, agent: "pulsar", session: n.title, sessionRef: n.id) }
     }
 }

@@ -7,7 +7,7 @@ import SwiftUI
 /// Three views over the same live data — Needs you (default), Workload, Map —
 /// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Chief of Staff", needs = "Needs you", programs = "Workload", map = "Map", setup = "Setup" }
+    enum Tab: String, CaseIterable { case chief = "Pulsar Team", needs = "Needs you", programs = "Workload", map = "Map", setup = "Setup" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
@@ -109,8 +109,11 @@ struct CommandCentreView: View {
 
     private func headerControls(showLabels: Bool) -> some View {
         HStack(spacing: 6) {
-            ChromeToggle(isOn: $store.speakUpdates, icon: "waveform", label: "Voice", showLabel: showLabels)
-                .help("Voice: Drones say when something needs you or a session finishes.")
+            ChromeToggle(isOn: Binding(
+                get: { !viewModel.isMuted },
+                set: { enabled in Task { await viewModel.saveSettings(muted: !enabled) } }
+            ), icon: "waveform", label: "Voice", showLabel: showLabels)
+                .help("Voice: hear the Pulsar Team when it speaks.")
             Button { showSlack.toggle(); AppLedger.panel(surface: "slack", visible: showSlack) } label: {
                 SlackAppIcon(size: 18)
                     .frame(height: 14)

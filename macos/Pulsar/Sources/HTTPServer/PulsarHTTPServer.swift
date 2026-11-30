@@ -201,6 +201,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
                 pid: ProcessInfo.processInfo.processIdentifier,
                 queue_size: 0,
                 source: "swift",
+                speechDrops: DaemonAuth.speechDrops,
             ))
         }
 
@@ -1151,9 +1152,9 @@ final class PulsarHTTPServer: @unchecked Sendable {
         }
 
         let sessionRef = Self.sanitizedSessionRef(body["session_ref"])
-        if let sessionRef, DaemonAuth.isCommandCentreSeat(sessionRef) {
-            DaemonAuth.appendMutedSpeechRecord(sessionRef: sessionRef)
-            return try Self.json(["status": "muted", "reason": "command-centre-seat"])
+        if let source = DaemonAuth.speechDropSource(sessionRef: sessionRef, source: body["source"] as? String) {
+            DaemonAuth.appendMutedSpeechRecord(sessionRef: sessionRef, source: source)
+            return try Self.json(["status": "muted", "reason": "not-pulsar-team", "source": source])
         }
 
         // Hard mute — return 200 with muted flag; caller won't retry. Also tell
@@ -1426,6 +1427,7 @@ private struct HealthResponse: Encodable, Sendable {
     let pid: Int32
     let queue_size: Int
     let source: String
+    let speechDrops: [String: Int]
 }
 
 private struct ErrorResponse: Encodable, Sendable {
