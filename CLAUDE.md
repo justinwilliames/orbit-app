@@ -97,10 +97,8 @@ native full screen) and back to menu-bar-only when it closes.
 - State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`
   with the orchestrator's drone; at most once a minute per session.
 - `SlackPanel` is a top-level WKWebView (Slack sends `X-Frame-Options: SAMEORIGIN`, so no iframe).
-- `WorkspaceArranger` tiles the Claude desktop app beside the window with the Accessibility API:
-  size → position → size (a full-width window clamps position), then read back after ~1.2s
-  and retry once (Claude runs with `AXEnhancedUserInterface`, which animates moves).
-  An ad-hoc-signed rebuild invalidates the Accessibility grant; re-toggle Pulsar in Settings.
+- There is no "Arrange with Claude": Pulsar never tiles or docks the Claude app (removed
+  30 Nov 2026; the point is not to need Claude in the foreground).
 
 ## Sub-agent Drone Swarm
 

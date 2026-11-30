@@ -120,9 +120,6 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   normal Kokoro queue. Turn this off with **Speak updates**.
 - **Slack.** A Slack client in a side column, with its own sign-in kept separate from
   everything else in Pulsar. Links that leave Slack open in your browser.
-- **Arrange with Claude.** Tiles the real Claude desktop app beside the Command Centre,
-  so nothing Claude can do is lost. Needs a one-time Accessibility grant
-  (System Settings → Privacy & Security → Accessibility → Pulsar).
 
 Optional, personal settings live in `~/.claude/command-centre.json`, never in this repo:
 
@@ -130,10 +127,10 @@ Optional, personal settings live in `~/.claude/command-centre.json`, never in th
 { "chiefOfStaffSessionId": "local_…", "regions": ["US", "EU"], "drones": { "local_…": "nova" } }
 ```
 
-Without it, a starred session titled "Chief of Staff" is pinned at the top, no titles
-are tagged as regions, and drones are assigned by a stable hash. Scripts can open the
-window with a distributed notification named `team.yourorbit.Pulsar.openCommandCentre`
-(object `"noarrange"`, `"nofocus"`, or both comma-separated).
+Without it, a starred session titled "Chief of Staff" is pinned at the top and no titles
+are tagged as regions. Agent chips only ever show agents that are really running. Scripts
+can open the window with a distributed notification named
+`team.yourorbit.Pulsar.openCommandCentre` (object `"nofocus"` to leave keyboard focus where it is).
 
 ## Privacy and network access
 

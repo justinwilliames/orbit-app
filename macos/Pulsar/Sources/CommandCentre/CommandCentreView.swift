@@ -11,14 +11,11 @@ struct CommandCentreView: View {
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
-    @ObservedObject var workspace: WorkspaceStatus
     @ObservedObject var setup: SetupModel
     let viewModel: DashboardViewModel
-    let arrange: () async -> WorkspaceArranger.Outcome
 
     @State private var tab: Tab = .needs
     @State private var previousTab: Tab = .needs
-    @State private var arranging = false
     @AppStorage("commandCentre.showSlack") private var showSlack = true
 
     /// Phone width: Slack stays a slim side panel, never the main view.
@@ -27,7 +24,6 @@ struct CommandCentreView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let o = workspace.outcome, o != .arranged { banner(o) }
             Divider()
             HStack(spacing: 0) {
                 Group {
@@ -142,22 +138,6 @@ struct CommandCentreView: View {
             .accessibilityLabel(showSlack ? "Hide Slack" : "Show Slack")
             .accessibilityValue(slack.unread > 0 ? "\(slack.unread) unread" : slack.hasUnread ? "Unread messages" : "No unread messages")
             Button {
-                Task { arranging = true; _ = await arrange(); arranging = false }
-            } label: {
-                HStack(spacing: 5) {
-                    if arranging { ProgressView().controlSize(.mini) } else { Image(systemName: "rectangle.split.2x1") }
-                    if showLabels { Text("Arrange with Claude") }
-                }
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Color.primary.opacity(0.07), in: Capsule())
-                .fixedSize()
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("Arrange with Claude: Place the Claude desktop app beside this window.")
-            .accessibilityLabel("Arrange with Claude")
-            Button {
                 if tab == .setup { tab = previousTab }
                 else { previousTab = tab; tab = .setup }
             } label: {
@@ -179,20 +159,6 @@ struct CommandCentreView: View {
         }
     }
 
-    private func banner(_ o: WorkspaceArranger.Outcome) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(o.message).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            if o == .needsAccessibility {
-                Button("Open Accessibility Settings") { WorkspaceArranger.openAccessibilitySettings() }
-                    .controlSize(.small)
-            }
-            Button { workspace.outcome = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
-        }
-        .padding(.horizontal, 18).padding(.vertical, 8)
-        .background(Color.orange.opacity(0.10))
-    }
 }
 
 private struct ChromeToggle: View {
@@ -542,7 +508,7 @@ private struct ProgramCard: View {
                     }
                     Spacer()
                     ForEach(node.prs.filter { $0.state == "OPEN" }, id: \.number) { pr in
-                        Button("#\(pr.number)") { pr.url.flatMap(URL.init(string:)).map { NSWorkspace.shared.open($0) } }
+                        Button("#\(pr.number)") { if let u = pr.url.flatMap(URL.init(string:)) { NSWorkspace.shared.open(u) } }
                             .buttonStyle(.borderless).font(.system(size: 10.5, weight: .semibold))
                     }
                     if let link {
@@ -656,20 +622,12 @@ struct AgentRow: View {
 
 // MARK: - Window
 
-/// The last "Arrange with Claude" result, whether the toolbar or the menu-bar
-/// item started it, so the window can say why Claude didn't move.
-@MainActor
-final class WorkspaceStatus: ObservableObject {
-    @Published var outcome: WorkspaceArranger.Outcome?
-}
-
 @MainActor
 final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let store: AgentMapStore
     private let viewModel: DashboardViewModel
     private let slack = SlackWebModel()
-    private let workspace = WorkspaceStatus()
     private let setup = SetupModel()
 
     init(store: AgentMapStore, viewModel: DashboardViewModel) {
@@ -677,7 +635,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         self.viewModel = viewModel
     }
 
-    func show(arrangeWithClaude: Bool, activate: Bool = true) {
+    func show(activate: Bool = true) {
         let window = self.window ?? makeWindow()
         self.window = window
         // A menu-bar (accessory) app can't own a full-screen window or appear in
@@ -699,24 +657,8 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
                     NSApp.activate()
                     window.makeKeyAndOrderFront(nil)
                 }
-                // Tile Claude only when asked from the menu, and without macOS's
-                // permission prompt: that appears only from the explicit Arrange
-                // button, so opening the window never pops a dialog.
-                if arrangeWithClaude, WorkspaceArranger.isTrusted(prompt: false) {
-                    Task { _ = await self.arrange(prompt: false) }
-                } else if arrangeWithClaude {
-                    self.workspace.outcome = .needsAccessibility
-                }
             }
         }
-    }
-
-    private func arrange(prompt: Bool = true) async -> WorkspaceArranger.Outcome {
-        guard let window else { return .noClaudeWindow }
-        let outcome = await WorkspaceArranger.arrange(window, prompt: prompt)
-        NSLog("[Pulsar] arrange with Claude: \(outcome)")
-        workspace.outcome = outcome
-        return outcome
     }
 
     private func makeWindow() -> NSWindow {
@@ -730,8 +672,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         w.delegate = self
         w.setFrameAutosaveName("PulsarCommandCentre")
         w.contentView = NSHostingView(rootView: CommandCentreView(
-            store: store, slack: slack, workspace: workspace, setup: setup, viewModel: viewModel,
-            arrange: { [weak self] in await self?.arrange() ?? .noClaudeWindow }))
+            store: store, slack: slack, setup: setup, viewModel: viewModel))
         if !w.setFrameUsingName("PulsarCommandCentre") { w.center() }
         return w
     }

@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
 
+/// The Claude desktop app, for "is it installed?" checks and opening it.
+enum ClaudeApp { static let bundleID = "com.anthropic.claudefordesktop" }
+
 /// First-run setup, rechecked every time the Command Centre opens:
 /// voice model → Claude → install Pulsar into Claude → workspace.
 /// Each step is one click, shows its real state, and can be undone. Nothing
@@ -31,7 +34,7 @@ final class SetupModel: ObservableObject {
 
     func recheck() {
         KokoroModelManager.shared.refresh()
-        claudeAppInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: WorkspaceArranger.claudeBundleID) != nil
+        claudeAppInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) != nil
         claudeCodeReady = FileManager.default.fileExists(atPath: ClaudeAddOns.defaultClaudeDir.path)
         installed = installer.installedGroups()
         // Start from what's already wired, so "Update" never looks like it would
@@ -99,7 +102,7 @@ final class SetupModel: ObservableObject {
             try ClaudeAddOns.installWorkspaceSkill()
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString("/pulsar-workspace", forType: .string)
-            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: WorkspaceArranger.claudeBundleID) {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) {
                 NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
             }
             message = "Copied /pulsar-workspace. In Claude, start a new Code session, paste it and press Return — that session becomes your Chief of Staff and asks which areas you want."
@@ -197,7 +200,7 @@ struct SetupView: View {
                     .buttonStyle(InkCapsuleButton())
             } else if !model.claudeCodeReady {
                 Button("Open Claude") {
-                    if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: WorkspaceArranger.claudeBundleID) {
+                    if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) {
                         NSWorkspace.shared.openApplication(at: u, configuration: .init())
                     }
                 }.buttonStyle(InkCapsuleButton())

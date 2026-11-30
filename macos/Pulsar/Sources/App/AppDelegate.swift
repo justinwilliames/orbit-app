@@ -74,12 +74,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: AppDelegate.openCommandCentreNotification, object: nil, queue: .main
         ) { note in
             // Options ride in `object` (a string), which distributed notifications
-            // always deliver: "noarrange" skips tiling Claude, "nofocus" brings the
-            // window up without taking keyboard focus from the user's current app.
+            // always deliver: "nofocus" brings the window up without taking keyboard
+            // focus from the user's current app. ("noarrange" is accepted and ignored.)
             let opts = (note.object as? String ?? "").split(separator: ",").map(String.init)
             MainActor.assumeIsolated {
-                AppDelegate.shared?.commandCentre.show(
-                    arrangeWithClaude: !opts.contains("noarrange"), activate: !opts.contains("nofocus"))
+                AppDelegate.shared?.commandCentre.show(activate: !opts.contains("nofocus"))
             }
         }
         floatingPanel = FloatingPanelController(viewModel: viewModel)
@@ -120,10 +119,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         httpServer?.stop()
     }
 
-    /// Open the Command Centre window and tile the Claude desktop app beside it.
+    /// Open the Command Centre window.
     func openCommandCentre() {
         NSLog("[Pulsar] opening Command Centre")
-        commandCentre.show(arrangeWithClaude: true)
+        commandCentre.show()
     }
 
     func showAbout() {
