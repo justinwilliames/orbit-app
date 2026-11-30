@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppLedger.start()
         AppDelegate.shared = self
         agentStore.onChange = { snap in
             let n = snap.needs.count

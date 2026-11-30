@@ -40,6 +40,7 @@ enum SessionLink {
             return
         }
         NSLog("[Pulsar] session link: opening \(url.absoluteString)")
+        AppLedger.noteHandoff(app: "claude")
         NSWorkspace.shared.open(url)
     }
 
@@ -56,6 +57,7 @@ enum SessionLink {
     static func openHostSession(_ id: String) {
         guard let url = sessionURL(forHostId: id) else { return }
         NSLog("[Pulsar] command centre: opening \(url.absoluteString)")
+        AppLedger.noteHandoff(app: "claude")
         NSWorkspace.shared.open(url)
     }
 }

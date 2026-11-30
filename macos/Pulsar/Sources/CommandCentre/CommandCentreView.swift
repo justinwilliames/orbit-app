@@ -111,7 +111,7 @@ struct CommandCentreView: View {
         HStack(spacing: 6) {
             ChromeToggle(isOn: $store.speakUpdates, icon: "waveform", label: "Voice", showLabel: showLabels)
                 .help("Voice: Drones say when something needs you or a session finishes.")
-            Button { showSlack.toggle() } label: {
+            Button { showSlack.toggle(); AppLedger.panel(surface: "slack", visible: showSlack) } label: {
                 SlackAppIcon(size: 18)
                     .frame(height: 14)
                     .padding(.horizontal, 10).padding(.vertical, 5)
@@ -637,6 +637,9 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     }
 
     func show(activate: Bool = true) {
+        if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
+            AppLedger.panel(surface: "slack", visible: true)
+        }
         let window = self.window ?? makeWindow()
         self.window = window
         // A menu-bar (accessory) app can't own a full-screen window or appear in
@@ -679,6 +682,9 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
+            AppLedger.panel(surface: "slack", visible: false)
+        }
         // Back to a menu-bar-only app once the window is gone. The store keeps
         // polling: the menu-bar count and spoken updates don't need the window.
         NSApp.setActivationPolicy(.accessory)
