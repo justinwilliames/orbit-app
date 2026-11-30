@@ -17,6 +17,7 @@ struct CommandCentreView: View {
     let arrange: () async -> WorkspaceArranger.Outcome
 
     @State private var tab: Tab = .needs
+    @State private var previousTab: Tab = .needs
     @State private var arranging = false
     @AppStorage("commandCentre.showSlack") private var showSlack = true
 
@@ -37,7 +38,8 @@ struct CommandCentreView: View {
                     case .setup: SetupView(model: setup, store: store)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
                 if showSlack {
                     Divider()
                     SlackPanel(model: slack).frame(width: Self.slackWidth)
@@ -69,9 +71,9 @@ struct CommandCentreView: View {
         }
         .layoutPriority(1)
         let tabPicker = Picker("", selection: $tab) {
-            ForEach(Tab.allCases, id: \.self) { t in
+            ForEach(Tab.allCases.filter { $0 != .setup }, id: \.self) { t in
                 Text(t == .needs && !snap.needs.isEmpty ? "\(t.rawValue)  \(snap.needs.count)"
-                     : t == .setup && !setup.requiredDone ? "Setup  •" : t.rawValue).tag(t)
+                     : t.rawValue).tag(t)
             }
         }
         .pickerStyle(.segmented)
@@ -112,8 +114,16 @@ struct CommandCentreView: View {
         HStack(spacing: 6) {
             ChromeToggle(isOn: $store.speakUpdates, icon: "waveform", label: "Voice", showLabel: showLabels)
                 .help("Voice: Drones say when something needs you or a session finishes.")
-            ChromeToggle(isOn: $showSlack, icon: "number", label: "Slack", showLabel: showLabels)
-                .help("Slack")
+            Button { showSlack.toggle() } label: {
+                SlackAppIcon(size: 18)
+                    .frame(height: 14)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Color.primary.opacity(showSlack ? 0.18 : 0.07), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(showSlack ? 1 : 0), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help(showSlack ? "Hide Slack" : "Show Slack")
+            .accessibilityLabel(showSlack ? "Hide Slack" : "Show Slack")
             Button {
                 Task { arranging = true; _ = await arrange(); arranging = false }
             } label: {
@@ -130,6 +140,25 @@ struct CommandCentreView: View {
             .fixedSize()
             .help("Arrange with Claude: Place the Claude desktop app beside this window.")
             .accessibilityLabel("Arrange with Claude")
+            Button {
+                if tab == .setup { tab = previousTab }
+                else { previousTab = tab; tab = .setup }
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .foregroundStyle(tab == .setup ? Color.paper : Color.primary)
+                    .background(tab == .setup ? Color.ink : Color.primary.opacity(0.07), in: Capsule())
+                    .overlay(alignment: .topTrailing) {
+                        if !setup.requiredDone {
+                            Circle().fill(Color.primary).frame(width: 5, height: 5)
+                        }
+                    }
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .help("Settings")
+            .accessibilityLabel("Settings")
         }
     }
 

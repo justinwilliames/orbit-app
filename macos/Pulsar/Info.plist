@@ -27,6 +27,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Slack huddles in the Command Centre use the microphone.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Slack huddles in the Command Centre use the camera.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Justin Williames. Forked from speak (MIT).</string>
 	<key>PulsarPrivateDistribution</key>
