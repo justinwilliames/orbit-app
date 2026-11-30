@@ -480,6 +480,7 @@ private struct SignInLinkField: View {
 
 struct ChiefOfStaffPanel: View {
     @ObservedObject var model: ChiefOfStaffWebModel
+    @AppStorage("orchestrator.sidebarHintDismissed") private var sidebarHintDismissed = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -527,6 +528,20 @@ struct ChiefOfStaffPanel: View {
                     .padding(.vertical, 5).padding(.horizontal, 4)
                     .background(.regularMaterial)
                 SignInLinkField { model.openSignInLink($0) }
+            }
+            if model.signedIn && !sidebarHintDismissed {
+                // claude.ai remembers its own sidebar/rail state in this panel's store, so
+                // hiding it once with claude.ai's own button sticks. Pulsar never scripts it.
+                HStack(spacing: 6) {
+                    Text("Hide claude.ai's sidebar with its own button. It stays hidden here.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Button("Got it") { sidebarHintDismissed = true }
+                        .font(.system(size: 11)).buttonStyle(.borderless)
+                }
+                .padding(.vertical, 5).padding(.horizontal, 8)
+                .background(.regularMaterial)
             }
             if let webView = model.webView {
                 SlackWebView(webView: webView)
