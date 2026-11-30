@@ -86,7 +86,7 @@ final class ClaudeIntegrationInstaller {
         "say.sh", "session-start-voice.sh", "stop-hook.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
         "subagent-start.sh", "subagent-stop.sh",
-        "runtime-python.sh",
+        "runtime-python.sh", "session-ref.sh",
         // Shipped so a user who wants to reverse the wiring by hand has the
         // script locally (the in-app "Remove Pulsar" button is the primary path).
         "uninstall-hooks.sh",

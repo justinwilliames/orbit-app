@@ -136,6 +136,7 @@ final class DashboardViewModel {
     }
 
     var onPlaybackChanged: ((Bool) -> Void)?
+    var onDronesChanged: (() -> Void)?
 
     private var sseClient: SSEClient?
     private let api = DaemonAPI()
@@ -209,6 +210,7 @@ final class DashboardViewModel {
     private func handleDronesInFlightEvent(_ data: Data) {
         guard let payload = try? decoder.decode(DronesInFlightEvent.self, from: data) else { return }
         inFlightDrones = payload.drones
+        onDronesChanged?()
         recomputePanelVisibility()
     }
 

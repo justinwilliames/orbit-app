@@ -19,7 +19,8 @@ struct MapCardLayout {
     init(size: CGSize, count: Int) {
         let centre = CGPoint(x: size.width / 2, y: size.height / 2)
         self.centre = centre
-        let height: CGFloat = 56
+        let clusterSpace: CGFloat = 32
+        let height: CGFloat = 56 + clusterSpace
         var width: CGFloat = 156
         var orbit: CGFloat = 0
         var available: [CGRect] = []
@@ -50,14 +51,15 @@ struct MapCardLayout {
             width -= 8
         } while true
         radius = orbit
-        cardSize = CGSize(width: width, height: height)
+        cardSize = CGSize(width: width, height: 56)
         let shown = min(max(0, count), available.count)
         if shown == 1 {
             frames = [CGRect(x: centre.x + orbit + Self.ringGap + Self.ringLineWidth / 2,
-                             y: centre.y - height / 2, width: width, height: height)]
+                             y: centre.y - height / 2 + clusterSpace, width: width, height: 56)]
         } else {
             frames = (0..<shown).map { index in
-                available[Int((Double(index) * Double(available.count - 1) / Double(shown - 1)).rounded())]
+                let box = available[Int((Double(index) * Double(available.count - 1) / Double(shown - 1)).rounded())]
+                return CGRect(x: box.minX, y: box.minY + clusterSpace, width: box.width, height: 56)
             }
         }
     }

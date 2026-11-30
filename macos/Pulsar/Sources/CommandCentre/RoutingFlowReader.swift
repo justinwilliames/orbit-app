@@ -20,12 +20,14 @@ struct SessionSource: Hashable, Sendable {
 
 struct RoutingHop: Identifiable, Hashable, Sendable {
     enum Kind: Hashable, Sendable { case out, incoming, start }
-    let id: String
+    var id: String
     let timestamp: Date
     let kind: Kind
     var partyID: String?
     var name: String?
     let summary: String
+    var droneID: String? = nil
+    var droneCategory: String? = nil
 }
 
 struct RoutingFlowSnapshot: Equatable, Sendable {
@@ -43,6 +45,17 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
             !$0.excludedFromFlow && $0.id != seat?.id && $0.id != team?.id
                 && ($0.isRunning || routed.contains($0.id))
         }.sorted { $0.id < $1.id }
+    }
+
+    /// Live registered work is also evidence of an active session, even before
+    /// the desktop session record's next activity update.
+    func includingDrones(_ metadata: AgentMapSnapshot) -> RoutingFlowSnapshot {
+        var result = self
+        for id in Set(metadata.drones.compactMap(\.sessionID)) {
+            if result.sources[id] == nil { result.sources[id] = metadata.source(for: id) }
+            result.sources[id]?.isRunning = true
+        }
+        return result
     }
 
     var status: String { plural(targets.count, "active", "active") }
@@ -143,6 +156,16 @@ actor RoutingFlowReader {
     private var lastRead: Date?
     private var lastSnapshot = RoutingFlowSnapshot()
     private var records: [String: CachedRecord] = [:]
+    private struct Cursor {
+        var transcript: URL?
+        var fileIdentity: UInt64?
+        var offset: UInt64 = 0
+        var anchorHash: UInt64?
+        var hops: [RoutingHop] = []
+        var seen = Set<String>()
+        var starts: [String: Int] = [:]
+    }
+    private var cursors: [String: Cursor] = [:]
     private var transcript: URL?
     private var seatID: String?
     private var fileIdentity: UInt64?
@@ -177,10 +200,10 @@ actor RoutingFlowReader {
         guard !Task.isCancelled else { return RoutingFlowSnapshot() }
         let config = json(home.appendingPathComponent(".claude/command-centre.json")) ?? [:]
         guard let seat = config["commandCentreSessionId"] as? String, !seat.isEmpty else {
-            reset(); seatID = nil
+            reset(); cursors = [:]; seatID = nil
             return RoutingFlowSnapshot(reason: "No Command Centre seat set")
         }
-        if seatID != seat { reset(); seatID = seat }
+        if seatID != seat { reset(); cursors = [:]; seatID = seat }
         let app = home.appendingPathComponent("Library/Application Support/Claude")
         let all = sessionRecords(in: app.appendingPathComponent("claude-code-sessions"))
         guard !Task.isCancelled else { return RoutingFlowSnapshot() }
@@ -240,35 +263,52 @@ actor RoutingFlowReader {
         var snapshot = RoutingFlowSnapshot(
             seat: source(seat),
             team: (config["chiefOfStaffSessionId"] as? String).map { source($0) }, sources: sources)
-        guard let resolvedSeat = resolver.resolve([seat]), let record = byID[resolvedSeat],
-              let cli = record.cliIDs.first, let url = findTranscript(cli: cli) else {
-            reset()
-            snapshot.activeOnly()
-            snapshot.reason = "Transcript not found"
-            return snapshot
-        }
-        do {
-            try appendTranscript(url)
-            // Keep cached transcript hops raw so new records, title changes and
-            // section/retirement edits are reflected on the very next read.
-            snapshot.hops = hops.map { hop in
-                var hop = hop
-                let raw = hop.partyID ?? hop.name ?? ""
-                let id = resolver.resolve([hop.partyID, hop.name].compactMap { $0 }) ?? raw
-                if !id.isEmpty {
-                    hop.partyID = id
-                    if snapshot.sources[id] == nil {
-                        snapshot.sources[id] = SessionSource(id: id, title: hop.name ?? raw, section: nil,
-                                                             isRetired: retired.contains(id), isTucked: cleared[id]?.tucked == true)
+        // Independent incremental cursors for both command transcripts. A missing
+        // Orchestrator transcript must not discard valid Command Centre traffic.
+        let commandIDs = Set([snapshot.seat?.id, snapshot.team?.id].compactMap { $0 })
+        var combined: [RoutingHop] = []
+        var found = false
+        for id in commandIDs.sorted() {
+            guard let record = byID[id] else { continue }
+            // A desktop session can roll to a new CLI transcript; retain each cursor.
+            for cli in Set(record.cliIDs).sorted() {
+                let key = id + ":" + cli
+                load(cursors[key] ?? Cursor())
+                guard let url = findTranscript(cli: cli) else { continue }
+                do {
+                    try appendTranscript(url)
+                    found = true
+                    cursors[key] = cursor()
+                    combined += hops.map { raw in
+                        var hop = raw
+                        hop.id = key + ":" + raw.id
+                        // A SendMessage back to either command seat is a report
+                        // from this transcript's owner, rather than an outbound route.
+                        if hop.kind == .out,
+                           let party = resolver.resolve([hop.partyID ?? ""]), commandIDs.contains(party) {
+                            hop = RoutingHop(id: hop.id, timestamp: hop.timestamp, kind: .incoming,
+                                             partyID: id, name: record.title, summary: hop.summary)
+                        }
+                        return hop
                     }
-                }
-                return hop
-            }.sorted {
-                $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp
+                } catch { cursors.removeValue(forKey: key) }
             }
-        } catch {
-            reset()
-            snapshot.reason = "Transcript not found"
+        }
+        if !found { snapshot.reason = "Transcript not found" }
+        snapshot.hops = combined.map { hop in
+            var hop = hop
+            let raw = hop.partyID ?? hop.name ?? ""
+            let id = resolver.resolve([hop.partyID, hop.name].compactMap { $0 }) ?? raw
+            if !id.isEmpty {
+                hop.partyID = id
+                if snapshot.sources[id] == nil {
+                    snapshot.sources[id] = SessionSource(id: id, title: hop.name ?? raw, section: nil,
+                                                         isRetired: retired.contains(id), isTucked: cleared[id]?.tucked == true)
+                }
+            }
+            return hop
+        }.sorted {
+            $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp
         }
         snapshot.activeOnly()
         return snapshot
@@ -333,6 +373,26 @@ actor RoutingFlowReader {
             if FileManager.default.fileExists(atPath: url.path) { return url }
         }
         return nil
+    }
+
+    private func cursor() -> Cursor {
+        Cursor(transcript: transcript, fileIdentity: fileIdentity, offset: offset, anchorHash: anchorHash,
+               hops: hops, seen: seen, starts: starts)
+    }
+    private func load(_ cursor: Cursor) {
+        transcript = cursor.transcript; fileIdentity = cursor.fileIdentity; offset = cursor.offset
+        anchorHash = cursor.anchorHash; hops = cursor.hops; seen = cursor.seen; starts = cursor.starts
+    }
+
+    /// Fixtures use the production parser, including duplicate tool/message ids.
+    func parseFixture(_ lines: Data) -> [RoutingHop] {
+        reset()
+        var lineOffset: UInt64 = 0
+        for line in lines.split(separator: 10) {
+            parse(Data(line), at: lineOffset)
+            lineOffset += UInt64(line.count + 1)
+        }
+        return hops
     }
 
     private func reset() {
@@ -433,7 +493,9 @@ actor RoutingFlowReader {
                 let id = "\(messageID):in:\(index)"
                 guard seen.insert(id).inserted else { continue }
                 hops.append(RoutingHop(id: id, timestamp: ts, kind: .incoming, partyID: from,
-                                       name: attribute("from-name", in: tag).map { String($0.prefix(80)) }, summary: ""))
+                                       name: attribute("from-name", in: tag).map { String($0.prefix(80)) }, summary: "",
+                                       droneID: attribute("agent-id", in: tag) ?? attribute("from-agent-id", in: tag),
+                                       droneCategory: attribute("agent", in: tag) ?? attribute("from-agent", in: tag)))
             }
         }
     }

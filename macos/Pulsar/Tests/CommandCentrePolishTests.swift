@@ -83,11 +83,11 @@ final class CommandCentrePolishTests: XCTestCase {
         let geometry = MapGeometry(size: size, targets: [SessionSource(id: "one", title: "One")], hops: [])
         XCTAssertEqual(geometry.cardWidth, 156)
         XCTAssertEqual(geometry.cardHeight, 56)
-        XCTAssertEqual(geometry.outerRadius, 316)
+        XCTAssertEqual(geometry.outerRadius, 284)
         XCTAssertEqual(geometry.user.y, geometry.centre.y - 176, accuracy: 0.01)
         XCTAssertEqual(geometry.orchestrator.y, geometry.user.y, accuracy: 0.01)
-        XCTAssertEqual(geometry.points.first?.x, 1002.5)
-        XCTAssertEqual(MapGeometry(size: size, targets: [], hops: []).outerRadius, 316)
+        XCTAssertEqual(geometry.points.first?.x, 970.5)
+        XCTAssertEqual(MapGeometry(size: size, targets: [], hops: []).outerRadius, 284)
         XCTAssertNotNil(Icon.image(.list))
     }
 
@@ -617,7 +617,7 @@ final class CommandCentreMarkTests: XCTestCase {
         let map = try String(contentsOf: sources.appendingPathComponent("MapConstellation.swift"), encoding: .utf8)
         let shell = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
         let strip = try String(contentsOf: sources.appendingPathComponent("SpeakingStrip.swift"), encoding: .utf8)
-        XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible)"))
+        XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible && !reduceMotion)"))
         XCTAssertTrue(map.contains("seat(\"Orchestrator\", drone: \"pulsar\")"))
         XCTAssertFalse(map.contains("\"atlas\""))
         XCTAssertTrue(shell.contains("leading: AnyView(CommandCentreMark("))

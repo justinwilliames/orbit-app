@@ -387,6 +387,7 @@ actor AudioQueueActor {
         /// nil when the hook didn't carry a session_id — promotion then falls
         /// back to the old cross-session behaviour (best-effort).
         var sessionId: String?
+        var sessionRef: String? = nil
     }
 
     /// Currently in-flight sub-agents, keyed by agentId. Populated by
@@ -415,6 +416,7 @@ actor AudioQueueActor {
         var category: String
         var lastSeen: Double  // timeIntervalSince1970 — the REAL lastSeen, never refreshed on load
         var sessionId: String?  // optional — absent in stores written by older builds
+        var sessionRef: String? = nil
     }
 
     /// Test seam: when set, the in-flight store lives here instead of the real
@@ -459,7 +461,7 @@ actor AudioQueueActor {
             PersistedDrone(
                 category: $0.category,
                 lastSeen: $0.lastSeen.timeIntervalSince1970,
-                sessionId: $0.sessionId)
+                sessionId: $0.sessionId, sessionRef: $0.sessionRef)
         }
         let url = dronesStoreURL
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
@@ -488,7 +490,7 @@ actor AudioQueueActor {
             InFlightDrone(
                 category: Self.normalisedCategory($0.category),
                 lastSeen: Date(timeIntervalSince1970: $0.lastSeen),
-                sessionId: $0.sessionId)
+                sessionId: $0.sessionId, sessionRef: $0.sessionRef)
         }
         NSLog("[AudioQueue] ♻️ restored \(inFlight.count) in-flight drone(s) from disk")
     }
@@ -547,7 +549,7 @@ actor AudioQueueActor {
         return (trimmed.isEmpty || trimmed == "pulsar" || trimmed == "unknown") ? "atlas" : trimmed
     }
 
-    func addInFlightDrone(id: String, category: String, sessionId: String? = nil) {
+    func addInFlightDrone(id: String, category: String, sessionId: String? = nil, sessionRef: String? = nil) {
         pendingRemoval.remove(id)
         let category = Self.normalisedCategory(category)
         if let existing = inFlight[id] {
@@ -556,9 +558,9 @@ actor AudioQueueActor {
             // Keep a session_id once known — a re-register that omits it (older
             // hook, dropped field) must not blank an id we can still scope by.
             let session = sessionId ?? existing.sessionId
-            inFlight[id] = InFlightDrone(category: category, lastSeen: Date(), sessionId: session)
+            inFlight[id] = InFlightDrone(category: category, lastSeen: Date(), sessionId: session, sessionRef: sessionRef ?? existing.sessionRef)
         } else {
-            inFlight[id] = InFlightDrone(category: category, lastSeen: Date(), sessionId: sessionId)
+            inFlight[id] = InFlightDrone(category: category, lastSeen: Date(), sessionId: sessionId, sessionRef: sessionRef)
         }
     }
 
@@ -574,7 +576,8 @@ actor AudioQueueActor {
     /// when the queue drains (worker → `flushDeferredRemovals`), and the staleness
     /// sweep is a hard backstop (a pending id ages out on its real `lastSeen`).
     @discardableResult
-    func removeInFlightDrone(id: String) -> Bool {
+    func removeInFlightDrone(id: String, sessionRef: String? = nil) -> Bool {
+        if let sessionRef, inFlight[id] != nil { inFlight[id]?.sessionRef = sessionRef }
         guard inFlight[id] != nil else {
             pendingRemoval.remove(id)
             return false
@@ -704,6 +707,7 @@ actor AudioQueueActor {
         let agentId: String
         let category: String
         let sessionId: String?
+        let sessionRef: String?
     }
 
     /// Detailed snapshot carrying each drone's session id — used by the session
@@ -711,7 +715,7 @@ actor AudioQueueActor {
     /// `inFlightDronesSnapshot()` above is preserved for callers that only need
     /// agentId→category.
     func inFlightDronesDetailedSnapshot() -> [InFlightDroneInfo] {
-        inFlight.map { InFlightDroneInfo(agentId: $0.key, category: $0.value.category, sessionId: $0.value.sessionId) }
+        inFlight.map { InFlightDroneInfo(agentId: $0.key, category: $0.value.category, sessionId: $0.value.sessionId, sessionRef: $0.value.sessionRef) }
     }
 
     // MARK: - Test seams (in-flight)

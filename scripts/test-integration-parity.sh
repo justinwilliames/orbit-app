@@ -14,7 +14,7 @@ trap 'rm -rf "$STAGE_PARENT"' EXIT
 
 shared_scripts=(
   say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh
-  statusline.sh subagent-start.sh subagent-stop.sh runtime-python.sh
+  statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh
 )
 
 for name in "${shared_scripts[@]}"; do

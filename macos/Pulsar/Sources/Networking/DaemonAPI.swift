@@ -139,6 +139,7 @@ struct DaemonAPI: Sendable {
         let agent_id: String
         let category: String
         let session_id: String?
+        var session_ref: String? = nil
     }
     private struct DronesResponse: Decodable { let drones: [InFlightDrone] }
 

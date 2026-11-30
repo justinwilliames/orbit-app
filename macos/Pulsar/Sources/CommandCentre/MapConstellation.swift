@@ -12,7 +12,7 @@ struct MapGeometry {
 
         /// Shared by routes and their packets/comets; future flights use this planner too.
         /// Leave the core sideways/downward, then bend around the command keep-outs.
-        init(from: CGPoint, to: CGPoint, keepOuts: [CGRect]) {
+        init(from: CGPoint, to: CGPoint, keepOuts: [CGRect], bounds: CGRect? = nil) {
             self.from = from; self.to = to
             let side: CGFloat = to.x >= from.x ? 1 : -1
             let clearance = keepOuts.map { max(abs($0.minX - from.x), abs($0.maxX - from.x)) }.max() ?? 0
@@ -27,6 +27,12 @@ struct MapGeometry {
                 second.x = side > 0 ? max(second.x, edge) : min(second.x, edge)
                 first.y = max(first.y, circle.maxY + 24)
                 second.y = max(second.y, circle.maxY + 24)
+            }
+            if let bounds {
+                first.x = min(bounds.maxX, max(bounds.minX, first.x))
+                first.y = min(bounds.maxY, max(bounds.minY, first.y))
+                second.x = min(bounds.maxX, max(bounds.minX, second.x))
+                second.y = min(bounds.maxY, max(bounds.minY, second.y))
             }
             control1 = first; control2 = second
             var path = Path(); path.move(to: from)
@@ -45,6 +51,7 @@ struct MapGeometry {
         let incoming: Bool
         let real: Bool
     }
+    static let droneLimit = 16
     static let nodeLimit = 12
     static let packetLimit = 24
     let centre: CGPoint
@@ -61,9 +68,12 @@ struct MapGeometry {
     let outerRadius: CGFloat
     let cardWidth: CGFloat
     let cardHeight: CGFloat
+    let bounds: CGRect
+    let cardFrames: [CGRect]
 
     init(size: CGSize, targets: [SessionSource], hops: [RoutingHop]) {
         centre = CGPoint(x: size.width / 2, y: size.height / 2)
+        bounds = CGRect(origin: .zero, size: size).insetBy(dx: 14, dy: 14)
         let layout = MapCardLayout(size: size, count: min(Self.nodeLimit, targets.count))
         let commandY = centre.y - min(size.width, size.height) * 0.22
         user = CGPoint(x: centre.x - 56, y: commandY)
@@ -80,24 +90,30 @@ struct MapGeometry {
         outerRadius = layout.radius
         cardWidth = layout.cardSize.width
         cardHeight = layout.cardSize.height
+        cardFrames = layout.frames
         points = layout.frames.map { CGPoint(x: $0.midX, y: $0.midY) }
-        let count = points.count
         let centre = self.centre
         let keepOuts = self.keepOuts
-        routes = points.map { Route(from: centre, to: $0, keepOuts: keepOuts) }
-        let weights = Dictionary(grouping: hops.compactMap(\.partyID), by: { $0 }).mapValues(\.count)
+        let bounds = self.bounds
+        routes = points.map { Route(from: centre, to: $0, keepOuts: keepOuts, bounds: bounds) }
         var packets: [Packet] = []
-        // Always-on illustrative stream is an explicit owner decision. Real hops add weight.
+        // Ambient packets are illustrative; real messages are one-shot events.
         for (index, route) in routes.enumerated() {
             packets.append(Packet(route: route, offset: Double(index) * 0.17, incoming: index % 2 == 1, real: false))
         }
-        for (index, source) in targets.prefix(count).enumerated() {
-            for slot in 0..<min(3, weights[source.id] ?? 0) where packets.count < Self.packetLimit {
-                packets.append(Packet(route: routes[index], offset: Double(slot + 1) * 0.24,
-                                      incoming: hops.first { $0.partyID == source.id }?.kind == .incoming, real: true))
-            }
-        }
         self.packets = Array(packets.prefix(Self.packetLimit))
+    }
+    func cluster(sessionID: String?, targets: [SessionSource], count: Int, visibleCount: Int = 4) -> MapDroneCluster {
+        let anchor: CGPoint
+        if let sessionID, let index = targets.prefix(points.count).firstIndex(where: { $0.id == sessionID }) {
+            anchor = CGPoint(x: cardFrames[index].midX, y: cardFrames[index].minY - 18)
+        } else {
+            anchor = CGPoint(x: centre.x, y: centre.y + 78)
+        }
+        return MapDroneCluster(anchor: anchor, count: count, visibleCount: visibleCount)
+    }
+    func flightRoute(to point: CGPoint) -> Route {
+        Route(from: centre, to: point, keepOuts: keepOuts, bounds: bounds)
     }
 }
 
@@ -109,12 +125,19 @@ struct MapConstellation: View {
     let visible: Bool
     var open: (AgentNode) -> Void = { SessionLink.open($0) }
     @State private var showsList = false
+    @State private var highlighting = false
+    @ObservedObject private var activity = MapActivityStore.shared
+    private var playback: MapPlayback { activity.playback }
 
     var body: some View {
         let targets = snapshot.targets
         let details = Dictionary((metadata.requestNodes + metadata.seatNodes).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         GeometryReader { proxy in
             let geometry = MapGeometry(size: proxy.size, targets: targets, hops: snapshot.hops)
+            let flights = !visible || playback.flights.isEmpty ? metadata.drones.map { MapPlayback.Flight(drone: $0, started: -1) }
+                : playback.activeFlights(at: playback.time(at: Date()))
+            let swarm = MapSwarmLayout(geometry: geometry, targets: targets, flights: flights)
+            let traffic = MapTrafficLayout(events: playback.events, geometry: geometry, targets: targets, swarm: swarm)
             ZStack(alignment: .topTrailing) {
                 Canvas { context, _ in
                     let radius = geometry.outerRadius
@@ -122,34 +145,37 @@ struct MapConstellation: View {
                     context.stroke(geometry.commandLink, with: .color(DesignTokens.border), lineWidth: 1)
                     for route in geometry.routes { context.stroke(route.path, with: .color(DesignTokens.border), lineWidth: 1) }
                 }.accessibilityHidden(true)
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible || reduceMotion)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible || (reduceMotion && !highlighting))) { timeline in
                     Canvas { context, _ in
-                        let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+                        let time = playback.time(at: timeline.date)
+                        let orbitTime = reduceMotion ? 0 : time
                         let orbitRadius: CGFloat = 48 * 1.6
                         var core = context
                         core.translateBy(x: geometry.centre.x, y: geometry.centre.y)
-                        core.rotate(by: .degrees(time.truncatingRemainder(dividingBy: 60) * 6))
+                        core.rotate(by: .degrees(orbitTime.truncatingRemainder(dividingBy: 60) * 6))
                         core.stroke(Path(ellipseIn: CGRect(x: -orbitRadius, y: -orbitRadius, width: orbitRadius * 2, height: orbitRadius * 2)), with: .color(DesignTokens.accent.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [3, 7]))
                         let glowRadius: CGFloat = 48 * 2.5
                         context.fill(Path(ellipseIn: CGRect(x: geometry.centre.x - glowRadius, y: geometry.centre.y - glowRadius, width: glowRadius * 2, height: glowRadius * 2)), with: .radialGradient(Gradient(colors: [DesignTokens.accent.opacity(0.24), .clear]), center: geometry.centre, startRadius: 20, endRadius: glowRadius))
                         if !reduceMotion {
-                            for packet in geometry.packets {
+                            for packet in geometry.packets.prefix(max(0, MapGeometry.packetLimit - traffic.activeCount(at: time))) {
                                 let phase = (time / 2.4 + packet.offset).truncatingRemainder(dividingBy: 1)
                                 let point = packet.route.point(packet.incoming ? 1 - phase : phase)
-                                let diameter: CGFloat = 6
+                                let diameter: CGFloat = 4
                                 let previous = packet.route.point(packet.incoming ? min(1, 1 - phase + 0.01) : max(0, phase - 0.01))
                                 let dx = previous.x - point.x, dy = previous.y - point.y
                                 let length = max(0.001, hypot(dx, dy))
                                 var trail = Path()
                                 trail.move(to: point)
                                 trail.addLine(to: CGPoint(x: point.x + dx / length * 12, y: point.y + dy / length * 12))
-                                context.stroke(trail, with: .color(DesignTokens.accent.opacity(0.25)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                context.stroke(trail, with: .color(DesignTokens.accent.opacity(0.25)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                                 context.fill(Path(ellipseIn: CGRect(x: point.x - diameter/2, y: point.y - diameter/2, width: diameter, height: diameter)), with: .color(DesignTokens.accent.opacity(packet.real ? 0.9 : 0.45)))
                             }
                         }
+                        MapActivityRenderer.draw(context: &context, geometry: geometry, swarm: swarm,
+                                                 traffic: traffic, time: time, reduceMotion: reduceMotion)
                     }
                 }.accessibilityHidden(true)
-                CommandCentreMark(size: 96, animated: visible)
+                CommandCentreMark(size: 96, animated: visible && !reduceMotion)
                     .overlay(alignment: .bottom) { Text("Command Centre").pulsarText(.label).fixedSize().offset(y: 24).accessibilityHidden(true) }
                     .position(geometry.centre)
                 ForEach(Array(targets.prefix(geometry.points.count).enumerated()), id: \.element.id) { index, source in
@@ -157,7 +183,7 @@ struct MapConstellation: View {
                         MapSessionCard(source: cardSource(source), status: status(details[source.id]),
                                        size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight))
                     }.buttonStyle(.plain).position(geometry.points[index])
-                        .accessibilityLabel("Open details for " + source.label)
+                        .accessibilityLabel("Open details for " + source.label + ". " + droneNames(sessionID: source.id))
                 }
                 seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator).zIndex(10)
                 Image(systemName: "person.crop.circle.fill").font(.system(size: 56)).foregroundStyle(DesignTokens.accentText)
@@ -174,13 +200,38 @@ struct MapConstellation: View {
                 VStack {
                     Spacer()
                     HStack {
-                        Text(snapshot.reason.map { "Routing history unavailable: " + $0 } ?? "Illustrative stream · recent hops add weight")
+                        Text(snapshot.reason.map { "Routing history unavailable: " + $0 } ?? "Ambient stream · bright comets are real messages")
                             .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                     }
                 }.padding(.horizontal, 20).padding(.bottom, 44).allowsHitTesting(false)
             }.frame(width: proxy.size.width, height: proxy.size.height, alignment: .topTrailing)
         }.background(DesignTokens.surfaceAlt)
+        .onAppear {
+            activity.playback.setVisible(visible, at: Date())
+            syncPlayback()
+        }
+        .onDisappear { activity.playback.setVisible(false, at: Date()) }
+        .onChange(of: visible) { _, value in activity.playback.setVisible(value, at: Date()); syncPlayback() }
+        .onChange(of: metadata.drones) { syncPlayback() }
+        .onChange(of: snapshot.hops) { syncPlayback() }
+        .task(id: reduceMotion && visible ? playback.events.last?.hop.id : nil) {
+            highlighting = false
+            guard reduceMotion && visible, let event = playback.events.last else { return }
+            let remaining = 0.5 - (playback.time(at: Date()) - event.started)
+            guard remaining > 0 else { return }
+            highlighting = true
+            do { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+            catch { return }
+            highlighting = false
+        }
+    }
+    private func syncPlayback() {
+        activity.playback.sync(drones: metadata.drones, hops: snapshot.hops, at: Date())
+    }
+    private func droneNames(sessionID: String?) -> String {
+        let names = metadata.activeDrones(sessionID: sessionID).map(\.name)
+        return names.isEmpty ? "No active drones" : "Drones: " + names.joined(separator: ", ")
     }
     private func cardSource(_ source: SessionSource) -> SessionSource {
         var resolved = source
@@ -201,19 +252,21 @@ struct MapConstellation: View {
     private func routingList(_ targets: [SessionSource], details: [String: AgentNode]) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                Text("Command Centre · " + droneNames(sessionID: nil)).pulsarText(.body)
                 if targets.isEmpty { Text("No routed or running sessions").pulsarText(.body) }
                 ForEach(targets, id: \.id) { source in
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.id) } } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(source.label).pulsarText(.title).lineLimit(2)
                             Text(status(details[source.id])).pulsarText(.body)
+                            Text(droneNames(sessionID: source.id)).pulsarText(.label)
                             if let hop = snapshot.hops.first(where: { $0.partyID == source.id }) {
                                 Text((hop.kind == .incoming ? "From session · " : "To session · ") + hop.timestamp.formatted(date: .omitted, time: .shortened)).pulsarText(.label)
                             } else if let node = details[source.id] {
                                 Text("Last activity " + Date(timeIntervalSince1970: node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened)).pulsarText(.label)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("Open details for " + source.label)
+                    }.buttonStyle(.plain).accessibilityLabel("Open details for " + source.label + ". " + droneNames(sessionID: source.id))
                 }
             }.padding(16)
         }.background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12))
