@@ -20,7 +20,7 @@ struct SessionSourceChip: View {
             .font(.system(size: DesignTokens.TypeSize.caption))
             .foregroundStyle(source.title == nil || source.isRetired ? DesignTokens.textSecondary : DesignTokens.textPrimary)
             .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
-            .background(DesignTokens.raisedSurface, in: Capsule())
+            .background(DesignTokens.raised, in: Capsule())
             .overlay(Capsule().strokeBorder(DesignTokens.border, lineWidth: 1))
         }
         .buttonStyle(.plain)

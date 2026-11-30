@@ -13,7 +13,7 @@ enum RecentTranscripts {
                              root: URL = FileManager.default.homeDirectoryForCurrentUser
                                 .appendingPathComponent(".claude/projects")) -> Set<String> {
         lock.lock(); defer { lock.unlock() }
-        if let cache, now.timeIntervalSince(cache.at) < 4 { return cache.ids }
+        if let cache, now.timeIntervalSince(cache.at) < 15 { return cache.ids }
         var ids = Set<String>()
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey]

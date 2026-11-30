@@ -25,7 +25,7 @@ private struct MenuBarLabel: View {
     @ObservedObject var store: AgentMapStore
 
     var body: some View {
-        let needs = store.snapshot.needsSessionCount
+        let needs = store.snapshot.needsRequestCount
         HStack(spacing: 3) {
             if viewModel.playback.isPlaying {
                 Image(systemName: "waveform")

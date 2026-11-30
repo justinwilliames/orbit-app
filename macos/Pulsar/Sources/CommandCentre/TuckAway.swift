@@ -4,7 +4,7 @@ import Foundation
 enum TuckAway {
     static let quietPeriod: Double = 3 * 24 * 60 * 60 * 1000
 
-    struct Session: Sendable {
+    struct Session: Equatable, Sendable {
         let id: String
         var archived = false
         var state: AgentNode.State = .idle

@@ -1,3 +1,5 @@
+import AppKit
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -49,6 +51,9 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     let region: String?
     let state: State
     let detail: String
+    /// Complete supplied report fields, kept separately from the short board summary.
+    var sourceReport: String = ""
+    var statusDetail: String = ""
     let openPRs: Int
     var prs: [PR] = []
     /// Proposal cards this session put up that the user hasn't started or dismissed.
@@ -70,7 +75,7 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     var children: [AgentNode]
 
     var context: SessionContext {
-        SessionContext(id: id, title: title, ask: detail, suggestedReply: proposals.first?.title ?? "", section: region)
+        SessionContext(id: id, title: title, ask: detail, suggestedReply: "", section: region)
     }
 
     /// True when a spoken line's `session_ref` (host id minus `local_`, or a
@@ -82,7 +87,12 @@ struct AgentNode: Identifiable, Hashable, Sendable {
 }
 
 struct PR: Hashable, Sendable { let number: Int; let url: String?; let state: String }
-struct Proposal: Hashable, Sendable { let id: String; let title: String; let createdAt: Double }
+struct Proposal: Hashable, Sendable {
+    let id: String
+    let title: String
+    let createdAt: Double
+    var instruction: String = ""
+}
 
 /// One thing waiting on the user, from any session.
 struct NeedsItem: Identifiable, Hashable, Sendable {
@@ -112,7 +122,7 @@ struct AgentSection: Identifiable, Hashable, Sendable {
     let roots: [AgentNode]
 }
 
-struct AgentMapSnapshot: Sendable {
+struct AgentMapSnapshot: Equatable, Sendable {
     var chiefOfStaff: AgentNode?
     var sections: [AgentSection] = []
     var workloadNodes: [AgentNode] = []
@@ -121,8 +131,17 @@ struct AgentMapSnapshot: Sendable {
     var sessionFileCount = 0
     var error: String?
 
+    var refreshedAt: Date?
+    var staleReason: String?
+    /// Flat records are the authority, before any presentation cap or routine fold.
+    var requestNodes: [AgentNode] {
+        var seen = Set<String>()
+        func flatten(_ node: AgentNode) -> [AgentNode] { [node] + node.olderRuns.flatMap(flatten) + node.children.flatMap(flatten) }
+        return (workloadNodes + allNodes.flatMap(flatten)).filter { seen.insert($0.id).inserted }
+    }
+    var requests: [NeedsItem] { needs(quiet: nil) }
     var attention: [AgentNode] {
-        allNodes.filter { $0.state == .waiting || $0.state == .blocked }
+        requestNodes.filter { $0.state == .waiting || $0.state == .blocked }
             .sorted { $0.lastActivityAt > $1.lastActivityAt }
     }
 
@@ -133,13 +152,13 @@ struct AgentMapSnapshot: Sendable {
     /// Everything waiting on the user, by urgency then oldest first: questions and blocks from
     /// the session's own end-of-turn summary, unanswered proposal cards, and
     /// open PRs on sessions that have finished their part.
-    private func needs(quiet: Bool) -> [NeedsItem] {
+    private func needs(quiet: Bool?) -> [NeedsItem] {
         let quietCutoff = Date().timeIntervalSince1970 * 1000 - 3 * 24 * 60 * 60 * 1000
         var out: [NeedsItem] = []
-        for n in allNodes where n.state != .archived && (n.lastActivityAt < quietCutoff) == quiet {
+        for n in requestNodes where n.state != .archived {
             if n.state == .blocked || n.state == .waiting {
                 out.append(NeedsItem(
-                    id: "\(n.id):ask:\(n.detail.hashValue)", kind: n.state == .blocked ? .blocked : (n.reviewReady ? .reviewReady : .question),
+                    id: "\(n.id):ask:\(Self.requestFingerprint(n.detail))", kind: n.state == .blocked ? .blocked : (n.reviewReady ? .reviewReady : .question),
                     session: n, text: n.detail.isEmpty ? "Waiting for your reply." : n.detail, since: n.lastActivityAt))
             }
             for p in n.proposals {
@@ -154,11 +173,16 @@ struct AgentMapSnapshot: Sendable {
                 }
             }
         }
-        return out.sorted {
+        return out.filter { quiet == nil || ($0.since < quietCutoff) == quiet }.sorted {
             if $0.tier != $1.tier { return $0.tier < $1.tier }
             if $0.since != $1.since { return $0.since < $1.since }
             return $0.id < $1.id
         }
+    }
+
+    // Hasher is process-randomised; persisted acceptance needs a stable request id.
+    static func requestFingerprint(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
     func needsSessions() -> [AgentNode] {
@@ -167,6 +191,7 @@ struct AgentMapSnapshot: Sendable {
     }
 
     var needsSessionCount: Int { needsSessions().count }
+    var needsRequestCount: Int { needs.count }
 
     func source(for ref: String) -> SessionSource? {
         let nodes = allNodes + allNodes.flatMap(\.olderRuns) + workloadNodes + seatNodes
@@ -178,7 +203,11 @@ struct AgentMapSnapshot: Sendable {
         return SessionSource(id: node.id, title: node.title, section: section)
     }
 
-    var stalledCount: Int { allNodes.filter { $0.state == .stalled }.count }
+    func activeScope(tucked: (String) -> Bool) -> [AgentNode] {
+        requestNodes.filter { $0.state != .archived && !tucked($0.id) }
+    }
+
+    var stalledCount: Int { requestNodes.filter { $0.state == .stalled }.count }
 
     var allNodes: [AgentNode] {
         var out: [AgentNode] = []
@@ -261,6 +290,8 @@ final class AgentMapReader: @unchecked Sendable {
         let bridgeSessionId: String?
         let needsAction: String
         let detail: String
+        let sourceReport: String
+        let statusDetail: String
         let openPRs: Int
         let cliSessionId: String?
         let cliIds: [String]
@@ -320,17 +351,20 @@ final class AgentMapReader: @unchecked Sendable {
         // Load (mtime-cached: the raw records total hundreds of MB).
         let dir = sessionsDir.appendingPathComponent(key)
         var S: [String: Slim] = [:]
-        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else {
+            return AgentMapSnapshot(error: "Session source unavailable. Check Claude access and retry.")
+        }
+        var partial = false
         for n in names where n.hasPrefix("local_") && n.hasSuffix(".json") {
             let url = dir.appendingPathComponent(n)
             guard let attrs = try? fm.attributesOfItem(atPath: url.path),
                   let mtime = attrs[.modificationDate] as? Date,
-                  let size = (attrs[.size] as? NSNumber)?.intValue else { continue }
+                  let size = (attrs[.size] as? NSNumber)?.intValue else { partial = true; continue }
             if let hit = cache[url.path], hit.mtime == mtime, hit.size == size {
                 S[hit.slim.id] = hit.slim
                 continue
             }
-            guard let d = json(url), let slim = Self.slim(d) else { continue }
+            guard let d = json(url), let slim = Self.slim(d) else { partial = true; continue }
             cache[url.path] = (mtime, size, slim)
             S[slim.id] = slim
         }
@@ -391,13 +425,13 @@ final class AgentMapReader: @unchecked Sendable {
             return AgentNode(
                 id: id, title: s.title, depth: depth,
                 role: depth == 0 ? .orchestrator : (region != nil ? .region : .program),
-                region: region, state: state(s), detail: s.detail, openPRs: s.openPRs,
+                region: region, state: state(s), detail: s.detail, sourceReport: s.sourceReport, statusDetail: s.statusDetail, openPRs: s.openPRs,
                 prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
                 reviewReady: s.category == "review_ready", cliIds: s.cliIds, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: children)
         }
 
-        var snap = AgentMapSnapshot(sessionFileCount: S.count)
+        var snap = AgentMapSnapshot(sessionFileCount: S.count, error: partial ? "Some session records could not be read. Showing last known work." : nil)
         snap.tuckSessions = allSessions.values.map { s in
             TuckAway.Session(id: s.id, archived: s.isArchived, state: state(s), category: s.category,
                 container: containerIds.contains(s.id)
@@ -410,13 +444,13 @@ final class AgentMapReader: @unchecked Sendable {
         }
         snap.workloadNodes = S.values.filter { !$0.isArchived }.map { s in
             AgentNode(id: s.id, title: s.title, depth: 0, role: .program, region: nil,
-                state: state(s), detail: s.detail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
+                state: state(s), detail: s.detail, sourceReport: s.sourceReport, statusDetail: s.statusDetail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
                 reviewReady: s.category == "review_ready", cliIds: s.cliIds, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
         }.sorted { $0.lastActivityAt > $1.lastActivityAt }
         snap.seatNodes = excluded.values.map { s in
             AgentNode(id: s.id, title: s.title, depth: 0, role: .orchestrator, region: nil,
-                state: state(s), detail: s.detail, openPRs: s.openPRs, proposals: s.proposals,
+                state: state(s), detail: s.detail, sourceReport: s.sourceReport, statusDetail: s.statusDetail, openPRs: s.openPRs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, cliIds: s.cliIds,
                 remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
         }
@@ -521,6 +555,8 @@ final class AgentMapReader: @unchecked Sendable {
         let detached = d["lineageDetached"] as? Bool ?? false
         let wrap = (d["turnWrapUp"] as? [String: Any])?["description"] as? String
         let detail = [needs, pts["status_detail"] as? String ?? "", wrap ?? ""].first { !$0.isEmpty } ?? ""
+        let sourceReport = [("Ask", needs), ("Status", pts["status_detail"] as? String ?? ""), ("Wrap-up", wrap ?? "")]
+            .filter { !$0.1.isEmpty }.map { "\($0.0): \($0.1)" }.joined(separator: "\n\n")
         let prs = d["prs"] as? [[String: Any]] ?? []
         return Slim(
             id: id,
@@ -534,7 +570,7 @@ final class AgentMapReader: @unchecked Sendable {
             category: pts["status_category"] as? String,
             remoteControl: d["remoteControlUserEnabled"] as? Bool,
             bridgeSessionId: (d["bridgeSessionIds"] as? [String])?.last,
-            needsAction: needs, detail: detail,
+            needsAction: needs, detail: detail, sourceReport: sourceReport, statusDetail: pts["status_detail"] as? String ?? "",
             openPRs: prs.filter { ($0["state"] as? String) == "OPEN" }.count,
             cliSessionId: d["cliSessionId"] as? String,
             cliIds: Array(Set([d["cliSessionId"], d["lastAssistantCliSessionId"]].compactMap { $0 as? String })),
@@ -554,15 +590,14 @@ final class AgentMapReader: @unchecked Sendable {
             autoArchiveExempt: d["autoArchiveExempt"] as? Bool ?? false)
     }
 
-    /// Unresolved, unexpired proposal cards. Only ids, titles and times are
-    /// kept; the brief text is never read into the app.
+    /// Unresolved proposals retain the supplied execution instruction for review.
     private static func proposals(_ d: [String: Any]) -> [Proposal] {
         let resolved = Set((d["resolvedBackgroundTaskSuggestions"] as? [String: Any])?.keys.map { $0 } ?? [])
         let now = Date().timeIntervalSince1970 * 1000
         return ((d["backgroundTaskSuggestions"] as? [[String: Any]]) ?? []).compactMap { t in
             guard let id = t["id"] as? String, !resolved.contains(id) else { return nil }
             if let exp = (t["expiresAt"] as? NSNumber)?.doubleValue, exp < now { return nil }
-            return Proposal(id: id, title: t["title"] as? String ?? "Untitled", createdAt: (t["createdAt"] as? NSNumber)?.doubleValue ?? 0)
+            return Proposal(id: id, title: t["title"] as? String ?? "Untitled", createdAt: (t["createdAt"] as? NSNumber)?.doubleValue ?? 0, instruction: t["prompt"] as? String ?? t["description"] as? String ?? t["brief"] as? String ?? "")
         }
     }
 }
@@ -703,7 +738,7 @@ final class AgentMapStore: ObservableObject {
                 // Non-generic sleep on purpose: two overlapping polls through the generic
                 // Task.sleep(for:) aborted with "freed pointer was not the last allocation"
                 // (30 Nov 2026). pollOnce() also never overlaps itself now.
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await Task.sleep(nanoseconds: self?.windowOpen == true ? 5_000_000_000 : 20_000_000_000)
             }
         }
     }
@@ -715,7 +750,7 @@ final class AgentMapStore: ObservableObject {
     private func pollOnce(priority: TaskPriority = .utility) async {
         guard !polling else { return }
         polling = true
-        if snapshot.error != nil { loading = true }
+        if snapshot.error != nil && snapshot.requestNodes.isEmpty { loading = true }
         defer { polling = false }
         let reader = self.reader
         let snap = await Task.detached(priority: priority) { reader.build() }.value
@@ -762,11 +797,28 @@ final class AgentMapStore: ObservableObject {
         return out
     }
 
-    private func apply(_ snap: AgentMapSnapshot) {
-        // State announcements belong to the Orchestrator seat's digest; the app never speaks on its own.
+    func apply(_ snap: AgentMapSnapshot) {
+        // Accessibility announcements are separate from the app's voiced session channel.
+        let previousReason = snapshot.staleReason
+        let wasLoading = loading
         updateTucked(snap)
-        snapshot = snap
+        if let error = snap.error, !snapshot.requestNodes.isEmpty {
+            if snapshot.staleReason != error { snapshot.staleReason = error }
+        } else {
+            var next = snap
+            next.refreshedAt = snapshot.refreshedAt
+            next.staleReason = snap.error
+            if next != snapshot || wasLoading {
+                next.refreshedAt = snap.error == nil ? Date() : nil
+                snapshot = next
+            }
+        }
         loading = false
-        onChange?(snap)
+        if previousReason != snapshot.staleReason || wasLoading {
+            let message = snapshot.staleReason ?? (snapshot.requestNodes.isEmpty ? "No sessions found" : "Workload updated")
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+        onChange?(snapshot)
     }
 }

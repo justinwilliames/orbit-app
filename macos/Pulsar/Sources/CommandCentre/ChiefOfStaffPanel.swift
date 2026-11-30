@@ -51,21 +51,47 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published private(set) var pasteNotice: String?
     @Published private(set) var contextSessionId: String?
     private var pendingContext: String?
+    private(set) var documentGeneration = 0
 
     func openSession(_ url: URL) {
-        seatGeneration += 1
-        pendingContext = nil
-        pasteNotice = nil
-        viewingSession = true
+        Task {
+            do { try await ComposerCoordinator.shared.acquire() } catch { return }
+            defer { ComposerCoordinator.shared.release() }
+            guard await navigatePreservingDraft(to: url) else { return }
+            seatGeneration += 1
+            pendingContext = nil
+            pasteNotice = nil
+            viewingSession = true
+        }
+    }
+    private func hasDraft() async -> Bool {
+        guard let webView else { return false }
+        let value = try? await webView.evaluateJavaScript("""
+            (() => { \(OrchestratorComposer.findEditor)
+                return !editor || !!(editor.value ?? editor.innerText ?? '').trim(); })()
+            """) as? Bool
+        return value ?? true // navigation fails closed when a draft cannot be checked
+    }
+    private func navigatePreservingDraft(to url: URL) async -> Bool {
+        if webView?.url == url { return true }
+        if await hasDraft() { pasteNotice = "Draft retained — finish or clear it before changing conversations"; return false }
         if let webView { webView.load(URLRequest(url: url)) }
         else { createMainWebView(at: url) }
+        return true
+    }
+    func reloadPreservingDraft() {
+        Task {
+            do { try await ComposerCoordinator.shared.acquire() } catch { return }
+            defer { ComposerCoordinator.shared.release() }
+            guard !(await hasDraft()) else { pasteNotice = "Draft retained — finish or clear it before reloading"; return }
+            webView?.reload()
+        }
     }
 
     func accept(_ context: String, sessionId: String) {
         contextSessionId = sessionId
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(context, forType: .string)
-        loading = true
         pendingContext = context
         pasteNotice = "Copied — paste into the Orchestrator"
         goHome()
@@ -80,32 +106,70 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
               window.makeFirstResponder(webView) else { return }
         pendingContext = nil
         Task { @MainActor in
-            // Focus only a single visible composer; ambiguous or signed-out pages keep the clipboard fallback.
-            guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else { return }
-            let focused = try? await webView.evaluateJavaScript("""
-                (() => {
-                    const editors = [...document.querySelectorAll('[contenteditable="true"][role="textbox"], textarea')]
-                        .filter(e => e.getClientRects().length && !e.disabled && !e.readOnly);
-                    if (editors.length !== 1) return false;
-                    editors[0].focus();
-                    return document.activeElement === editors[0];
-                })()
-                """) as? Bool
-            guard focused == true, self.webView === webView, window.isKeyWindow,
-                  NSPasteboard.general.string(forType: .string) == context,
-                  window.makeFirstResponder(webView),
-                  let responder = window.firstResponder as? NSView,
-                  responder === webView || responder.isDescendant(of: webView) else { return }
-            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-            guard let encoded = try? JSONSerialization.data(withJSONObject: [context]),
-                  let expected = String(data: encoded, encoding: .utf8) else { return }
-            let confirmed = try? await webView.evaluateJavaScript("""
-                (() => { const e = document.activeElement;
-                    return !!e && (e.isContentEditable || e.tagName === 'TEXTAREA')
-                        && (e.value || e.innerText || '').includes(\(expected)[0]); })()
-                """) as? Bool
-            if confirmed == true { self.pasteNotice = nil }
+            do { try await ComposerCoordinator.shared.acquire() } catch { return }
+            defer { ComposerCoordinator.shared.release() }
+            let generation = self.documentGeneration
+            guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else {
+                self.copiedFallback(); return
+            }
+            let result = try? await webView.evaluateJavaScript(OrchestratorComposer.insertion(context)) as? String
+            if result == "inserted", self.documentGeneration == generation { self.pasteNotice = nil; return }
+            // Native paste is safe only if the page reports that nothing was inserted.
+            if result == "unchanged", self.documentGeneration == generation, self.webView === webView, window.isKeyWindow,
+               NSPasteboard.general.string(forType: .string) == context,
+               window.makeFirstResponder(webView) {
+                NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                let confirmed = try? await webView.evaluateJavaScript("""
+                    (() => { const e = document.activeElement;
+                        return !!e && (e.isContentEditable || e.tagName === 'TEXTAREA')
+                            && (e.value || e.innerText || '').includes(\(OrchestratorComposer.encoded(context))); })()
+                    """) as? Bool
+                if confirmed == true { self.pasteNotice = nil; return }
+            }
+            self.copiedFallback()
         }
+    }
+
+    private func copiedFallback() {
+        pasteNotice = "Copied — paste into the Orchestrator"
+        NSLog("Pulsar Chat: composer insertion unavailable; copied context for manual paste")
+    }
+
+    /// Resolve the actual configured Orchestrator, including when another session was opened.
+    /// Never creates a conversation or sends to an arbitrary composer on the session list.
+    func acceptedWebView(expectedURL: URL) async -> WKWebView? {
+        guard !signingOut, pendingContext == nil else { return nil }
+        let session = await Task.detached(priority: .utility) { Self.discoverSession() }.value
+        guard let url = session.url, url == expectedURL, Self.isClaude(url), url.path.hasPrefix("/code/") else { return nil }
+        chiefOfStaffSessionId = session.id
+        sessionURL = url
+        guard await navigatePreservingDraft(to: url) else { return nil }
+        viewingSession = false
+        let deadline = Date().addingTimeInterval(10)
+        while let webView, Date() < deadline {
+            guard !signingOut, pendingContext == nil else { return nil }
+            if webView.url == url && !webView.isLoading {
+                // The document can finish before the SPA mounts its composer.
+                let ready = try? await webView.evaluateJavaScript("""
+                    (() => { \(OrchestratorComposer.findEditor) return !!editor; })()
+                    """) as? Bool
+                if ready == true { return webView }
+            }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+        }
+        return nil
+    }
+
+    /// Read-only reconciliation against the frozen original conversation. Never resends.
+    func conversationWebView(at url: URL) async -> WKWebView? {
+        guard !signingOut, pendingContext == nil, Self.isClaude(url), url.path.hasPrefix("/code/"),
+              await navigatePreservingDraft(to: url) else { return nil }
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let webView, webView.url == url, !webView.isLoading { return webView }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+        }
+        return nil
     }
 
     @Published var showSignInHint = false
@@ -143,7 +207,11 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             self.sessionURL = url
             guard !self.signingOut else { return }
             if self.webView == nil { self.createMainWebView() }
-            else if openSession { self.webView?.load(URLRequest(url: url)) }
+            else if openSession {
+                do { try await ComposerCoordinator.shared.acquire() } catch { return }
+                _ = await self.navigatePreservingDraft(to: url)
+                ComposerCoordinator.shared.release()
+            }
             self.pasteContextIfReady()
         }
     }
@@ -182,6 +250,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         skin.install(in: config)
         let wv = PanelWebView(frame: .zero, configuration: config)
+        wv.onReload = { [weak self] in self?.reloadPreservingDraft() }
         skin.attach(wv)
         wv.customUserAgent = Self.userAgent
         wv.navigationDelegate = self
@@ -500,6 +569,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         NSLog("[Pulsar] Orchestrator navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
+        documentGeneration += 1
         loading = true
         needsReconnect = false
     }
@@ -551,14 +621,14 @@ private struct SignInLinkField: View {
     var body: some View {
         HStack(spacing: 6) {
             TextField("Paste a sign-in link from your email", text: $text)
-                .textFieldStyle(.roundedBorder).font(.system(size: DesignTokens.TypeSize.caption))
+                .textFieldStyle(.roundedBorder).pulsarText(.label)
                 .onSubmit(submit)
-            Button("Open", action: submit).font(.system(size: DesignTokens.TypeSize.caption)).disabled(text.isEmpty)
+            Button("Open", action: submit).pulsarText(.label).disabled(text.isEmpty)
         }
         .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
         .overlay(alignment: .bottomLeading) {
             if rejected {
-                Text("Only claude.ai sign-in links work here.").font(.system(size: DesignTokens.TypeSize.caption))
+                Text("Only claude.ai sign-in links work here.").pulsarText(.label)
                     .foregroundStyle(DesignTokens.textSecondary).offset(x: 10, y: 12)
             }
         }
@@ -578,25 +648,25 @@ struct ChiefOfStaffPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if model.viewingSession {
-                    Button("Back to Orchestrator") { model.goHome() }.buttonStyle(.borderless)
+                    Button("Back to Orchestrator") { model.goHome() }.buttonStyle(GhostButtonStyle())
                 }
                 Icon(.userRoundCheck)
                 Text(model.chiefOfStaffSessionId != nil ? "Orchestrator" : "Claude")
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                    .pulsarText(.label)
                 Spacer(minLength: 0)
                 if model.needsReconnect {
                     Button("Reconnect") { model.goHome() }
-                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 }
                 if model.chiefOfStaffSessionId != nil {
                     Button("Open session") { model.goHome() }
-                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
                         .help("Reload the Orchestrator session.")
                 }
-                Button { model.webView?.reload() } label: {
+                Button { model.reloadPreservingDraft() } label: {
                     Icon(.rotateCw)
                 }
-                .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 .help("Reload").accessibilityLabel("Reload")
                 if model.signedIn {
                     Menu {
@@ -606,26 +676,27 @@ struct ChiefOfStaffPanel: View {
                     } label: {
                         Icon(.circleUserRound)
                     }
-                    .font(.system(size: DesignTokens.TypeSize.caption)).menuStyle(.borderlessButton)
+                    .pulsarText(.label).menuStyle(.borderlessButton)
                     .menuIndicator(.hidden).fixedSize()
                     .help("Account").accessibilityLabel("Account")
                     .disabled(model.signingOut)
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(height: 36)
+            .background(DesignTokens.surfaceAlt)
             Divider()
             if let notice = model.pasteNotice {
-                Text(notice).font(.system(size: DesignTokens.TypeSize.caption))
+                Text(notice).pulsarText(.label)
                     .foregroundStyle(DesignTokens.textSecondary).padding(6)
             }
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
-                    .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.xs)
-                    .background(.regularMaterial)
+                    .background(DesignTokens.surfaceAlt)
                 SignInLinkField { model.openSignInLink($0) }
             }
             if model.signedIn && !sidebarHintDismissed {
@@ -633,14 +704,14 @@ struct ChiefOfStaffPanel: View {
                 // hiding it once with claude.ai's own button sticks. Pulsar never scripts it.
                 HStack(spacing: 6) {
                     Text("Hide claude.ai's sidebar with its own button. It stays hidden here.")
-                        .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                        .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
                     Button("Got it") { sidebarHintDismissed = true }
-                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 }
                 .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.sm)
-                .background(.regularMaterial)
+                .background(DesignTokens.surfaceAlt)
             }
             if let webView = model.webView {
                 SlackWebView(webView: webView)
@@ -648,12 +719,14 @@ struct ChiefOfStaffPanel: View {
                     .onAppear { model.pasteContextIfReady() }
                     .overlay {
                         if model.needsReconnect {
-                            SurfaceError(message: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }
-                        } else if !model.hasFinishedInitialLoad { SurfaceLoading(message: "Loading Orchestrator…") }
+                            ErrorState(text: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }
+                        } else if !model.hasFinishedInitialLoad { SkeletonLayout(text: "Loading Orchestrator…") }
                     }
             } else {
-                SurfaceLoading(message: "Loading Orchestrator…")
+                SkeletonLayout(text: "Loading Orchestrator…")
             }
         }
+        .background(DesignTokens.surface)
+        .foregroundStyle(DesignTokens.text)
     }
 }

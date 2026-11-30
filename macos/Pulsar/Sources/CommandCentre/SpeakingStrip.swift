@@ -18,7 +18,7 @@ struct SpeakingStrip: View {
             if isSpeaking {
                 PortraitView(voiceName: category.capitalized,
                              amplitude: reduceMotion ? 0 : viewModel.lipSync.amplitude,
-                             size: DesignTokens.Space.xxl + DesignTokens.Space.lg,
+                             size: 20,
                              voiceColor: DesignTokens.accent,
                              portraitManager: viewModel.portraitManager,
                              droneName: category)
@@ -28,54 +28,63 @@ struct SpeakingStrip: View {
                         Text(category.capitalized).fontWeight(.semibold)
                         Text(DroneRegistry.role(for: category)).foregroundStyle(DesignTokens.textSecondary)
                     }
-                    .font(.system(size: DesignTokens.TypeSize.caption))
+                    .pulsarText(.label)
                     Text(viewModel.playback.currentText ?? "")
-                        .font(.system(size: DesignTokens.TypeSize.body))
+                        .pulsarText(.body)
                         .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
                 }
             } else {
                 Text("Quiet")
-                    .font(.system(size: DesignTokens.TypeSize.caption))
+                    .pulsarText(.label)
                     .foregroundStyle(DesignTokens.textTertiary)
             }
             Spacer(minLength: DesignTokens.Space.sm)
             Button { showsHistory.toggle() } label: {
-                Icon(.messagesSquare)
+                Icon(.list)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GhostButtonStyle())
             .foregroundStyle(DesignTokens.textSecondary)
-            .accessibilityLabel("Recent spoken lines")
-            .help("Recent spoken lines")
+            .accessibilityLabel("Speech history")
+            .help("Speech history")
             .popover(isPresented: $showsHistory) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
-                        Text("Recent lines").font(.system(size: DesignTokens.TypeSize.title, weight: .semibold))
+                        Text("Recent lines").pulsarText(.title)
                         if viewModel.playback.recentLines.isEmpty {
                             Text("No spoken lines yet").foregroundStyle(DesignTokens.textSecondary)
                         }
                         ForEach(viewModel.playback.recentLines) { line in
                             VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
                                 Text("\(line.category.capitalized) · \(DroneRegistry.role(for: line.category))")
-                                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                                    .pulsarText(.label)
                                     .foregroundStyle(DesignTokens.textSecondary)
                                 Text(line.text).textSelection(.enabled)
                             }
                         }
                     }
-                    .font(.system(size: DesignTokens.TypeSize.body))
+                    .pulsarText(.body)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(DesignTokens.Space.lg)
                 }
                 .frame(width: 360, height: 240)
                 .foregroundStyle(DesignTokens.textPrimary)
-                .background(DesignTokens.surface)
+                .background(DesignTokens.raised)
             }
         }
-        .padding(isSpeaking ? DesignTokens.Space.md : 0)
-        .frame(minHeight: DesignTokens.Space.xl)
-        .background(isSpeaking ? DesignTokens.raisedSurface : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+        .frame(height: 28)
+        .background(isSpeaking ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium).strokeBorder(isSpeaking ? DesignTokens.border : .clear))
         .foregroundStyle(DesignTokens.textPrimary)
+        .overlay(alignment: .topLeading) {
+            if isSpeaking {
+                Text(viewModel.playback.currentText ?? "")
+                    .pulsarText(.body).lineLimit(3).padding(12)
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
+                    .offset(y: 30).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }.zIndex(10)
     }
 }

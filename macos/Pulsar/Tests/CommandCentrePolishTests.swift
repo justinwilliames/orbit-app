@@ -1,3 +1,7 @@
+import AppKit
+import CoreText
+import SwiftUI
+import WebKit
 import XCTest
 @testable import Pulsar
 
@@ -20,11 +24,70 @@ final class CommandCentrePolishTests: XCTestCase {
         let snapshot = AgentMapSnapshot(sections: [AgentSection(id: "work", name: "Work", roots: [latest, review, quiet, moving])],
                                         workloadNodes: [asking, review, quiet, moving, olderRun])
 
-        XCTAssertEqual(snapshot.needs.count, 3)
+        XCTAssertEqual(snapshot.needs.count, 4)
         XCTAssertEqual(snapshot.quietNeeds.count, 1)
         let waitingCards = snapshot.needsSessions()
-        XCTAssertEqual(Set(waitingCards.map(\.id)), ["local_asking", "local_review"])
+        XCTAssertEqual(Set(waitingCards.map(\.id)), ["local_asking", "local_review", "local_older"])
         XCTAssertEqual(snapshot.needsSessionCount, waitingCards.count)
+    }
+
+    @MainActor
+    func testSessionGroupingShowsNewestAskAndPreservesEveryRequestInInspector() throws {
+        let now = Date().timeIntervalSince1970 * 1000
+        let n = AgentNode(id: "session", title: "Black Friday review refresh", depth: 0, role: .program,
+            region: nil, state: .waiting, detail: "Full current question", openPRs: 0,
+            proposals: [Proposal(id: "old", title: "Earlier proposal", createdAt: now - 9 * 86_400_000, instruction: "Full old instruction"),
+                        Proposal(id: "new", title: "Newest proposal", createdAt: now + 1, instruction: "Full newest instruction")],
+            lastActivityAt: now, children: [])
+        let snapshot = AgentMapSnapshot(workloadNodes: [n])
+        let columns = ProgramsBoard.columns(snapshot: snapshot, tucked: { _ in false })
+        let card = try XCTUnwrap(columns[0].first)
+        XCTAssertEqual(columns.flatMap { $0 }.count, 1)
+        XCTAssertEqual(card.id, n.id)
+        XCTAssertEqual(card.summary, "Proposed a new session: Newest proposal")
+        XCTAssertEqual(ProgramsBoard.countLabel(columns[0]), "3 requests across 1 session")
+        XCTAssertEqual(snapshot.needsSessionCount, 1)
+        XCTAssertEqual(Set(card.requestItems.compactMap(\.need).map(\.id)), Set(snapshot.requests.map(\.id)))
+        XCTAssertEqual(card.requestItems.map(\.suggestion), ["Full newest instruction", "", "Full old instruction"])
+        XCTAssertEqual(card.requestItems.compactMap(\.action).map(\.requestID), ["session:proposal:new", "session:proposal:old"])
+        let model = WorkloadPresentation()
+        model.open(card, in: columns[0])
+        var updated = n
+        updated.proposals.append(Proposal(id: "later", title: "Later proposal", createdAt: now + 2))
+        model.refresh(ProgramsBoard.columns(snapshot: AgentMapSnapshot(workloadNodes: [updated]), tucked: { _ in false }))
+        XCTAssertEqual(model.selection?.id, n.id)
+        XCTAssertEqual(model.selection?.allRequests.count, 4)
+    }
+
+    @MainActor
+    func testActiveScopeAndRoutineCountExcludeTuckedAndArchivedRuns() throws {
+        let now = Date().timeIntervalSince1970 * 1000
+        func run(_ id: String, state: AgentNode.State = .running) -> AgentNode {
+            AgentNode(id: id, title: "Routine", depth: 0, role: .program, region: nil, state: state,
+                detail: "", openPRs: 0, lastActivityAt: now, scheduledTaskId: "routine", children: [])
+        }
+        let snapshot = AgentMapSnapshot(workloadNodes: [run("one"), run("two"), run("tucked"), run("archived", state: .archived)])
+        let tucked: (String) -> Bool = { $0 == "tucked" }
+        XCTAssertEqual(Set(snapshot.activeScope(tucked: tucked).map(\.id)), ["one", "two"])
+        let active = ProgramsBoard.columns(snapshot: snapshot, tucked: tucked, activeOnly: true).flatMap { $0 }
+        XCTAssertEqual(active.count, 1)
+        XCTAssertEqual(active.first?.node.runCount, 2)
+        XCTAssertEqual(Set(active.flatMap { [$0.node.id] + $0.node.olderRuns.map(\.id) }), ["one", "two"])
+        XCTAssertEqual(WorkloadCardItem.runLabel(99), "×99")
+        XCTAssertEqual(WorkloadCardItem.runLabel(100), "99+")
+    }
+
+    @MainActor
+    func testMapUsesLargerCardsAndSpecifiedOrbits() {
+        let size = CGSize(width: 1200, height: 800)
+        let geometry = MapGeometry(size: size, targets: [SessionSource(id: "one", title: "One")], hops: [])
+        XCTAssertEqual(geometry.cardWidth, 260)
+        XCTAssertEqual(geometry.outerRadius, 280)
+        XCTAssertEqual(hypot(geometry.user.x - geometry.centre.x, geometry.user.y - geometry.centre.y), 120, accuracy: 0.01)
+        XCTAssertEqual(hypot(geometry.orchestrator.x - geometry.centre.x, geometry.orchestrator.y - geometry.centre.y), 120, accuracy: 0.01)
+        XCTAssertEqual(geometry.points.first?.x, 880)
+        XCTAssertEqual(MapGeometry(size: size, targets: [], hops: []).outerRadius, 280)
+        XCTAssertNotNil(Icon.image(.list))
     }
 
     func testSourceResolvesSnapshotTitlesAndOlderRuns() {
@@ -37,5 +100,385 @@ final class CommandCentrePolishTests: XCTestCase {
         XCTAssertEqual(snapshot.source(for: "local_older")?.title, "Earlier run")
         XCTAssertEqual(snapshot.source(for: "older")?.section, "📁 Work")
         XCTAssertNil(snapshot.source(for: "local_missing"))
+    }
+}
+
+@MainActor
+final class RedesignFoundationTests: XCTestCase {
+    private func node(_ id: String, state: AgentNode.State = .waiting) -> AgentNode {
+        AgentNode(id: id, title: "A long session title", depth: 0, role: .program, region: nil,
+                  state: state, detail: "The complete source report", openPRs: 0,
+                  proposals: [Proposal(id: "action", title: "Implement the suggested action", createdAt: 1)],
+                  lastActivityAt: 1, children: [])
+    }
+
+    private func actionContext(_ id: String) -> SessionContext {
+        var context = node(id).context
+        context.suggestedReply = "Implement the suggested action"
+        return context
+    }
+
+    func testBundledFamiliesAndWeightAxesResolve() throws {
+        for (file, family) in [("inter-variable", "Inter"), ("bricolage-500", "Bricolage Grotesque 96pt ExtraBold"), ("jetbrains-mono-variable", "JetBrains Mono")] {
+            XCTAssertEqual(BundledFonts.faces[file], family)
+            for weight in (file == "bricolage-500" ? [500] : [400, 500, 600]) {
+                let font = try XCTUnwrap(BundledFonts.resolvedFont(file, size: 13, weight: weight))
+                XCTAssertEqual(font.familyName, family)
+                let variation = CTFontCopyVariation(font) as? [NSNumber: NSNumber]
+                if file == "bricolage-500" {
+                    // The bundled Bricolage is a static Medium face, despite its legacy family name.
+                    let traits = CTFontCopyTraits(font) as NSDictionary
+                    XCTAssertEqual(try XCTUnwrap(traits[kCTFontWeightTrait] as? NSNumber).doubleValue, 0.2, accuracy: 0.001)
+                } else {
+                    // CoreText omits a default-valued variation (400) from this dictionary.
+                    let axes = try XCTUnwrap(CTFontCopyVariationAxes(font) as? [[String: Any]])
+                    let axis = try XCTUnwrap(axes.first { ($0[kCTFontVariationAxisIdentifierKey as String] as? NSNumber)?.intValue == 0x77676874 })
+                    let defaultWeight = try XCTUnwrap(axis[kCTFontVariationAxisDefaultValueKey as String] as? NSNumber)
+                    XCTAssertEqual((variation?[NSNumber(value: 0x77676874)] ?? defaultWeight).intValue, weight)
+                }
+            }
+        }
+    }
+
+    func testNavigationMeasuresLabelsAndBadgeWithoutCompression() {
+        func width(_ count: Int) -> CGFloat {
+            let host = NSHostingView(rootView: SegmentedNav(selection: .constant(1), items: [
+                (0, "Orchestrator", 0), (1, "Workload", count), (2, "Map", 0)
+            ]))
+            return host.fittingSize.width
+        }
+        XCTAssertGreaterThan(width(128), width(0))
+        // Traffic lights, mark and compact controls still fit in the minimum 640pt window.
+        XCTAssertLessThan(width(128) + 260, DesignTokens.Layout.minimumWindow)
+    }
+
+    func testNativeToolbarKeepsMarkLeadingAtMinimumWindowWidth() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.minSize = NSSize(width: 640, height: 520)
+        window.contentView = NSHostingView(rootView: DesignTokens.surface.frame(minWidth: 640, minHeight: 520))
+        let coordinator = UnifiedToolbar.Coordinator()
+        coordinator.views = [
+            AnyView(PulsarMark(size: DesignTokens.Layout.mark)),
+            AnyView(SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Map", 0)])),
+            AnyView(HStack(spacing: DesignTokens.Space.xs) {
+                Button {} label: { HStack { Icon(.volume2); Text("Voice") } }.buttonStyle(SecondaryButtonStyle())
+                Button {} label: { Icon(.messagesSquare) }.buttonStyle(SecondaryButtonStyle())
+                Button {} label: { Icon(.settings) }.buttonStyle(GhostButtonStyle())
+            })
+        ]
+        coordinator.install(on: window)
+        window.setContentSize(NSSize(width: 640, height: 520))
+        window.orderFront(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        let items = try XCTUnwrap(window.toolbar?.items)
+        let mark = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.mark" }?.view)
+        let navigation = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.areas" }?.view)
+        let markRect = mark.convert(mark.bounds, to: nil)
+        let navRect = navigation.convert(navigation.bounds, to: nil)
+        XCTAssertLessThan(markRect.maxX, navRect.minX)
+        XCTAssertLessThan(markRect.minX, 150)
+        XCTAssertEqual(navigation.frame.width, navigation.fittingSize.width, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(navRect.maxX, 640)
+        let previousWidth = navigation.frame.width
+        coordinator.views[1] = AnyView(SegmentedNav(selection: .constant(1), items: [
+            (0, "Orchestrator", 0), (1, "Workload", 9999), (2, "Map", 0)
+        ]))
+        coordinator.install(on: window)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertGreaterThan(navigation.frame.width, previousWidth)
+        XCTAssertEqual(navigation.frame.width, navigation.intrinsicContentSize.width, accuracy: 0.5)
+        if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"],
+           let frame = window.contentView?.superview, let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("toolbar-640.png"))
+        }
+    }
+
+    func testOnlyStalledSessionsGoToStalledAndOlderBlocksGoQuiet() {
+        XCTAssertEqual(WorkloadColumn.classify(node("blocked", state: .blocked), needsIDs: [], tucked: false), .quiet)
+        XCTAssertEqual(WorkloadColumn.classify(node("stalled", state: .stalled), needsIDs: [], tucked: false), .stalled)
+        XCTAssertEqual(WorkloadColumn.classify(node("blocked", state: .blocked), needsIDs: ["blocked"], tucked: false), .waiting)
+    }
+
+    func testInspectorMovesWithinColumnAndClosesWhenItemDisappears() {
+        let first = WorkloadCardItem(node: node("first"), section: "📁 Work")
+        let second = WorkloadCardItem(node: node("second"), section: "📁 Work")
+        let model = WorkloadPresentation()
+        model.open(first, in: [first, second])
+        model.move(-1)
+        XCTAssertEqual(model.selection, first)
+        model.move(1)
+        XCTAssertEqual(model.selection, second)
+        model.move(1)
+        XCTAssertEqual(model.selection, second)
+        model.refresh([[first]])
+        XCTAssertNil(model.selection)
+    }
+
+    func testInspectorTemporarilyReplacesSlackOnlyBelowBreakpoint() {
+        XCTAssertTrue(WorkloadPresentation.replacesSlack(width: 640, isOpen: true))
+        XCTAssertTrue(WorkloadPresentation.replacesSlack(width: 1067, isOpen: true))
+        XCTAssertFalse(WorkloadPresentation.replacesSlack(width: 1068, isOpen: true))
+        XCTAssertFalse(WorkloadPresentation.replacesSlack(width: 640, isOpen: false))
+    }
+
+    func testCardAndNavigationRenderAtTheirContentWidths() throws {
+        let n = node("local_fixture", state: .blocked)
+        let item = WorkloadCardItem(node: n,
+            need: NeedsItem(id: "fixture", kind: .blocked, session: n,
+                            text: "Choose the approach for the next implementation. This request has a second line and more detail available in the inspector.", since: Date().addingTimeInterval(-43200).timeIntervalSince1970 * 1000),
+            section: "📁 Example section")
+        for appearance in [ColorScheme.light, .dark] {
+            let fixture = VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
+                SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Map", 0)])
+                WorkloadCard(item: item, selected: false, open: {}) {
+                    HStack(spacing: DesignTokens.Space.sm) {
+                        Button("Chat") {}.buttonStyle(SecondaryButtonStyle())
+                        Button("Accept") {}.buttonStyle(SecondaryButtonStyle())
+                        Spacer()
+                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
+                    }
+                }.frame(width: DesignTokens.Layout.column)
+            }
+            .padding(DesignTokens.Space.twenty)
+            .foregroundStyle(DesignTokens.text)
+            .background(DesignTokens.surface)
+            .environment(\.colorScheme, appearance)
+            let renderer = ImageRenderer(content: fixture)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.nsImage)
+            XCTAssertGreaterThan(image.size.height, 200)
+            XCTAssertLessThanOrEqual(image.size.width, DesignTokens.Layout.minimumWindow)
+            if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
+                let data = try XCTUnwrap(image.tiffRepresentation)
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("workload-\(appearance == .dark ? "dark" : "light").png"))
+            }
+        }
+    }
+
+    func testReaderPreservesCompleteSourceReport() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let sessions = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/account/org")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let record: [String: Any] = ["sessionId": "local_fixture", "title": "Fixture",
+            "postTurnSummary": ["needs_action": "Choose an approach", "status_detail": "The full status report"],
+            "turnWrapUp": ["description": "The complete wrap-up"]]
+        try JSONSerialization.data(withJSONObject: record).write(to: sessions.appendingPathComponent("local_fixture.json"))
+        let result = try XCTUnwrap(AgentMapReader(home: home).build().workloadNodes.first)
+        XCTAssertEqual(result.detail, "Choose an approach")
+        XCTAssertEqual(result.sourceReport, "Ask: Choose an approach\n\nStatus: The full status report\n\nWrap-up: The complete wrap-up")
+    }
+
+    func testRequestIdentityIsStableAndChangesWithAsk() {
+        XCTAssertEqual(AgentMapSnapshot.requestFingerprint("abc"), "ba7816bf8f01cfea414140de")
+        XCTAssertNotEqual(AgentMapSnapshot.requestFingerprint("new ask"), AgentMapSnapshot.requestFingerprint("old ask"))
+    }
+
+    func testAcceptUndoAndConfirmedPersistence() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = AcceptJournal(url: root.appendingPathComponent("accepted.json"))
+        var gate: CheckedContinuation<Void, Never>?
+        var calls = 0
+        let sender = OrchestratorSender(journal: persistence, delay: { duration in
+            XCTAssertEqual(duration, .seconds(5))
+            await withCheckedContinuation { gate = $0 }
+        }, deliver: { context, nonce in
+            calls += 1
+            XCTAssertFalse(nonce.isEmpty)
+            XCTAssertTrue(OrchestratorSender.acceptedText(context, nonce: nonce).contains("Accepted: Implement the suggested action\n(via: one-click accept) [pulsar:"))
+            return true
+        })
+        var context = node("first").context
+        context.suggestedReply = "Implement the suggested action"
+        sender.accept(AcceptedAction(requestID: "first", context: context))
+        for _ in 0..<100 where gate == nil { await Task.yield() }
+        XCTAssertEqual(sender.phases["first"], .undoable)
+        sender.undo("first")
+        gate?.resume(); gate = nil
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(calls, 0)
+        XCTAssertTrue(try persistence.read().allSatisfy { $0.state == .cancelled })
+        sender.accept(AcceptedAction(requestID: "first", context: context))
+        sender.accept(AcceptedAction(requestID: "first", context: context))
+        for _ in 0..<100 where gate == nil { await Task.yield() }
+        gate?.resume(); gate = nil
+        for _ in 0..<100 where sender.phases["first"] != .sent { await Task.yield() }
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(sender.phases["first"], .sent)
+        XCTAssertEqual(try persistence.read().filter { $0.state == .confirmed }.map(\.requestID), ["first"])
+        let reloaded = OrchestratorSender(journal: persistence)
+        XCTAssertFalse(reloaded.canAccept("first"))
+    }
+
+    func testDistinctAcceptsSerializeUseOfPersistentComposer() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var release: CheckedContinuation<Void, Never>?
+        var calls = 0
+        var active = 0
+        let sender = OrchestratorSender(journal: AcceptJournal(url: root.appendingPathComponent("accepted.json")), delay: { _ in }, deliver: { _, _ in
+            active += 1
+            calls += 1
+            XCTAssertEqual(active, 1)
+            if calls == 1 { await withCheckedContinuation { release = $0 } }
+            active -= 1
+            return true
+        })
+        sender.accept(AcceptedAction(requestID: "first", context: actionContext("first")))
+        sender.accept(AcceptedAction(requestID: "second", context: actionContext("second")))
+        for _ in 0..<100 where release == nil { await Task.yield() }
+        XCTAssertEqual(calls, 1)
+        release?.resume()
+        try await Task.sleep(for: .milliseconds(120))
+        for _ in 0..<100 where sender.phases["second"] != .sent || sender.phases["first"] != .sent { await Task.yield() }
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(sender.accepted, ["first", "second"])
+    }
+
+    func testFailedConfirmationPersistsUnknownAndNeverRetries() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = AcceptJournal(url: root.appendingPathComponent("accepted.json"))
+        var calls = 0
+        let sender = OrchestratorSender(journal: persistence, delay: { _ in }, deliver: { _, _ in calls += 1; return false })
+        sender.accept(AcceptedAction(requestID: "failed", context: actionContext("failed")))
+        for _ in 0..<100 where sender.phases["failed"] != .unconfirmed { await Task.yield() }
+        sender.accept(AcceptedAction(requestID: "failed", context: actionContext("failed")))
+        XCTAssertEqual(sender.phases["failed"], .unconfirmed)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(try persistence.read().map(\.state), [.unknown])
+    }
+
+    func testPageSendDispatchesOnceAndRequiresUserMessageConfirmation() async {
+        var scripts: [String] = []
+        var polls = 0
+        let confirmed = await OrchestratorSender.submitOnce(node("first").context, nonce: "abcd1234", evaluate: { script in
+            scripts.append(script)
+            if script.contains("execCommand") { return "inserted" }
+            if script.contains("new KeyboardEvent") { return true }
+            polls += 1
+            XCTAssertTrue(script.contains("[data-testid=\"user-message\"]"))
+            XCTAssertTrue(script.contains("(via: one-click accept) [pulsar:abcd1234]"))
+            return polls == 2
+        }, pause: {})
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(scripts.filter { $0.contains("new KeyboardEvent") }.count, 1)
+        XCTAssertEqual(polls, 2)
+        XCTAssertTrue(scripts[0].contains("before.trim()"))
+        XCTAssertTrue(scripts[0].contains("execCommand('insertText', false, text)"))
+    }
+
+    func testTimeoutAndMissingComposerNeverResubmit() async {
+        for insertion in ["inserted", "missing", "occupied", "partial"] {
+            var dispatches = 0
+            var clock = Date(timeIntervalSince1970: 0)
+            let confirmed = await OrchestratorSender.submitOnce(node("first").context, nonce: "abcd1234", evaluate: { script in
+                if script.contains("execCommand") { return insertion }
+                if script.contains("new KeyboardEvent") { dispatches += 1; return true }
+                return false
+            }, pause: { clock += 1 }, now: { clock })
+            XCTAssertFalse(confirmed)
+            XCTAssertEqual(dispatches, insertion == "inserted" ? 1 : 0)
+            XCTAssertEqual(clock.timeIntervalSince1970, insertion == "inserted" ? 10 : 0)
+        }
+    }
+
+    func testSubmissionExistsOnlyInExplicitAcceptedSender() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        let submit = try NSRegularExpression(pattern: #"\.\s*(?:requestSubmit|submit|dispatchEvent)\s*\(|new\s+KeyboardEvent\s*\(|(?:key|code)\s*:\s*['\"](?:Enter|NumpadEnter)['\"]|keyCode\s*[:=]\s*(?:13|36)\b"#)
+        var submissionFiles = Set<String>()
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            if file.lastPathComponent != "OrchestratorSender.swift" {
+                XCTAssertFalse(source.contains("sendAccepted(") || source.contains("submitOnce(") || source.contains("performSubmission("), file.lastPathComponent)
+            }
+            if submit.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)) != nil { submissionFiles.insert(file.lastPathComponent) }
+        }
+        XCTAssertEqual(submissionFiles, ["OrchestratorSender.swift"])
+        let sender = try String(contentsOf: sources.appendingPathComponent("CommandCentre/OrchestratorSender.swift"), encoding: .utf8)
+        XCTAssertEqual(sender.components(separatedBy: "new KeyboardEvent(").count - 1, 1)
+        XCTAssertEqual(sender.components(separatedBy: ".dispatchEvent(").count - 1, 1)
+        XCTAssertEqual(sender.components(separatedBy: "Self.sendAccepted(").count - 1, 1)
+        XCTAssertEqual(sender.components(separatedBy: "await performSubmission(").count - 1, 2)
+        let chat = try String(contentsOf: sources.appendingPathComponent("CommandCentre/ChiefOfStaffPanel.swift"), encoding: .utf8)
+        XCTAssertTrue(chat.contains("OrchestratorComposer.insertion(context)"))
+        XCTAssertFalse(chat.contains("sendAccepted("))
+    }
+}
+
+@MainActor
+final class OrchestratorPageInputTests: XCTestCase {
+    private func requireWebKitHelpers() throws {
+        guard ProcessInfo.processInfo.environment["PULSAR_WEBKIT_TESTS"] == "1" else {
+            throw XCTSkip("Opt in with PULSAR_WEBKIT_TESTS=1 outside the restricted build sandbox; WebKit helper processes need macOS service access.")
+        }
+    }
+
+    /// A local page exercises WebKit's actual input and keyboard paths; never contacts claude.ai.
+    func testChatInsertsWithoutSendingAndAcceptSendsOnceOffscreen() async throws {
+        try requireWebKitHelpers()
+        for editor in ["<div contenteditable='true' role='textbox'></div>", "<textarea></textarea>"] {
+            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400),
+                                    configuration: {
+                let config = WKWebViewConfiguration(); config.websiteDataStore = .nonPersistent(); return config
+            }())
+            webView.loadHTMLString("""
+                <!doctype html><html><body>\(editor)
+                <script>
+                window.sends = 0;
+                const e = document.querySelector('[contenteditable], textarea');
+                e.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault(); window.sends++;
+                        const message = document.createElement('div');
+                        message.dataset.testid = 'user-message';
+                        message.textContent = e.value ?? e.innerText;
+                        document.body.appendChild(message);
+                        if (e.tagName === 'TEXTAREA') e.value = ''; else e.textContent = '';
+                    }
+                });
+                </script></body></html>
+                """, baseURL: nil)
+            let deadline = Date().addingTimeInterval(5)
+            while webView.isLoading && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            let context = SessionContext(id: "local_fixture", title: "Fixture", ask: "A full ask\nwith a second line", suggestedReply: "Do the proposed action")
+            let chat = try await webView.evaluateJavaScript(OrchestratorComposer.insertion(context.block())) as? String
+            XCTAssertEqual(chat, "inserted")
+            let chatSends = try await webView.evaluateJavaScript("window.sends") as? Int
+            XCTAssertEqual(chatSends, 0)
+            let focused = try await webView.evaluateJavaScript("document.activeElement.matches('[contenteditable], textarea')") as? Bool
+            XCTAssertEqual(focused, true)
+            _ = try await webView.evaluateJavaScript("(() => { const e = document.activeElement; if(e.tagName === 'TEXTAREA') e.value = ''; else e.textContent = ''; })()")
+            let sent = await OrchestratorSender.submitOnce(context, nonce: "fixture1", evaluate: { try await webView.evaluateJavaScript($0) ?? NSNull() })
+            XCTAssertTrue(sent)
+            let sends = try await webView.evaluateJavaScript("window.sends") as? Int
+            XCTAssertEqual(sends, 1)
+        }
+    }
+
+    func testConfirmationRejectsComposerAndAssistantEcho() async throws {
+        try requireWebKitHelpers()
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: config)
+        let marker = "(via: one-click accept) [pulsar:fixture1]"
+        webView.loadHTMLString("""
+            <div contenteditable="true">\(marker)</div>
+            <div data-message-author-role="assistant">\(marker)</div>
+            <div data-testid="user-message">A different message</div>
+            """, baseURL: nil)
+        let deadline = Date().addingTimeInterval(5)
+        while webView.isLoading && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        let confirmed = try await webView.evaluateJavaScript(OrchestratorComposer.confirmation(marker)) as? Bool
+        XCTAssertEqual(confirmed, false)
     }
 }

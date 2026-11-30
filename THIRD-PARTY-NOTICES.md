@@ -1490,3 +1490,7 @@ SOFTWARE.
 Icons: Lucide (lucide-static 1.84.0), ISC License, https://lucide.dev
 
 The full icon licence ships in `macos/Pulsar/Sources/Resources/Icons/LICENSE-lucide.txt` inside the Swift target and `Contents/Resources/Icons/` inside the app.
+
+- Inter — SIL OFL 1.1; bundled licence: `macos/Pulsar/Sources/Resources/Fonts/inter-OFL.txt`.
+- Bricolage Grotesque 500 — SIL OFL 1.1; bundled licence: `macos/Pulsar/Sources/Resources/Fonts/bricolagegrotesque-OFL.txt`.
+- JetBrains Mono — SIL OFL 1.1; bundled licence: `macos/Pulsar/Sources/Resources/Fonts/jetbrainsmono-OFL.txt`.

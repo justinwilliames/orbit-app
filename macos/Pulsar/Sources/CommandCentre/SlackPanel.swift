@@ -467,12 +467,37 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 }
 
 final class PanelWebView: WKWebView {
+    var onReload: (() -> Void)?
+    private(set) var panelVisible = true
+    private weak var lastPanelResponder: NSView?
+    func setPanelVisible(_ visible: Bool) {
+        guard panelVisible != visible else { return }
+        if !visible, let responder = window?.firstResponder as? NSView,
+           responder === self || responder.isDescendant(of: self) {
+            lastPanelResponder = responder
+            window?.makeFirstResponder(nil)
+        }
+        panelVisible = visible
+        if visible {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.panelVisible, let window = self.window, window.isKeyWindow else { return }
+                window.makeFirstResponder(self.lastPanelResponder ?? self)
+            }
+        }
+    }
+    override var acceptsFirstResponder: Bool { panelVisible && super.acceptsFirstResponder }
+    override func keyDown(with event: NSEvent) {
+        guard panelVisible else { return }
+        super.keyDown(with: event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard panelVisible else { return false }
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
            event.charactersIgnoringModifiers?.lowercased() == "r",
            let responder = window?.firstResponder as? NSView,
            responder === self || responder.isDescendant(of: self) {
-            reload()
+            if let onReload { onReload() } else { reload() }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -481,8 +506,14 @@ final class PanelWebView: WKWebView {
 
 struct SlackWebView: NSViewRepresentable {
     let webView: WKWebView
+    @Environment(\.webPanelVisible) private var visible
     func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        if let panel = nsView as? PanelWebView { panel.setPanelVisible(visible) }
+        else if !visible, let responder = nsView.window?.firstResponder as? NSView,
+                responder === nsView || responder.isDescendant(of: nsView) { nsView.window?.makeFirstResponder(nil) }
+        nsView.isHidden = !visible
+    }
 }
 
 struct SlackPanel: View {
@@ -499,33 +530,26 @@ struct SlackPanel: View {
             HStack(spacing: 6) {
                 if skin.pane != .stock {
                     Button { skin.toggle() } label: {
-                        let open = skin.pane == .sidebar
                         HStack(spacing: DesignTokens.Space.xs) {
                             Icon(.panelLeft)
-                            Text("Channels").font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                            Text("Channels").pulsarText(.label)
                         }
-                        .foregroundStyle(open ? DesignTokens.surface : DesignTokens.textPrimary)
-                        .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
-                        .background(open ? DesignTokens.accent : DesignTokens.raisedSurface,
-                                    in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small))
-                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.small)
-                            .strokeBorder(open ? Color.clear : DesignTokens.border, lineWidth: 1))
                     }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SecondaryButtonStyle(selected: skin.pane == .sidebar))
                         .help(skin.pane == .sidebar ? "Hide channels and DMs (Esc)" : "Show channels and DMs")
                         .accessibilityLabel("Toggle channels and direct messages")
                         .accessibilityValue(skin.pane == .sidebar ? "Open" : "Closed")
                 }
                 SlackAppIcon(size: 14)
-                Text("Slack").font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                Text("Slack").pulsarText(.label)
                 if let workspace = model.workspaceName {
-                    Text(workspace).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                    Text(workspace).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Button { model.webView.reload() } label: {
                     Icon(.rotateCw)
                 }
-                .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 .help("Reload").accessibilityLabel("Reload")
                 if model.signedIn {
                     Menu {
@@ -536,32 +560,33 @@ struct SlackPanel: View {
                     } label: {
                         Icon(.circleUserRound)
                     }
-                    .font(.system(size: DesignTokens.TypeSize.caption)).menuStyle(.borderlessButton)
+                    .pulsarText(.label).menuStyle(.borderlessButton)
                     .menuIndicator(.hidden).fixedSize()
                     .help("Account").accessibilityLabel("Account")
                     .disabled(model.signingOut)
                 }
                 if model.needsReconnect {
                     Button("Reconnect Slack") { model.goHome() }
-                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(height: 36)
+            .background(DesignTokens.surfaceAlt)
             Divider()
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
-                    .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.xs)
-                    .background(.regularMaterial)
+                    .background(DesignTokens.surfaceAlt)
             }
             SlackWebView(webView: model.webView)
                 .overlay {
                     if model.needsReconnect {
-                        SurfaceError(message: "Slack couldn’t load. Check your connection and try again.") { model.goHome() }
-                    } else if !model.hasFinishedInitialLoad { SurfaceLoading(message: "Loading Slack…") }
+                        ErrorState(text: "Slack couldn’t load. Check your connection and try again.") { model.goHome() }
+                    } else if !model.hasFinishedInitialLoad { SkeletonLayout(text: "Loading Slack…") }
                 }
         }
         .onExitCommand { skin.closeSidebar() }
@@ -590,5 +615,13 @@ struct SlackAppIcon: View {
             }
         }
         .frame(width: size, height: size)
+    }
+}
+
+private struct WebPanelVisibleKey: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    var webPanelVisible: Bool {
+        get { self[WebPanelVisibleKey.self] }
+        set { self[WebPanelVisibleKey.self] = newValue }
     }
 }

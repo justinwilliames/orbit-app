@@ -17,8 +17,8 @@ struct SessionSource: Hashable, Sendable {
     var openRef: String { id.hasPrefix("local_") ? String(id.dropFirst(6)) : id }
 }
 
-struct RoutingHop: Identifiable, Sendable {
-    enum Kind: Sendable { case out, incoming, start }
+struct RoutingHop: Identifiable, Hashable, Sendable {
+    enum Kind: Hashable, Sendable { case out, incoming, start }
     let id: String
     let timestamp: Date
     let kind: Kind
@@ -27,7 +27,7 @@ struct RoutingHop: Identifiable, Sendable {
     let summary: String
 }
 
-struct RoutingFlowSnapshot: Sendable {
+struct RoutingFlowSnapshot: Equatable, Sendable {
     var seat: SessionSource?
     var team: SessionSource?
     var sources: [String: SessionSource] = [:]
@@ -243,7 +243,7 @@ actor RoutingFlowReader {
               let cli = record.cliIDs.first, let url = findTranscript(cli: cli) else {
             reset()
             snapshot.activeOnly()
-            if snapshot.targets.isEmpty { snapshot.reason = "Transcript not found" }
+            snapshot.reason = "Transcript not found"
             return snapshot
         }
         do {
@@ -270,7 +270,6 @@ actor RoutingFlowReader {
             snapshot.reason = "Transcript not found"
         }
         snapshot.activeOnly()
-        if !snapshot.targets.isEmpty { snapshot.reason = nil }
         return snapshot
     }
 

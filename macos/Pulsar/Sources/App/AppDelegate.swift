@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        BundledFonts.register()
         AppLedger.start()
         AppDelegate.shared = self
         agentStore.onChange = { snap in
