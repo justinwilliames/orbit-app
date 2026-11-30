@@ -213,6 +213,14 @@ enum ClaudeAddOns {
     6. Report the two seats, Remote Control outcome, and any fix needed. Ask the
        user to return to Pulsar and choose Check again. Re-running repairs or
        adds only what is missing; never duplicate the seats.
+    7. Give both seats this standing rule (state it in each seat once, so it
+       stays in their context): every session either seat starts is detached
+       from it (the session detach tool) and filed into its work section (the
+       sidebar move tool) in the same turn it is started, and reports back
+       through the Command Centre. Pick the section from the user's own
+       sidebar sections by the work's area; never invent or hardcode a name.
+       If no section fits, file it under "🛰️" and say so. Nothing stays nested
+       under a seat.
     """
 
     // MARK: - Helpers
