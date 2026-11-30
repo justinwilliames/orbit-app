@@ -152,8 +152,8 @@ struct OnboardingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if !settings {
-                Text("Set up Pulsar").font(.system(size: 20, weight: .semibold))
-                Text("Step \(model.current.rawValue) of 7").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Set up Pulsar").font(.system(size: DesignTokens.TypeSize.heading, weight: .semibold))
+                Text("Step \(model.current.rawValue) of 7").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             ForEach(settings ? OnboardingStep.allCases : [model.current]) { step in
                 card(step)
@@ -168,12 +168,12 @@ struct OnboardingView: View {
                             .disabled(!done(model.current) && !model.skipped.contains(model.current))
                     } else {
                         Text(complete ? "Done — setup complete. You can run every step again in Settings." : "Finish the required steps to complete setup.")
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                            .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                     }
                 }
             }
         }
-        .tint(.primary)
+        .tint(DesignTokens.accent)
         .onChange(of: setup.busy) {
             if !setup.busy {
                 Task {
@@ -197,10 +197,10 @@ struct OnboardingView: View {
     private func card(_ step: OnboardingStep) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("\(step.rawValue). \(step.title)").font(.system(size: 14, weight: .semibold))
+                Text("\(step.rawValue). \(step.title)").font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
                 Spacer()
                 Text(done(step) ? "Done" : model.skipped.contains(step) ? "Skipped" : failure(step) != nil ? "Failed — fix below" : "Not yet")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 if settings {
                     Button("Run again") {
                         model.runAgain(step)
@@ -208,10 +208,10 @@ struct OnboardingView: View {
                     }.buttonStyle(.borderless)
                 }
             }
-            Text(detail(step)).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(detail(step)).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !done(step), !model.skipped.contains(step), let fix = failure(step) {
-                Text(fix).font(.system(size: 12)).textSelection(.enabled)
+                Text(fix).font(.system(size: DesignTokens.TypeSize.caption)).textSelection(.enabled)
             }
             actions(step)
             if step.optional {
@@ -220,8 +220,8 @@ struct OnboardingView: View {
             }
         }
         .padding(14)
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.2)))
+        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).strokeBorder(DesignTokens.border))
     }
 
     private func failure(_ step: OnboardingStep) -> String? {
@@ -272,12 +272,12 @@ struct OnboardingView: View {
                     .disabled(!done(.claude))
                 Button("Check again") { check(step) }
             }
-            Text("Existing seats are reused. Paste the setup prompt and send.").font(.system(size: 12)).foregroundStyle(.secondary)
-            if let message = setup.message { Text(message).font(.system(size: 12)).foregroundStyle(.secondary) }
-            if let error = setup.error { Text(error).font(.system(size: 12)) }
+            Text("Existing seats are reused. Paste the setup prompt and send.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+            if let message = setup.message { Text(message).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary) }
+            if let error = setup.error { Text(error).font(.system(size: DesignTokens.TypeSize.caption)) }
         case .integration:
             if model.hasRead && model.status.plugin == .unavailable {
-                Text("Orchestrator plugin unavailable — setup can continue without it.").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Orchestrator plugin unavailable — setup can continue without it.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             HStack {
                 Button("Install") {
@@ -296,7 +296,7 @@ struct OnboardingView: View {
                 Button("Check again") { check(step) }.disabled(setup.busy)
                 if setup.busy { ProgressView().controlSize(.small) }
             }
-            if let message = setup.message { Text(message).font(.system(size: 12)).foregroundStyle(.secondary) }
+            if let message = setup.message { Text(message).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary) }
         case .notifications:
             Toggle("Turn notifications on", isOn: $model.notificationsEnabled)
                 .onChange(of: model.notificationsEnabled) { if model.notificationsEnabled { model.requestNotifications() } }

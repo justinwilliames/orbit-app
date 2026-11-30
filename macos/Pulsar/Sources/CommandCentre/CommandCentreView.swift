@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The Command Centre window. Black-and-white chrome; the only colour comes from
-/// the drones, so a card's border says which named agent it belongs to.
-///
 /// Three views over the same live data — Needs you (default), Workload, Map —
 /// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
@@ -60,7 +57,7 @@ struct CommandCentreView: View {
                     }
                     if onboardingPanel == .team {
                         if setup.message == "Paste into the Orchestrator and send" {
-                            Text("Paste into the Orchestrator and send").font(.system(size: 12)).foregroundStyle(.secondary)
+                            Text("Paste into the Orchestrator and send").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                         }
                         ChiefOfStaffPanel(model: .shared)
                     } else if onboardingPanel == .slack {
@@ -83,14 +80,18 @@ struct CommandCentreView: View {
                             Group {
                                 switch tab {
                                 case .chief:
-                                    VStack(spacing: 8) {
+                                    VStack(spacing: DesignTokens.Space.sm) {
                                         if setup.message == "Paste into the Orchestrator and send" {
-                                            Text("Paste into the Orchestrator and send").font(.system(size: 12)).foregroundStyle(.secondary)
+                                            Text("Paste into the Orchestrator and send").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                                         }
                                         ChiefOfStaffPanel(model: .shared)
                                     }
                                 case .needs: NeedsYouView(store: store)
-                                case .programs: ProgramsBoard(store: store)
+                                case .programs:
+                                    if store.loading { SurfaceLoading(message: "Reading workload…") }
+                                    else if let error = store.snapshot.error {
+                                        SurfaceError(message: error) { store.refresh() }
+                                    } else { ProgramsBoard(store: store) }
                                 case .map: RoutingFlowView()
                                 case .setup:
                                     SetupView(model: setup, store: store, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true })
@@ -122,27 +123,24 @@ struct CommandCentreView: View {
             }
         }
         .frame(minWidth: showSlack ? 640 : 520, minHeight: 520)
-        .background(Color.paper)
-        .tint(.primary)
+        .background(DesignTokens.surface)
+        .foregroundStyle(DesignTokens.textPrimary)
+        .tint(DesignTokens.accent)
     }
 
     private var slackDivider: some View {
-        let accent = Color(nsColor: .controlAccentColor)
+        let accent = DesignTokens.accent
         return Color.clear
             .frame(width: 10)
             .overlay {
                 ZStack {
                     Rectangle()
-                        .fill(dividerHovered || dragStartWidth != nil ? accent : Color.primary.opacity(0.2))
+                        .fill(dividerHovered || dragStartWidth != nil ? accent : DesignTokens.border)
                         .frame(width: dividerHovered || dragStartWidth != nil ? 3 : 1)
                     if dividerHovered || dragStartWidth != nil {
-                        // Grip: three dots centred on the bar.
-                        VStack(spacing: 3) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                Circle().fill(Color.paper).frame(width: 3, height: 3)
-                            }
-                        }
-                        .padding(.vertical, 5).padding(.horizontal, 2)
+                        Icon(.gripVertical)
+                        .foregroundStyle(DesignTokens.surface)
+                        .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.xxs)
                         .background(accent, in: Capsule())
                         .transition(.opacity)
                     }
@@ -176,11 +174,11 @@ struct CommandCentreView: View {
     private var header: some View {
         let snap = store.snapshot
         let live = snap.allNodes.filter { $0.state != .archived }
-        let titleBlock = VStack(alignment: .leading, spacing: 2) {
-            Text("Command Centre").font(.system(size: 15, weight: .semibold))
+        let titleBlock = VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
+            Text("Command Centre").font(.system(size: DesignTokens.TypeSize.title, weight: .semibold))
                 .lineLimit(1).truncationMode(.tail)
             Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(snap.stalledCount) stalled")
-                .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).monospacedDigit()
                 .lineLimit(1).truncationMode(.tail)
         }
         .layoutPriority(1)
@@ -229,25 +227,25 @@ struct CommandCentreView: View {
             ChromeToggle(isOn: Binding(
                 get: { !viewModel.isMuted },
                 set: { enabled in Task { await viewModel.saveSettings(muted: !enabled) } }
-            ), icon: "waveform", label: "Voice", showLabel: showLabels)
+            ), label: "Voice", showLabel: showLabels)
                 .help("Voice: hear the Orchestrator when it speaks.")
             Button { showSlack.toggle(); AppLedger.panel(surface: "slack", visible: showSlack) } label: {
-                SlackAppIcon(size: 18)
+                Icon(.messagesSquare, size: .medium)
                     .frame(height: 14)
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Color.primary.opacity(showSlack ? 0.18 : 0.07), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(showSlack ? 1 : 0), lineWidth: 1))
+                    .background(showSlack ? DesignTokens.border : DesignTokens.raisedSurface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(showSlack ? DesignTokens.textTertiary : DesignTokens.border, lineWidth: 1))
                     .overlay(alignment: .topTrailing) {
                         if slack.unread > 0 {
-                            Text("\(slack.unread)").font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(Color.paper)
-                                .padding(.horizontal, 4).padding(.vertical, 1)
-                                .background(Color.ink, in: Capsule())
+                            Text("\(slack.unread)").font(.system(size: DesignTokens.TypeSize.caption, weight: .bold))
+                                .foregroundStyle(DesignTokens.surface)
+                                .padding(.horizontal, DesignTokens.Space.xs).padding(.vertical, 1)
+                                .background(DesignTokens.textPrimary, in: Capsule())
                         } else if slack.hasUnread {
-                            Text("•").font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(Color.paper)
+                            Text("•").font(.system(size: DesignTokens.TypeSize.caption, weight: .bold))
+                                .foregroundStyle(DesignTokens.surface)
                                 .frame(width: 10, height: 10)
-                                .background(Color.ink, in: Capsule())
+                                .background(DesignTokens.textPrimary, in: Capsule())
                         }
                     }
             }
@@ -262,14 +260,14 @@ struct CommandCentreView: View {
                 if tab == .setup { tab = previousTab }
                 else { previousTab = tab; tab = .setup }
             } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 12, weight: .medium))
+                Icon(.settings)
+                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .foregroundStyle(tab == .setup ? Color.paper : Color.primary)
-                    .background(tab == .setup ? Color.ink : Color.primary.opacity(0.07), in: Capsule())
+                    .foregroundStyle(tab == .setup ? DesignTokens.surface : DesignTokens.textPrimary)
+                    .background(tab == .setup ? DesignTokens.textPrimary : DesignTokens.raisedSurface, in: Capsule())
                     .overlay(alignment: .topTrailing) {
                         if !setup.requiredDone {
-                            Circle().fill(Color.primary).frame(width: 5, height: 5)
+                            Circle().fill(DesignTokens.textPrimary).frame(width: 5, height: 5)
                         }
                     }
                     .fixedSize()
@@ -284,19 +282,18 @@ struct CommandCentreView: View {
 
 private struct ChromeToggle: View {
     @Binding var isOn: Bool
-    let icon: String
     let label: String
     var showLabel = true
     var body: some View {
         Button { isOn.toggle() } label: {
             Group {
-                if showLabel { Label(label, systemImage: icon) }
-                else { Image(systemName: icon) }
+                if showLabel { HStack(spacing: DesignTokens.Space.xs) { Icon(isOn ? .volume2 : .volumeX); Text(label) } }
+                else { Icon(isOn ? .volume2 : .volumeX) }
             }
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                 .padding(.horizontal, 10).padding(.vertical, 5)
-                .foregroundStyle(isOn ? Color.paper : Color.primary)
-                .background(isOn ? Color.ink : Color.primary.opacity(0.07), in: Capsule())
+                .foregroundStyle(isOn ? DesignTokens.surface : DesignTokens.textPrimary)
+                .background(isOn ? DesignTokens.textPrimary : DesignTokens.raisedSurface, in: Capsule())
                 .fixedSize()
         }
         .buttonStyle(.plain)
@@ -313,27 +310,27 @@ struct AgentCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         content
-            .padding(12)
+            .padding(DesignTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
                     .strokeBorder(drone.map { droneColor(for: $0) }
-                                  ?? Color.primary.opacity(0.12), lineWidth: emphasis ? 2 : 1.5))
+                                  ?? DesignTokens.border, lineWidth: emphasis ? 2 : 1.5))
     }
 }
 
 struct StatePill: View {
     let state: AgentNode.State
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: DesignTokens.Space.xs) {
             Circle().fill(state.color).frame(width: 6, height: 6)
             Text(state.label)
         }
-        .font(.system(size: 10.5, weight: .semibold))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 7).padding(.vertical, 2)
-        .background(Color.primary.opacity(0.06), in: Capsule())
+        .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+        .foregroundStyle(DesignTokens.textSecondary)
+        .padding(.horizontal, 7).padding(.vertical, DesignTokens.Space.xxs)
+        .background(DesignTokens.raisedSurface, in: Capsule())
     }
 }
 
@@ -364,7 +361,7 @@ struct AgentChips: View {
         if node.hasClaude || node.hasCodex || !node.agents.isEmpty {
             let speaking = node.matches(sessionRef: vm.playback.sessionRef) ? vm.playback.currentAgentCategory?.lowercased() : nil
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                HStack(spacing: DesignTokens.Space.xs) {
                     if node.hasClaude { neutralChip("Claude") }
                     ForEach(node.agents, id: \.self) { chip($0, speaking: speaking == $0) }
                     if node.hasCodex { neutralChip("Codex") }
@@ -375,20 +372,20 @@ struct AgentChips: View {
     }
 
     private func neutralChip(_ name: String) -> some View {
-        Text(name).font(.system(size: 10.5, weight: .semibold))
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Color.primary.opacity(0.06), in: Capsule())
+        Text(name).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+            .padding(.horizontal, 7).padding(.vertical, DesignTokens.Space.xxs)
+            .background(DesignTokens.raisedSurface, in: Capsule())
             .lineLimit(1).fixedSize()
     }
 
     private func chip(_ c: String, speaking: Bool) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: DesignTokens.Space.xs) {
             DroneFace(category: c, size: 16)
-            Text(c.capitalized).font(.system(size: 10.5, weight: .semibold))
-            if speaking { Image(systemName: "waveform").font(.system(size: 9, weight: .bold)).symbolEffect(.variableColor.iterative) }
+            Text(c.capitalized).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+            if speaking { Icon(.audioLines) }
         }
-        .padding(.leading, 2).padding(.trailing, 7).padding(.vertical, 2)
-        .background(droneColor(for: c).opacity(speaking ? 0.12 : 0.08), in: Capsule())
+        .padding(.leading, DesignTokens.Space.xxs).padding(.trailing, 7).padding(.vertical, DesignTokens.Space.xxs)
+        .background(droneColor(for: c).opacity(speaking ? DesignTokens.Opacity.droneSpeaking : DesignTokens.Opacity.droneFill), in: Capsule())
         .overlay(Capsule().strokeBorder(droneColor(for: c).opacity(speaking ? 1 : 0), lineWidth: 1.5))
         .lineLimit(1).fixedSize()
         .help("\(c.capitalized) is working in this session")
@@ -399,7 +396,7 @@ private struct RunCount: View {
     let node: AgentNode
     var body: some View {
         if node.runCount > 1 {
-            Text("×\(node.runCount) runs").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("×\(node.runCount) runs").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 .lineLimit(1).fixedSize()
         }
     }
@@ -414,12 +411,13 @@ private func ago(_ ms: Double) -> String {
 }
 
 private struct EmptyState: View {
-    let icon: String, title: String, detail: String
+    let icon: Icon.Name
+    let title: String, detail: String
     var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon).font(.system(size: 28)).foregroundStyle(.tertiary)
-            Text(title).font(.system(size: 14, weight: .semibold))
-            Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        VStack(spacing: DesignTokens.Space.sm) {
+            Icon(icon, size: .large).foregroundStyle(DesignTokens.textTertiary)
+            Text(title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+            Text(detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: 360).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -434,9 +432,11 @@ struct NeedsYouView: View {
         let items = store.snapshot.needs
         let quietItems = store.snapshot.quietNeeds
         if store.loading {
-            ProgressView("Reading Claude sessions…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            SurfaceLoading(message: "Reading sessions…")
+        } else if let error = store.snapshot.error {
+            SurfaceError(message: error) { store.refresh() }
         } else if items.isEmpty && quietItems.isEmpty {
-            EmptyState(icon: "checkmark.circle", title: "Nothing needs you",
+            EmptyState(icon: .circleCheck, title: "Nothing needs you",
                        detail: "Questions, blocks, proposals and PRs from any session show up here.")
         } else {
             ScrollView {
@@ -459,29 +459,42 @@ struct NeedsYouView: View {
 
 private struct NeedsRow: View {
     let item: NeedsItem
+    private var kindIcon: Icon.Name {
+        switch item.kind {
+        case .question: return .circleHelp
+        case .reviewReady, .pr: return .clipboardCheck
+        case .proposal: return .listTodo
+        case .blocked: return .ban
+        }
+    }
+
     var body: some View {
         let n = item.session
-        AgentCard(drone: n.agents.first, emphasis: item.kind == .blocked) {
-            HStack(alignment: .top, spacing: 12) {
+        AgentCard {
+            HStack(alignment: .top, spacing: DesignTokens.Space.md) {
+                Icon(kindIcon, size: .medium)
+                    .foregroundStyle(item.kind == .blocked ? DesignTokens.danger : DesignTokens.textSecondary)
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: DesignTokens.Space.sm) {
                         Text(item.kind.rawValue.uppercased())
-                            .font(.system(size: 9.5, weight: .bold)).tracking(0.6)
-                            .foregroundStyle(item.kind == .blocked ? Color.red : .secondary)
-                        Text("·").foregroundStyle(.tertiary)
-                        Text(n.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .bold)).tracking(0.6)
+                            .foregroundStyle(item.kind == .blocked ? DesignTokens.danger : DesignTokens.textSecondary)
+                        Text("·").foregroundStyle(DesignTokens.textTertiary)
+                        Text(n.title).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)).lineLimit(1)
                         RunCount(node: n)
                         Spacer(minLength: 4)
-                        Text("waiting \(ago(item.since))").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                        Text("waiting \(ago(item.since))").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).monospacedDigit()
                     }
-                    Text(item.text).font(.system(size: 13)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    Text(item.text).font(.system(size: DesignTokens.TypeSize.body)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     AgentChips(node: n)
                 }
                 VStack(spacing: 6) {
-                    Button("Open") { SessionLink.openHostSession(n.id) }
-                        .buttonStyle(InkCapsuleButton())
+                    Button { SessionLink.openHostSession(n.id) } label: {
+                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
+                    }
+                    .buttonStyle(.plain).help("Open in Claude app").accessibilityLabel("Open in Claude app")
                     if let link = item.link {
-                        Button("PR") { NSWorkspace.shared.open(link) }.buttonStyle(.borderless).font(.system(size: 11))
+                        Button("PR") { NSWorkspace.shared.open(link) }.buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption))
                     }
                 }
             }
@@ -492,10 +505,10 @@ private struct NeedsRow: View {
 struct InkCapsuleButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color.paper)
+            .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+            .foregroundStyle(DesignTokens.surface)
             .padding(.horizontal, 14).padding(.vertical, 5)
-            .background(Color.ink.opacity(configuration.isPressed ? 0.7 : 1), in: Capsule())
+            .background(DesignTokens.textPrimary.opacity(configuration.isPressed ? DesignTokens.Opacity.pressed : 1), in: Capsule())
     }
 }
 
@@ -580,15 +593,15 @@ struct ProgramsBoard: View {
                     }
                 }
             }
-            Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+            Text(summary).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 18).padding(.bottom, 10)
         }
     }
 
     private func sectionHeader(_ column: Column, count: Int, quiet: Int = 0) -> some View {
-        Text("\(column.rawValue) \(count)" + (quiet > 0 ? " · \(quiet) quiet" : "")).font(.system(size: 12, weight: .semibold))
-            .monospacedDigit().padding(.horizontal, 4)
+        Text("\(column.rawValue) \(count)" + (quiet > 0 ? " · \(quiet) quiet" : "")).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+            .monospacedDigit().padding(.horizontal, DesignTokens.Space.xs)
     }
 
     /// Keep the existing column widths when all five fit.
@@ -607,34 +620,35 @@ private struct ProgramCard: View {
         AgentCard(drone: node.agents.first) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    Text(section.uppercased()).font(.system(size: 9.5, weight: .bold)).tracking(0.6).foregroundStyle(.secondary)
+                    Text(section.uppercased()).font(.system(size: DesignTokens.TypeSize.caption, weight: .bold)).tracking(0.6).foregroundStyle(DesignTokens.textSecondary)
                     Spacer()
                     StatePill(state: state)
                 }
                 Button { SessionLink.openHostSession(node.id) } label: {
                     HStack {
-                        Text(node.title).font(.system(size: 13, weight: .semibold)).multilineTextAlignment(.leading)
+                        Text(node.title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold)).multilineTextAlignment(.leading)
+                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
                         RunCount(node: node)
                     }
                 }.buttonStyle(.plain)
                 if !node.detail.isEmpty {
-                    Text(node.detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(3)
+                    Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(3)
                 }
                 AgentChips(node: node)
-                HStack(spacing: 8) {
-                    Text(ago(node.lastActivityAt) == "now" ? "just now" : "\(ago(node.lastActivityAt)) ago").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                HStack(spacing: DesignTokens.Space.sm) {
+                    Text(ago(node.lastActivityAt) == "now" ? "just now" : "\(ago(node.lastActivityAt)) ago").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textTertiary)
                     if !node.children.isEmpty {
                         Text("\(node.children.count) sub-session\(node.children.count == 1 ? "" : "s")")
-                            .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                            .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textTertiary)
                     }
                     Spacer()
                     ForEach(node.prs.filter { $0.state == "OPEN" }, id: \.number) { pr in
                         Button("#\(pr.number)") { if let u = pr.url.flatMap(URL.init(string:)) { NSWorkspace.shared.open(u) } }
-                            .buttonStyle(.borderless).font(.system(size: 10.5, weight: .semibold))
+                            .buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                     }
                     if let link {
-                        Button { NSWorkspace.shared.open(link) } label: { Image(systemName: "arrow.up.right.square") }
-                            .buttonStyle(.borderless).help("Open in your tracker")
+                        Button { NSWorkspace.shared.open(link) } label: { Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary) }
+                            .buttonStyle(.borderless).help("Open in your tracker").accessibilityLabel("Open in your tracker")
                     }
                 }
             }
@@ -652,14 +666,14 @@ struct AgentMapList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Legend()
-                if let error = snap.error { Text(error).foregroundStyle(.secondary) }
+                if let error = snap.error { Text(error).foregroundStyle(DesignTokens.textSecondary) }
                 if let cos = snap.chiefOfStaff {
                     group("Orchestrator") { AgentRow(node: cos) }
                 }
                 ForEach(snap.sections) { section in
                     group(section.name) {
                         if section.roots.isEmpty {
-                            Text("No sessions").font(.system(size: 12)).foregroundStyle(.tertiary)
+                            Text("No sessions").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textTertiary)
                         }
                         ForEach(section.roots) { AgentTree(node: $0) }
                     }
@@ -670,8 +684,8 @@ struct AgentMapList: View {
     }
 
     private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+            Text(title).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)).foregroundStyle(DesignTokens.textSecondary)
             content()
         }
     }
@@ -683,7 +697,7 @@ private struct Legend: View {
             ForEach([AgentNode.State.running, .idle, .stalled, .waiting, .blocked, .done], id: \.self) { s in
                 HStack(spacing: 5) {
                     Circle().fill(s.color).frame(width: 7, height: 7)
-                    Text(s.label).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(s.label).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 }
             }
         }
@@ -712,28 +726,29 @@ struct AgentRow: View {
         Button { SessionLink.openHostSession(node.id) } label: {
             AgentCard(drone: node.agents.first, emphasis: node.state == .running) {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(node.title).font(.system(size: 13, weight: node.depth == 0 ? .semibold : .regular)).lineLimit(1)
+                    HStack(spacing: DesignTokens.Space.sm) {
+                        Text(node.title).font(.system(size: DesignTokens.TypeSize.body, weight: node.depth == 0 ? .semibold : .regular)).lineLimit(1)
                         RunCount(node: node)
                         if let r = node.region {
-                            Text(r).font(.system(size: 9.5, weight: .bold))
+                            Text(r).font(.system(size: DesignTokens.TypeSize.caption, weight: .bold))
                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                .background(DesignTokens.raisedSurface, in: Capsule())
                         }
                         Spacer(minLength: 6)
                         if node.openPRs > 0 {
-                            Label("\(node.openPRs)", systemImage: "arrow.triangle.pull")
-                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            HStack(spacing: DesignTokens.Space.xs) { Icon(.gitPullRequest); Text("\(node.openPRs)") }
+                                .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                         }
                         StatePill(state: node.state)
+                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
                     }
                     if !node.detail.isEmpty {
-                        Text(node.detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
+                        Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }
                     AgentChips(node: node)
                 }
             }
-            .opacity(node.state == .idle || node.state == .done ? 0.82 : 1)
+            .opacity(node.state == .idle || node.state == .done ? DesignTokens.Opacity.subdued : 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

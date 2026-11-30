@@ -1486,3 +1486,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+Icons: Lucide (lucide-static 1.84.0), ISC License, https://lucide.dev
+
+The full icon licence ships in `macos/Pulsar/Sources/Resources/Icons/LICENSE-lucide.txt` inside the Swift target and `Contents/Resources/Icons/` inside the app.

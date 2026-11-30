@@ -31,13 +31,13 @@ struct AgentNode: Identifiable, Hashable, Sendable {
         }
         var color: Color {
             switch self {
-            case .running: return .green
-            case .stalled: return .yellow
-            case .waiting: return .orange
-            case .blocked: return .red
-            case .done: return .blue
-            case .idle: return .secondary
-            case .archived: return .gray
+            case .running: return DesignTokens.success
+            case .stalled: return DesignTokens.warning
+            case .waiting: return DesignTokens.warning
+            case .blocked: return DesignTokens.danger
+            case .done: return DesignTokens.success
+            case .idle: return DesignTokens.textSecondary
+            case .archived: return DesignTokens.textTertiary
             }
         }
     }
@@ -571,6 +571,7 @@ final class AgentMapStore: ObservableObject {
     private func pollOnce(priority: TaskPriority = .utility) async {
         guard !polling else { return }
         polling = true
+        if snapshot.error != nil { loading = true }
         defer { polling = false }
         let reader = self.reader
         let snap = await Task.detached(priority: priority) { reader.build() }.value

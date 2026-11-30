@@ -40,6 +40,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published var signingOut = false
     @Published var needsReconnect = false
     @Published var hasFinishedInitialLoad = false
+    @Published var loading = true
 
     override init() {
         super.init()
@@ -389,7 +390,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
                 Button("Close") { [weak self, weak child] in
                     if let child { self?.webViewDidClose(child) }
                 }
-            }.padding(8)
+            }.padding(DesignTokens.Space.sm)
             SlackWebView(webView: child)
         })
         let childID = ObjectIdentifier(child)
@@ -417,21 +418,30 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         child.window.orderOut(nil)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        loading = true
+        needsReconnect = false
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if webView === self.webView { needsReconnect = true }
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        if webView === self.webView { loading = false; needsReconnect = true }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if webView === self.webView { needsReconnect = true }
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        if webView === self.webView { loading = false; needsReconnect = true }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === self.webView { needsReconnect = true }
+        if webView === self.webView { loading = false; needsReconnect = true }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         needsReconnect = false
+        loading = false
         hasFinishedInitialLoad = true
         Task { await refreshSignIn() }
     }
@@ -460,15 +470,15 @@ private struct SignInLinkField: View {
     var body: some View {
         HStack(spacing: 6) {
             TextField("Paste a sign-in link from your email", text: $text)
-                .textFieldStyle(.roundedBorder).font(.system(size: 11))
+                .textFieldStyle(.roundedBorder).font(.system(size: DesignTokens.TypeSize.caption))
                 .onSubmit(submit)
-            Button("Open", action: submit).font(.system(size: 11)).disabled(text.isEmpty)
+            Button("Open", action: submit).font(.system(size: DesignTokens.TypeSize.caption)).disabled(text.isEmpty)
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
+        .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
         .overlay(alignment: .bottomLeading) {
             if rejected {
-                Text("Only claude.ai sign-in links work here.").font(.system(size: 10))
-                    .foregroundStyle(.secondary).offset(x: 10, y: 12)
+                Text("Only claude.ai sign-in links work here.").font(.system(size: DesignTokens.TypeSize.caption))
+                    .foregroundStyle(DesignTokens.textSecondary).offset(x: 10, y: 12)
             }
         }
     }
@@ -486,35 +496,35 @@ struct ChiefOfStaffPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "person.crop.circle.badge.checkmark").font(.system(size: 12))
+                Icon(.userRoundCheck)
                 Text(model.chiefOfStaffSessionId != nil ? "Orchestrator" : "Claude")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                 Spacer(minLength: 0)
                 if model.needsReconnect {
                     Button("Reconnect") { model.goHome() }
-                        .font(.system(size: 11)).buttonStyle(.borderless)
+                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
                 }
                 if model.chiefOfStaffSessionId != nil {
                     Button("Open session") { model.goHome() }
-                        .font(.system(size: 11)).buttonStyle(.borderless)
+                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
                         .help("Reload the Orchestrator session.")
                 }
                 Button { model.webView?.reload() } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Icon(.rotateCw)
                 }
-                .font(.system(size: 12)).buttonStyle(.borderless)
-                .help("Reload")
+                .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                .help("Reload").accessibilityLabel("Reload")
                 if model.signedIn {
                     Menu {
                         Text("Signed in").disabled(true)
                         Button("Switch account") { model.signOut() }
                         Button("Sign out") { model.signOut() }
                     } label: {
-                        Image(systemName: "person.crop.circle")
+                        Icon(.circleUserRound)
                     }
-                    .font(.system(size: 12)).menuStyle(.borderlessButton)
+                    .font(.system(size: DesignTokens.TypeSize.caption)).menuStyle(.borderlessButton)
                     .menuIndicator(.hidden).fixedSize()
-                    .help("Account")
+                    .help("Account").accessibilityLabel("Account")
                     .disabled(model.signingOut)
                 }
             }
@@ -523,10 +533,10 @@ struct ChiefOfStaffPanel: View {
             Divider()
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5).padding(.horizontal, 4)
+                    .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.xs)
                     .background(.regularMaterial)
                 SignInLinkField { model.openSignInLink($0) }
             }
@@ -535,23 +545,25 @@ struct ChiefOfStaffPanel: View {
                 // hiding it once with claude.ai's own button sticks. Pulsar never scripts it.
                 HStack(spacing: 6) {
                     Text("Hide claude.ai's sidebar with its own button. It stays hidden here.")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                         .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
                     Button("Got it") { sidebarHintDismissed = true }
-                        .font(.system(size: 11)).buttonStyle(.borderless)
+                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
                 }
-                .padding(.vertical, 5).padding(.horizontal, 8)
+                .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.sm)
                 .background(.regularMaterial)
             }
             if let webView = model.webView {
                 SlackWebView(webView: webView)
                     .id(ObjectIdentifier(webView))
                     .overlay {
-                        if !model.hasFinishedInitialLoad && !model.needsReconnect { ProgressView().controlSize(.small) }
+                        if model.needsReconnect {
+                            SurfaceError(message: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }
+                        } else if model.loading { SurfaceLoading(message: "Loading Orchestrator…") }
                     }
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                SurfaceLoading(message: "Loading Orchestrator…")
             }
         }
     }

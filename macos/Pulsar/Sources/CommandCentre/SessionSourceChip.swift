@@ -6,19 +6,20 @@ struct SessionSourceChip: View {
 
     var body: some View {
         Button { SessionLink.open(source.openRef) } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: DesignTokens.Space.xs) {
                 // The section is extra context; a resolved title without one is still a known source.
                 if let section = source.section {
-                    Text(section).foregroundStyle(.secondary).lineLimit(1)
+                    Text(section).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                 }
+                Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
                 Text(source.label).fontWeight(source.title == nil ? .regular : .semibold)
                     .lineLimit(1).truncationMode(.tail)
             }
-            .font(.system(size: 11))
-            .foregroundStyle(source.title == nil || source.isRetired ? Color.secondary : Color.primary)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Color.primary.opacity(source.title == nil || source.isRetired ? 0.03 : 0.07), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
+            .font(.system(size: DesignTokens.TypeSize.caption))
+            .foregroundStyle(source.title == nil || source.isRetired ? DesignTokens.textSecondary : DesignTokens.textPrimary)
+            .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
+            .background(DesignTokens.raisedSurface, in: Capsule())
+            .overlay(Capsule().strokeBorder(DesignTokens.border, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(!SessionLink.canOpen(source.openRef))

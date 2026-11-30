@@ -35,6 +35,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published var signedIn = false
     @Published var signingOut = false
     @Published var hasFinishedInitialLoad = false
+    @Published var loading = true
     @Published var showSignInHint = false
 
     override init() {
@@ -369,7 +370,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 Button("Close") { [weak self, weak child] in
                     if let child { self?.webViewDidClose(child) }
                 }
-            }.padding(8)
+            }.padding(DesignTokens.Space.sm)
             SlackWebView(webView: child)
         })
         signInSheets[ObjectIdentifier(child)] = sheet
@@ -386,8 +387,15 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         sheet.sheetParent?.endSheet(sheet)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        loading = true
+        needsReconnect = false
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if webView === self.webView { needsReconnect = true }
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        if webView === self.webView { loading = false; needsReconnect = true }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -395,16 +403,18 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         NSLog("[Pulsar] Slack sign-in load failed (%@) %@ code %d", webView === self.webView ? "panel" : "popup",
               failed.map { ($0.host ?? "?") + "/" + $0.pathComponents.dropFirst().prefix(2).joined(separator: "/") } ?? "?",
               (error as NSError).code)
-        if webView === self.webView { needsReconnect = true }
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        if webView === self.webView { loading = false; needsReconnect = true }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === self.webView { needsReconnect = true }
+        if webView === self.webView { loading = false; needsReconnect = true }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         needsReconnect = false
+        loading = false
         updateTitle(webView)
         Task { await refreshSignIn() }
         hasFinishedInitialLoad = true
@@ -436,24 +446,6 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 }
 
-struct SlackAppIcon: View {
-    let size: CGFloat
-    private static let icon: NSImage? = NSWorkspace.shared
-        .urlForApplication(withBundleIdentifier: "com.tinyspeck.slackmacgap")
-        .map { NSWorkspace.shared.icon(forFile: $0.path) }
-
-    var body: some View {
-        Group {
-            if let icon = Self.icon {
-                Image(nsImage: icon).resizable().scaledToFit()
-            } else {
-                Image(systemName: "bubble.left.and.bubble.right").resizable().scaledToFit()
-            }
-        }
-        .frame(width: size, height: size)
-    }
-}
-
 final class PanelWebView: WKWebView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
@@ -479,17 +471,17 @@ struct SlackPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                SlackAppIcon(size: 14)
-                Text("Slack").font(.system(size: 12, weight: .semibold))
+                Icon(.messagesSquare)
+                Text("Slack").font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                 if let workspace = model.workspaceName {
-                    Text(workspace).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(workspace).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Button { model.webView.reload() } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Icon(.rotateCw)
                 }
-                .font(.system(size: 12)).buttonStyle(.borderless)
-                .help("Reload")
+                .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
+                .help("Reload").accessibilityLabel("Reload")
                 if model.signedIn {
                     Menu {
                         Text(model.workspaceName.map { "Signed in · \($0)" } ?? "Signed in")
@@ -497,16 +489,16 @@ struct SlackPanel: View {
                         Button("Switch account") { model.signOut() }
                         Button("Sign out") { model.signOut() }
                     } label: {
-                        Image(systemName: "person.crop.circle")
+                        Icon(.circleUserRound)
                     }
-                    .font(.system(size: 12)).menuStyle(.borderlessButton)
+                    .font(.system(size: DesignTokens.TypeSize.caption)).menuStyle(.borderlessButton)
                     .menuIndicator(.hidden).fixedSize()
-                    .help("Account")
+                    .help("Account").accessibilityLabel("Account")
                     .disabled(model.signingOut)
                 }
                 if model.needsReconnect {
                     Button("Reconnect Slack") { model.goHome() }
-                        .font(.system(size: 11)).buttonStyle(.borderless)
+                        .font(.system(size: DesignTokens.TypeSize.caption)).buttonStyle(.borderless)
                 }
             }
             .padding(.horizontal, 10)
@@ -514,15 +506,17 @@ struct SlackPanel: View {
             Divider()
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5).padding(.horizontal, 4)
+                    .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.xs)
                     .background(.regularMaterial)
             }
             SlackWebView(webView: model.webView)
                 .overlay {
-                    if !model.hasFinishedInitialLoad && !model.needsReconnect { ProgressView().controlSize(.small) }
+                    if model.needsReconnect {
+                        SurfaceError(message: "Slack couldn’t load. Check your connection and try again.") { model.goHome() }
+                    } else if model.loading { SurfaceLoading(message: "Loading Slack…") }
                 }
         }
     }
