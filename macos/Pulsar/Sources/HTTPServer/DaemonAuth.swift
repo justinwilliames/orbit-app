@@ -232,7 +232,7 @@ enum DaemonAuth {
                 chiefOfStaffSessionId = (body["chiefOfStaffSessionId"] as? String).flatMap(normalizedSeatRef)
             }
         }
-        // Fresh installs must still speak until the Pulsar Team seat is configured.
+        // Fresh installs must still speak until the Orchestrator seat is configured.
         guard let seat = chiefOfStaffSessionId else { return nil }
         let ref = sessionRef.flatMap(normalizedSeatRef)
         guard ref != seat else { return nil }

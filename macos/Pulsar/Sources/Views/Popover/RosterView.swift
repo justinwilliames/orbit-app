@@ -20,7 +20,7 @@ struct RosterView: View {
     /// registry in canonical order. Blurbs describe each character's job.
     private var cast: [CastMember] {
         var out: [CastMember] = [
-            CastMember(id: "pulsar", name: "Pulsar", role: "Chief of Staff",
+            CastMember(id: "pulsar", name: "Pulsar", role: "Orchestrator",
                        color: .pulsarGlowLight,
                        blurb: "Runs the show — plans the work, delegates and narrates the session.")
         ]

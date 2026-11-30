@@ -197,7 +197,7 @@ private struct RoutingDiagram: View {
                     layer.fill(Path(ellipseIn: CGRect(x: dot.x - 3, y: dot.y - 3, width: 6, height: 6)), with: .color(.primary))
                 }
                 node(context, at: user, title: "You", glyph: "person", width: 45)
-                node(context, at: team, title: "Pulsar Team", glyph: "🧭", width: 76)
+                node(context, at: team, title: "Orchestrator", glyph: "🧭", width: 76)
                 node(context, at: centre, title: "Command Centre", glyph: "🛰", width: 90)
                 for target in targets {
                     if let point = points[target.id] {
@@ -211,7 +211,7 @@ private struct RoutingDiagram: View {
         }
         .frame(height: max(280, CGFloat(targets.count) * 38 + 40))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Routing from you through Pulsar Team and Command Centre. \(targets.count) recent target sessions. \(pulses.isEmpty ? "Idle." : "Routing.")")
+        .accessibilityLabel("Routing from you through the Orchestrator and Command Centre. \(targets.count) recent target sessions. \(pulses.isEmpty ? "Idle." : "Routing.")")
     }
 
     private func stroke(_ context: GraphicsContext, from: CGPoint, to: CGPoint, dashed: Bool = false) {

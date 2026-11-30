@@ -125,7 +125,7 @@ enum DroneRegistry {
         // to the defaults, which is exactly why a spawned pulsar rendered as a
         // second, duplicate Pulsar head. A real record is the fix, and it makes
         // him spawnable and interchangeable from any session like the rest.
-        Drone(category: "pulsar",   role: "Chief of Staff",       color: Color(red: 0.263, green: 0.388, blue: 0.847), voice: "Daniel",   badge: "C",
+        Drone(category: "pulsar",   role: "Orchestrator",         color: Color(red: 0.263, green: 0.388, blue: 0.847), voice: "Daniel",   badge: "C",
               motion: MotionTrait(bobAmplitude: 1.6, bobFrequency: 0.9,  activeScale: 2.4)),  // blue #4363D8 — composed, unhurried
         Drone(category: "voyager",  role: "Data & Analytics",   color: Color(red: 0.961, green: 0.510, blue: 0.192), voice: "Fred",     badge: "E",
               motion: MotionTrait(bobAmplitude: 3.4, bobFrequency: 1.35, activeScale: 2.5)),  // orange #F58231 — restless, wide, fast

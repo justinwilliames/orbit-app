@@ -46,7 +46,7 @@ bubble beside the name on every spoken line, so `--agent` must match the work.
 
 | Category  | Role                      | Voice    | Owns |
 |-----------|---------------------------|----------|------|
-| pulsar    | Chief of Staff            | Daniel   | orchestration / synthesis |
+| pulsar    | Orchestrator              | Daniel   | orchestration / synthesis |
 | vector    | Product Manager           | Kore     | scope, PRD/spec, roadmap, ranking, prioritisation |
 | voyager   | Data & Analytics          | Fred     | explore / search / data pulls |
 | sentinel  | QA & Security             | Karen    | review / QA / audit / security |
