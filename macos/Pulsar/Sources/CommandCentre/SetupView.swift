@@ -199,7 +199,7 @@ struct SetupView: View {
                 }
                 if let seat = model.replacementSeat {
                     Text("Opens Claude once to create your \(seat.title) seat")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                     Button("Set up \(seat.title)") {
                         model.setUpWorkspace(sections: store.snapshot.sections.map(\.name), replacing: seat,
                             openOrchestrator: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } })
