@@ -10,11 +10,22 @@ name: Package DMG
 # (documented in the README and in each release's body).
 
 on:
-  push:
+  # main: run after "Build Pulsar" succeeds instead of in parallel with it. Both used
+  # to queue macOS jobs on every push; hosted macOS arm64 capacity is scarce and jobs
+  # were cancelled unstarted ("not acquired by Runner of type hosted"). Build already
+  # runs the same gates on the same commit, so a main run skips its own gates.
+  workflow_run:
+    workflows: ["Build Pulsar"]
+    types: [completed]
     branches: [main]
+  push:
     tags:
       - 'v*.*.*'
   workflow_dispatch: {}
+
+env:
+  # The commit being packaged: the Build run's commit for workflow_run, else this one.
+  SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 permissions:
   contents: write
@@ -28,9 +39,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ env.SOURCE_SHA }}
           fetch-depth: 0
       - id: gate
         run: |
+          if [[ "${{ github.event_name }}" == "workflow_run" && "${{ github.event.workflow_run.conclusion }}" != "success" ]]; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping: Build Pulsar did not succeed"
+            exit 0
+          fi
           if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
             if git tag --points-at HEAD | grep -qE '^v[0-9]'; then
               echo "should_run=false" >> "$GITHUB_OUTPUT"
@@ -49,12 +66,15 @@ jobs:
     # push. So every release shipped ungated while a green tick on main implied
     # otherwise. Gates that do not run on the release path are decoration.
     needs: decide
-    if: needs.decide.outputs.should_run == 'true'
+    # Release tags and manual runs gate here; main runs were gated by Build Pulsar.
+    if: needs.decide.outputs.should_run == 'true' && github.event_name != 'workflow_run'
     name: Gates (tests + cast)
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
       # numpy as well as Pillow: without it cast-check's portrait-geometry
       # assertion prints "NOT RUN" and exits 0, which is how it never ran once.
       - name: Install Pillow + numpy
@@ -74,7 +94,7 @@ jobs:
 
   build:
     needs: [decide, gates]
-    if: needs.decide.outputs.should_run == 'true'
+    if: always() && needs.decide.outputs.should_run == 'true' && (needs.gates.result == 'success' || needs.gates.result == 'skipped')
     name: Build & package .dmg
     runs-on: macos-latest
     timeout-minutes: 25
@@ -82,6 +102,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
 
       - name: Cache SwiftPM
         uses: actions/cache@v5
@@ -445,7 +467,7 @@ jobs:
           body: |
             **Pulsar gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and authenticated update page use the network. This rolling owner-beta build is refreshed on every push to `main`.
 
-            Built from commit [`${{ github.sha }}`](https://github.com/justinwilliames/pulsar-by-orbit/commit/${{ github.sha }}).
+            Built from commit [`${{ env.SOURCE_SHA }}`](https://github.com/justinwilliames/pulsar-by-orbit/commit/${{ env.SOURCE_SHA }}).
 
             > [!IMPORTANT]
             > **You MUST run a Terminal command before this app will open.**
