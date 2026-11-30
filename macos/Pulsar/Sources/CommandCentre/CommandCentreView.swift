@@ -252,20 +252,35 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         // the Dock / ⌘-Tab, so become a regular app while the window is open.
         NSApp.setActivationPolicy(.regular)
         store.start()
-        if activate {
+        window.orderFrontRegardless()
+        guard activate else { return }
+        // The policy change only takes effect on the next run-loop pass; activating
+        // in the same pass leaves the window behind whatever app was frontmost
+        // (seen with the menu-bar button). So bring it forward on the next tick,
+        // and once more shortly after in case the first pass was still too early.
+        DispatchQueue.main.async {
+            NSApp.activate()
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        } else {
-            window.orderFrontRegardless()
-        }
-        if arrangeWithClaude {
-            Task { _ = await self.arrange() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                if !window.isKeyWindow {
+                    NSApp.activate()
+                    window.makeKeyAndOrderFront(nil)
+                }
+                // Tiling Claude only when asked from the menu, and without
+                // macOS's permission prompt: that appears only from the explicit
+                // Arrange button, so opening the window never pops a dialog.
+                if arrangeWithClaude, WorkspaceArranger.isTrusted(prompt: false) {
+                    Task { _ = await self.arrange(prompt: false) }
+                } else if arrangeWithClaude {
+                    self.workspace.outcome = .needsAccessibility
+                }
+            }
         }
     }
 
-    private func arrange() async -> WorkspaceArranger.Outcome {
+    private func arrange(prompt: Bool = true) async -> WorkspaceArranger.Outcome {
         guard let window else { return .noClaudeWindow }
-        let outcome = await WorkspaceArranger.arrange(window)
+        let outcome = await WorkspaceArranger.arrange(window, prompt: prompt)
         NSLog("[Pulsar] arrange with Claude: \(outcome)")
         workspace.outcome = outcome
         return outcome

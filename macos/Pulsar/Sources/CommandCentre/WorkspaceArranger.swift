@@ -63,8 +63,8 @@ enum WorkspaceArranger {
     /// Tile `window` (left, `split` of the width) and Claude (right, the rest)
     /// across the visible frame of the window's screen.
     @MainActor
-    static func arrange(_ window: NSWindow, split: CGFloat = 0.38) async -> Outcome {
-        guard isTrusted(prompt: true) else { return .needsAccessibility }
+    static func arrange(_ window: NSWindow, split: CGFloat = 0.38, prompt: Bool = true) async -> Outcome {
+        guard isTrusted(prompt: prompt) else { return .needsAccessibility }
         guard let claude = claudeApp else {
             launchClaude()
             return .claudeNotRunning
