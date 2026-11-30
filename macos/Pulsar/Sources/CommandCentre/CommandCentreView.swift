@@ -18,6 +18,9 @@ struct CommandCentreView: View {
     @State private var previousTab: Tab = .needs
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
+    @AppStorage("onboarding.skipped") private var onboardingSkipped = false
+    @State private var onboardingChecked = false
+    @State private var onboardingPanel: OnboardingPanel?
 
     /// Slack's share of the window (0.5 = 50/50), so the split holds as the window resizes.
     @AppStorage("commandCentre.slackRatio") private var slackRatio = 0.5
@@ -39,42 +42,84 @@ struct CommandCentreView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            GeometryReader { geometry in
-                HStack(spacing: 0) {
-                    Group {
-                        switch tab {
-                        case .chief: ChiefOfStaffPanel(model: .shared)
-                        case .needs: NeedsYouView(store: store)
-                        case .programs: ProgramsBoard(store: store)
-                        case .map: RoutingFlowView()
-                        case .setup:
-                            if !onboardingComplete {
-                                OnboardingView(setup: setup, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true })
-                            } else {
-                                SetupView(model: setup, store: store, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true })
-                            }
+        Group {
+            if !onboardingChecked && !onboardingComplete && !onboardingSkipped {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button("Skip setup for now") { onboardingSkipped = true }
+                    }
+                    ProgressView("Checking setup…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.padding(22)
+            } else if !onboardingComplete && !onboardingSkipped {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
+                        Spacer()
+                        Button("Skip setup for now") { onboardingSkipped = true }
+                    }
+                    if onboardingPanel == .team {
+                        if setup.message == "Paste into the Orchestrator and send" {
+                            Text("Paste into the Orchestrator and send").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        ChiefOfStaffPanel(model: .shared)
+                    } else if onboardingPanel == .slack {
+                        SlackPanel(model: slack)
+                    } else {
+                        ScrollView {
+                            OnboardingView(setup: setup, slack: slack, store: store,
+                                openPulsarTeam: { tab = .chief; onboardingPanel = .team },
+                                openSlack: { onboardingPanel = .slack })
+                                .frame(maxWidth: 760).frame(maxWidth: .infinity)
                         }
                     }
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    if showSlack {
-                        slackDivider
-                        SlackPanel(model: slack).frame(width: currentSlackWidth)
+                }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    header
+                    Divider()
+                    GeometryReader { geometry in
+                        HStack(spacing: 0) {
+                            Group {
+                                switch tab {
+                                case .chief:
+                                    VStack(spacing: 8) {
+                                        if setup.message == "Paste into the Orchestrator and send" {
+                                            Text("Paste into the Orchestrator and send").font(.system(size: 12)).foregroundStyle(.secondary)
+                                        }
+                                        ChiefOfStaffPanel(model: .shared)
+                                    }
+                                case .needs: NeedsYouView(store: store)
+                                case .programs: ProgramsBoard(store: store)
+                                case .map: RoutingFlowView()
+                                case .setup:
+                                    SetupView(model: setup, store: store, slack: slack, openPulsarTeam: { tab = .chief }, openSlack: { showSlack = true })
+                                }
+                            }
+                            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                            if showSlack {
+                                slackDivider
+                                SlackPanel(model: slack).frame(width: currentSlackWidth)
+                            }
+                        }
+                        .coordinateSpace(name: "commandCentre")
+                        .onAppear { windowWidth = geometry.size.width }
+                        .onChange(of: geometry.size.width) { _, width in windowWidth = width }
                     }
                 }
-                .coordinateSpace(name: "commandCentre")
-                .onAppear { windowWidth = geometry.size.width }
-                .onChange(of: geometry.size.width) { _, width in windowWidth = width }
             }
         }
         .environment(viewModel)
-        .onAppear {
-            // Land on Setup until voice, Claude and the integration are in place.
-            setup.recheck()
-            if !setup.requiredDone { tab = .setup }
+        .task {
+            let status = await setup.recheck(slack: slack)
+            if status.requiredDone { onboardingComplete = true }
+            onboardingChecked = true
+            while !onboardingComplete && !onboardingSkipped && !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                let status = await setup.recheck(slack: slack)
+                if status.requiredDone { onboardingComplete = true }
+            }
         }
         .frame(minWidth: showSlack ? 640 : 520, minHeight: 520)
         .background(Color.paper)
@@ -722,7 +767,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         store.refresh()
         ChiefOfStaffWebModel.shared.refreshSeat()
-        setup.recheck()
+        Task { await setup.recheck(slack: slack) }
         window.orderFrontRegardless()
         guard activate else { return }
         // The policy change only takes effect on the next run-loop pass; activating

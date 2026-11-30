@@ -184,22 +184,23 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     // MARK: Sign-in state
 
-    func refreshSignIn() {
+    func refreshSignIn() async {
         guard !signingOut else { return }
         let generation = signInGeneration
-        store.httpCookieStore.getAllCookies { [weak self] cookies in
-            guard let self, !self.signingOut, self.signInGeneration == generation else { return }
-            let claudeCookies = cookies.filter {
-                let domain = $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                return domain == "claude.ai" || domain.hasSuffix(".claude.ai")
-            }
-            // If sessionKey is absent, assume another session-named claude.ai cookie indicates sign-in.
-            self.signedIn = claudeCookies.contains { $0.name == "sessionKey" }
-                || claudeCookies.contains { $0.name.lowercased().contains("session") }
+        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
         }
+        guard !self.signingOut, self.signInGeneration == generation else { return }
+        let claudeCookies = cookies.filter {
+            let domain = $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return domain == "claude.ai" || domain.hasSuffix(".claude.ai")
+        }
+        // If sessionKey is absent, assume another session-named claude.ai cookie indicates sign-in.
+        self.signedIn = claudeCookies.contains { $0.name == "sessionKey" }
+            || claudeCookies.contains { $0.name.lowercased().contains("session") }
     }
 
-    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { refreshSignIn() }
+    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { Task { await refreshSignIn() } }
 
     /// Clears only this panel's store; Slack's sign-in is untouched.
     func signOut() {
@@ -432,7 +433,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         guard webView === self.webView else { return }
         needsReconnect = false
         hasFinishedInitialLoad = true
-        refreshSignIn()
+        Task { await refreshSignIn() }
     }
 }
 

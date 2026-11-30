@@ -31,9 +31,8 @@ final class OnboardingModel: ObservableObject {
     @Published var current: OnboardingStep {
         didSet { defaults.set(current.rawValue, forKey: "onboarding.currentStep") }
     }
-    @Published private(set) var seatsReady = false
-    @Published private(set) var notificationsGranted = false
-    @Published private(set) var microphoneGranted = false
+    @Published private(set) var status = SetupStatus()
+    @Published private(set) var hasRead = false
     @Published var failures: [OnboardingStep: String] = [:]
     @Published private(set) var requesting: Set<OnboardingStep> = []
     @Published var skipped: Set<OnboardingStep>
@@ -50,7 +49,7 @@ final class OnboardingModel: ObservableObject {
         self.defaults = defaults
         current = OnboardingStep(rawValue: defaults.integer(forKey: "onboarding.currentStep")) ?? .welcome
         welcomed = defaults.bool(forKey: "onboarding.welcomed")
-        skipped = Set((defaults.array(forKey: "onboarding.skipped") as? [Int] ?? []).compactMap(OnboardingStep.init(rawValue:)))
+        skipped = Set((defaults.array(forKey: "onboarding.skippedSteps") as? [Int] ?? defaults.array(forKey: "onboarding.skipped") as? [Int] ?? []).compactMap(OnboardingStep.init(rawValue:)))
         notificationsEnabled = defaults.bool(forKey: "onboarding.notificationsEnabled")
         voiceInputEnabled = defaults.bool(forKey: "onboarding.voiceInputEnabled")
     }
@@ -81,40 +80,21 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func saveSkipped() {
-        defaults.set(skipped.map(\.rawValue).sorted(), forKey: "onboarding.skipped")
+        defaults.set(skipped.map(\.rawValue).sorted(), forKey: "onboarding.skippedSteps")
     }
 
     func refresh() async {
-        seatsReady = Self.seatsExist()
-        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        notificationsGranted = status == .authorized || status == .provisional
-        microphoneGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-    }
-
-    static func seatsExist(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-        let config = home.appendingPathComponent(".claude/command-centre.json")
-        guard let data = try? Data(contentsOf: config),
-              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let team = raw["chiefOfStaffSessionId"] as? String,
-              let router = raw["commandCentreSessionId"] as? String,
-              !team.isEmpty, !router.isEmpty, team != router else { return false }
-        // Discover scope directories; ids must match real records, never paths from config.
-        let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
-        let fm = FileManager.default
-        let accounts = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        var found = Set<String>()
-        for account in accounts {
-            let scopes = (try? fm.contentsOfDirectory(at: account, includingPropertiesForKeys: nil)) ?? []
-            for scope in scopes {
-                let files = (try? fm.contentsOfDirectory(at: scope, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
-                found.formUnion(files.filter {
-                    $0.pathExtension == "json" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-                }.map { $0.deletingPathExtension().lastPathComponent })
-                if found.contains(team) && found.contains(router) { return true }
+        status = await SetupStatus.read(slack: slack)
+        hasRead = true
+        for step in Array(failures.keys) {
+            if step == .notifications && status.notificationsGranted || step == .microphone && status.microphoneGranted {
+                failures[step] = nil
             }
         }
-        return false
+        if status.requiredDone { defaults.set(true, forKey: "onboarding.complete") }
     }
+
+    var slack: SlackWebModel?
 
     func requestNotifications() {
         guard notificationsEnabled, !requesting.contains(.notifications) else { return }
@@ -123,10 +103,10 @@ final class OnboardingModel: ObservableObject {
         Task {
             defer { requesting.remove(.notifications) }
             do {
-                let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-                if !granted { failures[.notifications] = "Allow Pulsar in System Settings → Notifications, then Check again; or Skip." }
-            } catch { failures[.notifications] = "\(error.localizedDescription) Check System Settings → Notifications, then retry; or Skip." }
+                _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            } catch {}
             await refresh()
+            if !status.notificationsGranted { failures[.notifications] = "Allow Pulsar in System Settings → Notifications, then Check again; or Skip." }
         }
     }
 
@@ -136,9 +116,9 @@ final class OnboardingModel: ObservableObject {
         requesting.insert(.microphone)
         Task {
             defer { requesting.remove(.microphone) }
-            let granted = await AVCaptureDevice.requestAccess(for: .audio)
-            if !granted { failures[.microphone] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, then Check again; or Skip." }
+            _ = await AVCaptureDevice.requestAccess(for: .audio)
             await refresh()
+            if !status.microphoneGranted { failures[.microphone] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, then Check again; or Skip." }
         }
     }
 }
@@ -146,36 +126,27 @@ final class OnboardingModel: ObservableObject {
 struct OnboardingView: View {
     @ObservedObject var setup: SetupModel
     @ObservedObject var slack: SlackWebModel
-    @ObservedObject var team: ChiefOfStaffWebModel = .shared
+    @ObservedObject var store: AgentMapStore
     let openPulsarTeam: () -> Void
     let openSlack: () -> Void
     var settings = false
     @StateObject private var model = OnboardingModel()
 
-    private var integrationReady: Bool {
-        let fm = FileManager.default
-        return setup.installed.isSuperset(of: [.voice, .drones]) && setup.pluginInstalled
-            && setup.workspaceSkillInstalled
-            && ["skills/pulsar/SKILL.md", "skills/pulsar-team/SKILL.md"].allSatisfy {
-                fm.fileExists(atPath: ClaudeAddOns.defaultClaudeDir.appendingPathComponent($0).path)
-            }
-    }
-
     private func done(_ step: OnboardingStep) -> Bool {
         switch step {
         case .welcome: return model.welcomed
-        case .claude: return setup.claudeAppInstalled && setup.claudeCodeReady
-        case .seats: return model.seatsReady
-        case .integration: return integrationReady
-        case .notifications: return model.notificationsEnabled && model.notificationsGranted
-        case .microphone: return model.voiceInputEnabled && model.microphoneGranted
-        case .team: return team.signedIn
-        case .slack: return slack.signedIn
+        case .claude: return model.status.claudeReady
+        case .seats: return model.status.seatsReady
+        case .integration: return model.status.integrationReady
+        case .notifications: return model.status.notificationsGranted
+        case .microphone: return model.status.microphoneGranted
+        case .team: return model.status.teamSignedIn
+        case .slack: return model.status.slackSignedIn
         }
     }
 
     private var complete: Bool {
-        OnboardingStep.allCases.allSatisfy { done($0) || model.skipped.contains($0) }
+        model.hasRead && model.status.requiredDone
     }
 
     var body: some View {
@@ -203,15 +174,21 @@ struct OnboardingView: View {
             }
         }
         .tint(.primary)
-        .onChange(of: complete) { UserDefaults.standard.set(complete, forKey: "onboarding.complete") }
+        .onChange(of: setup.busy) {
+            if !setup.busy {
+                Task {
+                    await model.refresh()
+                    if !done(.integration) { model.failures[.integration] = setup.error }
+                }
+            }
+        }
+        .onChange(of: complete) { if complete { UserDefaults.standard.set(true, forKey: "onboarding.complete") } }
         .task {
-            setup.recheck()
+            model.slack = slack
             while !Task.isCancelled {
-                team.refreshSignIn()
-                slack.refreshSignIn()
                 await model.refresh()
                 let finished = complete
-                UserDefaults.standard.set(finished, forKey: "onboarding.complete")
+                if finished { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }
@@ -248,12 +225,6 @@ struct OnboardingView: View {
     }
 
     private func failure(_ step: OnboardingStep) -> String? {
-        if step == .integration {
-            if let error = setup.error { return error }
-            if !setup.pluginSourceReachable && !setup.pluginInstalled {
-                return "Use a build with the bundled Orchestrator plugin, or set commandCentrePluginSource in ~/.claude/command-centre.json to an accessible marketplace. Check again, then retry Install."
-            }
-        }
         return model.failures[step]
     }
 
@@ -262,9 +233,9 @@ struct OnboardingView: View {
         case .welcome:
             return "Pulsar is unsigned (no Apple Developer ID). Move it to Applications and open it. If macOS blocks it, review the Gatekeeper prompt and your Privacy & Security settings. If you see “Pulsar” Not Opened with only Done and Move to Bin, choose Done, then use Open Anyway for Pulsar in System Settings."
         case .claude:
-            return "Install Claude desktop, sign in, and start a Code session. Pulsar checks the desktop app, ~/.claude, and the Claude CLI."
+            return "Install Claude desktop, sign in, and start a Code session. Pulsar checks the desktop app and the Claude CLI."
         case .seats:
-            return "Run /pulsar-workspace in a Claude Code session. It creates two unpinned seats in 🛰️: 🧭 Orchestrator (voice and front door) and 🛰️ Command Centre (router), enables Remote Control in Orchestrator, and merges both discovered ids into ~/.claude/command-centre.json."
+            return model.status.orchestratorExists ? "Set up or repair your seats in the Orchestrator tab." : "Opens Claude once to create your seats"
         case .integration:
             return "Install Pulsar's hooks, skills and Orchestrator plugin using the existing installer. Claude settings are merged and backed up. Reload plugins or start a new Claude session afterward."
         case .notifications:
@@ -289,20 +260,34 @@ struct OnboardingView: View {
             }
         case .seats:
             HStack {
-                Button("Set up my workspace") { model.runAgain(step); setup.setUpWorkspace() }
+                Button("Set up my workspace") {
+                    model.runAgain(step)
+                    setup.setUpWorkspace(sections: store.snapshot.sections.map(\.name), openOrchestrator: openPulsarTeam)
+                    Task { await model.refresh() }
+                }
                     .disabled(!done(.claude))
                 Button("Check again") { check(step) }
             }
+            Text(model.status.orchestratorExists ? "Paste into the Orchestrator and send" : "Paste and send if it isn't already there").font(.system(size: 12)).foregroundStyle(.secondary)
             if let message = setup.message { Text(message).font(.system(size: 12)).foregroundStyle(.secondary) }
             if let error = setup.error { Text(error).font(.system(size: 12)) }
         case .integration:
+            if model.hasRead && model.status.plugin == .unavailable {
+                Text("Orchestrator plugin unavailable — setup can continue without it.").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             HStack {
                 Button("Install") {
                     model.runAgain(step)
                     setup.options.groups.formUnion([.voice, .drones])
                     setup.includePlugin = true
                     do { try ClaudeAddOns.installWorkspaceSkill(); setup.install() }
-                    catch { setup.error = error.localizedDescription }
+                    catch {
+                        setup.error = error.localizedDescription
+                        Task {
+                            await model.refresh()
+                            if !done(step) { model.failures[step] = setup.error }
+                        }
+                    }
                 }.disabled(setup.busy || setup.checkingPluginSource || !done(.claude))
                 Button("Check again") { check(step) }.disabled(setup.busy)
                 if setup.busy { ProgressView().controlSize(.small) }
@@ -341,19 +326,15 @@ struct OnboardingView: View {
 
     private func check(_ step: OnboardingStep) {
         model.runAgain(step)
-        setup.recheck()
-        if step == .integration { setup.checkPluginSource() }
-        team.refreshSignIn()
-        slack.refreshSignIn()
         Task {
             await model.refresh()
             if !done(step) {
                 switch step {
                 case .claude: model.failures[step] = "Install Claude desktop and Claude Code, sign in and start a Code session; then Check again."
                 case .seats: model.failures[step] = "Run /pulsar-workspace and finish both seats. Both distinct ids and their session files must exist; then Check again."
-                case .integration: model.failures[step] = "Retry Install to repair missing hooks, skills or the plugin; check the plugin source fix above."
-                case .notifications: model.failures[step] = "Turn notifications on, allow Pulsar in System Settings → Notifications, or Skip."
-                case .microphone: model.failures[step] = "Enable voice input, allow Pulsar in System Settings → Privacy & Security → Microphone, or Skip."
+                case .integration: model.failures[step] = "Retry Install to repair missing hooks, skills or an available plugin."
+                case .notifications: model.failures[step] = "Allow Pulsar in System Settings → Notifications, or Skip."
+                case .microphone: model.failures[step] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, or Skip."
                 case .team: model.failures[step] = "Open the Orchestrator tab and finish signing in, then Check again."
                 case .slack: model.failures[step] = "Show the Slack panel and finish signing in, then Check again; or Skip."
                 case .welcome: break

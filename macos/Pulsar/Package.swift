@@ -156,5 +156,13 @@ let package = Package(
                               "-Xlinker", "@executable_path/../Frameworks"])
             ]
         ),
+        .testTarget(
+            name: "PulsarTests",
+            dependencies: ["Pulsar"],
+            path: "Tests",
+            exclude: ["DroneLifecycleTests.swift"],
+            sources: ["SetupStatusTests.swift"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

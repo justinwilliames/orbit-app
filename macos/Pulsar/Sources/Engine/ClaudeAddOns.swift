@@ -136,6 +136,26 @@ enum ClaudeAddOns {
 
     // MARK: - Workspace starter skill
 
+    static func workspacePrefill(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                 sections: [String]) -> String {
+        var lines = ["Set up my Pulsar workspace using the pulsar-workspace skill."]
+        let ids = SetupStatus.seatIDs(home: home)
+        for key in ["chiefOfStaffSessionId", "commandCentreSessionId"] {
+            if let id = ids[key] { lines.append("Existing \(key): \(id)") }
+        }
+        if !sections.isEmpty { lines.append("Existing sidebar sections: " + sections.joined(separator: ", ")) }
+        return lines.joined(separator: "\n")
+    }
+
+    static func workspaceURL(prompt: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = "claude"
+        components.host = "code"
+        components.path = "/new"
+        components.queryItems = [URLQueryItem(name: "q", value: prompt)]
+        return components.url
+    }
+
     static let workspaceSkillName = "pulsar-workspace"
 
     static func workspaceSkillDir(claudeDir: URL = defaultClaudeDir) -> URL {

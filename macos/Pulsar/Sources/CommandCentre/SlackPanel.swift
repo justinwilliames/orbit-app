@@ -102,17 +102,18 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func goHome() { webView.load(URLRequest(url: Self.home)) }
 
-    func refreshSignIn() {
-        store.httpCookieStore.getAllCookies { [weak self] cookies in
-            guard let self, !self.signingOut else { return }
-            self.signedIn = cookies.contains {
-                let domain = $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                return $0.name == "d" && (domain == "slack.com" || domain.hasSuffix(".slack.com"))
-            }
+    func refreshSignIn() async {
+        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+        guard !self.signingOut else { return }
+        self.signedIn = cookies.contains {
+            let domain = $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return $0.name == "d" && (domain == "slack.com" || domain.hasSuffix(".slack.com"))
         }
     }
 
-    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { refreshSignIn() }
+    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { Task { await refreshSignIn() } }
 
     func signOut() {
         signingOut = true
@@ -391,7 +392,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         guard webView === self.webView else { return }
         needsReconnect = false
         updateTitle(webView)
-        refreshSignIn()
+        Task { await refreshSignIn() }
         hasFinishedInitialLoad = true
         // Remember the client, and also a workspace's own sign-in page (e.g. an Enterprise
         // Grid org's), so a relaunch mid-sign-in starts on the right route instead of

@@ -1,0 +1,95 @@
+import AppKit
+import AVFoundation
+import UserNotifications
+
+struct SetupStatus {
+    enum PluginState { case installed, missing, unavailable }
+
+    var claudeAppFound = false
+    var claudeCLIFound = false
+    var orchestratorExists = false
+    var seatsReady = false
+    var hooksAndSkillsReady = false
+    var plugin: PluginState = .missing
+    var notificationsGranted = false
+    var microphoneGranted = false
+    var teamSignedIn = false
+    var slackSignedIn = false
+
+    var claudeReady: Bool { claudeAppFound && claudeCLIFound }
+    var integrationReady: Bool { hooksAndSkillsReady && plugin != .missing }
+    var requiredDone: Bool { claudeReady && seatsReady && integrationReady && teamSignedIn }
+
+    @MainActor
+    static func read(slack: SlackWebModel? = nil) async -> SetupStatus {
+        let slack = slack ?? SlackWebModel()
+        return await read(home: FileManager.default.homeDirectoryForCurrentUser,
+            claudeAppFound: NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) != nil,
+            claudeCLIFound: ClaudeAddOns.claudeCLI() != nil,
+            pluginInstalled: { await ClaudeAddOns.isPluginInstalled() },
+            pluginAvailable: {
+                if ClaudeAddOns.bundledPlugin != nil { return true }
+                return await ClaudeAddOns.pluginSourceAvailable()
+            },
+            notifications: { await UNUserNotificationCenter.current().notificationSettings().authorizationStatus },
+            microphone: { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
+            team: { await ChiefOfStaffWebModel.shared.refreshSignIn(); return ChiefOfStaffWebModel.shared.signedIn },
+            slack: { await slack.refreshSignIn(); return slack.signedIn })
+    }
+
+    @MainActor
+    static func read(home: URL, claudeAppFound: Bool, claudeCLIFound: Bool,
+                     pluginInstalled: () async -> Bool, pluginAvailable: () async -> Bool,
+                     notifications: () async -> UNAuthorizationStatus, microphone: () -> Bool,
+                     team: () async -> Bool, slack: () async -> Bool) async -> SetupStatus {
+        var status = readFiles(home: home)
+        status.claudeAppFound = claudeAppFound
+        status.claudeCLIFound = claudeCLIFound
+        if await pluginInstalled() { status.plugin = .installed }
+        else { status.plugin = await pluginAvailable() ? .missing : .unavailable }
+        let authorization = await notifications()
+        status.notificationsGranted = authorization == .authorized || authorization == .provisional
+        status.microphoneGranted = microphone()
+        status.teamSignedIn = await team()
+        status.slackSignedIn = await slack()
+        return status
+    }
+
+    static func seatIDs(home: URL) -> [String: String] {
+        let config = home.appendingPathComponent(".claude/command-centre.json")
+        guard let data = try? Data(contentsOf: config),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        var ids: [String: String] = [:]
+        for key in ["chiefOfStaffSessionId", "commandCentreSessionId"] {
+            if let id = raw[key] as? String, !id.isEmpty { ids[key] = id }
+        }
+        return ids
+    }
+
+    static func readFiles(home: URL) -> SetupStatus {
+        var status = SetupStatus()
+        let ids = seatIDs(home: home)
+        let fm = FileManager.default
+        let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+        var found = Set<String>()
+        for account in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+            for scope in (try? fm.contentsOfDirectory(at: account, includingPropertiesForKeys: nil)) ?? [] {
+                let files = (try? fm.contentsOfDirectory(at: scope, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+                found.formUnion(files.filter {
+                    $0.pathExtension == "json" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                }.map { $0.deletingPathExtension().lastPathComponent })
+            }
+        }
+        if let team = ids["chiefOfStaffSessionId"] { status.orchestratorExists = found.contains(team) }
+        if let team = ids["chiefOfStaffSessionId"], let router = ids["commandCentreSessionId"] {
+            status.seatsReady = team != router && found.contains(team) && found.contains(router)
+        }
+        let claudeDir = home.appendingPathComponent(".claude")
+        status.hooksAndSkillsReady = ClaudeIntegrationInstaller(claudeDir: claudeDir).installedGroups().isSuperset(of: [.voice, .drones])
+            && ClaudeAddOns.isWorkspaceSkillInstalled(claudeDir: claudeDir)
+            && ["skills/pulsar/SKILL.md", "skills/pulsar-team/SKILL.md"].allSatisfy {
+                fm.fileExists(atPath: claudeDir.appendingPathComponent($0).path)
+            }
+        return status
+    }
+}

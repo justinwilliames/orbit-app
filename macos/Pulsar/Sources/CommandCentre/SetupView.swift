@@ -18,39 +18,43 @@ final class SetupModel: ObservableObject {
     @Published var includePlugin = true
     @Published private(set) var pluginSourceReachable = true
     @Published private(set) var checkingPluginSource = false
-    private var checkedPluginSource = false
     @Published var preview: [SetupChange]?
     @Published var busy = false
     @Published var message: String?
     @Published var error: String?
 
+    private weak var slackModel: SlackWebModel?
+
     private var installer: ClaudeIntegrationInstaller { ClaudeIntegrationInstaller() }
 
-    var requiredDone: Bool {
-        UserDefaults.standard.bool(forKey: "onboarding.complete") && claudeAppInstalled && claudeCodeReady
-            && installed.isSuperset(of: [.voice, .drones]) && workspaceSkillInstalled && OnboardingModel.seatsExist()
-    }
+    @Published private(set) var status = SetupStatus()
 
-    func recheck() {
-        if !checkedPluginSource { checkPluginSource() }
+    var requiredDone: Bool { status.requiredDone }
+
+    @discardableResult
+    func recheck(slack: SlackWebModel? = nil) async -> SetupStatus {
+        if let slack { slackModel = slack }
+        let status = await SetupStatus.read(slack: slack ?? slackModel)
+        self.status = status
         KokoroModelManager.shared.refresh()
-        claudeAppInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) != nil
-        claudeCodeReady = FileManager.default.fileExists(atPath: ClaudeAddOns.defaultClaudeDir.path) && ClaudeAddOns.claudeCLI() != nil
+        claudeAppInstalled = status.claudeAppFound
+        claudeCodeReady = status.claudeCLIFound
         installed = installer.installedGroups()
-        // Start from what's already wired, so "Update" never looks like it would
-        // drop something the user chose before (unticked groups are left alone anyway).
         if !touchedOptions {
             options.groups.formUnion(installed.subtracting([.statusLine]))
             touchedOptions = false
         }
         foreignStatusLine = installer.hasForeignStatusLine()
         workspaceSkillInstalled = ClaudeAddOns.isWorkspaceSkillInstalled()
-        Task { pluginInstalled = await ClaudeAddOns.isPluginInstalled() }
+        pluginInstalled = status.plugin == .installed
+        pluginSourceReachable = status.plugin != .unavailable
+        if !pluginSourceReachable { includePlugin = false; preview = nil }
+        if status.requiredDone { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
+        return status
     }
 
     func checkPluginSource() {
         guard !checkingPluginSource else { return }
-        checkedPluginSource = true
         checkingPluginSource = true
         Task {
             let reachable = await ClaudeAddOns.pluginSourceAvailable()
@@ -88,7 +92,7 @@ final class SetupModel: ObservableObject {
             } catch { self.error = error.localizedDescription }
             preview = nil
             busy = false
-            recheck()
+            await recheck()
         }
     }
 
@@ -105,27 +109,32 @@ final class SetupModel: ObservableObject {
                 message = lines.joined(separator: " ")
             } catch { self.error = error.localizedDescription }
             busy = false
-            recheck()
+            await recheck()
         }
     }
 
-    func setUpWorkspace() {
+    func setUpWorkspace(sections: [String], openOrchestrator: () -> Void) {
         error = nil
         do {
             try ClaudeAddOns.installWorkspaceSkill()
+            let prompt = ClaudeAddOns.workspacePrefill(sections: sections)
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString("/pulsar-workspace", forType: .string)
-            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) {
-                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            NSPasteboard.general.setString(prompt, forType: .string)
+            if SetupStatus.readFiles(home: FileManager.default.homeDirectoryForCurrentUser).orchestratorExists {
+                openOrchestrator()
+                message = "Paste into the Orchestrator and send"
+            } else if let url = ClaudeAddOns.workspaceURL(prompt: prompt) {
+                AppLedger.noteHandoff(app: "claude")
+                NSWorkspace.shared.open(url)
+                message = "Paste and send if it isn't already there"
             }
-            message = "Copied /pulsar-workspace. In Claude, start a Code session, paste it and press Return to create or repair your two unpinned seats. Return here and choose Check again."
         } catch { self.error = error.localizedDescription }
-        recheck()
+        Task { await recheck() }
     }
 
     func removeWorkspaceSkill() {
         ClaudeAddOns.uninstallWorkspaceSkill()
-        recheck()
+        Task { await recheck() }
     }
 
     /// Status line: add when there's none; chain only when the user opted in.
@@ -151,7 +160,7 @@ struct SetupView: View {
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
                 }
                 .padding(.bottom, 4)
-                OnboardingView(setup: model, slack: slack,
+                OnboardingView(setup: model, slack: slack, store: store,
                     openPulsarTeam: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } },
                     openSlack: { if let openSlack { openSlack() } else { panel = .slack } }, settings: true)
                 DisclosureGroup("Installation options and voice output") {
@@ -169,7 +178,7 @@ struct SetupView: View {
             .frame(maxWidth: .infinity)
         }
         .tint(.primary)
-        .onAppear { model.recheck(); slack.refreshSignIn() }
+        .task { await model.recheck(slack: slack) }
         .sheet(item: $panel) { selected in
             VStack {
                 Button("Back to setup") { panel = nil }.buttonStyle(.borderless)
@@ -253,7 +262,7 @@ struct SetupView: View {
                     .disabled(!model.pluginSourceReachable)
                     .onChange(of: model.includePlugin) { model.preview = nil }
                 if !model.pluginSourceReachable {
-                    Text("The Orchestrator plugin is missing or unreachable. Use a build with the plugin bundled, or configure commandCentrePluginSource in ~/.claude/command-centre.json, then check again.")
+                    Text("Orchestrator plugin unavailable. Setup can continue without it. Use a build with a bundled plugin or configure an accessible commandCentrePluginSource to add it later.")
                         .font(.system(size: 11.5)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Check again") { model.checkPluginSource() }
