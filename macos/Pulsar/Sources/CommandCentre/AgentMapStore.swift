@@ -356,6 +356,22 @@ final class AgentMapReader: @unchecked Sendable {
                 .compactMap { node($0, depth: 0, drone: nil) }
             snap.sections.append(AgentSection(id: gid, name: g["name"] as? String ?? "Section", roots: roots))
         }
+
+        // Recent sessions that weren't placed in a sidebar section.
+        let recentCutoff = now - 7 * 24 * 60 * 60 * 1000
+        let otherRoots = S.values
+            .filter { !seen.contains($0.id) && $0.id != cosId && !$0.isArchived && $0.lastActivityAt >= recentCutoff }
+            .filter { s in
+                guard let parent = s.parent else { return true }
+                return !seen.contains(parent)
+            }
+            .sorted { $0.lastActivityAt > $1.lastActivityAt }
+            .prefix(20)
+            .compactMap { node($0.id, depth: 0, drone: nil) }
+        if !otherRoots.isEmpty {
+            snap.sections.append(AgentSection(
+                id: "__other", name: snap.sections.isEmpty ? "Sessions" : "Other sessions", roots: otherRoots))
+        }
         return snap
     }
 
