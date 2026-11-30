@@ -159,11 +159,24 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        logSignInHop(webView, navigationResponse)
         let disposition = (navigationResponse.response as? HTTPURLResponse)?
             .value(forHTTPHeaderField: "Content-Disposition") ?? ""
         let attachment = disposition.split(separator: ";").first?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
         decisionHandler(!navigationResponse.canShowMIMEType || attachment ? .download : .allow)
+    }
+
+    /// Sign-in diagnostics: one unified-log line per main-frame response during sign-in
+    /// (anything off app.slack.com, or any error). Host and the first two path segments only:
+    /// never query strings, fragments or tokens.
+    private func logSignInHop(_ webView: WKWebView, _ response: WKNavigationResponse) {
+        guard response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+              let url = http.url, let host = url.host?.lowercased() else { return }
+        guard host != "app.slack.com" || http.statusCode >= 400 else { return }
+        let path = "/" + url.pathComponents.dropFirst().prefix(2).joined(separator: "/")
+        let frame = webView === self.webView ? "panel" : "popup"
+        NSLog("[Pulsar] Slack sign-in hop (%@) %d %@%@", frame, http.statusCode, host, path)
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -272,11 +285,11 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
             Self.openExternalIfClicked(url, clicked: action.navigationType == .linkActivated)
             return nil
         }
-        if url.scheme == "about" || url.scheme == "blob" {
-            webView.load(action.request)
-            return nil
-        }
-        guard Self.isSlack(url) || Self.isSignInHost(url) else {
+        // OAuth popups usually open as about:blank and set their location afterwards. Loading
+        // that into the main view (as this used to) orphaned the popup and broke SSO sign-in,
+        // so they get a real child view like any other sign-in popup.
+        let blankPopup = url.scheme == "about" || url.scheme == "blob"
+        guard blankPopup || Self.isSlack(url) || Self.isSignInHost(url) else {
             NSWorkspace.shared.open(url)
             return nil
         }
