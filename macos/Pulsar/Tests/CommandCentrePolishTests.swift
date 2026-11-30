@@ -78,15 +78,16 @@ final class CommandCentrePolishTests: XCTestCase {
     }
 
     @MainActor
-    func testMapUsesLargerCardsAndSpecifiedOrbits() {
+    func testMapUsesCompactCardsOutsideOrbit() {
         let size = CGSize(width: 1200, height: 800)
         let geometry = MapGeometry(size: size, targets: [SessionSource(id: "one", title: "One")], hops: [])
-        XCTAssertEqual(geometry.cardWidth, 260)
-        XCTAssertEqual(geometry.outerRadius, 280)
-        XCTAssertEqual(hypot(geometry.user.x - geometry.centre.x, geometry.user.y - geometry.centre.y), 120, accuracy: 0.01)
-        XCTAssertEqual(hypot(geometry.orchestrator.x - geometry.centre.x, geometry.orchestrator.y - geometry.centre.y), 120, accuracy: 0.01)
-        XCTAssertEqual(geometry.points.first?.x, 880)
-        XCTAssertEqual(MapGeometry(size: size, targets: [], hops: []).outerRadius, 280)
+        XCTAssertEqual(geometry.cardWidth, 156)
+        XCTAssertEqual(geometry.cardHeight, 56)
+        XCTAssertEqual(geometry.outerRadius, 316)
+        XCTAssertEqual(geometry.user.y, geometry.centre.y - 176, accuracy: 0.01)
+        XCTAssertEqual(geometry.orchestrator.y, geometry.user.y, accuracy: 0.01)
+        XCTAssertEqual(geometry.points.first?.x, 1002.5)
+        XCTAssertEqual(MapGeometry(size: size, targets: [], hops: []).outerRadius, 316)
         XCTAssertNotNil(Icon.image(.list))
     }
 
@@ -537,7 +538,17 @@ final class FourPolishTests: XCTestCase {
                         XCTAssertGreaterThanOrEqual(box.minY, 16)
                         XCTAssertLessThanOrEqual(box.maxX, size.width - 16)
                         XCTAssertLessThanOrEqual(box.maxY, size.height - 16)
-                        for other in layout.frames.prefix(index) { XCTAssertFalse(box.intersects(other), "\(width) / \(count)") }
+                        for other in layout.frames.prefix(index) { XCTAssertFalse(box.insetBy(dx: -12, dy: -12).intersects(other), "\(width) / \(count)") }
+                    }
+                    for box in layout.frames {
+                        let nearest = hypot(max(0, abs(box.midX - layout.centre.x) - box.width / 2),
+                                            max(0, abs(box.midY - layout.centre.y) - box.height / 2))
+                        XCTAssertGreaterThan(nearest, layout.radius + MapCardLayout.ringLineWidth / 2)
+                        for keepOut in geometry.keepOuts { XCTAssertFalse(box.intersects(keepOut)) }
+                    }
+                    for expanded in [false, true] {
+                        let control = MapCardLayout.controlFrame(size: size, expanded: expanded)
+                        XCTAssertTrue(CGRect(origin: .zero, size: size).insetBy(dx: 20, dy: 20).contains(control))
                     }
                     // Both halves of the canvas are used when there is more than one session.
                     if count > 1 {

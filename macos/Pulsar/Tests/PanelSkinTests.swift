@@ -1,4 +1,5 @@
 import AppKit
+import JavaScriptCore
 import XCTest
 @testable import Pulsar
 
@@ -87,5 +88,61 @@ extension PanelSkinTests {
             try PanelSkin.script(panel: panel, enabled: true, pane: .sidebar)
                 .write(toFile: path + "-\(panel.rawValue).js", atomically: true, encoding: .utf8)
         }
+    }
+}
+
+extension PanelSkinTests {
+    func testSlackOverlapProbeHidesStructuralControlsAndPreservesComposerAndPopups() throws {
+        let script = PanelSkin.script(panel: .slack, enabled: true, pane: .conversation)
+        let start = try XCTUnwrap(script.range(of: "const hiddenControls = new Map();"))
+        let end = try XCTUnwrap(script.range(of: "const apply = () => {"))
+        let probe = String(script[start.lowerBound..<end.lowerBound])
+        let context = try XCTUnwrap(JSContext())
+        context.exceptionHandler = { _, error in XCTFail(error?.toString() ?? "JavaScript exception") }
+        context.evaluateScript("""
+        const rect = (left, top, width, height) => ({left, top, width, height, right: left + width, bottom: top + height});
+        const logs = [];
+        const console = {log: value => logs.push(value)};
+        const report = value => {};
+        function element(position, box, options = {}) {
+            const values = {visibility: options.visibility || ''}, priorities = {};
+            return {position, options, children: [],
+                style: {getPropertyValue: k => values[k] || '', getPropertyPriority: k => priorities[k] || '',
+                    setProperty: (k, v, p) => { values[k] = v; priorities[k] = p; }, removeProperty: k => { delete values[k]; }},
+                getBoundingClientRect: () => box,
+                closest: selector => selector === '.p-tab_rail' ? options.rail : options.popup,
+                querySelector: selector => options.popupChild || null,
+                contains: other => options.ancestor ? other === composer : false};
+        }
+        const composer = element('relative', rect(0, 300, 600, 80));
+        const overlap = element('fixed', rect(20, 320, 40, 40), {visibility: 'visible'});
+        const absolute = element('absolute', rect(480, 330, 30, 30));
+        const pinned = element('fixed', rect(10, 390, 40, 10));
+        const rail = element('absolute', rect(10, 10, 40, 40), {rail: true});
+        const popup = element('fixed', rect(20, 320, 100, 50), {popup: true});
+        const menuAncestor = element('absolute', rect(20, 320, 100, 50), {popupChild: true});
+        const composerAncestor = element('fixed', rect(0, 0, 600, 400), {ancestor: true});
+        const composerChild = element('absolute', rect(20, 320, 20, 20));
+        composer.contains = el => el === composerChild;
+        const normal = element('relative', rect(200, 320, 30, 30));
+        const separate = element('fixed', rect(400, 40, 30, 30));
+        const elements = [composer, overlap, absolute, pinned, rail, popup, menuAncestor, composerAncestor, composerChild, normal, separate];
+        const document = {
+            querySelector: selector => selector.includes('textbox') ? composer : {getBoundingClientRect: () => rect(0, 0, 600, 400)},
+            querySelectorAll: selector => elements
+        };
+        const getComputedStyle = el => ({position: el.position});
+        """)
+        context.evaluateScript(probe + "\nhideOverlappingControls();")
+        for name in ["overlap", "absolute", "pinned", "rail"] {
+            XCTAssertEqual(context.evaluateScript("\(name).style.getPropertyValue('visibility')")?.toString(), "hidden", name)
+        }
+        for name in ["composer", "popup", "menuAncestor", "composerAncestor", "composerChild", "normal", "separate"] {
+            XCTAssertEqual(context.evaluateScript("\(name).style.getPropertyValue('visibility')")?.toString(), "", name)
+        }
+        XCTAssertEqual(context.evaluateScript("logs[0]")?.toString(), "[Pulsar] slack hid 2 overlapping controls")
+        context.evaluateScript("restoreControls();")
+        XCTAssertEqual(context.evaluateScript("overlap.style.getPropertyValue('visibility')")?.toString(), "visible")
+        XCTAssertEqual(context.evaluateScript("absolute.style.getPropertyValue('visibility')")?.toString(), "")
     }
 }

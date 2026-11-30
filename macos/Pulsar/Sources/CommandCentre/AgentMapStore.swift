@@ -120,6 +120,7 @@ struct AgentSection: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     let roots: [AgentNode]
+    var color: String? = nil
 }
 
 struct AgentMapSnapshot: Equatable, Sendable {
@@ -199,8 +200,8 @@ struct AgentMapSnapshot: Equatable, Sendable {
         func contains(_ root: AgentNode) -> Bool {
             root.id == node.id || root.olderRuns.contains { $0.id == node.id } || root.children.contains(where: contains)
         }
-        let section = sections.first { $0.roots.contains(where: contains) }?.name
-        return SessionSource(id: node.id, title: node.title, section: section)
+        let section = sections.first { $0.roots.contains(where: contains) }
+        return SessionSource(id: node.id, title: node.title, section: section?.name, sectionColor: section?.color)
     }
 
     func activeScope(tucked: (String) -> Bool) -> [AgentNode] {
@@ -494,7 +495,7 @@ final class AgentMapReader: @unchecked Sendable {
             let name = g["name"] as? String ?? "Section"
             let emoji = g["emoji"] as? String ?? ""
             let label = emoji.isEmpty || name.hasPrefix(emoji) ? name : "\(emoji) \(name)"
-            snap.sections.append(AgentSection(id: gid, name: label, roots: roots))
+            snap.sections.append(AgentSection(id: gid, name: label, roots: roots, color: g["color"] as? String))
         }
 
         // Recent sessions that weren't placed in a sidebar section.
@@ -546,7 +547,7 @@ final class AgentMapReader: @unchecked Sendable {
             var roots = section.roots.compactMap { collapse($0, depth: 0) }
             if section.id == "__other" { roots.sort { $0.lastActivityAt > $1.lastActivityAt } }
             return AgentSection(id: section.id, name: section.name,
-                                roots: section.id == "__other" ? Array(roots.prefix(20)) : roots)
+                                roots: section.id == "__other" ? Array(roots.prefix(20)) : roots, color: section.color)
         }
         return out
     }
@@ -794,7 +795,7 @@ final class AgentMapStore: ObservableObject {
         var out = snap
         out.workloadNodes = out.workloadNodes.map(fill)
         out.chiefOfStaff = out.chiefOfStaff.map(fill)
-        out.sections = out.sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill)) }
+        out.sections = out.sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill), color: $0.color) }
         if var chief = out.chiefOfStaff {
             let nodes = out.sections.flatMap(\.roots)
             chief.agents = Array(Set(chief.agents + nodes.flatMap(\.agents))).sorted()

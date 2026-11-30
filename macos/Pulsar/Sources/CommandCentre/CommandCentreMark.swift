@@ -22,7 +22,7 @@ enum SeatMarkIdentity: Equatable {
     }
 }
 
-/// Neutral planet core, shared by the map, workload chips, toolbar and speech strip.
+/// Original Orbit core, shared by the map, workload chips, toolbar and speech strip.
 struct CommandCentreMark: View {
     var size: CGFloat = 34
     var animated = false
@@ -36,14 +36,11 @@ struct CommandCentreMark: View {
                     .fill(RadialGradient(colors: [DesignTokens.accent.opacity(0.3), .clear],
                                          center: .center, startRadius: 0, endRadius: size * 0.5))
                 Circle()
-                    .fill(RadialGradient(colors: [DesignTokens.accentText, DesignTokens.accent, DesignTokens.accentStrong],
-                                         center: .init(x: 0.3, y: 0.25), startRadius: 0, endRadius: size * 0.62))
-                    .frame(width: size * 0.64, height: size * 0.64)
+                    .stroke(DesignTokens.accent.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [3, 7]))
+                    .frame(width: size * 0.94, height: size * 0.94)
+                    .rotationEffect(.degrees(time.truncatingRemainder(dividingBy: 60) * 6))
+                BrandMark(size: size * 0.8)
                     .shadow(color: DesignTokens.accent.opacity(0.45), radius: size * 0.12)
-                Ellipse()
-                    .stroke(DesignTokens.accentText, lineWidth: max(1, size * 0.015))
-                    .frame(width: size * 0.94, height: size * 0.3)
-                    .rotationEffect(.degrees(20))
             }
             .scaleEffect(1 + sin(time * .pi / 2) * 0.025)
         }

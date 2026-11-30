@@ -6,19 +6,37 @@ struct MapGeometry {
     struct Route {
         let from: CGPoint
         let to: CGPoint
-        let control: CGPoint
+        let control1: CGPoint
+        let control2: CGPoint
         let path: Path
-        init(from: CGPoint, to: CGPoint) {
+
+        /// Shared by routes and their packets/comets; future flights use this planner too.
+        /// Leave the core sideways/downward, then bend around the command keep-outs.
+        init(from: CGPoint, to: CGPoint, keepOuts: [CGRect]) {
             self.from = from; self.to = to
-            let dx = to.x - from.x, dy = to.y - from.y
-            control = CGPoint(x: (from.x + to.x) / 2 - dy * 0.16, y: (from.y + to.y) / 2 + dx * 0.16)
-            var path = Path(); path.move(to: from); path.addQuadCurve(to: to, control: control)
+            let side: CGFloat = to.x >= from.x ? 1 : -1
+            let clearance = keepOuts.map { max(abs($0.minX - from.x), abs($0.maxX - from.x)) }.max() ?? 0
+            var first = CGPoint(x: from.x + side * (clearance + 24), y: from.y + 40)
+            var second = CGPoint(x: from.x + side * max(clearance + 24, abs(to.x - from.x)),
+                                 y: max(from.y + 40, to.y + 40))
+            // Push control points beyond each circle's outward tangent. The resulting
+            // curve bows away from the command layer, including upper side destinations.
+            for circle in keepOuts {
+                let edge = side > 0 ? circle.maxX + 24 : circle.minX - 24
+                first.x = side > 0 ? max(first.x, edge) : min(first.x, edge)
+                second.x = side > 0 ? max(second.x, edge) : min(second.x, edge)
+                first.y = max(first.y, circle.maxY + 24)
+                second.y = max(second.y, circle.maxY + 24)
+            }
+            control1 = first; control2 = second
+            var path = Path(); path.move(to: from)
+            path.addCurve(to: to, control1: first, control2: second)
             self.path = path
         }
         func point(_ t: Double) -> CGPoint {
             let u = 1 - t
-            return CGPoint(x: u*u*from.x + 2*u*t*control.x + t*t*to.x,
-                           y: u*u*from.y + 2*u*t*control.y + t*t*to.y)
+            return CGPoint(x: u*u*u*from.x + 3*u*u*t*control1.x + 3*u*t*t*control2.x + t*t*t*to.x,
+                           y: u*u*u*from.y + 3*u*u*t*control1.y + 3*u*t*t*control2.y + t*t*t*to.y)
         }
     }
     struct Packet {
@@ -32,6 +50,11 @@ struct MapGeometry {
     let centre: CGPoint
     let user: CGPoint
     let orchestrator: CGPoint
+    static let nodeRadius: CGFloat = 28
+    static let keepOutRadius: CGFloat = nodeRadius + 16
+    let commandLink: Path
+    let topNodeFrames: [CGRect]
+    let keepOuts: [CGRect]
     let points: [CGPoint]
     let routes: [Route]
     let packets: [Packet]
@@ -41,23 +64,27 @@ struct MapGeometry {
 
     init(size: CGSize, targets: [SessionSource], hops: [RoutingHop]) {
         centre = CGPoint(x: size.width / 2, y: size.height / 2)
-        let radius = min(size.width, size.height) / 2
-        let inner = radius * 0.3
         let layout = MapCardLayout(size: size, count: min(Self.nodeLimit, targets.count))
-        func orbit(_ angle: Double, _ radius: CGFloat) -> CGPoint {
-            CGPoint(x: size.width / 2 + cos(angle * .pi / 180) * radius,
-                    y: size.height / 2 + sin(angle * .pi / 180) * radius)
+        let commandY = centre.y - min(size.width, size.height) * 0.22
+        user = CGPoint(x: centre.x - 56, y: commandY)
+        orchestrator = CGPoint(x: centre.x + 56, y: commandY)
+        topNodeFrames = [user, orchestrator].map {
+            CGRect(x: $0.x - Self.nodeRadius, y: $0.y - Self.nodeRadius,
+                   width: Self.nodeRadius * 2, height: Self.nodeRadius * 2)
         }
-        user = orbit(200, inner)
-        orchestrator = orbit(160, inner)
+        keepOuts = topNodeFrames.map { $0.insetBy(dx: -16, dy: -16) }
+        var link = Path()
+        link.move(to: CGPoint(x: centre.x, y: commandY))
+        link.addLine(to: CGPoint(x: centre.x, y: centre.y - 48))
+        commandLink = link
         outerRadius = layout.radius
         cardWidth = layout.cardSize.width
         cardHeight = layout.cardSize.height
         points = layout.frames.map { CGPoint(x: $0.midX, y: $0.midY) }
         let count = points.count
         let centre = self.centre
-        routes = [Route(from: user, to: centre), Route(from: orchestrator, to: centre)]
-            + points.map { Route(from: centre, to: $0) }
+        let keepOuts = self.keepOuts
+        routes = points.map { Route(from: centre, to: $0, keepOuts: keepOuts) }
         let weights = Dictionary(grouping: hops.compactMap(\.partyID), by: { $0 }).mapValues(\.count)
         var packets: [Packet] = []
         // Always-on illustrative stream is an explicit owner decision. Real hops add weight.
@@ -66,7 +93,7 @@ struct MapGeometry {
         }
         for (index, source) in targets.prefix(count).enumerated() {
             for slot in 0..<min(3, weights[source.id] ?? 0) where packets.count < Self.packetLimit {
-                packets.append(Packet(route: routes[index + 2], offset: Double(slot + 1) * 0.24,
+                packets.append(Packet(route: routes[index], offset: Double(slot + 1) * 0.24,
                                       incoming: hops.first { $0.partyID == source.id }?.kind == .incoming, real: true))
             }
         }
@@ -92,6 +119,7 @@ struct MapConstellation: View {
                 Canvas { context, _ in
                     let radius = geometry.outerRadius
                     context.stroke(Path(ellipseIn: CGRect(x: geometry.centre.x - radius, y: geometry.centre.y - radius, width: radius * 2, height: radius * 2)), with: .color(DesignTokens.accent.opacity(0.1)), lineWidth: 1)
+                    context.stroke(geometry.commandLink, with: .color(DesignTokens.border), lineWidth: 1)
                     for route in geometry.routes { context.stroke(route.path, with: .color(DesignTokens.border), lineWidth: 1) }
                 }.accessibilityHidden(true)
                 TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible || reduceMotion)) { timeline in
@@ -124,29 +152,25 @@ struct MapConstellation: View {
                 CommandCentreMark(size: 96, animated: visible)
                     .overlay(alignment: .bottom) { Text("Command Centre").pulsarText(.label).fixedSize().offset(y: 24).accessibilityHidden(true) }
                     .position(geometry.centre)
-                seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator)
-                Image(systemName: "person.crop.circle.fill").font(.system(size: 56)).foregroundStyle(DesignTokens.accentText)
-                    .overlay(alignment: .top) { Text("You").pulsarText(.label).offset(y: -22) }
-                    .position(geometry.user)
                 ForEach(Array(targets.prefix(geometry.points.count).enumerated()), id: \.element.id) { index, source in
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.id) } } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(source.label).pulsarText(.title).lineLimit(2)
-                            Text(status(details[source.id])).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
-                        }.frame(width: geometry.cardWidth - 24, height: geometry.cardHeight - 24, alignment: .leading).padding(12)
-                            // Opaque so routes end at the card edge instead of showing through it.
-                            .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.border))
+                        MapSessionCard(source: cardSource(source), status: status(details[source.id]),
+                                       size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight))
                     }.buttonStyle(.plain).position(geometry.points[index])
                         .accessibilityLabel("Open details for " + source.label)
                 }
+                seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator).zIndex(10)
+                Image(systemName: "person.crop.circle.fill").font(.system(size: 56)).foregroundStyle(DesignTokens.accentText)
+                    .overlay(alignment: .top) { Text("You").pulsarText(.label).offset(y: -22) }
+                    .position(geometry.user).zIndex(10)
                 VStack(alignment: .trailing, spacing: 8) {
-                    Button(showsList ? "Hide list" : "List") { showsList.toggle() }.buttonStyle(SecondaryButtonStyle(selected: showsList))
+                    MapListControl(expanded: showsList) { showsList.toggle() }
                     if targets.count > geometry.points.count {
                         Button("+\(targets.count - geometry.points.count) more") { showsList = true }.buttonStyle(SecondaryButtonStyle())
                     }
                     if showsList || voiceOver { routingList(targets, details: details).frame(width: min(320, proxy.size.width - 32), height: min(440, proxy.size.height - 96)) }
-                }.padding(16)
+                }.fixedSize(horizontal: true, vertical: false)
+                    .padding(MapCardLayout.edgeInset)
                 VStack {
                     Spacer()
                     HStack {
@@ -155,8 +179,16 @@ struct MapConstellation: View {
                         Spacer()
                     }
                 }.padding(.horizontal, 20).padding(.bottom, 44).allowsHitTesting(false)
-            }
+            }.frame(width: proxy.size.width, height: proxy.size.height, alignment: .topTrailing)
         }.background(DesignTokens.surfaceAlt)
+    }
+    private func cardSource(_ source: SessionSource) -> SessionSource {
+        var resolved = source
+        if let stored = metadata.source(for: source.id) {
+            if resolved.section == nil { resolved.section = stored.section }
+            if resolved.sectionColor == nil { resolved.sectionColor = stored.sectionColor }
+        }
+        return resolved
     }
     private func status(_ node: AgentNode?) -> String {
         guard let node else { return "Status unavailable" }
@@ -186,5 +218,63 @@ struct MapConstellation: View {
             }.padding(16)
         }.background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.border))
+    }
+}
+
+/// A fixed content width prevents SwiftUI from compressing “List” in the canvas overlay.
+struct MapListControl: View {
+    let expanded: Bool
+    var action: () -> Void
+    var body: some View {
+        Button(expanded ? "Hide list" : "List", action: action)
+            .buttonStyle(SecondaryButtonStyle(selected: expanded))
+            .fixedSize()
+            .frame(width: expanded ? 104 : 76, height: 32)
+    }
+}
+
+struct MapSessionCard: View {
+    let source: SessionSource
+    let status: String
+    let size: CGSize
+
+    var sectionName: String? {
+        source.section.flatMap { ["Session", "Sessions", "Other sessions", ""].contains($0) ? nil : $0 }
+    }
+    var sectionEmoji: String? {
+        guard let sectionName else { return nil }
+        if let emoji = source.sectionEmoji, !emoji.isEmpty { return emoji }
+        guard let first = sectionName.first,
+              first.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }) else { return nil }
+        return String(first)
+    }
+    var sectionAccent: Color? {
+        guard let sectionName else { return nil }
+        if let hex = source.sectionColor, let color = Color(hex: hex) { return color }
+        // Sections without a configured colour keep a stable identity across launches.
+        let palette: [Color] = [.blue, .purple, .teal, .orange, .pink, .green]
+        let hash = sectionName.utf8.reduce(0) { ($0 * 31 + Int($1)) % palette.count }
+        return palette[hash]
+    }
+    var body: some View {
+        HStack(spacing: 6) {
+            if let emoji = sectionEmoji {
+                Text(emoji).font(.system(size: 12)).frame(width: 22, height: 22)
+                    .background(DesignTokens.controlFill, in: RoundedRectangle(cornerRadius: 5))
+                    .accessibilityLabel(sectionName ?? "")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(source.label).pulsarText(.title).lineLimit(1).truncationMode(.tail)
+                Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10).frame(width: size.width, height: size.height)
+        .background(DesignTokens.cardSurface)
+        .background(DesignTokens.surfaceAlt) // Keep routes and packets behind the card opaque.
+        .overlay(alignment: .leading) {
+            if let accent = sectionAccent { Rectangle().fill(accent).frame(width: 3) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
     }
 }

@@ -10,6 +10,11 @@ enum MapFixture {
                       role: .program, region: nil, state: .running, detail: "Working", statusDetail: "Working",
                       openPRs: 0, lastActivityAt: Date().timeIntervalSince1970 * 1000, children: [])
         }
-        return AgentMapSnapshot(workloadNodes: nodes)
+        let sections = [("📁 Work", "#3B82F6"), ("🧪 Research", "#8B5CF6"), ("🌿 Personal", "#14B8A6")]
+            .enumerated().map { index, entry in
+                AgentSection(id: "fixture-section-\(index)", name: entry.0,
+                             roots: nodes.enumerated().filter { $0.offset % 3 == index }.map(\.element), color: entry.1)
+            }
+        return AgentMapSnapshot(sections: sections, workloadNodes: nodes)
     }
 }

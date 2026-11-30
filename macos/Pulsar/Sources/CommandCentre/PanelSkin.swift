@@ -109,7 +109,7 @@ enum PanelSkin {
             return """
             \(root) .p-view_contents--primary { position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; height: auto !important; min-width: 0 !important; z-index: 1 !important; }
             \(root) .p-view_contents--sidebar { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: auto !important; max-width: none !important; min-width: 0 !important; z-index: 10002 !important; background: var(--pulsar-slack-sidebar, transparent) !important; opacity: 1 !important; }
-            \(root) .p-tab_rail { display: none !important; }
+            \(root) .p-tab_rail, \(root) .p-tab_rail * { display: none !important; visibility: hidden !important; }
             """
         }.joined(separator: "\n")
         return base + "\n" + site + "\n" + topBar + "\n\(compact) { overflow: hidden; }\n" + compactRules
@@ -127,8 +127,43 @@ enum PanelSkin {
             const siteCSS = \(json(stylesheet(panel: panel, probesPassed: true)));
             let enabled = \(enabled), pane = \(json(pane.rawValue)), lastDegraded, lastProbedPane = null, lastProbeAt = 0;
             const report = value => window.webkit.messageHandlers.pulsarSkin.postMessage(value);
+            const hiddenControls = new Map();
+            const restoreControls = () => {
+                for (const [el, previous] of hiddenControls) {
+                    if (previous.value) el.style.setProperty('visibility', previous.value, previous.priority);
+                    else el.style.removeProperty('visibility');
+                }
+                hiddenControls.clear();
+            };
+            const hideOverlappingControls = () => {
+                restoreControls();
+                const composer = document.querySelector('.p-message_pane_input [role="textbox"], [data-qa="message_input"]');
+                const box = composer?.getBoundingClientRect();
+                const client = document.querySelector('.p-client_workspace')?.getBoundingClientRect();
+                const popup = '[role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"], .c-popover';
+                const intersects = (a, b) => a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+                    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+                let overlaps = 0;
+                for (const el of document.querySelectorAll('body *')) {
+                    if (el === composer || composer?.contains(el) || (composer && el.contains(composer)) ||
+                        el.closest(popup) || el.querySelector(popup)) continue;
+                    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+                    const positioned = cs.position === 'fixed' || cs.position === 'absolute';
+                    const rail = el.closest('.p-tab_rail');
+                    const bottomLeft = positioned && client && r.width > 0 && r.width <= 160 && r.height > 0 && r.height <= 200 &&
+                        r.left >= client.left - 4 && r.left < client.left + 90 && r.bottom > client.bottom - 120;
+                    const overlap = positioned && box && intersects(r, box);
+                    if (!rail && !bottomLeft && !overlap) continue;
+                    if (overlap) overlaps++;
+                    hiddenControls.set(el, {value: el.style.getPropertyValue('visibility'), priority: el.style.getPropertyPriority('visibility')});
+                    el.style.setProperty('visibility', 'hidden', 'important');
+                }
+                console.log('[Pulsar] slack hid ' + overlaps + ' overlapping controls');
+                report({overlappingControls: overlaps});
+            };
             const apply = () => {
                 if (!enabled) {
+                    restoreControls();
                     document.getElementById('pulsar-skin')?.remove();
                     root.removeAttribute('data-pulsar-panel'); root.removeAttribute('data-pulsar-pane');
                     return;
@@ -184,6 +219,8 @@ enum PanelSkin {
                         }
                     }
                 }
+                if (\(panel == .slack ? "true" : "false") && !degraded && pane !== 'stock') hideOverlappingControls();
+                else restoreControls();
                 if (lastDegraded !== degraded) { lastDegraded = degraded; report({skinDegraded: degraded, missing: probes.filter(selector => !document.querySelector(selector))}); }
             };
             const diagOn = \(ProcessInfo.processInfo.environment["PULSAR_SKIN_DIAG"] == "1");
@@ -336,6 +373,9 @@ final class PanelSkinController: NSObject, ObservableObject, WKScriptMessageHand
             NSLog("[Pulsar] %@ skin %@%@", panel.rawValue, degraded ? "degraded; base styles only" : "applied",
                   missing.isEmpty ? "" : " (missing: \(missing))")
             update()
+        }
+        if let count = body["overlappingControls"] as? Int {
+            NSLog("[Pulsar] slack hid %d overlapping controls", count)
         }
         if let diag = body["diag"] as? [String] { NSLog("[Pulsar] %@ skin diag\n%@", panel.rawValue, diag.joined(separator: "\n")) }
         if let appearance = body["appearance"] as? String, ["light", "dark"].contains(appearance) {

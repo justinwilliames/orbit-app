@@ -1,45 +1,64 @@
 import Foundation
 
-/// Pure canvas geometry. Reserve the left-hand 80° arc for the two seats.
+/// Pure canvas geometry. Reserve the upper 200°–340° arc for the command layer.
 struct MapCardLayout {
+    static let edgeInset: CGFloat = 20
+    static let cardGap: CGFloat = 12
+    static let ringLineWidth: CGFloat = 1
+    static let ringGap: CGFloat = 8
     let centre: CGPoint
     let radius: CGFloat
     let cardSize: CGSize
     let frames: [CGRect]
 
+    static func controlFrame(size: CGSize, expanded: Bool = false) -> CGRect {
+        CGRect(x: size.width - edgeInset - (expanded ? 104 : 76), y: edgeInset,
+               width: expanded ? 104 : 76, height: 32)
+    }
+
     init(size: CGSize, count: Int) {
-        centre = CGPoint(x: size.width / 2, y: size.height / 2)
-        radius = min(size.width, size.height) / 2 * (count > 1 ? 0.9 : 0.7)
-        let inset: CGFloat = 20
-        let height = min(92, max(0, size.height - inset * 2))
-        let maxWidth = min(260, max(0, size.width - inset * 2))
-        let centre = self.centre
-        let radius = self.radius
-        func arrange(_ count: Int, width: CGFloat) -> [CGRect] {
-            (0..<count).map { index in
-                let degrees = count == 1 ? 0 : -140 + 280 * Double(index) / Double(count - 1)
-                let angle = degrees * .pi / 180
-                let x = min(max(inset, centre.x + cos(angle) * radius - width / 2), size.width - inset - width)
-                let y = min(max(inset, centre.y + sin(angle) * radius - height / 2), size.height - inset - height)
-                return CGRect(x: x, y: y, width: width, height: height)
+        let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+        self.centre = centre
+        let height: CGFloat = 56
+        var width: CGFloat = 156
+        var orbit: CGFloat = 0
+        var available: [CGRect] = []
+        repeat {
+            // Budget the full cards outside the ring, rather than clamping their centres.
+            orbit = max(0, min(size.width / 2 - width - 28, size.height / 2 - height - 28))
+            available = []
+            for step in 0...2200 {
+                let angle = (-20 + Double(step) / 10) * .pi / 180
+                let dx = cos(angle), dy = sin(angle)
+                var low = orbit, high = orbit + width + height
+                // Exact nearest-point distance from the ring centre to the card rectangle.
+                for _ in 0..<24 {
+                    let distance = (low + high) / 2
+                    let nearest = hypot(max(0, abs(dx * distance) - width / 2),
+                                        max(0, abs(dy * distance) - height / 2))
+                    if nearest < orbit + Self.ringGap + Self.ringLineWidth / 2 { low = distance }
+                    else { high = distance }
+                }
+                let box = CGRect(x: centre.x + dx * high - width / 2,
+                                 y: centre.y + dy * high - height / 2, width: width, height: height)
+                let bounds = CGRect(origin: .zero, size: size).insetBy(dx: Self.edgeInset, dy: Self.edgeInset)
+                if bounds.contains(box), !available.contains(where: {
+                    $0.insetBy(dx: -Self.cardGap, dy: -Self.cardGap).intersects(box)
+                }) { available.append(box) }
             }
-        }
-        var shown = max(0, count)
-        var width = maxWidth
-        var boxes = arrange(shown, width: width)
-        func overlaps(_ boxes: [CGRect]) -> Bool {
-            boxes.enumerated().contains { index, box in
-                boxes.prefix(index).contains { $0.insetBy(dx: -4, dy: -4).intersects(box) }
-            }
-        }
-        // Dense canvases use narrower cards before falling back to the accessible list.
-        while overlaps(boxes) {
-            if width > min(100, maxWidth) { width = max(min(100, maxWidth), width - 8) }
-            else if shown > 1 { shown -= 1; width = maxWidth }
-            else { break }
-            boxes = arrange(shown, width: width)
-        }
+            if available.count >= count || width <= 100 { break }
+            width -= 8
+        } while true
+        radius = orbit
         cardSize = CGSize(width: width, height: height)
-        frames = boxes
+        let shown = min(max(0, count), available.count)
+        if shown == 1 {
+            frames = [CGRect(x: centre.x + orbit + Self.ringGap + Self.ringLineWidth / 2,
+                             y: centre.y - height / 2, width: width, height: height)]
+        } else {
+            frames = (0..<shown).map { index in
+                available[Int((Double(index) * Double(available.count - 1) / Double(shown - 1)).rounded())]
+            }
+        }
     }
 }

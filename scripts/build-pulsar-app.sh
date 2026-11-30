@@ -144,6 +144,7 @@ fi
 RESOURCE_BUNDLE="$PRODUCTS_DIR/Pulsar_Pulsar.bundle"
 if [ -d "$RESOURCE_BUNDLE" ]; then
   RESOURCE_BUNDLE="$(bundle_resources "$RESOURCE_BUNDLE")"
+  cp -R "$RESOURCE_BUNDLE/Brand" "$APP_BUNDLE/Contents/Resources/Brand"
   cp -R "$RESOURCE_BUNDLE/Icons" "$APP_BUNDLE/Contents/Resources/Icons"
   cp -R "$RESOURCE_BUNDLE/Fonts" "$APP_BUNDLE/Contents/Resources/Fonts"
   # Enumerate the frame assets by PATTERN, never by a hand-written list.

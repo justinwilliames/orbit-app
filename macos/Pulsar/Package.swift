@@ -51,6 +51,7 @@ let package = Package(
             path: "Sources",
             resources: [
                 .copy("Resources/Icons"),
+                .copy("Resources/Brand"),
                 .copy("Resources/Fonts"),
                 .copy("Resources/AppIcon.icns"),
                 // OrbitLogo images — copied as plain PNGs to the resource bundle,
@@ -163,7 +164,7 @@ let package = Package(
             dependencies: ["Pulsar"],
             path: "Tests",
             exclude: ["DroneLifecycleTests.swift"],
-            sources: ["InflightFixTests.swift", "SetupStatusTests.swift", "PanelSkinTests.swift", "SpeechSurfaceTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift"],
+            sources: ["MapCommandLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "PanelSkinTests.swift", "SpeechSurfaceTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

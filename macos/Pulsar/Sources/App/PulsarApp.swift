@@ -30,10 +30,8 @@ private struct MenuBarLabel: View {
             if viewModel.playback.isPlaying {
                 Image(systemName: "waveform")
                     .accessibilityLabel("Pulsar speaking")
-            } else if let glyph = OrbitGlyph.menuBar {
-                Image(nsImage: glyph).opacity(viewModel.isMuted ? 0.4 : 1)
             } else {
-                Image(systemName: viewModel.isMuted ? "waveform.circle" : "waveform.circle.fill")
+                BrandMark(size: 18).opacity(viewModel.isMuted ? 0.4 : 1)
             }
             if needs > 0 { Text("\(needs)").monospacedDigit() }
         }

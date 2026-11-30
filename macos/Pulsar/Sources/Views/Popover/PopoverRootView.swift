@@ -110,19 +110,7 @@ struct PopoverRootView: View {
     // Pulsar as an Orbit product. Mirrors Comet's orbitFooter placement.
     private var orbitFooter: some View {
         HStack(spacing: 5) {
-            Group {
-                if let nsImage = OrbitGlyph.mark {
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                } else {
-                    Image(systemName: "circle.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .foregroundStyle(.secondary)
-                }
-            }
+            BrandMark(size: 12)
             .frame(width: 12, height: 12)
             .foregroundStyle(.secondary)
             Text("by Orbit AI")

@@ -21,20 +21,3 @@ extension Color {
     static let pulsarGlowLight = Color(red: 0x81 / 255, green: 0x8C / 255, blue: 0xF8 / 255)
     static let pulsarGlowMuted = Color(red: 0xA5 / 255, green: 0xB4 / 255, blue: 0xFC / 255)
 }
-
-/// The Orbit planet glyph (from Orbit's own logo file), as a template image so
-/// it takes whatever foreground style it is given.
-enum OrbitGlyph {
-    static var menuBar: NSImage? = {
-        let img = NSImage(named: "OrbitMenuTemplate")
-        img?.isTemplate = true
-        img?.size = NSSize(width: 18, height: 18)
-        return img
-    }()
-
-    static var mark: NSImage? = {
-        let img = NSImage(named: "OrbitMark")
-        img?.isTemplate = true
-        return img
-    }()
-}

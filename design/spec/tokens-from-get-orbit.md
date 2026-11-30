@@ -30,3 +30,9 @@ Paths are relative to get-orbit; SPEC extensions are identified explicitly.
 | Typography.mono | JetBrains Mono 11/500 | same | layout.tsx:48-53; SPEC native scale |
 
 Compatibility aliases: textPrimary → text; raisedSurface → fill; surfaceRaised → raised; warning → attention; success → done. Space.xxs is retained at 4pt. Typography helpers fall back to system fonts when process registration fails. Title tracking is -0.15pt, body line spacing 6.5pt, eyebrow tracking 1.32pt and uppercase via the text style modifier.
+
+Orbit brand assets (original 1024px PNGs, copied unchanged):
+- Light mode: `~/code/get-orbit/public/images/orbit-icon.png` → `Sources/Resources/Brand/orbit-icon.png` (dark ink).
+- Dark mode: `~/code/get-orbit/public/images/orbit-icon-white.png` → `Sources/Resources/Brand/orbit-icon-white.png` (white).
+
+The 112px `orbit-icon-dark.png` is not used. `BrandMark` selects the original by color scheme.

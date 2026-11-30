@@ -68,21 +68,10 @@ struct AboutView: View {
         .frame(width: 360)
     }
 
-    /// OrbitLogo loaded from Bundle.main (copied to Contents/Resources/ by the
-    /// build script). Falls back gracefully to an SF Symbol if the PNG is absent.
+    /// Original Orbit mark matching the current appearance.
     @ViewBuilder
     private var orbitLogoImage: some View {
-        if let nsImage = OrbitGlyph.mark {
-            Image(nsImage: nsImage)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-        } else {
-            Image(systemName: "circle.fill")
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(.secondary)
-        }
+        BrandMark(size: 14)
     }
 
     private var versionLabel: String {

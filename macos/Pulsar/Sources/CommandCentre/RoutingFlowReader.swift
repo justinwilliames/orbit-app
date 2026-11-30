@@ -5,6 +5,7 @@ struct SessionSource: Hashable, Sendable {
     var title: String?
     var section: String?
     var sectionEmoji: String? = nil
+    var sectionColor: String? = nil
     var isRetired = false
     var isRunning = false
     var isArchived = false
@@ -189,7 +190,7 @@ actor RoutingFlowReader {
         var byID: [String: Record] = [:]
         for record in all { byID[record.id] = record }
         let resolver = Resolver(byID: byID)
-        func section(_ record: Record) -> (label: String?, emoji: String?) {
+        func section(_ record: Record) -> (label: String?, emoji: String?, color: String?) {
             let slot = scopes[record.scope] as? [String: Any] ?? [:]
             let assignments = slot["assignments"] as? [String: String] ?? [:]
             let groups = slot["groups"] as? [[String: Any]] ?? []
@@ -207,11 +208,11 @@ actor RoutingFlowReader {
                         first.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }
                             ? first : nil
                     }
-                    return (label, emoji.isEmpty ? nameEmoji : emoji)
+                    return (label, emoji.isEmpty ? nameEmoji : emoji, group["color"] as? String)
                 }
                 current = r.parent.flatMap { resolver.resolve([$0]) }.flatMap { byID[$0] }
             }
-            return (nil, nil)
+            return (nil, nil, nil)
         }
         let retired = Set((config["retiredSessionIds"] as? [String] ?? []).map {
             resolver.resolve([$0]) ?? $0
@@ -227,7 +228,7 @@ actor RoutingFlowReader {
             let title = record.title + (count == 1 ? "" : " · \(count)")
             let group = section(record)
             sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
-                                              sectionEmoji: group.emoji, isRetired: retired.contains(record.id),
+                                              sectionEmoji: group.emoji, sectionColor: group.color, isRetired: retired.contains(record.id),
                                               isRunning: record.isRunning || !RecentTranscripts.activeCliIDs().isDisjoint(with: record.cliIDs), isArchived: record.isArchived,
                                               isTucked: cleared[record.id]?.tucked == true,
                                               isSuperseded: record.routine.map { record.createdAt < (newestRuns[$0] ?? 0) } ?? false)
