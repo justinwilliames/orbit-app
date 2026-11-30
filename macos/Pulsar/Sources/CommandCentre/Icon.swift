@@ -6,6 +6,8 @@ struct Icon: View {
         case audioLines = "audio-lines"
         case ban = "ban"
         case check = "check"
+        case chevronDown = "chevron-down"
+        case chevronRight = "chevron-right"
         case circleCheck = "circle-check"
         case circleEqual = "circle-equal"
         case circleHelp = "circle-help"

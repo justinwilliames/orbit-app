@@ -4,14 +4,17 @@ import SwiftUI
 /// Three views over the same live data — Needs you (default), Workload, Map —
 /// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Orchestrator", needs = "Needs you", programs = "Workload", map = "Command Centre", setup = "Setup" }
+    enum Tab: String, CaseIterable { case chief = "Orchestrator", home = "Home", needs = "Needs you", programs = "Workload", map = "Command Centre", setup = "Setup" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var setup: SetupModel
     let viewModel: DashboardViewModel
 
-    @State private var tab: Tab = .chief
+    // Dev-only screenshot aid (unset in normal use): PULSAR_CC_TAB selects a Tab rawValue
+    // when the Command Centre window opens; the selection is never persisted.
+    static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
+    @State private var tab = Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") ?? .chief
     @State private var previousTab: Tab = .needs
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
@@ -86,6 +89,7 @@ struct CommandCentreView: View {
                                         }
                                         ChiefOfStaffPanel(model: .shared)
                                     }
+                                case .home: HomeView()
                                 case .needs: NeedsYouView(store: store)
                                 case .programs:
                                     if store.loading { SurfaceLoading(message: "Reading workload…") }
@@ -110,6 +114,9 @@ struct CommandCentreView: View {
                     }
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Self.windowOpened)) { _ in
+            if let selected = Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") { tab = selected }
         }
         .onReceive(NotificationCenter.default.publisher(for: SessionLink.showOrchestrator)) { _ in
             tab = .chief
@@ -845,6 +852,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         ChiefOfStaffWebModel.shared.refreshSeat()
         Task { await setup.recheck(slack: slack) }
         window.orderFrontRegardless()
+        NotificationCenter.default.post(name: CommandCentreView.windowOpened, object: nil)
         guard activate else { return }
         // The policy change only takes effect on the next run-loop pass; activating
         // in the same pass leaves the window behind whatever app was frontmost

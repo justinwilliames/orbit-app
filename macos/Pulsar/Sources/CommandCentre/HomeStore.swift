@@ -1,4 +1,3 @@
-import AppKit
 import Combine
 import Darwin
 import Foundation
@@ -64,6 +63,7 @@ private struct HomeSnapshot: Sendable {
 
 @MainActor
 final class HomeStore: ObservableObject {
+    @Published private(set) var loading = true
     @Published private(set) var rows: [HomeRow] = []
     @Published private(set) var actions: [String: HomeAction] = [:]
     @Published private(set) var statuses: [String: HomeStatus] = [:]
@@ -83,6 +83,7 @@ final class HomeStore: ObservableObject {
     }
 
     func reload() {
+        loading = true
         revision += 1
         let requestedRevision = revision
         Task {
@@ -92,6 +93,7 @@ final class HomeStore: ObservableObject {
             actions = snapshot.actions
             statuses = snapshot.statuses
             errors = snapshot.errors
+            loading = false
         }
     }
 
@@ -120,11 +122,7 @@ final class HomeStore: ObservableObject {
                 try await files.write(action, for: item.id)
                 actions[item.id] = HomeAction(action: action, at: ISO8601DateFormatter().string(from: Date()))
                 if let teamRef {
-                    NSPasteboard.general.clearContents()
-                    guard NSPasteboard.general.setString(item.context, forType: .string) else {
-                        throw HomeFileError("Could not copy the context. Press Start to try again.")
-                    }
-                    SessionLink.open(teamRef)
+                    SessionLink.chat(SessionContext(id: teamRef, title: item.title, ask: item.context, section: "Home"))
                 }
                 reload()
             } catch {
