@@ -78,7 +78,7 @@ enum PanelSkin {
         guard probesPassed else { return base }
         let surfaces = panel == .slack
             // Not the rail or sidebar: Slack themes them light-on-dark, so a Pulsar surface there hides the text.
-            ? [".p-client_workspace", ".p-view_contents--primary"]
+            ? [".p-view_contents--primary"]
             : ["main", "header"]
         let selectors = surfaces.map { "\(scope) \($0)" }.joined(separator: ", ")
         let site = """
@@ -91,6 +91,14 @@ enum PanelSkin {
         \(scope) textarea, \(scope) [contenteditable=true] { border-color: var(--pulsar-border) !important; border-radius: var(--pulsar-radius) !important; }
         """
         guard panel == .slack else { return base + "\n" + site }
+        // Slack's top bar sits on its purple theme; give it Pulsar's surface so it reads as
+        // one header with Pulsar's strip. Search keeps a visible field and outline.
+        let topBar = """
+        \(scope) .p-ia4_top_nav { background: var(--pulsar-surface) !important; color: var(--pulsar-text) !important; border-bottom: 1px solid var(--pulsar-border) !important; }
+        \(scope) .p-ia4_top_nav button, \(scope) .p-ia4_top_nav svg { color: var(--pulsar-text-secondary) !important; }
+        \(scope) .p-top_nav__search__container { background: var(--pulsar-raised) !important; color: var(--pulsar-text-secondary) !important; box-shadow: inset 0 0 0 1px var(--pulsar-border) !important; border-radius: var(--pulsar-radius) !important; }
+        \(scope) .p-top_nav__search__container * { color: inherit !important; }
+        """
         // Native panel points govern compact mode; pageZoom makes CSS viewport width unsuitable.
         let compact = "\(scope)[data-pulsar-pane=conversation], \(scope)[data-pulsar-pane=sidebar]"
         let compactRules = ["conversation", "sidebar"].map { pane in
@@ -101,7 +109,7 @@ enum PanelSkin {
             \(root) .p-tab_rail { display: none !important; }
             """
         }.joined(separator: "\n")
-        return base + "\n" + site + "\n\(compact) { overflow: hidden; }\n" + compactRules
+        return base + "\n" + site + "\n" + topBar + "\n\(compact) { overflow: hidden; }\n" + compactRules
     }
 
     static func script(panel: Panel, enabled: Bool, pane: Pane, probes: [String]? = nil) -> String {
@@ -126,7 +134,20 @@ enum PanelSkin {
                 const workspace = document.querySelector('.p-client_workspace');
                 if (workspace) root.style.setProperty('--pulsar-content-top', Math.max(0, workspace.getBoundingClientRect().top) + 'px');
                 const themeBg = document.querySelector('.p-theme_background');
-                if (themeBg) root.style.setProperty('--pulsar-slack-sidebar', getComputedStyle(themeBg).backgroundColor);
+                // Slack paints its theme as a background image, so its colour is often transparent:
+                // take the image's first colour stop, else the top bar's colour, else a dark neutral.
+                const opaque = c => c && !/rgba\\([^)]*,\\s*0\\)/.test(c) && c !== 'transparent';
+                let sidebarBg = null;
+                if (themeBg) {
+                    const cs = getComputedStyle(themeBg);
+                    sidebarBg = opaque(cs.backgroundColor) ? cs.backgroundColor : ((cs.backgroundImage.match(/rgba?\\([^)]*\\)/) || [])[0] || null);
+                }
+                if (!opaque(sidebarBg)) {
+                    for (let el = document.elementFromPoint(innerWidth / 2, 8); el; el = el.parentElement) {
+                        const c = getComputedStyle(el).backgroundColor; if (opaque(c)) { sidebarBg = c; break; }
+                    }
+                }
+                root.style.setProperty('--pulsar-slack-sidebar', opaque(sidebarBg) ? sidebarBg : 'rgb(26, 29, 33)');
                 root.setAttribute('data-pulsar-panel', \(json(panel.rawValue)));
                 root.setAttribute('data-pulsar-pane', degraded ? 'stock' : pane);
                 // Only noninteractive branding leaves may disappear; header controls stay reachable.
@@ -149,11 +170,11 @@ enum PanelSkin {
                     const lum = c => { const m = c.match(/[\\d.]+/g); if (!m) return null;
                         const [r, g, b] = m.slice(0, 3).map(v => { v = v / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
                         return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-                    const bgOf = el => { for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor;
+                    const bgOf = el => { for (; el && !el.classList.contains('p-client_workspace'); el = el.parentElement) { const c = getComputedStyle(el).backgroundColor;
                         const a = (c.match(/[\\d.]+/g) || [])[3]; if (c && c !== 'transparent' && (a === undefined || +a > 0.5)) return c; } return null; };
                     const name = document.querySelector('.p-view_contents--sidebar .p-channel_sidebar__name, .p-view_contents--sidebar [data-qa="channel_sidebar_name"]');
                     if (name && name.getClientRects().length) {
-                        const fg = lum(getComputedStyle(name).color), bg = lum(bgOf(name) || 'rgb(255,255,255)');
+                        const fg = lum(getComputedStyle(name).color), bg = lum(bgOf(name) || root.style.getPropertyValue('--pulsar-slack-sidebar') || 'rgb(255,255,255)');
                         if (fg !== null && bg !== null) {
                             const ratio = (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
                             if (ratio < 4.5) { degraded = true; root.setAttribute('data-pulsar-pane', 'stock'); style.textContent = safeCSS; }
@@ -162,7 +183,28 @@ enum PanelSkin {
                 }
                 if (lastDegraded !== degraded) { lastDegraded = degraded; report({skinDegraded: degraded, missing: probes.filter(selector => !document.querySelector(selector))}); }
             };
-            window.__pulsarSkinUpdate = (nextEnabled, nextPane) => { enabled = nextEnabled; pane = nextPane; apply(); };
+            const diagOn = \(ProcessInfo.processInfo.environment["PULSAR_SKIN_DIAG"] == "1");
+            const diagSidebar = () => {
+                // Dev-only: computed layout of the Slack sidebar and its ancestors. Never text.
+                const out = [];
+                for (let el = document.querySelector('.p-view_contents--sidebar'); el && el !== document.body; el = el.parentElement) {
+                    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+                    out.push(el.tagName.toLowerCase() + '.' + (typeof el.className === 'string' ? el.className.trim().split(/\\s+/).slice(0, 2).join('.') : '') +
+                        ' d=' + cs.display + ' p=' + cs.position + ' tf=' + cs.transform + ' ct=' + cs.contain + ' ov=' + cs.overflow +
+                        ' vis=' + cs.visibility + ' op=' + cs.opacity + ' z=' + cs.zIndex + ' bg=' + cs.backgroundColor +
+                        ' ' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+                }
+                for (let el = document.elementFromPoint(innerWidth / 2, 20); el && el !== document.body; el = el.parentElement) {
+                    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+                    out.push('top: ' + el.tagName.toLowerCase() + '.' + (typeof el.className === 'string' ? el.className.trim().split(/\\s+/).slice(0, 3).join('.') : '') +
+                        ' bg=' + cs.backgroundColor + ' img=' + (cs.backgroundImage === 'none' ? '-' : 'yes') + ' color=' + cs.color + ' ' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+                }
+                report({diag: out});
+            };
+            window.__pulsarSkinUpdate = (nextEnabled, nextPane) => {
+                enabled = nextEnabled; pane = nextPane; apply();
+                if (diagOn) setTimeout(diagSidebar, 500);
+            };
             // Streaming chat and Slack's live UI mutate the DOM constantly; re-applying on
             // every frame made both panels sluggish. A trailing debounce on structure only.
             let timer = null;
