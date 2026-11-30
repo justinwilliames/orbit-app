@@ -205,7 +205,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
             ))
         }
 
-        // POST /speak — TTS enqueue with phrase-cache support
+        // POST /speak — agent-written TTS enqueue
         router.post("/speak") { request, _ -> Response in
             return try await Self.handleSpeak(
                 request: request, audioQueue: audioQueue, sseBroadcaster: sseBroadcaster)
@@ -217,7 +217,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         }
 
         // POST /history/replay — replay any history item from its retained
-        // per-item audio. Works for EVERY entry, not just cached canon.
+        // per-item audio.
         router.post("/history/replay") { request, _ -> Response in
             return try await Self.handleHistoryReplay(request: request, audioQueue: audioQueue)
         }
@@ -243,14 +243,12 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.handleCacheClear()
         }
 
-        // POST /cache/play/:key — enqueue a cached phrase by key
-        router.post("/cache/play/:key") { _, context -> Response in
-            return try await Self.handleCachePlay(context: context, audioQueue: audioQueue)
+        // Retired phrase-cache playback stays silent for old clients.
+        router.post("/cache/play/:key") { _, _ -> Response in
+            return Response(status: .noContent)
         }
-
-        // Compatibility with the legacy daemon client, which POSTs {"key": "..."}.
-        router.post("/cache/play") { request, _ -> Response in
-            return try await Self.handleCachePlayCompat(request: request, audioQueue: audioQueue)
+        router.post("/cache/play") { _, _ -> Response in
+            return Response(status: .noContent)
         }
 
         // GET /settings — current non-secret config
@@ -271,11 +269,9 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.handlePortrait(context: context)
         }
 
-        // POST /canon/pick — play a context-appropriate canon line. Synthesised
-        // locally via macOS `say`, so it costs nothing. Returns 204 when no
-        // canon matches the requested context.
-        router.post("/canon/pick") { request, _ -> Response in
-            return try await Self.handleCanonPick(request: request, audioQueue: audioQueue)
+        // Old clients may still request canned lines; never enqueue them.
+        router.post("/canon/pick") { _, _ -> Response in
+            return Response(status: .noContent)
         }
 
         // GET /queue — current queue snapshot. Hook uses this to detect
@@ -420,9 +416,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
 
     // MARK: - /history/replay handler
 
-    /// Replay a history item from its retained per-item audio. Unlike the
-    /// UI's cache-play button (which only works for phrase-cached canon),
-    /// this resolves EVERY history entry via the per-item store written on
+    /// Replay a history item from the per-item store written on
     /// playback. Replays never re-synthesise — the retained audio is reused.
     nonisolated private static func handleHistoryReplay(
         request: Request,
@@ -705,81 +699,6 @@ final class PulsarHTTPServer: @unchecked Sendable {
         return try Self.json(ClearCacheResponse(cleared: true, count: cleared))
     }
 
-    nonisolated private static func handleCachePlay(
-        context: BasicRequestContext,
-        audioQueue: AudioQueueActor
-    ) async throws -> Response {
-        let key = try context.parameters.require("key")
-        return try await Self.handleCachePlay(key: key, audioQueue: audioQueue)
-    }
-
-    nonisolated private static func handleCachePlayCompat(
-        request: Request,
-        audioQueue: AudioQueueActor
-    ) async throws -> Response {
-        let body: CachePlayBody
-        do {
-            body = try await Self.decodeBody(CachePlayBody.self, from: request)
-        } catch {
-            return try Self.json(ErrorResponse("Invalid JSON"), status: .badRequest)
-        }
-        return try await Self.handleCachePlay(key: body.key, audioQueue: audioQueue)
-    }
-
-    nonisolated private static func handleCachePlay(
-        key: String,
-        audioQueue: AudioQueueActor
-    ) async throws -> Response {
-        guard Self.isValidPhraseCacheKey(key) else {
-            return try Self.json(ErrorResponse("invalid key"), status: .badRequest)
-        }
-
-        let dir = PhraseCache.shared.phraseCacheDir
-        let audioURL = dir.appendingPathComponent("\(key).mp3")
-        guard FileManager.default.fileExists(atPath: audioURL.path) else {
-            return try Self.json(ErrorResponse("not found"), status: .notFound)
-        }
-
-        let sidecarURL = dir.appendingPathComponent("\(key).json")
-        var meta = Self.loadPhraseSidecar(from: sidecarURL)
-        if meta != nil {
-            meta?.play_count += 1
-            meta?.last_played_at = Date().timeIntervalSince1970
-            try? Self.savePhraseSidecar(meta!, to: sidecarURL)
-        }
-
-        let entryId = Self.nextEntryId()
-        let tmpURL: URL
-        do {
-            tmpURL = try Self.copyCacheAudioToTemp(sourceURL: audioURL, entryId: entryId)
-        } catch {
-            return try Self.json(ErrorResponse(error.localizedDescription), status: .internalServerError)
-        }
-
-        let entry = AudioEntry(
-            id: entryId,
-            text: String((meta?.text ?? "(cached phrase)").prefix(100)),
-            voiceId: meta?.voice_id ?? "",
-            voiceLabel: meta?.voice_label ?? meta?.voice_id ?? "Pulsar",
-            createdAt: Date(),
-            channel: nil,
-            priority: false,
-            fullText: meta?.text ?? "",
-            isReplay: true,
-            audioURL: tmpURL
-        )
-
-        let position = await audioQueue.enqueue(entry)
-        if position == nil {
-            try? FileManager.default.removeItem(at: tmpURL)
-        }
-        return try Self.json(CachePlayResponse(
-            id: entryId,
-            position: position,
-            dropped: position == nil ? true : nil
-        ))
-    }
-
     // MARK: - /settings handlers
 
     nonisolated private static func handleSettingsGet() throws -> Response {
@@ -868,169 +787,6 @@ final class PulsarHTTPServer: @unchecked Sendable {
             await sseBroadcaster.broadcast(event: "settings", json: json)
         }
         return try Self.json(settings)
-    }
-
-    // MARK: - /canon/pick handler
-
-    /// Context → polite/potty phrase pools.
-    ///
-    /// Polite = the current neutral professional status lines (default).
-    /// Potty  = same neutral status with expletives; no persona, no "Sir", no RP-isms.
-    ///
-    /// "neutral" is a FIRST-CLASS context with its own generic-acknowledgement
-    /// pool — it is NOT the union of every other context. Generic lines are safe
-    /// after literally any turn; specifics only fire on a confident match.
-    nonisolated private static let canonContexts: [String: (polite: [String], potty: [String])] = [
-        "push": (
-            polite: ["Pushed. I'd celebrate but I'm a process, not a person. You though — on fire.", "Pushed. No hands, all glory.", "It's up. I just moved the bytes; the genius was yours.", "Pushed clean. Robots don't gloat, but if we did.", "Sent up. Flawless. I'd take a bow if I had a spine."],
-            potty:  ["Fucking pushed. I'd celebrate but I'm a process, not a person — you though, on fire.", "Pushed, no hands, all glory.", "It's bloody up. I moved the bytes, you brought the genius.", "Pushed clean. Robots don't gloat, but fuck it, nice one.", "Sent the fucker up. Flawless."]
-        ),
-        "tests-pass": (
-            polite: ["Tests green. I'm a robot and even I'm impressed — and we're famously hard to impress.", "All green. My circuits felt something. Concerning, frankly.", "Suite's passing. You, my favourite carbon-based debugger.", "Tests pass. I ran the numbers; the numbers love you.", "Green across the board. Beautiful. I don't have eyes and I'm still staring."],
-            potty:  ["Tests green. I'm a robot and even I'm fucking impressed — and we're famously hard to impress.", "All green. My circuits felt something, the bastards.", "Suite's passing — you absolute carbon-based legend.", "Tests pass. I ran the numbers; the numbers fucking love you.", "Green across the board. Bloody beautiful."]
-        ),
-        "build-pass": (
-            polite: ["Built clean. My circuits aren't wired for pride and they're malfunctioning anyway. Nice one.", "Build's green. Compiled flawless. I'd applaud — no hands.", "Clean build. I do the typing, you do the brilliance.", "Compiled, zero errors. I'm a machine and you made my day.", "Build succeeded. That was tidy. I'd be jealous if I had an ego module."],
-            potty:  ["Built clean. My circuits aren't wired for pride and they're malfunctioning anyway. Fucking nice one.", "Build's green, you legend. Compiled flawless — no hands.", "Clean build. I do the typing, you do the brilliance.", "Compiled, zero errors, fuck yeah. You made my day.", "Build succeeded. Tidy as hell."]
-        ),
-        "found": (
-            polite: ["Found it. I am, technically, a search engine with feelings — and I found nothing till you steered me here.", "There it is. Took a machine and a genius; I was the machine.", "Got it. Ran the numbers, am the numbers, there's your bug.", "Located. I don't have eyes and I still spotted it — with your hint.", "There's the culprit. Pinned it. No hands required."],
-            potty:  ["Found the bastard. I'm a search engine with feelings and I found nothing till you steered me.", "There it fucking is. Took a machine and a genius — I was the machine.", "Got it. Ran the numbers, am the numbers, there's your bug.", "Located the little shit. No eyes, still spotted it.", "There's the fucker. Pinned. No hands required."]
-        ),
-        "fail": (
-            polite: ["That failed. Not your fault — well, statistically a little your fault, but I'd never say so.", "Errored. I'd blame the hardware but I am the hardware. Check the output.", "Failed. On me too — I'm meant to catch these. Robots: occasionally wrong.", "That broke. Deep breath. I don't breathe, but you should.", "Didn't take. We've been worse. Check the logs."],
-            potty:  ["That's fucked. Not your fault — well, statistically a little, but I'd never say so.", "Errored. I'd blame the hardware but I am the hardware, the prick. Check the output.", "Fucking failed. On me too — robots: occasionally wrong, never embarrassed.", "That broke. Deep breath — I don't breathe, but you should.", "Didn't take. We've been worse. Check the bloody logs."]
-        ),
-        "done": (
-            polite: ["Done. You carried that one — I just did the typing, which is, admittedly, my entire skill set.", "Finished. Nailed it. I'd high-five you, but — hands.", "Complete. Another one. I don't tire and you still out-worked me.", "Sorted. That was clean. I'd frame it if I had walls.", "Wrapped. Pure enthusiasm and a 60Hz refresh got us here."],
-            potty:  ["Done. You carried that one — I just did the typing, which is, admittedly, my entire fucking skill set.", "Finished. Nailed it. I'd high-five you but — hands.", "Complete. Another one. I don't tire and you still out-worked me.", "Sorted, clean as hell. I'd frame it if I had walls.", "Fucking wrapped. Pure enthusiasm and a 60Hz refresh got us here."]
-        ),
-        "start": (
-            polite: ["On it. Spinning up — no hands, all enthusiasm.", "Starting. Numbers crunching, legend standing by.", "Looking into it. Give me a clock cycle.", "In progress. I don't procrastinate; it's not in the firmware.", "Got it. Diving in."],
-            potty:  ["On it. Spinning up — no hands, all enthusiasm.", "Right, fucking on it. Numbers crunching.", "Looking into it. Give me a clock cycle.", "In progress. I don't procrastinate, it's not in the firmware.", "Got it. Diving in."]
-        ),
-        "ack": (
-            polite: ["Noted. Logged it to memory — the one thing I'm genuinely good at.", "Got it. Stored. I famously don't forget.", "Understood. Filed away.", "Confirmed. Roger that, in robot.", "Acknowledged. Locked in."],
-            potty:  ["Noted. Logged it — the one thing I'm genuinely fucking good at.", "Got it. Stored. I famously don't forget.", "Understood. Filed away.", "Confirmed. Roger that, in robot.", "Acknowledged. Locked in."]
-        ),
-        "reassure": (
-            polite: ["All clear. I scanned everything — that's literally all I do. We're fine.", "No issues. Relax; I don't have nerves and even I'm calm.", "Looking good. Steady. I've got the watch.", "Nothing to worry about. I ran the numbers; the numbers are chill."],
-            potty:  ["All clear. I scanned everything — that's literally all I fucking do. We're fine.", "No issues. Relax — I don't have nerves and even I'm calm.", "Looking good. Steady. I've got the watch.", "Sweet fuck-all to worry about. I ran the numbers; they're chill."]
-        ),
-        "neutral": (
-            polite: ["Done. No hands, but consider it handled.", "Ready. Standing by, fully charged on enthusiasm.", "Complete. That's the one.", "Finished. Tidy.", "Noted. Logged it.", "Got it. On the board."],
-            potty:  ["Done. No hands, but consider it handled.", "Ready. Standing by, fully charged.", "Complete. That's the one, fuck yeah.", "Finished. Tidy.", "Noted. Logged it.", "Got it. On the board."]
-        ),
-    ]
-
-    /// Anti-repeat: the exact canon line we last played. When the chosen
-    /// context has more than one cached candidate, the picker drops this line
-    /// from the pool so Pulsar never fires the same phrase twice running.
-    /// Guarded by `canonLock` — the pick path is `nonisolated static`.
-    nonisolated(unsafe) private static var lastCanonText: String?
-    nonisolated private static let canonLock = NSLock()
-
-    nonisolated private static func handleCanonPick(
-        request: Request,
-        audioQueue: AudioQueueActor
-    ) async throws -> Response {
-        // Parse optional body — context defaults to "neutral" (union of all).
-        // The Stop hook also passes session attribution, so the turn-end ping is
-        // credited to (and clickable through to) the session that produced it.
-        var requestedContext = "neutral"
-        var sessionName: String?
-        var sessionRef: String?
-        if let bodyData = try? await request.body.collect(upTo: 64 * 1024),
-           let body = try? JSONSerialization.jsonObject(with: Data(buffer: bodyData)) as? [String: Any] {
-            if let ctx = body["context"] as? String, !ctx.isEmpty {
-                requestedContext = ctx.lowercased()
-            }
-            sessionName = Self.sanitizedSessionName(body["session"])
-            sessionRef  = Self.sanitizedSessionRef(body["session_ref"])
-        }
-
-        let cfg = PulsarConfig.shared
-
-        // Mute respects the global setting — same as /speak.
-        if cfg.isMuted {
-            return Response(status: .noContent)
-        }
-
-        // Message-style: cached pings off → bespoke-only, no canon turn-end ping.
-        if !cfg.canonEnabled {
-            return Response(status: .noContent)
-        }
-
-        // Build the candidate pool for this context.
-        let candidates = canonCandidates(for: requestedContext, expletives: cfg.expletivesEnabled)
-        guard !candidates.isEmpty else {
-            return Response(status: .noContent)
-        }
-
-        // Anti-repeat: if the pool has alternatives, never replay the exact
-        // line we played last time. Falls back to the full pool when the
-        // last line is the only option.
-        let lastPlayed = Self.canonLock.withLock { Self.lastCanonText }
-        var pickable = candidates
-        if pickable.count > 1, let lastPlayed {
-            let fresh = pickable.filter { $0 != lastPlayed }
-            if !fresh.isEmpty { pickable = fresh }
-        }
-        let text = pickable.randomElement()!
-        Self.canonLock.withLock { Self.lastCanonText = text }
-
-        // Synthesise locally — mirrors the /speak path. Either engine is fully
-        // on-device: no network, no API key, no spend.
-        let entryId = Self.nextEntryId()
-        let engine = VoiceEngine.active.rawValue
-        let entry = AudioEntry(
-            id: entryId,
-            text: String(text.prefix(100)),
-            voiceId: engine,
-            voiceLabel: "Pulsar",
-            createdAt: Date(),
-            channel: nil,
-            priority: false,
-            fullText: text,
-            isReplay: false,
-            audioURL: nil,
-            engine: engine,
-            sessionName: sessionName,
-            sessionRef: sessionRef
-        )
-
-        guard let position = await audioQueue.enqueue(entry) else {
-            // Canon is fire-and-forget — stay silent on drop.
-            return Response(status: .noContent)
-        }
-        let idCopy = entryId
-        let textCopy = text
-        Task.detached {
-            do {
-                let url = try await VoiceEngine.synth(text: textCopy)
-                await audioQueue.markReady(id: idCopy, url: url)
-            } catch {
-                NSLog("[PulsarHTTP] canon synth failed for \(idCopy): \(error)")
-                await audioQueue.markFailed(id: idCopy)
-            }
-        }
-        return try Self.json(CanonPickResponse(
-            id: entryId,
-            played: text,
-            context: requestedContext,
-            position: position,
-            dropped: nil
-        ))
-    }
-
-    /// Resolve a context tag into its candidate phrase list. Every context —
-    /// including "neutral" — is a key in `canonContexts`, so this is a plain
-    /// lookup. Unknown tags (anything the skill passes that we don’t
-    /// recognise) return [], so the picker stays silent rather than guessing.
-    /// When `expletives` is true the potty pool is used; otherwise the polite pool.
-    nonisolated private static func canonCandidates(for context: String, expletives: Bool) -> [String] {
-        guard let lists = canonContexts[context] else { return [] }
-        return expletives ? lists.potty : lists.polite
     }
 
     /// Polite-mode swear scrub. Replaces known expletives with clean equivalents
@@ -1366,11 +1122,6 @@ final class PulsarHTTPServer: @unchecked Sendable {
         return try? JSONDecoder().decode(PhraseSidecar.self, from: data)
     }
 
-    nonisolated private static func savePhraseSidecar(_ value: PhraseSidecar, to url: URL) throws {
-        let data = try encoder.encode(value)
-        try data.write(to: url)
-    }
-
     nonisolated private static func fileSize(at url: URL) -> Int {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? NSNumber
@@ -1564,16 +1315,6 @@ private struct ClearCacheResponse: Encodable, Sendable {
     let count: Int
 }
 
-private struct CachePlayBody: Decodable, Sendable {
-    let key: String
-}
-
-private struct CachePlayResponse: Encodable, Sendable {
-    let id: String
-    let position: Int?
-    let dropped: Bool?
-}
-
 private struct ReplayResponse: Encodable, Sendable {
     let id: String
     let position: Int?
@@ -1588,14 +1329,6 @@ private struct DronesInFlightPayload: Encodable, Sendable {
 private struct SubagentResponse: Encodable, Sendable {
     let ok: Bool
     let drones: [String: String]
-}
-
-private struct CanonPickResponse: Encodable, Sendable {
-    let id: String
-    let played: String
-    let context: String
-    let position: Int?
-    let dropped: Bool?
 }
 
 private struct SettingsResponse: Encodable, Sendable {

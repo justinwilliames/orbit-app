@@ -13,8 +13,8 @@ scripts/install-pulsar-app.sh            # build + copy to /Applications
 scripts/install-pulsar-app-launchd.sh    # register the LaunchAgent
 
 # Speak (the Pulsar app must be running)
-scripts/say.sh "Hello"
-scripts/say.sh "Hello" --agent nova        # tag the line to a drone voice
+scripts/say.sh "<fresh line about current work>"
+scripts/say.sh "<fresh line about current work>" --agent nova        # tag the line to a drone voice
 ```
 
 ## Environment
@@ -27,10 +27,12 @@ No API key required. Optional shell overrides:
 ## Architecture
 
 1. **`scripts/say.sh`** — Bash CLI. Parses args, POSTs to the app's HTTP server on 7865. No fallback — stays silent if the app is down (voice fires only when the app is running).
-2. **`macos/Pulsar/`** — the SwiftUI menu-bar app and sole listener on 7865. Embedded HTTP server (`Sources/HTTPServer/`), local TTS via `KokoroVoiceClient` (on-device Kokoro-82M, plays via `afplay`; `NativeVoiceClient` survives only for voice-name/rate resolution, not synthesis), audio queue, phrase cache (`Sources/Engine/`), SSE, and the popover dashboard. All queue logic lives here.
-3. **`cache/phrases/`** — dedupe phrase cache (LRU, 50 MB) for repeated canon lines. **`cache/history/`** — per-history-item audio keyed by entry id so every history line is replayable via `/history/replay`.
+2. **`macos/Pulsar/`** — the SwiftUI menu-bar app and sole listener on 7865. Embedded HTTP server (`Sources/HTTPServer/`), local TTS via `KokoroVoiceClient` (on-device Kokoro-82M, plays via `afplay`; `NativeVoiceClient` survives only for voice-name/rate resolution, not synthesis), audio queue (`Sources/Engine/`), SSE, and the popover dashboard. All queue logic lives here.
+3. **`cache/phrases/`** — retired phrase cache; old files can be listed or cleared but never played. **`cache/history/`** — per-history-item audio keyed by entry id so every history line is replayable via `/history/replay`.
 
 ## Voice — on-device Kokoro, free, no key
+
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register.
 
 `VoiceEngine` has ONE case: `.kokoro`. TTS synthesises to WAV via the bundled Kokoro-82M weights and plays via `afplay`. Free, unlimited, no network. If the weights are absent the app says so and offers the download — it never substitutes a voice nobody cast.
 
@@ -115,7 +117,7 @@ Install all hooks (7 total) with `scripts/install-hooks.sh`.
 
 | Hook             | Script                    | Purpose                          |
 |------------------|---------------------------|----------------------------------|
-| Stop             | stop-hook.sh              | Cached canon fallback            |
+| Stop             | stop-hook.sh              | Silent compatibility hook        |
 | Stop             | chime.sh                  | Turn-end sound                   |
 | SessionStart     | session-start-voice.sh    | Bespoke voice directive          |
 | UserPromptSubmit | turn-start.sh             | Turn-start audio                 |
@@ -129,5 +131,5 @@ Install all hooks (7 total) with `scripts/install-hooks.sh`.
 - macOS-only — uses `afplay` for playback, `afinfo` for duration.
 - Single shared queue — all agents enqueue to one AudioQueue. Channel-based filtering prevents overlap.
 - SSE, not WebSocket — simpler. Initial state on connect, then incremental events.
-- Phrase cache is a latency nicety (audio is free), not a spend guard.
+- Canned phrase selection and warming are retired; `--cacheable` is a compatibility no-op.
 - Requires macOS 26 (Tahoe)+, Apple Silicon.

@@ -59,13 +59,11 @@ TEXT=""
 VOICE=""
 CHANNEL=""
 PRIORITY=false
-CACHEABLE=false
 AGENT=""
 ACTION=""
 LIMIT=50
 REPLAY_ID=""
 SETUP_VALUE=""
-CANON_CONTEXT=""
 SESSION=""
 SESSION_REF=""
 
@@ -77,8 +75,8 @@ while [[ $# -gt 0 ]]; do
     --session)       SESSION="$2"; shift 2 ;;
     --session-ref)   SESSION_REF="$2"; shift 2 ;;
     --priority)      PRIORITY=true; shift ;;
-    --cacheable)     CACHEABLE=true; shift ;;
-    --canon)         ACTION="canon"; CANON_CONTEXT="$2"; shift 2 ;;
+    --cacheable)     shift ;; # Accepted for compatibility; phrase caching is retired.
+    --canon)         exit 0 ;; # Retired canned picker; old callers stay silent.
     --status)        ACTION="status"; shift ;;
     --stop)         ACTION="stop"; shift ;;
     --skip)          ACTION="skip"; shift ;;
@@ -256,40 +254,13 @@ case "${ACTION:-speak}" in
     BODY=$(/usr/bin/jq -nc --arg value "$SETUP_VALUE" '{muted: ($value == "true")}')
     pulsar_curl -sf -X POST -H "Content-Type: application/json" -d "$BODY" "$DAEMON/settings" | /usr/bin/jq .
     ;;
-  canon)
-    # Context-aware canon pick. The daemon picks a phrase tagged with the
-    # given context and enqueues it, synthesised locally by macOS `say`.
-    # Stays silent (HTTP 204) if nothing matches the context. Use this for
-    # turn-end pings instead of hand-writing canon strings.
-    #
-    # Known contexts: push, tests-pass, build-pass, found, fail, done,
-    # start, ack, reassure, neutral.
-    if ! daemon_up; then
-      exit 0
-    fi
-    # Canon fires from the Stop hook, which runs with the session's env — so the
-    # most frequent line of all (the turn-end ping) is attributed too.
-    fill_session
-    BODY=$(/usr/bin/jq -nc \
-      --arg context "$CANON_CONTEXT" --arg session "$SESSION" --arg session_ref "$SESSION_REF" \
-      '{context: $context}
-       + (if $session == "" then {} else {session: $session} end)
-       + (if $session_ref == "" then {} else {session_ref: $session_ref} end)')
-    pulsar_curl -sf --max-time 3 -X POST -H "Content-Type: application/json" \
-      -d "$BODY" "$DAEMON/canon/pick" >/dev/null 2>&1 || true
-    exit 0
-    ;;
   speak)
     [[ -z "$TEXT" ]] && {
-      echo "Usage: say.sh \"text\" [--voice NAME] [--channel CH] [--agent DRONE] [--session NAME] [--session-ref ID] [--priority] [--cacheable] | --stop" >&2
+      echo "Usage: say.sh \"text\" [--voice NAME] [--channel CH] [--agent DRONE] [--session NAME] [--session-ref ID] [--priority] | --stop" >&2
       echo "       say.sh --status | --skip | --clear | --pause | --resume" >&2
       echo "       say.sh --history [--limit N] | --replay ID" >&2
       echo "       say.sh --usage | --settings" >&2
       echo "       say.sh --mute | --unmute" >&2
-      echo "" >&2
-      echo "Add --cacheable for any line generic enough to fire again" >&2
-      echo "on a different turn (\"Pushed.\", \"Sorted Sir.\", \"Tests passing.\")." >&2
-      echo "Context-specific lines should never be cached." >&2
       exit 1
     }
 
@@ -312,11 +283,7 @@ case "${ACTION:-speak}" in
 
     # Build JSON with macOS's bundled jq so speaking works without developer
     # tools, Homebrew, Codex, or a system Python installation.
-    # CAP FOR LENGTH AT THE SOURCE: a spoken line is a glance, not a paragraph.
-    # Trim to <= MAX_SPOKEN_CHARS, cut at the LAST sentence end within the budget
-    # (else the last word boundary) so it always ends cleanly — NO ellipsis, ever.
-    # Bounds both the audio and the subtitle bubble, so no line from Pulsar OR a
-    # drone can overflow or need truncating downstream.
+    # Keep the 200-character hard cap: the speaking strip relies on it.
     SPOKEN_TEXT="$TEXT"
     if [ "${#SPOKEN_TEXT}" -gt 200 ]; then
       SPOKEN_TEXT="${SPOKEN_TEXT:0:200}"
@@ -328,12 +295,10 @@ case "${ACTION:-speak}" in
       --arg text "$SPOKEN_TEXT" --arg voice "$VOICE" --arg channel "$CHANNEL" \
       --arg agent "$AGENT" --arg session_id "$SESSION_ID" --arg session "$SESSION" \
       --arg session_ref "$SESSION_REF" --argjson priority "$PRIORITY" \
-      --argjson cacheable "$CACHEABLE" \
       '{text: $text}
        + (if $voice == "" then {} else {voice: $voice} end)
        + (if $channel == "" then {} else {channel: $channel} end)
        + (if $priority then {priority: true} else {} end)
-       + (if $cacheable then {cacheable: true} else {} end)
        + (if $agent == "" then {} else {agent: $agent} end)
        + (if $session_id == "" then {} else {session_id: $session_id} end)
        + (if $session == "" then {} else {session: $session} end)

@@ -22,7 +22,7 @@ SCRIPTS = os.path.join(ROOT, "scripts")
 CAST = ["pulsar", "voyager", "sentinel", "nova", "nebula",
         "echo", "atlas", "iris", "meridian", "vector"]
 
-# THE STANDARD — signed off by Justin on 2026-08-13. These seven are what the rest of
+# THE STANDARD — signed off by the user on 2026-08-13. These seven are what the rest of
 # the cast is measured against.
 #
 # They are NOT frozen: ask for one by name (--only nebula) and it re-renders, which is
@@ -35,7 +35,7 @@ STANDARD = {"pulsar", "voyager", "nova", "nebula", "atlas", "iris", "meridian"}
 
 # What to say to the model when a given check fails. Keyed by a fragment of the
 # gate's failure text.
-# NOTE: the "chest orb" correction was REMOVED. Justin repealed the orb ban
+# NOTE: the "chest orb" correction was REMOVED. the user repealed the orb ban
 # ("the glowing orb parts can exist but they do not need to influence the crop"),
 # and the gate stopped failing on orbs — but the correction kept injecting an
 # anti-orb paragraph, which brief_drift then correctly flagged as a brief still

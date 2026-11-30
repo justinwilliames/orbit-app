@@ -239,10 +239,10 @@ def register(ref, img):
 
 
 # Where a face must sit inside a frame asset, as fractions of the tile.
-FRAME_CX = 0.500      # dead centre horizontally — Justin: "faces should be centred"
+FRAME_CX = 0.500      # dead centre horizontally — the user: "faces should be centred"
 FRAME_CY = 0.470      # anchor centroid a little above middle
 FRAME_RADIUS = 0.101  # anchor radius as a fraction of tile width.
-                      # Was 0.115, which is 14% tighter than the character Justin
+                      # Was 0.115, which is 14% tighter than the character the user
                       # named as the reference: Voyager measures 0.1011 with 7.7%
                       # clear above his crown. At 0.115 four characters (Nova,
                       # Pulsar, Iris, Vector) had their crowns clipped flat against
@@ -366,7 +366,7 @@ def lock_eye_hardware(frames):
 
     Meridian wears a monocle. The generated blink redraws it slightly, so the frame
     appeared to shift on his face every time he blinked — the eyepiece is HARDWARE
-    and hardware does not move when someone closes their eye. Justin's call: keep
+    and hardware does not move when someone closes their eye. the user's call: keep
     the eye visible beneath the lens, so an opaque disc is out; only the metal is
     pinned, and the lid blinks behind it as it should.
 
@@ -461,7 +461,7 @@ def verify(name, directory=None):
     # was the one on the masters — which is easy to override while chasing a
     # different failure. That is exactly what happened: Meridian shipped at -7.9
     # degrees of yaw because a glow rebuild was accepted at 6/10 and his pose
-    # failure went along for the ride. Justin spotted it on screen.
+    # failure went along for the ride. the user spotted it on screen.
     #
     # Same limits as the master gate (cast_pose): yaw 6, roll 4, pitch 12. Measured
     # on the cast the day this was added: nine drones inside +/-1.3 yaw, Meridian
@@ -492,7 +492,7 @@ def verify(name, directory=None):
     # 3. the blink must leave the MOUTH exactly where mouth-0 has it.
     #    The blink is crossfaded over whatever mouth frame is showing, so a blink
     #    whose mouth differs makes the mouth appear to move every time the drone
-    #    blinks — Justin spotted it on Echo. Measured across the cast, six of ten
+    #    blinks — the user spotted it on Echo. Measured across the cast, six of ten
     #    were doing it, up to 19% on Vector. mouth-0 and blink must agree below
     #    the nose; only the eyes may differ.
     dm = cv2.absdiff(cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY),

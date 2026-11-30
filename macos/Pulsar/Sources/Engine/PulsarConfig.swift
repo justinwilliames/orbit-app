@@ -149,7 +149,7 @@ final class PulsarConfig: @unchecked Sendable {
     /// Sentence gap for the Kokoro path, in milliseconds. Kokoro renders a line as
     /// one continuous utterance, so a full stop barely registers; KokoroVoiceClient
     /// splits on sentence boundaries and inserts this much silence between them.
-    /// 320ms chosen by ear (Justin, 13 Aug 2026) — enough to land each sentence
+    /// 320ms chosen by ear (the user, 13 Aug 2026) — enough to land each sentence
     /// without sounding like it is buffering. 0 disables splitting entirely.
     var kokoroSentenceGapMs: Int {
         guard let raw = lock.withLock({ _config["PULSAR_KOKORO_GAP_MS"] }),
@@ -170,17 +170,8 @@ final class PulsarConfig: @unchecked Sendable {
         return v
     }
 
-    /// Whether the cached "canon" fallback is allowed — the Stop hook's
-    /// turn-end floor for turns the model didn't compose a bespoke line on.
-    /// Off = bespoke-only: only the model's freshly composed lines speak (the
-    /// default register). Speech is free (local `say`), so this is a style
-    /// choice, not a cost lever. Default ON — a fresh install must never end a
-    /// turn in total silence, and the opt-out idiom here has to match the other
-    /// display flags below or the meaning of a missing key flips with the flag.
-    var canonEnabled: Bool {
-        let val = lock.withLock { _config["PULSAR_CANON_ENABLED"] } ?? "1"
-        return !["0", "false", "no", "off", ""].contains(val.lowercased())
-    }
+    /// Retired compatibility setting; canned speech is always disabled.
+    var canonEnabled: Bool { false }
 
     /// Whether the animated floating Pulsar head is shown on screen while it
     /// speaks. Default ON preserves today's behaviour. When OFF, the floating

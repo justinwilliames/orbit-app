@@ -1,3 +1,8 @@
+# Retired: canned voice canon
+
+The lines below are historical documentation only. No runtime path reads or selects them.
+Agent-written lines about current work are the only spoken output; do not reuse this pool.
+
 # Pulsar's Canon
 
 The house lines. Pulsar is a robot that knows it's a robot — and it has a small
@@ -54,10 +59,3 @@ This is the canon. It is the brand, written down.
 ## Neutral — *the all-purpose nod*
 - **Polite:** Done. No hands, but consider it handled. · Ready. Standing by, fully charged on enthusiasm. · Complete. That's the one. · Finished. Tidy. · Noted. Logged it. · Got it. On the board.
 - **Potty:** Done. No hands, but consider it handled. · Ready. Standing by, fully charged. · Complete. That's the one, fuck yeah. · Finished. Tidy. · Noted. Logged it. · Got it. On the board.
-
----
-
-*The canon lives in code at `canonContexts` (the daemon's HTTP server) and is
-warmed into the phrase cache by `scripts/warm-cache.sh`. The Polite register is
-always available; Potty Mouth adds its lines on top. To add a line, put it in
-both places — the canon and the warmer — so it's there when the moment calls.*

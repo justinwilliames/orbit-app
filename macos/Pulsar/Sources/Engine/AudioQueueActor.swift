@@ -1286,7 +1286,7 @@ actor AudioQueueActor {
             // ElevenLabs spend. Mute is enforced upstream at /speak (muted
             // requests never enqueue), so reaching here means the user wants to
             // hear Pulsar and only the premium voice failed.
-            // NO NATIVE FALLBACK. Kokoro is the only engine (Justin, 2026-08-14:
+            // NO NATIVE FALLBACK. Kokoro is the only engine (the user, 2026-08-14:
             // "remove MacOS voices — make Kokoro compulsory"), and this path was a
             // leftover from the ElevenLabs era that removing the macOS engine from
             // VoiceEngine did not touch. It spoke failed lines through /usr/bin/say

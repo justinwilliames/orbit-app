@@ -3,7 +3,7 @@ import Foundation
 /// Which synthesiser produces a line's audio. The façade both `/speak` and the
 /// canon picker call.
 ///
-/// **Kokoro is the only engine.** Justin, 2026-08-14: "remove MacOS voices — make
+/// **Kokoro is the only engine.** the user, 2026-08-14: "remove MacOS voices — make
 /// Kokoro compulsory." The macOS `say` path is gone: no `native` case, no silent
 /// fallback, no per-line downgrade.
 ///

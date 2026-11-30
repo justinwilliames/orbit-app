@@ -3,7 +3,7 @@
 # ~/.claude/settings.json. Idempotent and non-destructive: it only ADDS the
 # two Pulsar hooks if absent and leaves every other hook untouched.
 #
-#   • Stop            → stop-hook.sh           (cached-canon voice fallback)
+#   • Stop            → stop-hook.sh           (silent compatibility hook)
 #   • Stop            → chime.sh               (free turn-end sound, no voice)
 #   • SessionStart    → session-start-voice.sh (bespoke turn-end voice directive)
 #   • UserPromptSubmit→ turn-start.sh          (stamps turn start for chime.sh)
@@ -12,8 +12,7 @@
 #   • statusLine      → statusline.sh          (Pulsar's persona-aware bar)
 #
 # Together these make Pulsar speak model-side (the model composes a fresh
-# line each turn — no API key, it rides the user's own Claude Code session,
-# with cached canon as the floor) AND give the session a Pulsar-themed
+# line about current work — no API key, it rides the user's own Claude Code session) AND give the session a Pulsar-themed
 # status line plus a free sound chime when a turn ends. Run once after
 # installing the app. Idempotent — safe to re-run.
 

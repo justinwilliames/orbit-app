@@ -153,7 +153,7 @@ colour hazing behind. A coloured glow flooding the frame is fine; **scenery is n
 ## 3c. Colour — use the published palette, never a hand-picked hex
 
 `drone-forge/palette.json` holds Sasha Trubetskoy's *20 Simple, Distinct Colors*, supplied by
-Justin on 2026-08-13. **It is the colour source.** Ten are in use; ten are reserve for drones
+the user on 2026-08-13. **It is the colour source.** Ten are in use; ten are reserve for drones
 11–20.
 
 Hand-picking per-character hexes failed twice, in the same way both times: the cast drifted

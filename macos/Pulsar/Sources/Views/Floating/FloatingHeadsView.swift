@@ -36,7 +36,7 @@ struct FloatingHeadsView: View {
         (Self.centrePortraitSize + thumbnailSize) / 2 - speakerOverlap
     }
     /// In-action sub-agent thumbnail size — the PASSIVE (orbiting) head. Bumped
-    /// 40→52 (~30%), then 52→62 (+20%, Justin 2026-08-14) now the portraits carry
+    /// 40→52 (~30%), then 52→62 (+20%, the user 2026-08-14) now the portraits carry
     /// real faces worth seeing rather than abstract robot heads. The cluster
     /// spacing and arc step below are derived from this, so they scale with it and
     /// the heads cannot start overlapping as it grows.
@@ -185,7 +185,7 @@ struct FloatingHeadsView: View {
     /// as category == nil. Left un-normalised, a pulsar-tagged line took the
     /// orbiting-drone path instead of the hub path: the head stayed small, never
     /// took the centre, and did not animate while the subtitle played. Observed by
-    /// Justin on the first Kokoro roll call.
+    /// the user on the first Kokoro roll call.
     private var activeDroneCategory: String? {
         guard let c = speaker?.category?.lowercased()
             .trimmingCharacters(in: .whitespaces), !c.isEmpty, c != "pulsar" else { return nil }
@@ -673,7 +673,7 @@ struct FloatingHeadsView: View {
         // and the fan is capped to a semi-circle over the top. Neither gives way.
         //
         // Earlier versions grew the radius until neighbours cleared each other,
-        // which is what pushed the swarm out into a wide, detached ring. Justin's
+        // which is what pushed the swarm out into a wide, detached ring. the user's
         // call (2026-08-14): "drones can also overlap when they are swarming
         // behind a speaker" — so crowding is allowed, and the ONLY thing that
         // gives is the angle between them. The speaker holds zIndex(20) and each
