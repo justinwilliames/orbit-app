@@ -59,6 +59,7 @@ struct RoutingFlowView: View {
                             }
                             Spacer(minLength: 0)
                         }
+                        .foregroundStyle(snapshot.source(for: row.hop).isRetired ? Color.secondary : Color.primary)
                     }
                 }
             }
@@ -75,7 +76,8 @@ struct RoutingFlowView: View {
                 snapshot = next
                 pulses = Dictionary(uniqueKeysWithValues: next.hops.compactMap { hop in
                     let age = now.timeIntervalSince(hop.timestamp)
-                    guard age >= 0, age < 4, animated.insert(hop.id).inserted else { return nil }
+                    guard age >= 0, age < 4, !next.source(for: hop).isRetired,
+                          animated.insert(hop.id).inserted else { return nil }
                     return (hop.id, now)
                 })
                 // A single 700 ms pass per observed event. Never loop a dot or
@@ -141,6 +143,7 @@ private struct RoutingDiagram: View {
     private struct Target: Identifiable {
         let id: String
         let label: String
+        let isRetired: Bool
     }
 
     private func key(_ hop: RoutingHop) -> String {
@@ -153,7 +156,9 @@ private struct RoutingDiagram: View {
         return Array(snapshot.hops.compactMap { hop in
             let id = key(hop)
             guard id != snapshot.team?.id, id != snapshot.seat?.id, seen.insert(id).inserted else { return nil }
-            return Target(id: id, label: snapshot.source(for: hop).label)
+            let source = snapshot.source(for: hop)
+            let label = source.sectionEmoji.map { "\($0) \(source.label)" } ?? source.label
+            return Target(id: id, label: label, isRetired: source.isRetired)
         }.prefix(12))
     }
 
@@ -164,7 +169,7 @@ private struct RoutingDiagram: View {
             return age >= 0 && age < 600
         }
         let routes = Set(recent.map { key($0) })
-        let animatedHops = recent.filter { pulses[$0.id] != nil }
+        let animatedHops = recent.filter { pulses[$0.id] != nil && !snapshot.source(for: $0).isRetired }
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !visible || pulses.isEmpty)) { timeline in
             Canvas { context, size in
                 let centre = CGPoint(x: size.width * 0.43, y: size.height / 2)
@@ -182,7 +187,10 @@ private struct RoutingDiagram: View {
                 stroke(context, from: user, to: team, dashed: true)
                 stroke(context, from: team, to: centre, dashed: true)
                 for route in routes {
-                    if let target = points[route] { stroke(context, from: centre, to: target) }
+                    if let target = points[route] {
+                        let retired = snapshot.sources[route]?.isRetired == true
+                        stroke(context, from: centre, to: target, dashed: retired, retired: retired)
+                    }
                 }
                 for hop in animatedHops {
                     guard let target = points[key(hop)], let began = pulses[hop.id] else { continue }
@@ -201,8 +209,9 @@ private struct RoutingDiagram: View {
                 node(context, at: centre, title: "Command Centre", glyph: "🛰", width: 90)
                 for target in targets {
                     if let point = points[target.id] {
-                        context.fill(Path(ellipseIn: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4)), with: .color(.primary))
-                        let label = context.resolve(Text(target.label).font(.system(size: 10.5)).foregroundStyle(.secondary))
+                        context.fill(Path(ellipseIn: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4)), with: .color(target.isRetired ? .secondary : .primary))
+                        let label = context.resolve(Text(target.label).font(.system(size: 10.5))
+                            .foregroundStyle(target.isRetired ? Color.secondary : Color.primary))
                         context.draw(label, in: CGRect(x: point.x + 7, y: point.y - 12,
                                                        width: max(35, size.width - point.x - 9), height: 25))
                     }
@@ -214,10 +223,10 @@ private struct RoutingDiagram: View {
         .accessibilityLabel("Routing from you through the Orchestrator and Command Centre. \(targets.count) recent target sessions. \(pulses.isEmpty ? "Idle." : "Routing.")")
     }
 
-    private func stroke(_ context: GraphicsContext, from: CGPoint, to: CGPoint, dashed: Bool = false) {
+    private func stroke(_ context: GraphicsContext, from: CGPoint, to: CGPoint, dashed: Bool = false, retired: Bool = false) {
         var path = Path()
         path.move(to: from); path.addLine(to: to)
-        context.stroke(path, with: .color(.primary.opacity(dashed ? 0.12 : 0.25)),
+        context.stroke(path, with: .color((retired ? Color.secondary : Color.primary).opacity(dashed ? 0.12 : 0.25)),
                        style: StrokeStyle(lineWidth: 1, dash: dashed ? [3, 5] : []))
     }
 

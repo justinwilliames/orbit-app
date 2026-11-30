@@ -4,6 +4,8 @@ struct SessionSource: Hashable, Sendable {
     let id: String
     var title: String?
     var section: String?
+    var sectionEmoji: String? = nil
+    var isRetired = false
 
     var label: String { title ?? "source unknown" }
     var openRef: String { id.hasPrefix("local_") ? String(id.dropFirst(6)) : id }
@@ -28,7 +30,7 @@ struct RoutingFlowSnapshot: Sendable {
 
     func source(for hop: RoutingHop) -> SessionSource {
         if let id = hop.partyID, let source = sources[id] { return source }
-        return SessionSource(id: hop.partyID ?? "", title: hop.name, section: nil)
+        return SessionSource(id: hop.partyID ?? hop.name ?? "", title: hop.name ?? hop.partyID, section: nil)
     }
 }
 
@@ -41,9 +43,65 @@ actor RoutingFlowReader {
         let id: String
         let title: String
         let cliIDs: [String]
+        let names: [String]
         let scope: String
         let parent: String?
     }
+    /// IDs always win over names. A name is evidence only when it identifies
+    /// exactly one desktop session; duplicate titles must never merge sessions.
+    private struct Resolver {
+        let ids: Set<String>
+        private var cliIDs: [String: Set<String>] = [:]
+        private var names: [String: Set<String>] = [:]
+        private var normalizedNames: [String: Set<String>] = [:]
+        private var shortNames: [String: Set<String>] = [:]
+
+        private static func words(_ value: String) -> [String] {
+            value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+        }
+
+        init(byID: [String: Record]) {
+            ids = Set(byID.keys)
+            for record in byID.values {
+                for cli in record.cliIDs { cliIDs[cli, default: []].insert(record.id) }
+                for name in record.names {
+                    names[name, default: []].insert(record.id)
+                    let words = Self.words(name)
+                    guard !words.isEmpty else { continue }
+                    normalizedNames[words.joined(separator: " "), default: []].insert(record.id)
+                    // Short names are whole-word title prefixes, never arbitrary
+                    // substring matches. Build indexes once per metadata read.
+                    for count in 1..<words.count {
+                        shortNames[words.prefix(count).joined(separator: " "), default: []].insert(record.id)
+                    }
+                }
+            }
+        }
+
+        func resolve(_ values: [String]) -> String? {
+            let values = values.filter { !$0.isEmpty }
+            for value in values where ids.contains(value) { return value }
+            for value in values where !value.hasPrefix("local_") {
+                if ids.contains("local_" + value) { return "local_" + value }
+            }
+            let normalized = values.map { Self.words($0).joined(separator: " ") }.filter { !$0.isEmpty }
+            for (index, candidates) in [(cliIDs, values), (names, values),
+                                        (normalizedNames, normalized), (shortNames, normalized)] {
+                var ambiguous = false
+                for candidate in candidates {
+                    guard let matches = index[candidate] else { continue }
+                    if matches.count == 1 { return matches.first }
+                    ambiguous = true
+                }
+                // Do not turn an ambiguous exact name into a weaker prefix guess.
+                if ambiguous { return nil }
+            }
+            return nil
+        }
+    }
+
     private struct CachedRecord {
         let modified: Date
         let size: UInt64
@@ -101,7 +159,8 @@ actor RoutingFlowReader {
         let scopes = prefs["dframe-group-scopes"] as? [String: Any] ?? [:]
         var byID: [String: Record] = [:]
         for record in all { byID[record.id] = record }
-        func section(_ record: Record) -> String? {
+        let resolver = Resolver(byID: byID)
+        func section(_ record: Record) -> (label: String?, emoji: String?) {
             let slot = scopes[record.scope] as? [String: Any] ?? [:]
             let assignments = slot["assignments"] as? [String: String] ?? [:]
             let groups = slot["groups"] as? [[String: Any]] ?? []
@@ -112,32 +171,62 @@ actor RoutingFlowReader {
                    let group = groups.first(where: { $0["id"] as? String == gid }) {
                     let name = group["name"] as? String ?? "Section"
                     let emoji = group["emoji"] as? String ?? ""
-                    return emoji.isEmpty || name.hasPrefix(emoji) ? name : "\(emoji) \(name)"
+                    let label = emoji.isEmpty || name.hasPrefix(emoji) ? name : "\(emoji) \(name)"
+                    // Some sidebar groups store their emoji in the name itself.
+                    let prefix = name.first.map(String.init)
+                    let nameEmoji = prefix.flatMap { first in
+                        first.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }
+                            ? first : nil
+                    }
+                    return (label, emoji.isEmpty ? nameEmoji : emoji)
                 }
-                current = r.parent.flatMap { byID[$0] }
+                current = r.parent.flatMap { resolver.resolve([$0]) }.flatMap { byID[$0] }
             }
-            return nil
+            return (nil, nil)
         }
+        let retired = Set((config["retiredSessionIds"] as? [String] ?? []).map {
+            resolver.resolve([$0]) ?? $0
+        })
         var sources: [String: SessionSource] = [:]
-        for record in all {
-            let source = SessionSource(id: record.id, title: record.title, section: section(record))
-            sources[record.id] = source
-            for cli in record.cliIDs { sources[cli] = source }
+        var titleCounts: [String: Int] = [:]
+        for record in byID.values.sorted(by: { $0.id < $1.id }) {
+            titleCounts[record.title, default: 0] += 1
+            let count = titleCounts[record.title]!
+            let title = record.title + (count == 1 ? "" : " · \(count)")
+            let group = section(record)
+            sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
+                                              sectionEmoji: group.emoji, isRetired: retired.contains(record.id))
+        }
+        func source(_ raw: String) -> SessionSource {
+            let id = resolver.resolve([raw]) ?? raw
+            return sources[id] ?? SessionSource(id: id, title: nil, section: nil, isRetired: retired.contains(id))
         }
         var snapshot = RoutingFlowSnapshot(
-            seat: sources[seat] ?? SessionSource(id: seat, title: nil, section: nil),
-            team: (config["chiefOfStaffSessionId"] as? String).map {
-                sources[$0] ?? SessionSource(id: $0, title: nil, section: nil)
-            }, sources: sources)
-        guard let record = byID[seat], let cli = record.cliIDs.first,
-              let url = findTranscript(cli: cli) else {
+            seat: source(seat),
+            team: (config["chiefOfStaffSessionId"] as? String).map { source($0) }, sources: sources)
+        guard let resolvedSeat = resolver.resolve([seat]), let record = byID[resolvedSeat],
+              let cli = record.cliIDs.first, let url = findTranscript(cli: cli) else {
             reset()
             snapshot.reason = "Transcript not found"
             return snapshot
         }
         do {
             try appendTranscript(url)
-            snapshot.hops = hops.sorted {
+            // Keep cached transcript hops raw so new records, title changes and
+            // section/retirement edits are reflected on the very next read.
+            snapshot.hops = hops.map { hop in
+                var hop = hop
+                let raw = hop.partyID ?? hop.name ?? ""
+                let id = resolver.resolve([hop.partyID, hop.name].compactMap { $0 }) ?? raw
+                if !id.isEmpty {
+                    hop.partyID = id
+                    if snapshot.sources[id] == nil {
+                        snapshot.sources[id] = SessionSource(id: id, title: hop.name ?? raw, section: nil,
+                                                             isRetired: retired.contains(id))
+                    }
+                }
+                return hop
+            }.sorted {
                 $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp
             }
         } catch {
@@ -176,6 +265,8 @@ actor RoutingFlowReader {
                     guard let raw = json(url), let id = raw["sessionId"] as? String else { continue }
                     let record = Record(id: id, title: (raw["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled",
                                         cliIDs: [raw["cliSessionId"], raw["lastAssistantCliSessionId"]]
+                                            .compactMap { $0 as? String }.filter { !$0.isEmpty },
+                                        names: [raw["title"], raw["name"], raw["shortName"]]
                                             .compactMap { $0 as? String }.filter { !$0.isEmpty },
                                         scope: account.lastPathComponent + "/" + org.lastPathComponent,
                                         parent: raw["lineageDetached"] as? Bool == true ? nil

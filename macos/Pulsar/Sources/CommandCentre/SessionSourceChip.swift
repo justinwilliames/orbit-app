@@ -15,9 +15,9 @@ struct SessionSourceChip: View {
                     .lineLimit(1).truncationMode(.tail)
             }
             .font(.system(size: 11))
-            .foregroundStyle(source.title == nil ? Color.secondary : Color.primary)
+            .foregroundStyle(source.title == nil || source.isRetired ? Color.secondary : Color.primary)
             .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Color.primary.opacity(source.title == nil ? 0.03 : 0.07), in: Capsule())
+            .background(Color.primary.opacity(source.title == nil || source.isRetired ? 0.03 : 0.07), in: Capsule())
             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
         }
         .buttonStyle(.plain)
