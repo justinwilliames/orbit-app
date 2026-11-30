@@ -32,12 +32,12 @@ is sent to a speech service, and there is no account or API key to configure.
      and start a Code session. Pulsar checks the desktop app, `~/.claude` and the Claude CLI.
    - **2 — Your two seats:** choose **Set up my workspace**, paste `/pulsar-workspace` into
      a Claude Code session and run it. It creates two unpinned seats in **🛰️**:
-     **🧭 Pulsar Team** (voice and front door) and **🛰️ Command Centre** (router).
-     Pulsar Team enables Remote Control on itself using the desktop session tool.
+     **🧭 Orchestrator** (voice and front door) and **🛰️ Command Centre** (router).
+     Orchestrator enables Remote Control on itself using the desktop session tool.
      The skill discovers both ids and merges `chiefOfStaffSessionId` and `commandCentreSessionId`
      into `~/.claude/command-centre.json`, preserving other keys. Return and **Check again**;
      both ids and their session files must exist.
-   - **3 — Install into Claude:** install the hooks, skills and Pulsar Team plugin.
+   - **3 — Install into Claude:** install the hooks, skills and Orchestrator plugin.
      Settings are backed up and merged. Reload plugins or start a new Claude session afterward.
      A bundled plugin marketplace is preferred; if absent, configure an accessible marketplace
      with `commandCentrePluginSource` in `~/.claude/command-centre.json`. Missing or unreachable
@@ -45,7 +45,7 @@ is sent to a speech service, and there is no account or API key to configure.
    - **4 — Notifications:** turn notifications on to request permission, or **Skip**.
    - **5 — Microphone:** enable voice input features to request permission, or **Skip**.
      Voice output does not need the microphone.
-   - **6 — Claude sign-in:** open the **Pulsar Team** tab and sign in to claude.ai;
+   - **6 — Claude sign-in:** open the **Orchestrator** tab and sign in to claude.ai;
      completion follows the panel's sign-in status.
    - **7 — Slack (optional):** show the Slack panel and sign in to your own workspace, or **Skip**.
 5. In Settings → **Installation options and voice output**, download **Kokoro (315 MB)** for local voice output.

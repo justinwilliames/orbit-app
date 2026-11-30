@@ -251,7 +251,7 @@ struct OnboardingView: View {
         if step == .integration {
             if let error = setup.error { return error }
             if !setup.pluginSourceReachable && !setup.pluginInstalled {
-                return "Use a build with the bundled Pulsar Team plugin, or set commandCentrePluginSource in ~/.claude/command-centre.json to an accessible marketplace. Check again, then retry Install."
+                return "Use a build with the bundled Orchestrator plugin, or set commandCentrePluginSource in ~/.claude/command-centre.json to an accessible marketplace. Check again, then retry Install."
             }
         }
         return model.failures[step]
@@ -264,15 +264,15 @@ struct OnboardingView: View {
         case .claude:
             return "Install Claude desktop, sign in, and start a Code session. Pulsar checks the desktop app, ~/.claude, and the Claude CLI."
         case .seats:
-            return "Run /pulsar-workspace in a Claude Code session. It creates two unpinned seats in 🛰️: 🧭 Pulsar Team (voice and front door) and 🛰️ Command Centre (router), enables Remote Control in Pulsar Team, and merges both discovered ids into ~/.claude/command-centre.json."
+            return "Run /pulsar-workspace in a Claude Code session. It creates two unpinned seats in 🛰️: 🧭 Orchestrator (voice and front door) and 🛰️ Command Centre (router), enables Remote Control in Orchestrator, and merges both discovered ids into ~/.claude/command-centre.json."
         case .integration:
-            return "Install Pulsar's hooks, skills and Pulsar Team plugin using the existing installer. Claude settings are merged and backed up. Reload plugins or start a new Claude session afterward."
+            return "Install Pulsar's hooks, skills and Orchestrator plugin using the existing installer. Claude settings are merged and backed up. Reload plugins or start a new Claude session afterward."
         case .notifications:
             return "Turn notifications on to request alerts. Skip if you do not want notifications."
         case .microphone:
             return "Enable voice input features to request the microphone. Voice output does not need microphone access."
         case .team:
-            return "Open the Pulsar Team tab and sign in to claude.ai. Done follows that panel's sign-in status."
+            return "Open the Orchestrator tab and sign in to claude.ai. Done follows that panel's sign-in status."
         case .slack:
             return "Show the Slack panel and sign in to your own workspace. Done follows the panel's sign-in status. You can skip this."
         }
@@ -328,7 +328,7 @@ struct OnboardingView: View {
             }
         case .team:
             HStack {
-                Button("Open Pulsar Team tab") { model.runAgain(step); openPulsarTeam() }
+                Button("Open Orchestrator tab") { model.runAgain(step); openPulsarTeam() }
                 Button("Check again") { check(step) }
             }
         case .slack:
@@ -354,7 +354,7 @@ struct OnboardingView: View {
                 case .integration: model.failures[step] = "Retry Install to repair missing hooks, skills or the plugin; check the plugin source fix above."
                 case .notifications: model.failures[step] = "Turn notifications on, allow Pulsar in System Settings → Notifications, or Skip."
                 case .microphone: model.failures[step] = "Enable voice input, allow Pulsar in System Settings → Privacy & Security → Microphone, or Skip."
-                case .team: model.failures[step] = "Open the Pulsar Team tab and finish signing in, then Check again."
+                case .team: model.failures[step] = "Open the Orchestrator tab and finish signing in, then Check again."
                 case .slack: model.failures[step] = "Show the Slack panel and finish signing in, then Check again; or Skip."
                 case .welcome: break
                 }

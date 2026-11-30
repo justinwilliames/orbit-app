@@ -191,20 +191,20 @@ enum ClaudeAddOns {
        actual sessions. Reuse existing seats; if multiple candidates exist, ask.
     2. Create or reuse a section named "🛰️". Create or reuse two DISTINCT Code
        sessions in it, both UNPINNED (use the desktop sidebar/session tools):
-       - "🧭 Pulsar Team": the user's voice and front door. It talks with the user
+       - "🧭 Orchestrator": the user's voice and front door. It talks with the user
          and delegates routing to Command Centre.
        - "🛰️ Command Centre": the router for work and agents.
-       This setup session may become Pulsar Team if it is not already the router.
+       This setup session may become Orchestrator if it is not already the router.
        Move both seats into the section and explicitly unpin them.
-    3. In the Pulsar Team seat, use the desktop session tool `set_remote_control`
+    3. In the Orchestrator seat, use the desktop session tool `set_remote_control`
        on ITSELF to turn Remote Control on. If running in another seat, ask the
-       Pulsar Team seat to do this and confirm the result. Do not claim success
+       Orchestrator seat to do this and confirm the result. Do not claim success
        if the tool is unavailable or fails; explain the fix and allow a retry.
     4. Discover both actual desktop host session ids, preserving any `local_`
        prefix. Confirm their session records exist under
        `~/Library/Application Support/Claude/claude-code-sessions/` (discover the
        account and organization directories). Re-read the latest
-       `~/.claude/command-centre.json`, merge `chiefOfStaffSessionId` (Pulsar Team)
+       `~/.claude/command-centre.json`, merge `chiefOfStaffSessionId` (Orchestrator)
        and `commandCentreSessionId` (Command Centre), preserve ALL other keys,
        and write atomically. Create a new object only if the file is absent.
     5. Ask which additional work areas the user wants as sidebar sections; "none

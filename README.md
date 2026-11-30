@@ -64,12 +64,12 @@ The characters are fictional lenses for agent work, not real people or employees
      and start a Code session. Pulsar checks the desktop app, `~/.claude` and the Claude CLI.
    - **2 — Your two seats:** choose **Set up my workspace**, paste `/pulsar-workspace` into
      a Claude Code session and run it. It creates two unpinned seats in **🛰️**:
-     **🧭 Pulsar Team** (voice and front door) and **🛰️ Command Centre** (router).
-     Pulsar Team enables Remote Control on itself using the desktop session tool.
+     **🧭 Orchestrator** (voice and front door) and **🛰️ Command Centre** (router).
+     Orchestrator enables Remote Control on itself using the desktop session tool.
      The skill discovers both ids and merges `chiefOfStaffSessionId` and `commandCentreSessionId`
      into `~/.claude/command-centre.json`, preserving other keys. Return and **Check again**;
      both ids and their session files must exist.
-   - **3 — Install into Claude:** install the hooks, skills and Pulsar Team plugin.
+   - **3 — Install into Claude:** install the hooks, skills and Orchestrator plugin.
      Settings are backed up and merged. Reload plugins or start a new Claude session afterward.
      A bundled plugin marketplace is preferred; if absent, configure an accessible marketplace
      with `commandCentrePluginSource` in `~/.claude/command-centre.json`. Missing or unreachable
@@ -77,7 +77,7 @@ The characters are fictional lenses for agent work, not real people or employees
    - **4 — Notifications:** turn notifications on to request permission, or **Skip**.
    - **5 — Microphone:** enable voice input features to request permission, or **Skip**.
      Voice output does not need the microphone.
-   - **6 — Claude sign-in:** open the **Pulsar Team** tab and sign in to claude.ai;
+   - **6 — Claude sign-in:** open the **Orchestrator** tab and sign in to claude.ai;
      completion follows the panel's sign-in status.
    - **7 — Slack (optional):** show the Slack panel and sign in to your own workspace, or **Skip**.
 4. In Settings → **Installation options and voice output**, download **Kokoro (315 MB)** for local voice output.
@@ -89,17 +89,17 @@ release packaging must supply that marketplace for a complete download-only inst
 
 ## Connect Claude Code
 
-In Pulsar's **Settings** tab, choose **Set up Claude Code**, then restart Claude Code. The installer backs up `~/.claude/settings.json`, installs the **Pulsar** and **Pulsar Team** skills plus all lifecycle hooks, and preserves unrelated hooks and settings.
+In Pulsar's **Settings** tab, choose **Set up Claude Code**, then restart Claude Code. The installer backs up `~/.claude/settings.json`, installs the **Pulsar** and **Orchestrator** skills plus all lifecycle hooks, and preserves unrelated hooks and settings.
 
 To remove the integration, use **Remove from Claude Code** in the same panel.
 
 ## Connect Codex
 
-In Pulsar's **Settings** tab, choose **Set up Codex**. Pulsar installs its local plugin through the Codex CLI, which makes the **Pulsar** and **Pulsar Team** skills plus lifecycle hooks available together. Review Codex's hook trust prompt, then start a new task.
+In Pulsar's **Settings** tab, choose **Set up Codex**. Pulsar installs its local plugin through the Codex CLI, which makes the **Pulsar** and **Orchestrator** skills plus lifecycle hooks available together. Review Codex's hook trust prompt, then start a new task.
 
 Choose **Set up both** to install the Claude Code and Codex integrations in one pass. Each integration can still be reinstalled or removed independently.
 
-To launch the multi-disciplinary review from either host, ask to **“run the Pulsar team”** or invoke the **Pulsar Team** skill directly.
+To launch the multi-disciplinary review from either host, ask to **“run the Pulsar team”** or invoke the **Orchestrator** skill directly.
 
 For a manual Codex install from a source checkout:
 
@@ -134,7 +134,7 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   plugin, then preview the exact changes. It merges into your existing hooks, chains after your
   own status line instead of replacing it, backs up `settings.json`, and does nothing on a second
   run. Uninstall puts your settings back as they were. The workspace step installs a one-time
-  `/pulsar-workspace` skill. Your Chief of Staff session runs it, pins itself, asks which areas
+  `/pulsar-workspace` skill. Your Orchestrator session runs it, files both seats in a 🛰️ section, asks which areas
   you want, and creates those sections with Claude's own tools.
 - **Needs you** (the default once set up): every question, block, proposal card and open PR
   across your sessions, newest first, with a button to open each one.
@@ -156,8 +156,7 @@ Optional, personal settings live in `~/.claude/command-centre.json`, never in th
 { "chiefOfStaffSessionId": "local_…", "regions": ["US", "EU"], "drones": { "local_…": "nova" } }
 ```
 
-Without it, a starred session titled "Chief of Staff" is pinned at the top and no titles
-are tagged as regions. Agent chips only ever show agents that are really running. Scripts
+Without it, Pulsar has no Orchestrator to show and no titles are tagged as regions; Setup writes it for you. Agent chips only ever show agents that are really running. Scripts
 can open the window with a distributed notification named
 `team.yourorbit.Pulsar.openCommandCentre` (object `"nofocus"` to leave keyboard focus where it is).
 

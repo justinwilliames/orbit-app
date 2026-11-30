@@ -81,7 +81,7 @@ final class SetupModel: ObservableObject {
                 if let b = report.backupPath { lines.append("Your previous settings are backed up at \(b).") }
                 if includePlugin && pluginSourceReachable && !pluginInstalled {
                     let r = await ClaudeAddOns.installPlugin()
-                    lines.append("Pulsar Team plugin: \(r.message)")
+                    lines.append("Orchestrator plugin: \(r.message)")
                     if !r.ok { self.error = r.message }
                 }
                 message = lines.joined(separator: " ")
@@ -241,7 +241,7 @@ struct SetupView: View {
                     .disabled(!model.pluginSourceReachable)
                     .onChange(of: model.includePlugin) { model.preview = nil }
                 if !model.pluginSourceReachable {
-                    Text("The Pulsar Team plugin is missing or unreachable. Use a build with the plugin bundled, or configure commandCentrePluginSource in ~/.claude/command-centre.json, then check again.")
+                    Text("The Orchestrator plugin is missing or unreachable. Use a build with the plugin bundled, or configure commandCentrePluginSource in ~/.claude/command-centre.json, then check again.")
                         .font(.system(size: 11.5)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Check again") { model.checkPluginSource() }
