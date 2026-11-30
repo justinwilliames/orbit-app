@@ -36,6 +36,12 @@ pulsar_curl() {
 }
 # ----------------------------------------------------------------------------
 
+input=$(cat 2>/dev/null)
+sid=$(printf '%s' "$input" | /usr/bin/jq -r '.session_id // "default"' 2>/dev/null)
+[ -z "$sid" ] && sid="default"
+stamp="$HOME/.pulsar/.turn-$sid"
+trap 'rm -f "$stamp"' EXIT
+
 [ -f "$HOME/.pulsar/chime-off" ] && exit 0
 [ -f "$HOME/.claude/chime-off" ] && exit 0  # legacy Claude install
 
@@ -49,15 +55,9 @@ if [ -n "$s" ]; then
   [ "$m" = "false" ] && exit 0
 fi
 
-input=$(cat 2>/dev/null)
-sid=$(printf '%s' "$input" | /usr/bin/jq -r '.session_id // "default"' 2>/dev/null)
-[ -z "$sid" ] && sid="default"
-
-stamp="$HOME/.pulsar/.turn-$sid"
 now=$(date +%s)
 start=$now
 [ -f "$stamp" ] && start=$(cat "$stamp" 2>/dev/null || echo "$now")
-rm -f "$stamp" 2>/dev/null
 elapsed=$(( now - start ))
 [ "$elapsed" -lt 0 ] && elapsed=0
 

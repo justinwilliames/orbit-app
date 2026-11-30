@@ -380,7 +380,10 @@ final class ClaudeIntegrationInstaller {
         let ours = scriptsDir.appendingPathComponent("statusline.sh").path
         let chain = scriptsDir.appendingPathComponent("statusline-chain.sh").path
         let existing = (root["statusLine"] as? [String: Any])?["command"] as? String
-        let isOurs = existing.map { $0.hasSuffix("skills/pulsar/scripts/statusline.sh") || $0.hasSuffix("skills/pulsar/scripts/statusline-chain.sh") } ?? false
+        let isOurs = existing.map {
+            statusLineCommand($0, matches: URL(fileURLWithPath: ours))
+                || statusLineCommand($0, matches: URL(fileURLWithPath: chain))
+        } ?? false
         switch options.statusLine {
         case .skip:
             outcomes.append("statusLine: not requested")
@@ -483,6 +486,11 @@ final class ClaudeIntegrationInstaller {
         }
     }
 
+    private func statusLineCommand(_ command: String, matches script: URL) -> Bool {
+        URL(fileURLWithPath: command).resolvingSymlinksInPath().standardizedFileURL
+            == script.resolvingSymlinksInPath().standardizedFileURL
+    }
+
     /// Inverse of `wireHooks`: strip every Pulsar-owned hook + statusLine from an
     /// existing settings.json, reusing the same backup / validate / atomic-write
     /// path. If settings.json is absent there is nothing to remove — returns a
@@ -548,9 +556,10 @@ final class ClaudeIntegrationInstaller {
         }
 
         // statusLine: remove ONLY if it's Pulsar's installed statusline.sh.
+        let scriptsDir = claudeDir.appendingPathComponent("skills/pulsar/scripts", isDirectory: true)
         if let sl = root["statusLine"] as? [String: Any],
            let existing = sl["command"] as? String,
-           existing.hasSuffix("skills/pulsar/scripts/statusline-chain.sh") {
+           statusLineCommand(existing, matches: scriptsDir.appendingPathComponent("statusline-chain.sh")) {
             if let previous = SetupManifest.load(claudeDir: claudeDir)?.previousStatusLine {
                 root["statusLine"] = previous
                 outcomes.append("statusLine: your original restored")
@@ -560,7 +569,7 @@ final class ClaudeIntegrationInstaller {
             }
         } else if let sl = root["statusLine"] as? [String: Any],
            let existing = sl["command"] as? String,
-           existing.hasSuffix("skills/pulsar/scripts/statusline.sh") {
+           statusLineCommand(existing, matches: scriptsDir.appendingPathComponent("statusline.sh")) {
             root.removeValue(forKey: "statusLine")
             outcomes.append("statusLine: removed")
         } else if root["statusLine"] != nil {
