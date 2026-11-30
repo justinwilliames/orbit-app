@@ -20,7 +20,10 @@ is sent to a speech service, and there is no account or API key to configure.
 2. Mount it and drag `Pulsar.app` into `/Applications`.
 3. Open Pulsar. The release is unsigned (no Apple Developer ID). If macOS blocks it,
    review the Gatekeeper prompt and **Privacy & Security** settings.
-   **TODO `GATEKEEPER_ROUTE_VERIFIED`: test and document the exact first-open route on each supported macOS version before release.**
+   On macOS 27.2 the first open shows **"Pulsar" Not Opened — Apple could not verify "Pulsar" is
+   free of malware…** with only **Done** and **Move to Bin**: right-click → Open no longer offers
+   a way past it. Choose **Done**, then look in **System Settings** for Apple's **Open Anyway**
+   button for Pulsar (the pane's name varies by macOS version; not yet confirmed on 27.2).
    If that route fails, use this fallback only for a download you trust:
    ```bash
    xattr -dr com.apple.quarantine "/Applications/Pulsar.app"

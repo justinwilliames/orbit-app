@@ -260,7 +260,7 @@ struct OnboardingView: View {
     private func detail(_ step: OnboardingStep) -> String {
         switch step {
         case .welcome:
-            return "Pulsar is unsigned (no Apple Developer ID). Move it to Applications and open it. If macOS blocks it, review the Gatekeeper prompt and your Privacy & Security settings. TODO GATEKEEPER_ROUTE_VERIFIED: verify and document the exact first-open route on each supported macOS version before release."
+            return "Pulsar is unsigned (no Apple Developer ID). Move it to Applications and open it. If macOS blocks it, review the Gatekeeper prompt and your Privacy & Security settings. If you see “Pulsar” Not Opened with only Done and Move to Bin, choose Done, then use Open Anyway for Pulsar in System Settings."
         case .claude:
             return "Install Claude desktop, sign in, and start a Code session. Pulsar checks the desktop app, ~/.claude, and the Claude CLI."
         case .seats:

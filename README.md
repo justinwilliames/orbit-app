@@ -51,7 +51,10 @@ The characters are fictional lenses for agent work, not real people or employees
 1. Download `Pulsar-*.dmg` from [Releases](https://github.com/justinwilliames/pulsar-by-orbit/releases/latest).
 2. Drag **Pulsar** to **Applications** and open it. Releases are unsigned (no Apple Developer ID).
    If macOS blocks it, review the Gatekeeper prompt and **Privacy & Security** settings.
-   **TODO `GATEKEEPER_ROUTE_VERIFIED`: test and document the exact first-open route on each supported macOS version before release.**
+   On macOS 27.2 the first open shows **"Pulsar" Not Opened — Apple could not verify "Pulsar" is
+   free of malware…** with only **Done** and **Move to Bin**: right-click → Open no longer offers
+   a way past it. Choose **Done**, then look in **System Settings** for Apple's **Open Anyway**
+   button for Pulsar (the pane's name varies by macOS version; not yet confirmed on 27.2).
    If the normal first-open route fails, this is a fallback for a download you trust:
 
    ```bash
