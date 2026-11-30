@@ -181,6 +181,7 @@ struct SetupView: View {
 
     var body: some View {
         Form {
+            Section("You") { UserPhotoSection() }
             Section("Voice") { voiceStep }
             Section("Panels") { slackSection }
             Section("Setup") {
