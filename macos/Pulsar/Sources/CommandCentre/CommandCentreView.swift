@@ -35,7 +35,7 @@ struct CommandCentreView: View {
                     case .needs: NeedsYouView(store: store)
                     case .programs: ProgramsBoard(store: store)
                     case .map: AgentMapList(store: store)
-                    case .setup: SetupView(model: setup, store: store)
+                    case .setup: SetupView(model: setup, store: store, slack: slack)
                     }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -120,10 +120,27 @@ struct CommandCentreView: View {
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(Color.primary.opacity(showSlack ? 0.18 : 0.07), in: Capsule())
                     .overlay(Capsule().strokeBorder(Color.primary.opacity(showSlack ? 1 : 0), lineWidth: 1))
+                    .overlay(alignment: .topTrailing) {
+                        if slack.unread > 0 {
+                            Text("\(slack.unread)").font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.paper)
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(Color.ink, in: Capsule())
+                        } else if slack.hasUnread {
+                            Text("•").font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.paper)
+                                .frame(width: 10, height: 10)
+                                .background(Color.ink, in: Capsule())
+                        }
+                    }
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button("Go to Slack home") { slack.goHome() }
+            }
             .help(showSlack ? "Hide Slack" : "Show Slack")
             .accessibilityLabel(showSlack ? "Hide Slack" : "Show Slack")
+            .accessibilityValue(slack.unread > 0 ? "\(slack.unread) unread" : slack.hasUnread ? "Unread messages" : "No unread messages")
             Button {
                 Task { arranging = true; _ = await arrange(); arranging = false }
             } label: {
@@ -397,13 +414,13 @@ struct InkCapsuleButton: ButtonStyle {
 
 // MARK: - Programs board
 
-/// One card per program (a section's top-level session), in columns by state.
+/// One card per non-archived session, in columns or stacked sections by state.
 /// Read-only; links out to the user's own tracker when they've configured one.
 struct ProgramsBoard: View {
     @ObservedObject var store: AgentMapStore
 
     private enum Column: String, CaseIterable {
-        case moving = "Moving", stalled = "Stalled", waiting = "Waiting on you", idle = "Idle", done = "Done"
+        case waiting = "Waiting on you", moving = "Moving", stalled = "Stalled", idle = "Idle", done = "Done"
         static func of(_ s: AgentNode.State) -> Column {
             switch s {
             case .running: return .moving
@@ -418,57 +435,76 @@ struct ProgramsBoard: View {
     var body: some View {
         let snap = store.snapshot
         let needsIds = Set(snap.needs.map { $0.session.id })
-        let programs = snap.sections.flatMap { sec in sec.roots.map { (sec.name, $0) } }
-        var waiting: [(String, AgentNode)] {
+        var programs: [(String, AgentNode)] {
             var result: [(String, AgentNode)] = []
             func walk(_ n: AgentNode, section: String) {
-                if needsIds.contains(n.id) {
-                    result.append((section, n))
-                }
+                if n.state != .archived { result.append((section, n)) }
                 n.children.forEach { walk($0, section: section) }
             }
             if let chief = snap.chiefOfStaff { walk(chief, section: "Chief of Staff") }
             snap.sections.forEach { section in section.roots.forEach { walk($0, section: section.name) } }
             return result
         }
+        let groups = Column.allCases.map { col in
+            (col, programs.filter { needsIds.contains($0.1.id) ? col == .waiting : Column.of($0.1.state) == col })
+        }
+        let counts = groups.map { $0.1.count }
+        // Same number as the Needs you badge: waiting = sessions with an active ask; the rest of the column went quiet.
+        let activeWaiting = groups[0].1.filter { needsIds.contains($0.1.id) }.count
+        let quietWaiting = counts[0] - activeWaiting
+        let summary = "\(programs.count) sessions · \(activeWaiting) waiting · \(quietWaiting) quiet · \(counts[1]) moving · \(counts[2]) stalled · \(counts[3]) idle · \(counts[4]) done"
         let links = CommandCentreConfig.load().0.programLinks
-        if programs.isEmpty && waiting.isEmpty && !store.loading {
-            EmptyState(icon: "square.grid.2x2", title: "No programs yet",
-                       detail: "Group sessions into sidebar sections in Claude; each top-level session there becomes a program card.")
-        } else {
+        VStack(alignment: .leading, spacing: 0) {
             GeometryReader { geo in
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(Column.allCases, id: \.self) { col in
-                        let cards = col == .waiting ? waiting : programs.filter {
-                            !needsIds.contains($0.1.id)
-                                && Column.of($0.1.state) == col
-                        }
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text(col.rawValue).font(.system(size: 12, weight: .semibold))
-                                Text("\(col == .waiting ? snap.needsSessionCount : cards.count)").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                if geo.size.width >= 36 + 220 * 5 + 14 * 4 {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(groups, id: \.0) { col, cards in
+                            VStack(alignment: .leading, spacing: 10) {
+                                sectionHeader(col, count: col == .waiting ? activeWaiting : cards.count, quiet: col == .waiting ? quietWaiting : 0)
+                                ScrollView {
+                                    LazyVStack(spacing: 10) {
+                                        ForEach(cards, id: \.1.id) { pair in
+                                            ProgramCard(section: pair.0, node: pair.1, state: pair.1.state,
+                                                        link: links[pair.1.id].flatMap(URL.init(string:)))
+                                        }
+                                    }
+                                }
                             }
-                            .padding(.horizontal, 4)
-                            ScrollView {
-                                VStack(spacing: 10) {
-                                    ForEach(cards, id: \.1.id) { pair in
-                                        ProgramCard(section: pair.0, node: pair.1, state: pair.1.state,
-                                                    link: links[pair.1.id].flatMap(URL.init(string:)))
+                            .frame(width: columnWidth(geo.size.width), alignment: .topLeading)
+                        }
+                    }
+                    .padding(18)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            ForEach(groups, id: \.0) { col, cards in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    sectionHeader(col, count: col == .waiting ? activeWaiting : cards.count, quiet: col == .waiting ? quietWaiting : 0)
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 240))], spacing: 10) {
+                                        ForEach(cards, id: \.1.id) { pair in
+                                            ProgramCard(section: pair.0, node: pair.1, state: pair.1.state,
+                                                        link: links[pair.1.id].flatMap(URL.init(string:)))
+                                        }
                                     }
                                 }
                             }
                         }
-                        .frame(width: columnWidth(geo.size.width), alignment: .topLeading)
+                        .padding(18)
                     }
                 }
-                .padding(18)
             }
-            }
+            Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 18).padding(.bottom, 10)
         }
     }
 
-    /// Columns share the width; below 220pt each, the board scrolls sideways.
+    private func sectionHeader(_ column: Column, count: Int, quiet: Int = 0) -> some View {
+        Text("\(column.rawValue) \(count)" + (quiet > 0 ? " · \(quiet) quiet" : "")).font(.system(size: 12, weight: .semibold))
+            .monospacedDigit().padding(.horizontal, 4)
+    }
+
+    /// Keep the existing column widths when all five fit.
     private func columnWidth(_ total: CGFloat) -> CGFloat {
         let n = CGFloat(Column.allCases.count)
         return max(220, (total - 36 - 14 * (n - 1)) / n)
@@ -499,7 +535,7 @@ private struct ProgramCard: View {
                 }
                 AgentChips(node: node)
                 HStack(spacing: 8) {
-                    Text("\(ago(node.lastActivityAt)) ago").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    Text(ago(node.lastActivityAt) == "now" ? "just now" : "\(ago(node.lastActivityAt)) ago").font(.system(size: 10.5)).foregroundStyle(.tertiary)
                     if !node.children.isEmpty {
                         Text("\(node.children.count) sub-session\(node.children.count == 1 ? "" : "s")")
                             .font(.system(size: 10.5)).foregroundStyle(.tertiary)

@@ -119,6 +119,7 @@ final class SetupModel: ObservableObject {
 struct SetupView: View {
     @ObservedObject var model: SetupModel
     @ObservedObject var store: AgentMapStore
+    @ObservedObject var slack: SlackWebModel
     private var kokoro: KokoroModelManager { .shared }
 
     var body: some View {
@@ -134,6 +135,7 @@ struct SetupView: View {
                 claudeStep
                 integrationStep
                 workspaceStep
+                slackSection
                 if let m = model.message { note(m, icon: "checkmark.circle", tint: .green) }
                 if let e = model.error { note(e, icon: "exclamationmark.triangle.fill", tint: .orange) }
             }
@@ -141,7 +143,23 @@ struct SetupView: View {
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .onAppear { model.recheck() }
+        .onAppear { model.recheck(); slack.refreshSignIn() }
+    }
+
+    private var slackSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Slack").font(.system(size: 14, weight: .semibold))
+            HStack {
+                Text(slack.signedIn ? "Signed in to Slack" + (slack.workspaceName.map { " · \($0)" } ?? "") : "Not signed in")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button("Sign out of Slack") { slack.signOut() }.disabled(!slack.signedIn)
+                    .buttonStyle(.borderless).disabled(slack.signingOut)
+            }
+        }
+        .padding(14)
+        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.2)))
     }
 
     // MARK: Steps
