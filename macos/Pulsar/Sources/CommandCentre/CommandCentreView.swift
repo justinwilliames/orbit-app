@@ -77,7 +77,7 @@ struct CommandCentreView: View {
                     Spacer()
                 }.padding(.horizontal, 16)
             }
-            AcceptStatusBanner()
+            AcceptStatusBanner(store: store)
             Divider()
             GeometryReader { geometry in
                 HStack(spacing: 0) {
@@ -101,7 +101,7 @@ struct CommandCentreView: View {
                         .accessibilityHidden(!slackVisible)
                         .clipped()
                     if inspectorVisible, let item = workload.selection {
-                        WorkloadInspector(item: item, presentation: workload)
+                        WorkloadInspector(item: item, store: store, presentation: workload)
                             .frame(width: sideInspector ? DesignTokens.Layout.inspector : geometry.size.width - 16)
                             .padding(.vertical, DesignTokens.Space.sm)
                             .padding(.trailing, DesignTokens.Space.sm)
@@ -153,7 +153,7 @@ struct CommandCentreView: View {
             else if route == "Settings" { showsSettings = true }
             else if route == "Voice" { Task { await viewModel.saveSettings(muted: !viewModel.isMuted) } }
             else if route == "Reload" { reloadPanel() }
-            else if route == "Undo queued Accepts" { OrchestratorSender.shared.cancelQueued() }
+            else if route == "Undo queued actions" { store.undoQueuedActions() }
         }
         .onReceive(NotificationCenter.default.publisher(for: Self.showWaiting)) { _ in
             tab = .programs
@@ -647,9 +647,9 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         guard menu.item(withTitle: "View") == nil else { return }
         let item = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "View")
-        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Map", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r"), ("Undo queued Accepts", "z")] {
+        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Map", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r"), ("Undo queued actions", "z")] {
             let command = NSMenuItem(title: title, action: #selector(navigate(_:)), keyEquivalent: key)
-            command.keyEquivalentModifierMask = title == "Undo queued Accepts" ? [.command, .shift] : .command
+            command.keyEquivalentModifierMask = title == "Undo queued actions" ? [.command, .shift] : .command
             command.target = self
             submenu.addItem(command)
         }
@@ -674,7 +674,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     func windowDidDeminiaturize(_ notification: Notification) { onSurfaceChanged?() }
 
     func windowWillClose(_ notification: Notification) {
-        OrchestratorSender.shared.cancelQueued()
+        store.undoQueuedActions()
         window?.orderOut(nil)
         onSurfaceChanged?()
         store.windowClosed()

@@ -655,6 +655,88 @@ final class AgentMapStore: ObservableObject {
     @Published private(set) var snapshot = AgentMapSnapshot()
     @Published private(set) var loading = true
 
+    @Published private(set) var removed: [String: WorkloadRemoval.Record] = [:]
+    @Published private(set) var removalError: String?
+    private let removedURL: URL
+    private let removalSender: OrchestratorSender
+    private var removalSessions: [String: String] = [:]
+
+    init(removedURL: URL = WorkloadRemoval.url, removalSender: OrchestratorSender = .shared) {
+        self.removedURL = removedURL
+        self.removalSender = removalSender
+        loadRemoved()
+    }
+
+    func loadRemoved() {
+        do { removed = try WorkloadRemoval.load(from: removedURL); removalError = nil }
+        catch { removalError = "Couldn't read removed sessions: \(error.localizedDescription)" }
+    }
+
+    func isRemoved(_ id: String) -> Bool { removed[id] != nil }
+    func canRemove(_ id: String) -> Bool { WorkloadRemoval.canRemove(id, in: snapshot) }
+
+    func remove(_ id: String) {
+        guard removalError == nil, !isRemoved(id), canRemove(id),
+              let node = snapshot.requestNodes.first(where: { $0.id == id }),
+              let session = snapshot.tuckSessions.first(where: { $0.id == id }) else { return }
+        var records = removed
+        records[id] = WorkloadRemoval.Record(removedAt: Date().timeIntervalSince1970 * 1000, activityAtRemove: session.activity)
+        guard persistRemoved(records) else { return }
+        let requestID = "remove:" + UUID().uuidString.lowercased()
+        if removalSender.remove(node.context, requestID: requestID) {
+            removalSessions[requestID] = id
+        } else {
+            // No queued transaction means there is no delayed send or Undo to offer.
+            records.removeValue(forKey: id)
+            _ = persistRemoved(records)
+        }
+    }
+
+    func undoRemove(_ requestID: String) {
+        guard removalSender.phases[requestID] == .undoable,
+              let id = removalSessions[requestID] else { return }
+        removalSender.undo(requestID)
+        removalSessions.removeValue(forKey: requestID)
+        var records = removed
+        records.removeValue(forKey: id)
+        _ = persistRemoved(records)
+    }
+
+    func undoQueuedActions() {
+        for requestID in Array(removalSessions.keys) { undoRemove(requestID) }
+        removalSender.cancelQueued()
+    }
+
+    @discardableResult
+    private func persistRemoved(_ records: [String: WorkloadRemoval.Record]) -> Bool {
+        do {
+            try WorkloadRemoval.save(records, to: removedURL)
+            removed = records
+            removalError = nil
+            return true
+        } catch {
+            removalError = "Couldn't save removed sessions: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func updateRemoved(_ snap: AgentMapSnapshot) {
+        guard removalError == nil, snap.error == nil else { return }
+        var records = removed
+        for session in snap.tuckSessions {
+            guard let record = records[session.id],
+                  WorkloadRemoval.comesBack(activity: session.activity, record: record)
+                    || !WorkloadRemoval.canRemove(session.id, in: snap) else { continue }
+            records.removeValue(forKey: session.id)
+            // New activity during the grace period also cancels the now-stale done request.
+            for (requestID, id) in removalSessions where id == session.id {
+                removalSender.undo(requestID)
+                removalSessions.removeValue(forKey: requestID)
+            }
+        }
+        if records != removed { _ = persistRemoved(records) }
+    }
+
     @Published private(set) var cleared: [String: TuckAway.Record] = [:]
     @Published private(set) var tuckError: String?
     private var windowOpen = false
@@ -810,6 +892,7 @@ final class AgentMapStore: ObservableObject {
         // Accessibility announcements are separate from the app's voiced session channel.
         let previousReason = snapshot.staleReason
         let wasLoading = loading
+        updateRemoved(snap)
         updateTucked(snap)
         if let error = snap.error, !snapshot.requestNodes.isEmpty {
             if snapshot.staleReason != error { snapshot.staleReason = error }
