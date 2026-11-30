@@ -205,6 +205,10 @@ enum ClaudeAddOns {
 
     # Set up the Pulsar workspace
 
+    Open stays in Pulsar; the arrow icon is the only way out to the Claude app.
+    Chat and Accept fill the Orchestrator composer for review, never send.
+    First-run seat creation opens Claude once.
+
     Discover the available desktop session and sidebar tools, loading deferred tools
     before use. Never assume session ids, accounts, Slack workspaces or identity
     provider hosts. Never edit Claude desktop's own configuration files.

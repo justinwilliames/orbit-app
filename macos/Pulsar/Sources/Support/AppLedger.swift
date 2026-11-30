@@ -4,7 +4,7 @@ import Foundation
 enum AppLedger {
     private static let lock = NSLock()
     private static var observers: [NSObjectProtocol] = []
-    private static var handoffs: [String: TimeInterval] = [:]
+    private static var handoffs: [String: (time: TimeInterval, cause: String)] = [:]
     private static let apps = [
         "com.anthropic.claudefordesktop": "claude",
         "com.tinyspeck.slackmacgap": "slack",
@@ -27,8 +27,8 @@ enum AppLedger {
                 lock.lock()
                 defer { lock.unlock() }
                 if note.name == NSWorkspace.didActivateApplicationNotification {
-                    let elapsed = Date().timeIntervalSince1970 - (handoffs[app] ?? -.infinity)
-                    append(["kind": "front", "app": app, "cause": (0...3).contains(elapsed) ? "pulsar" : "user"])
+                    let elapsed = Date().timeIntervalSince1970 - (handoffs[app]?.time ?? -.infinity)
+                    append(["kind": "front", "app": app, "cause": (0...3).contains(elapsed) ? (handoffs[app]?.cause ?? "pulsar") : "user"])
                 } else {
                     append(["kind": "back", "app": app])
                 }
@@ -36,11 +36,12 @@ enum AppLedger {
         }
     }
 
-    static func noteHandoff(app: String) {
+    static func noteHandoff(app: String, cause: String = "pulsar") {
         guard apps.values.contains(app) else { return }
         lock.lock()
         defer { lock.unlock() }
-        handoffs[app] = Date().timeIntervalSince1970
+        handoffs[app] = (Date().timeIntervalSince1970, cause)
+        append(["kind": "handoff", "app": app, "cause": cause])
     }
 
     static func panel(surface: String, visible: Bool) {

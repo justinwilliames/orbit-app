@@ -4,14 +4,17 @@ import SwiftUI
 /// Three views over the same live data — Needs you (default), Workload, Map —
 /// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Orchestrator", needs = "Needs you", programs = "Workload", map = "Command Centre", setup = "Setup" }
+    enum Tab: String, CaseIterable { case chief = "Orchestrator", home = "Home", needs = "Needs you", programs = "Workload", map = "Command Centre", setup = "Setup" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var setup: SetupModel
     let viewModel: DashboardViewModel
 
-    @State private var tab: Tab = .needs
+    // Dev-only screenshot aid (unset in normal use): PULSAR_CC_TAB selects a Tab rawValue
+    // when the Command Centre window opens; the selection is never persisted.
+    static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
+    @State private var tab = Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") ?? .chief
     @State private var previousTab: Tab = .needs
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
@@ -91,6 +94,7 @@ struct CommandCentreView: View {
                                         }
                                         ChiefOfStaffPanel(model: .shared)
                                     }
+                                case .home: HomeView()
                                 case .needs: NeedsYouView(store: store)
                                 case .programs:
                                     if store.loading { SurfaceLoading(message: "Reading workload…") }
@@ -115,6 +119,13 @@ struct CommandCentreView: View {
                     }
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Self.windowOpened)) { _ in
+            if let selected = Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") { tab = selected }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SessionLink.showOrchestrator)) { _ in
+            tab = .chief
+            if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }
         }
         .environment(viewModel)
         .task {
@@ -490,18 +501,56 @@ private struct NeedsRow: View {
                         Spacer(minLength: 4)
                         Text("waiting \(ago(item.since))").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).monospacedDigit()
                     }
-                    Text(item.text).font(.system(size: DesignTokens.TypeSize.body)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    Text(item.text).font(.system(size: DesignTokens.TypeSize.body)).lineLimit(1).fixedSize(horizontal: false, vertical: true)
+                    SessionSourceChip(source: SessionSource(id: n.id, title: n.title, section: n.region))
+                    if !n.detail.isEmpty && n.detail != item.text {
+                        Text(n.detail).font(.system(size: DesignTokens.TypeSize.caption)).lineLimit(1)
+                    }
+                    SessionActions(node: n, ask: item.text, suggestion: n.proposals.first { item.id.hasSuffix(":proposal:" + $0.id) }?.title)
                     AgentChips(node: n)
                 }
                 VStack(spacing: 6) {
-                    Button { SessionLink.openHostSession(n.id) } label: {
-                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
-                    }
-                    .buttonStyle(.plain).help("Open in Claude app").accessibilityLabel("Open in Claude app")
                     if let link = item.link {
                         Button("PR") { NSWorkspace.shared.open(link) }.buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption))
                     }
                 }
+            }
+        }
+    }
+}
+
+private struct SessionActions: View {
+    let node: AgentNode
+    var ask: String? = nil
+    var section: String? = nil
+    var suggestion: String? = nil
+    @ObservedObject private var panel = ChiefOfStaffWebModel.shared
+
+    private func chat() {
+        var context = node.context
+        context.ask = ask ?? context.ask
+        context.section = section ?? context.section
+        context.suggestedReply = suggestion ?? context.suggestedReply
+        SessionLink.chat(context)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
+            if let suggested = suggestion ?? node.proposals.first?.title {
+                Text(suggested).font(.system(size: DesignTokens.TypeSize.caption))
+                    .foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+            }
+            HStack(spacing: DesignTokens.Space.sm) {
+                Button("Chat") { chat() }.buttonStyle(.borderless)
+                if !node.proposals.isEmpty { Button("Accept") { chat() }.buttonStyle(.borderless) }
+                if panel.contextSessionId == node.id, let notice = panel.pasteNotice {
+                    Text(notice).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Button { SessionLink.openInClaudeApp(node.id) } label: {
+                    Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
+                }
+                .buttonStyle(.plain).help("Open in Claude app").accessibilityLabel("Open in Claude app")
             }
         }
     }
@@ -651,16 +700,14 @@ private struct ProgramCard: View {
                     Spacer()
                     StatePill(state: state)
                 }
-                Button { SessionLink.openHostSession(node.id) } label: {
-                    HStack {
-                        Text(node.title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold)).multilineTextAlignment(.leading)
-                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
-                        RunCount(node: node)
-                    }
-                }.buttonStyle(.plain)
-                if !node.detail.isEmpty {
-                    Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(3)
+                HStack {
+                    SessionSourceChip(source: SessionSource(id: node.id, title: node.title, section: section))
+                    RunCount(node: node)
                 }
+                if !node.detail.isEmpty {
+                    Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                }
+                SessionActions(node: node, section: section)
                 AgentChips(node: node)
                 HStack(spacing: DesignTokens.Space.sm) {
                     Text(ago(node.lastActivityAt) == "now" ? "just now" : "\(ago(node.lastActivityAt)) ago").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textTertiary)
@@ -674,8 +721,8 @@ private struct ProgramCard: View {
                             .buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                     }
                     if let link {
-                        Button { NSWorkspace.shared.open(link) } label: { Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary) }
-                            .buttonStyle(.borderless).help("Open in your tracker").accessibilityLabel("Open in your tracker")
+                        Button("Tracker") { NSWorkspace.shared.open(link) }
+                            .buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption))
                     }
                 }
             }
@@ -750,7 +797,7 @@ struct AgentRow: View {
     let node: AgentNode
 
     var body: some View {
-        Button { SessionLink.openHostSession(node.id) } label: {
+        Button { SessionLink.open(node) } label: {
             AgentCard(drone: node.agents.first, emphasis: node.state == .running) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: DesignTokens.Space.sm) {
@@ -767,7 +814,6 @@ struct AgentRow: View {
                                 .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                         }
                         StatePill(state: node.state)
-                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
                     }
                     if !node.detail.isEmpty {
                         Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
@@ -779,7 +825,7 @@ struct AgentRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Open “\(node.title)” in Claude")
+        .help("Open “\(node.title)” in Pulsar")
     }
 }
 
@@ -817,6 +863,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         ChiefOfStaffWebModel.shared.refreshSeat()
         Task { await setup.recheck(slack: slack) }
         window.orderFrontRegardless()
+        NotificationCenter.default.post(name: CommandCentreView.windowOpened, object: nil)
         guard activate else { return }
         // The policy change only takes effect on the next run-loop pass; activating
         // in the same pass leaves the window behind whatever app was frontmost
