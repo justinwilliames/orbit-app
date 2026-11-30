@@ -7,7 +7,7 @@ import SwiftUI
 /// Three views over the same live data — Needs you (default), Workload, Map —
 /// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Pulsar Team", needs = "Needs you", programs = "Workload", map = "Map", setup = "Setup" }
+    enum Tab: String, CaseIterable { case chief = "Pulsar Team", needs = "Needs you", programs = "Workload", map = "Command Centre", setup = "Setup" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
@@ -31,7 +31,7 @@ struct CommandCentreView: View {
                     case .chief: ChiefOfStaffPanel(model: .shared)
                     case .needs: NeedsYouView(store: store)
                     case .programs: ProgramsBoard(store: store)
-                    case .map: AgentMapList(store: store)
+                    case .map: RoutingFlowView()
                     case .setup: SetupView(model: setup, store: store, slack: slack)
                     }
                 }

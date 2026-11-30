@@ -1,0 +1,325 @@
+import Foundation
+
+struct SessionSource: Hashable, Sendable {
+    let id: String
+    var title: String?
+    var section: String?
+
+    var label: String { title ?? "source unknown" }
+    var openRef: String { id.hasPrefix("local_") ? String(id.dropFirst(6)) : id }
+}
+
+struct RoutingHop: Identifiable, Sendable {
+    enum Kind: Sendable { case out, incoming, start }
+    let id: String
+    let timestamp: Date
+    let kind: Kind
+    var partyID: String?
+    var name: String?
+    let summary: String
+}
+
+struct RoutingFlowSnapshot: Sendable {
+    var seat: SessionSource?
+    var team: SessionSource?
+    var sources: [String: SessionSource] = [:]
+    var hops: [RoutingHop] = []
+    var reason: String?
+
+    func source(for hop: RoutingHop) -> SessionSource {
+        if let id = hop.partyID, let source = sources[id] { return source }
+        return SessionSource(id: hop.partyID ?? "", title: hop.name, section: nil)
+    }
+}
+
+/// Only called from the visible flow's task. Disk IO and JSON parsing stay on
+/// this actor, away from the main actor. No message bodies survive a read.
+actor RoutingFlowReader {
+    static let shared = RoutingFlowReader()
+
+    private struct Record {
+        let id: String
+        let title: String
+        let cliIDs: [String]
+        let scope: String
+        let parent: String?
+    }
+    private struct CachedRecord {
+        let modified: Date
+        let size: UInt64
+        let record: Record
+    }
+
+    private let home: URL
+    private let minimumPollInterval: TimeInterval
+    private var lastRead: Date?
+    private var lastSnapshot = RoutingFlowSnapshot()
+    private var records: [String: CachedRecord] = [:]
+    private var transcript: URL?
+    private var seatID: String?
+    private var fileIdentity: UInt64?
+    private var offset: UInt64 = 0
+    private var anchorHash: UInt64?
+    private var hops: [RoutingHop] = []
+    private var seen = Set<String>()
+    private var starts: [String: Int] = [:]
+    private let dates = ISO8601DateFormatter()
+    private let fractionalDates: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, minimumPollInterval: TimeInterval = 3) {
+        self.home = home
+        self.minimumPollInterval = minimumPollInterval
+    }
+
+    func read() -> RoutingFlowSnapshot {
+        guard !Task.isCancelled else { return lastSnapshot }
+        // Shared across tab lifetimes: rapid tab/window changes cannot increase
+        // the disk polling rate or throw away the incremental transcript cursor.
+        if let lastRead, Date().timeIntervalSince(lastRead) < minimumPollInterval { return lastSnapshot }
+        lastRead = Date()
+        lastSnapshot = build()
+        return lastSnapshot
+    }
+
+    private func build() -> RoutingFlowSnapshot {
+        guard !Task.isCancelled else { return RoutingFlowSnapshot() }
+        let config = json(home.appendingPathComponent(".claude/command-centre.json")) ?? [:]
+        guard let seat = config["commandCentreSessionId"] as? String, !seat.isEmpty else {
+            reset(); seatID = nil
+            return RoutingFlowSnapshot(reason: "No Command Centre seat set")
+        }
+        if seatID != seat { reset(); seatID = seat }
+        let app = home.appendingPathComponent("Library/Application Support/Claude")
+        let all = sessionRecords(in: app.appendingPathComponent("claude-code-sessions"))
+        guard !Task.isCancelled else { return RoutingFlowSnapshot() }
+        let prefs = (json(app.appendingPathComponent("claude_desktop_config.json"))?["preferences"]
+            as? [String: Any])?["epitaxyPrefs"] as? [String: Any] ?? [:]
+        let scopes = prefs["dframe-group-scopes"] as? [String: Any] ?? [:]
+        var byID: [String: Record] = [:]
+        for record in all { byID[record.id] = record }
+        func section(_ record: Record) -> String? {
+            let slot = scopes[record.scope] as? [String: Any] ?? [:]
+            let assignments = slot["assignments"] as? [String: String] ?? [:]
+            let groups = slot["groups"] as? [[String: Any]] ?? []
+            var current: Record? = record
+            var visited = Set<String>()
+            while let r = current, visited.insert(r.id).inserted {
+                if let gid = assignments["code:" + r.id] ?? assignments[r.id],
+                   let group = groups.first(where: { $0["id"] as? String == gid }) {
+                    let name = group["name"] as? String ?? "Section"
+                    let emoji = group["emoji"] as? String ?? ""
+                    return emoji.isEmpty || name.hasPrefix(emoji) ? name : "\(emoji) \(name)"
+                }
+                current = r.parent.flatMap { byID[$0] }
+            }
+            return nil
+        }
+        var sources: [String: SessionSource] = [:]
+        for record in all {
+            let source = SessionSource(id: record.id, title: record.title, section: section(record))
+            sources[record.id] = source
+            for cli in record.cliIDs { sources[cli] = source }
+        }
+        var snapshot = RoutingFlowSnapshot(
+            seat: sources[seat] ?? SessionSource(id: seat, title: nil, section: nil),
+            team: (config["chiefOfStaffSessionId"] as? String).map {
+                sources[$0] ?? SessionSource(id: $0, title: nil, section: nil)
+            }, sources: sources)
+        guard let record = byID[seat], let cli = record.cliIDs.first,
+              let url = findTranscript(cli: cli) else {
+            reset()
+            snapshot.reason = "Transcript not found"
+            return snapshot
+        }
+        do {
+            try appendTranscript(url)
+            snapshot.hops = hops.sorted {
+                $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp
+            }
+        } catch {
+            reset()
+            snapshot.reason = "Transcript not found"
+        }
+        return snapshot
+    }
+
+    private func json(_ url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private func directories(_ url: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil,
+                                                       options: [.skipsHiddenFiles])) ?? []).sorted { $0.path < $1.path }
+    }
+
+    /// Same two-level account/org layout and sidebar assignments as AgentMapReader.
+    /// Cache slim metadata rather than retaining Claude's full session records.
+    private func sessionRecords(in root: URL) -> [Record] {
+        var result: [Record] = []
+        var paths = Set<String>()
+        for account in directories(root) {
+            for org in directories(account) {
+                for url in directories(org) where url.lastPathComponent.hasPrefix("local_") && url.pathExtension == "json" {
+                    guard !Task.isCancelled else { return result }
+                    paths.insert(url.path)
+                    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                          let modified = attrs[.modificationDate] as? Date,
+                          let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }
+                    if let hit = records[url.path], hit.modified == modified, hit.size == size {
+                        result.append(hit.record); continue
+                    }
+                    guard let raw = json(url), let id = raw["sessionId"] as? String else { continue }
+                    let record = Record(id: id, title: (raw["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled",
+                                        cliIDs: [raw["cliSessionId"], raw["lastAssistantCliSessionId"]]
+                                            .compactMap { $0 as? String }.filter { !$0.isEmpty },
+                                        scope: account.lastPathComponent + "/" + org.lastPathComponent,
+                                        parent: raw["lineageDetached"] as? Bool == true ? nil
+                                            : (raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String)
+                    records[url.path] = CachedRecord(modified: modified, size: size, record: record)
+                    result.append(record)
+                }
+            }
+        }
+        records = records.filter { paths.contains($0.key) }
+        return result
+    }
+
+    private func findTranscript(cli: String) -> URL? {
+        // Treat the id as a filename, never a path supplied by a record.
+        guard !cli.isEmpty, cli.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+        let root = home.appendingPathComponent(".claude/projects")
+        if let transcript, transcript.lastPathComponent == cli + ".jsonl",
+           FileManager.default.fileExists(atPath: transcript.path) { return transcript }
+        for project in directories(root) {
+            let url = project.appendingPathComponent(cli + ".jsonl")
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return nil
+    }
+
+    private func reset() {
+        transcript = nil; fileIdentity = nil; offset = 0; anchorHash = nil
+        hops = []; seen = []; starts = [:]
+    }
+
+    private func appendTranscript(_ url: URL) throws {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let identity = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var changed = transcript != url || identity != fileIdentity || size < offset
+        if !changed, let anchorHash {
+            let count = Int(min(offset, 128))
+            try handle.seek(toOffset: offset - UInt64(count))
+            changed = fingerprint(try handle.read(upToCount: count) ?? Data()) != anchorHash
+        }
+        if changed { reset() }
+        transcript = url; fileIdentity = identity
+        try handle.seek(toOffset: offset)
+        // The incomplete last line is left on disk until its newline arrives.
+        // Only a local parse buffer holds message text, never actor state.
+        var buffer = Data()
+        var lineOffset = offset
+        while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
+            try Task.checkCancellation()
+            buffer.append(chunk)
+            var consumed = buffer.startIndex
+            while let newline = buffer[consumed...].firstIndex(of: 10) {
+                try Task.checkCancellation()
+                parse(Data(buffer[consumed..<newline]), at: lineOffset)
+                let count = buffer.distance(from: consumed, to: newline) + 1
+                lineOffset += UInt64(count)
+                consumed = buffer.index(after: newline)
+            }
+            buffer = Data(buffer[consumed...])
+        }
+        offset = lineOffset
+        let anchorCount = Int(min(offset, 128))
+        try handle.seek(toOffset: offset - UInt64(anchorCount))
+        anchorHash = fingerprint(try handle.read(upToCount: anchorCount) ?? Data())
+    }
+
+    /// A boundary fingerprint detects in-place rewrites without retaining even
+    /// a fragment of a message body between reads. This is not a security hash.
+    private func fingerprint(_ data: Data) -> UInt64 {
+        data.reduce(14_695_981_039_346_656_037) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+    }
+
+    private func timestamp(_ value: Any?) -> Date? {
+        guard let string = value as? String else { return nil }
+        return fractionalDates.date(from: string) ?? dates.date(from: string)
+    }
+
+    private func parse(_ data: Data, at offset: UInt64) {
+        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let message = raw["message"] as? [String: Any] else { return }
+        let role = message["role"] as? String ?? raw["type"] as? String
+        let blocks = message["content"] as? [[String: Any]] ?? []
+        // Results may arrive without a timestamp; correlate using tool_use_id.
+        if role == "user" {
+            for block in blocks where block["type"] as? String == "tool_result" {
+                guard block["is_error"] as? Bool != true,
+                      let tool = block["tool_use_id"] as? String, let index = starts[tool],
+                      let id = firstMatch("local_[A-Za-z0-9_-]+", in: text(block["content"])) else { continue }
+                hops[index].partyID = id
+            }
+        }
+        guard let ts = timestamp(raw["timestamp"] ?? message["timestamp"]) else { return }
+        let messageID = raw["uuid"] as? String ?? message["id"] as? String ?? "line-\(offset)"
+        if role == "assistant" {
+            for (index, block) in blocks.enumerated() where block["type"] as? String == "tool_use" {
+                guard let name = block["name"] as? String else { continue }
+                let input = block["input"] as? [String: Any] ?? [:]
+                let tool = block["id"] as? String ?? "\(messageID):\(index)"
+                if name == "SendMessage", let to = input["to"] as? String, !to.isEmpty {
+                    guard seen.insert(tool).inserted else { continue }
+                    hops.append(RoutingHop(id: tool, timestamp: ts, kind: .out, partyID: to,
+                                           summary: String((input["summary"] as? String ?? "").prefix(80))))
+                } else if name.contains("start_session") {
+                    guard seen.insert(tool).inserted else { continue }
+                    starts[tool] = hops.count
+                    let title = input["title"] as? String ?? input["name"] as? String
+                    hops.append(RoutingHop(id: tool, timestamp: ts, kind: .start,
+                                           name: title.map { String($0.prefix(80)) }, summary: ""))
+                }
+            }
+        } else if role == "user" {
+            let body = (message["content"] as? String) ?? blocks.filter { $0["type"] as? String == "text" }
+                .compactMap { $0["text"] as? String }.joined(separator: "\n")
+            guard let regex = try? NSRegularExpression(pattern: "<cross-session-message\\b[^>]*>") else { return }
+            for (index, match) in regex.matches(in: body, range: NSRange(body.startIndex..., in: body)).enumerated() {
+                guard let range = Range(match.range, in: body) else { continue }
+                let tag = String(body[range])
+                guard let from = attribute("from", in: tag), !from.isEmpty else { continue }
+                let id = "\(messageID):in:\(index)"
+                guard seen.insert(id).inserted else { continue }
+                hops.append(RoutingHop(id: id, timestamp: ts, kind: .incoming, partyID: from,
+                                       name: attribute("from-name", in: tag).map { String($0.prefix(80)) }, summary: ""))
+            }
+        }
+    }
+
+    private func attribute(_ name: String, in tag: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: "\\s" + name + "\\s*=\\s*[\"']([^\"']*)[\"']"),
+              let match = re.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
+              let range = Range(match.range(at: 1), in: tag) else { return nil }
+        return String(tag[range])
+    }
+
+    private func firstMatch(_ pattern: String, in string: String) -> String? {
+        guard let range = string.range(of: pattern, options: .regularExpression) else { return nil }
+        return String(string[range])
+    }
+
+    private func text(_ content: Any?) -> String {
+        if let string = content as? String { return string }
+        if let blocks = content as? [[String: Any]] { return blocks.compactMap { $0["text"] as? String }.joined(separator: "\n") }
+        return ""
+    }
+}
