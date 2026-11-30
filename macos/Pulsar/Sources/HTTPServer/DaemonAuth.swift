@@ -50,7 +50,12 @@ enum DaemonAuth {
     /// has a space in it and differs under the `PULSAR_STORAGE` dev override —
     /// both bad properties for a credential path baked into a dozen scripts.
     static var directory: URL {
-        URL(fileURLWithPath: NSHomeDirectory())
+        // Test seam for scripts/probe-daemon-auth.sh: point the token somewhere it can't be
+        // created to prove protected routes fail closed. Never set in normal use.
+        if let override = ProcessInfo.processInfo.environment["PULSAR_AUTH_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        return URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent(".pulsar", isDirectory: true)
     }
 
@@ -143,11 +148,11 @@ enum DaemonAuth {
                 contents: Data(fresh.utf8),
                 attributes: [.posixPermissions: 0o600]
             ) else {
-                NSLog("[DaemonAuth] could not write \(tokenFile.path) — auth gate OPEN")
+                NSLog("[DaemonAuth] could not write \(tokenFile.path) — auth gate CLOSED (protected routes refuse)")
                 return nil
             }
         } catch {
-            NSLog("[DaemonAuth] token setup failed (\(error)) — auth gate OPEN")
+            NSLog("[DaemonAuth] token setup failed (\(error)) — auth gate CLOSED (protected routes refuse)")
             return nil
         }
 
@@ -160,8 +165,20 @@ enum DaemonAuth {
     /// Constant-time-ish comparison is not worth it here: the secret is a local
     /// file the attacker either can read (game over regardless) or cannot.
     static func isAuthorized(_ request: Request) -> Bool {
-        guard let expected = token else { return true }  // fail-open, logged at setup
+        guard let expected = token else {
+            // Fail CLOSED: no token means no protected route answers. Recovery: fix
+            // ~/.pulsar (0700) and relaunch. Proven by scripts/probe-daemon-auth.sh.
+            logMissingTokenOnce()
+            return false
+        }
         return rawHeader(headerName, in: request) == expected
+    }
+
+    private nonisolated(unsafe) static var loggedMissingToken = false
+    private static func logMissingTokenOnce() {
+        guard !loggedMissingToken else { return }
+        loggedMissingToken = true
+        NSLog("[DaemonAuth] NO TOKEN: every protected route returns 401 until \(directory.path) is writable and Pulsar relaunches")
     }
 
     /// Read a header by its wire name, case-insensitively. Used instead of a
