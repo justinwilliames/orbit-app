@@ -37,38 +37,24 @@ struct MapGeometry {
     let packets: [Packet]
     let outerRadius: CGFloat
     let cardWidth: CGFloat
+    let cardHeight: CGFloat
 
     init(size: CGSize, targets: [SessionSource], hops: [RoutingHop]) {
         centre = CGPoint(x: size.width / 2, y: size.height / 2)
         let radius = min(size.width, size.height) / 2
         let inner = radius * 0.3
-        let outer = radius * 0.7
+        let layout = MapCardLayout(size: size, count: min(Self.nodeLimit, targets.count))
         func orbit(_ angle: Double, _ radius: CGFloat) -> CGPoint {
             CGPoint(x: size.width / 2 + cos(angle * .pi / 180) * radius,
                     y: size.height / 2 + sin(angle * .pi / 180) * radius)
         }
         user = orbit(200, inner)
         orchestrator = orbit(160, inner)
-        outerRadius = outer
-        cardWidth = 260
-        var count = min(Self.nodeLimit, targets.count)
-        func positions(_ count: Int) -> [CGPoint] {
-            (0..<count).map { index in
-                let singleAngle: Double = size.width / 2 + outer + 150 <= size.width ? 0 : -60
-                return orbit(count == 1 ? singleAngle : -60 + 120 * Double(index) / Double(count - 1), outer)
-            }
-        }
-        var arranged = positions(count)
-        while count > 1 {
-            let boxes = arranged.map { CGRect(x: $0.x - 136, y: $0.y - 46, width: 272, height: 92) }
-            let collision = boxes.enumerated().contains { index, box in
-                box.minX < 20 || box.maxX > size.width - 20 || boxes.prefix(index).contains { $0.intersects(box) }
-            }
-            if !collision { break }
-            count -= 1
-            arranged = positions(count)
-        }
-        points = arranged
+        outerRadius = layout.radius
+        cardWidth = layout.cardSize.width
+        cardHeight = layout.cardSize.height
+        points = layout.frames.map { CGPoint(x: $0.midX, y: $0.midY) }
+        let count = points.count
         let centre = self.centre
         routes = [Route(from: user, to: centre), Route(from: orchestrator, to: centre)]
             + points.map { Route(from: centre, to: $0) }
@@ -135,7 +121,9 @@ struct MapConstellation: View {
                         }
                     }
                 }.accessibilityHidden(true)
-                seat("Command Centre", drone: "atlas").position(geometry.centre)
+                CommandCentreMark(size: 96, animated: visible)
+                    .overlay(alignment: .bottom) { Text("Command Centre").pulsarText(.label).fixedSize().offset(y: 24).accessibilityHidden(true) }
+                    .position(geometry.centre)
                 seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator)
                 Image(systemName: "person.crop.circle.fill").font(.system(size: 56)).foregroundStyle(DesignTokens.accentText)
                     .overlay(alignment: .top) { Text("You").pulsarText(.label).offset(y: -22) }
@@ -145,7 +133,7 @@ struct MapConstellation: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(source.label).pulsarText(.title).lineLimit(2)
                             Text(status(details[source.id])).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
-                        }.frame(width: geometry.cardWidth - 24, alignment: .leading).padding(12)
+                        }.frame(width: geometry.cardWidth - 24, height: geometry.cardHeight - 24, alignment: .leading).padding(12)
                             .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: 12))
                             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.border))
                     }.buttonStyle(.plain).position(geometry.points[index])
@@ -174,8 +162,8 @@ struct MapConstellation: View {
         return node.statusDetail.isEmpty ? node.state.label : node.statusDetail
     }
     private func seat(_ title: String, drone: String) -> some View {
-        DroneFace(category: drone, size: title == "Command Centre" ? 96 : 56)
-            .overlay(alignment: .bottom) { Text(title).pulsarText(.label).fixedSize().offset(y: title == "Command Centre" ? 24 : 32) }
+        DroneFace(category: drone, size: 56)
+            .overlay(alignment: .bottom) { Text(title).pulsarText(.label).fixedSize().offset(y: 32) }
     }
     private func routingList(_ targets: [SessionSource], details: [String: AgentNode]) -> some View {
         ScrollView {

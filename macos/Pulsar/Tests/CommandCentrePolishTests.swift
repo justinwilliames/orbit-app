@@ -482,3 +482,139 @@ final class OrchestratorPageInputTests: XCTestCase {
         XCTAssertEqual(confirmed, false)
     }
 }
+
+final class FourPolishTests: XCTestCase {
+    func testPluralLabels() {
+        for word in ["session", "request", "run", "item", "new item"] {
+            XCTAssertEqual(plural(0, word), "0 " + word + "s")
+            XCTAssertEqual(plural(1, word), "1 " + word)
+            XCTAssertEqual(plural(2, word), "2 " + word + "s")
+        }
+        XCTAssertEqual(plural(1, "active", "active"), "1 active")
+        XCTAssertEqual(plural(3, "active", "active"), "3 active")
+        XCTAssertEqual(plural(2, "person", "people"), "2 people")
+    }
+
+    func testStripQuietActiveAndSpeakingStates() {
+        XCTAssertEqual(SpeakingStripStatus.label(activeCount: 0, speakingDrone: nil), "Quiet")
+        XCTAssertEqual(SpeakingStripStatus.label(activeCount: 1, speakingDrone: nil), "1 active")
+        XCTAssertEqual(SpeakingStripStatus.label(activeCount: 3, speakingDrone: nil), "3 active")
+        for active in [0, 1, 3] {
+            XCTAssertEqual(SpeakingStripStatus.label(activeCount: active, speakingDrone: "Voyager"), "Voyager")
+        }
+    }
+
+    @MainActor
+    func testRunningCountUsesWorkloadAndMapScope() throws {
+        let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "3"]))
+        let tucked: (String) -> Bool = { $0 == "fixture-1" }
+        let running = fixture.runningSessions(tucked: tucked)
+        let moving = ProgramsBoard.columns(snapshot: fixture, tucked: tucked, activeOnly: true)[1]
+        XCTAssertEqual(Set(running.map(\.id)), Set(moving.map(\.node.id)))
+        XCTAssertEqual(running.count, fixture.activeScope(tucked: tucked).filter { $0.state == .running }.count)
+        XCTAssertEqual(SpeakingStripStatus.label(activeCount: running.count, speakingDrone: nil), "2 active")
+        XCTAssertEqual(ProgramsBoard.countLabel([moving[0]]), "1 session")
+    }
+
+    func testMapCardsStayInsideAndNeverOverlapAtSplitWindowWidths() {
+        for window: CGFloat in [1280, 1440, 1920] {
+            for width in [window, window * 0.5, (window - DesignTokens.Layout.dividerHitArea) * 0.5] {
+                for count in [1, 3, 8] {
+                    let size = CGSize(width: width, height: 600)
+                    let targets = (0..<count).map { SessionSource(id: "test-\($0)") }
+                    let geometry = MapGeometry(size: size, targets: targets, hops: [])
+                    let layout = MapCardLayout(size: size, count: count)
+                    XCTAssertEqual(layout.frames.count, count, "\(width) / \(count)")
+                    XCTAssertEqual(geometry.points.count, count)
+                    XCTAssertEqual(geometry.centre.x, width / 2, accuracy: 1)
+                    XCTAssertEqual(geometry.centre.y, 300, accuracy: 1)
+                    for (index, box) in layout.frames.enumerated() {
+                        XCTAssertEqual(box.width, geometry.cardWidth)
+                        XCTAssertEqual(box.height, geometry.cardHeight)
+                        XCTAssertEqual(box.midX, geometry.points[index].x)
+                        XCTAssertEqual(box.midY, geometry.points[index].y)
+                        XCTAssertGreaterThanOrEqual(box.minX, 16)
+                        XCTAssertGreaterThanOrEqual(box.minY, 16)
+                        XCTAssertLessThanOrEqual(box.maxX, size.width - 16)
+                        XCTAssertLessThanOrEqual(box.maxY, size.height - 16)
+                        for other in layout.frames.prefix(index) { XCTAssertFalse(box.intersects(other), "\(width) / \(count)") }
+                    }
+                    // Both halves of the canvas are used when there is more than one session.
+                    if count > 1 {
+                        XCTAssertTrue(layout.frames.contains { $0.midX < width / 2 })
+                        XCTAssertTrue(layout.frames.contains { $0.midX > width / 2 })
+                    }
+                }
+            }
+        }
+    }
+
+    func testBoardColumnsFitAndOverflowOnlyIntoScrollContent() {
+        for window: CGFloat in [1280, 1440, 1920] {
+            for width in [window, window * 0.5, (window - DesignTokens.Layout.dividerHitArea) * 0.5] {
+                for count in 1...7 {
+                    let layout = WorkloadBoardLayout(width: width, columnCount: count)
+                    XCTAssertGreaterThanOrEqual(layout.columnWidth, 280)
+                    XCTAssertLessThanOrEqual(layout.columnWidth, 360)
+                    for box in layout.frames.prefix(layout.visibleCount) {
+                        XCTAssertGreaterThanOrEqual(box.minX, 20)
+                        XCTAssertLessThanOrEqual(box.maxX, width - 20)
+                    }
+                    for index in layout.frames.indices.dropFirst() {
+                        XCTAssertEqual(layout.frames[index].minX - layout.frames[index - 1].maxX, 16)
+                    }
+                    // Every column can be brought fully into view by snapping to its leading edge.
+                    for box in layout.frames {
+                        let snapped = box.offsetBy(dx: -(box.minX - 20), dy: 0)
+                        XCTAssertGreaterThanOrEqual(snapped.minX, 20)
+                        XCTAssertLessThanOrEqual(snapped.maxX, width - 20)
+                    }
+                }
+            }
+        }
+    }
+
+    func testMapFixtureIsOptInAndUsesPublicScreenshotLabels() throws {
+        XCTAssertNil(MapFixture.snapshot(environment: [:]))
+        XCTAssertNil(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "invalid"]))
+        XCTAssertNil(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "-1"]))
+        let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8"]))
+        XCTAssertEqual(fixture.requestNodes.map(\.title), (1...8).map { "Session \($0)" })
+        XCTAssertTrue(fixture.requestNodes.allSatisfy { $0.state == .running && $0.statusDetail == "Working" })
+        XCTAssertEqual(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "0"])?.requestNodes.count, 0)
+    }
+}
+
+
+final class CommandCentreMarkTests: XCTestCase {
+    @MainActor
+    func testCommandCentreNeverResolvesToDronePortrait() {
+        for category in ["Command Centre", "command-centre", "command_centre", "commandCentre", " COMMAND CENTRE "] {
+            XCTAssertEqual(SeatMarkIdentity(category: category), .commandCentre)
+            XCTAssertNil(SeatMarkIdentity(category: category).portraitCategory)
+            XCTAssertNil(DroneFace.portraitResourceName(for: category), category)
+        }
+        XCTAssertEqual(DroneFace.portraitResourceName(for: "Orchestrator"), "pulsar-mouth-0")
+        XCTAssertEqual(DroneFace.portraitResourceName(for: "pulsar"), "pulsar-mouth-0")
+        XCTAssertEqual(DroneFace.portraitResourceName(for: "atlas"), "atlas-mouth-0")
+    }
+
+    /// Keep all seat surfaces on the shared neutral view, including the generic portrait fallback.
+    func testSeatSurfacesUseSharedNeutralMark() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/CommandCentre")
+        let map = try String(contentsOf: sources.appendingPathComponent("MapConstellation.swift"), encoding: .utf8)
+        let shell = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
+        let strip = try String(contentsOf: sources.appendingPathComponent("SpeakingStrip.swift"), encoding: .utf8)
+        XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible)"))
+        XCTAssertTrue(map.contains("seat(\"Orchestrator\", drone: \"pulsar\")"))
+        XCTAssertFalse(map.contains("\"atlas\""))
+        XCTAssertTrue(shell.contains("leading: AnyView(CommandCentreMark("))
+        let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
+        XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
+        XCTAssertTrue(strip.contains("CommandCentreMark(size: 20)"))
+        for source in [shell, strip] {
+            XCTAssertTrue(source.contains("== .commandCentre"))
+        }
+    }
+}

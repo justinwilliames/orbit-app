@@ -44,7 +44,7 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
         }.sorted { $0.id < $1.id }
     }
 
-    var status: String { "\(targets.count) active" }
+    var status: String { plural(targets.count, "active", "active") }
 
     mutating func activeOnly(now: Date = Date()) {
         hops = hops.filter {

@@ -3,6 +3,18 @@ import MLX
 import Sparkle
 import SwiftUI
 
+enum AppearanceOverride: String {
+    case light, dark, system
+
+    var appearance: NSAppearance? {
+        switch self {
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        case .system: return nil
+        }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var floatingPanel: FloatingPanelController?
@@ -65,11 +77,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Dev-only screenshot override (unset in normal use); nil leaves appearance
         // under macOS control. Not DEBUG-gated: screenshots are taken of release builds.
-        switch ProcessInfo.processInfo.environment["PULSAR_APPEARANCE"] {
-        case "light": NSApp.appearance = NSAppearance(named: .aqua)
-        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-        default: NSApp.appearance = nil
-        }
+        NSApp.appearance = (ProcessInfo.processInfo.environment["PULSAR_APPEARANCE"]
+            .flatMap(AppearanceOverride.init(rawValue:)) ?? .system).appearance
+        #if DEBUG
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(debugAppearanceChanged(_:)),
+            name: Notification.Name("team.yourorbit.Pulsar.debugAppearance"), object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
+        #endif
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
         source.setEventHandler {
@@ -84,6 +100,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminationSignal = source
         source.resume()
     }
+
+    #if DEBUG
+    @objc nonisolated private func debugAppearanceChanged(_ notification: Notification) {
+        guard let value = notification.object as? String,
+              let override = AppearanceOverride(rawValue: value) else { return }
+        Task { @MainActor in NSApp.appearance = override.appearance }
+    }
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         BundledFonts.register()

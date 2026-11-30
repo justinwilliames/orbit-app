@@ -207,6 +207,10 @@ struct AgentMapSnapshot: Equatable, Sendable {
         requestNodes.filter { $0.state != .archived && !tucked($0.id) }
     }
 
+    func runningSessions(tucked: (String) -> Bool) -> [AgentNode] {
+        activeScope(tucked: tucked).filter { $0.state == .running }
+    }
+
     var stalledCount: Int { requestNodes.filter { $0.state == .stalled }.count }
 
     var allNodes: [AgentNode] {
@@ -752,6 +756,10 @@ final class AgentMapStore: ObservableObject {
         polling = true
         if snapshot.error != nil && snapshot.requestNodes.isEmpty { loading = true }
         defer { polling = false }
+        if let fixture = MapFixture.snapshot() {
+            apply(fixture)
+            return
+        }
         let reader = self.reader
         let snap = await Task.detached(priority: priority) { reader.build() }.value
         let drones = await DaemonAPI().fetchDrones()

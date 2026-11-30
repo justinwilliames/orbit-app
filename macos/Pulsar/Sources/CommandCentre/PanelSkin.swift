@@ -216,10 +216,26 @@ enum PanelSkin {
                 timer = setTimeout(() => { timer = null; apply(); }, 600);
             }).observe(root, {childList: true, subtree: true});
             window.addEventListener('resize', apply);
+            const colorScheme = matchMedia('(prefers-color-scheme: dark)');
+            let lastAppearance;
+            const appearanceChanged = () => {
+                const appearance = colorScheme.matches ? 'dark' : 'light';
+                if (appearance === lastAppearance) return;
+                lastAppearance = appearance;
+                // Invalidate the contrast probe's throttle, and sample Slack's current
+                // sidebar colour again after the page's media styles have settled.
+                requestAnimationFrame(() => {
+                    lastProbedPane = null; lastProbeAt = 0;
+                    apply();
+                    report({appearance: appearance});
+                });
+            };
+            colorScheme.addEventListener('change', appearanceChanged);
             document.addEventListener('keydown', event => {
                 if (event.key === 'Escape' && enabled && pane === 'sidebar') report({escape: true});
             }, true);
             apply();
+            appearanceChanged();
             if (\(ProcessInfo.processInfo.environment["PULSAR_SKIN_DIAG"] == "1")) setTimeout(() => {
                 // Dev-only: layout structure (tag, id, role, testid, classes) of large boxes. Never text.
                 const vw = innerWidth * innerHeight, out = [];
@@ -250,6 +266,7 @@ final class PanelSkinController: NSObject, ObservableObject, WKScriptMessageHand
     @Published private(set) var pane: PanelSkin.Pane = .stock
     private weak var webView: WKWebView?
     private var defaultsObservation: NSObjectProtocol?
+    private var appearanceObservation: NSKeyValueObservation?
     private var width: CGFloat = 1000
     private var lastConversation: String?
     private var enabled: Bool { UserDefaults.standard.object(forKey: panel.defaultsKey) as? Bool ?? true }
@@ -275,6 +292,14 @@ final class PanelSkinController: NSObject, ObservableObject, WKScriptMessageHand
         self.webView = webView
         webView.setValue(false, forKey: "drawsBackground")
         webView.underPageBackgroundColor = NSColor(DesignTokens.surface)
+        // Both web panels follow the app, including explicit app overrides. WebKit
+        // propagates this to prefers-color-scheme without navigating or reloading.
+        webView.appearance = NSApp.effectiveAppearance
+        appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.webView?.appearance = NSApp.effectiveAppearance
+            }
+        }
     }
 
     func resize(_ width: CGFloat) { self.width = width; update() }
@@ -313,6 +338,9 @@ final class PanelSkinController: NSObject, ObservableObject, WKScriptMessageHand
             update()
         }
         if let diag = body["diag"] as? [String] { NSLog("[Pulsar] %@ skin diag\n%@", panel.rawValue, diag.joined(separator: "\n")) }
+        if let appearance = body["appearance"] as? String, ["light", "dark"].contains(appearance) {
+            NSLog("[Pulsar] %@ page appearance %@", panel.rawValue, appearance)
+        }
         if body["escape"] as? Bool == true { update(event: .escape) }
     }
 }

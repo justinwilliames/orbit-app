@@ -161,12 +161,12 @@ struct ProgramsBoard: View {
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).padding(.horizontal, 20)
             }
             GeometryReader { geometry in
-                let compact = geometry.size.width < 1000
+                let visibleColumns = WorkloadColumn.allCases.enumerated().filter { index, column in
+                    !columns[index].isEmpty && (filter == .all || (filter == .tucked ? column == .tucked : column != .tucked))
+                }
+                let layout = WorkloadBoardLayout(width: geometry.size.width, columnCount: visibleColumns.count)
                 ScrollViewReader { proxy in
-                    ScrollView(compact ? .vertical : [.horizontal, .vertical]) {
-                        let visibleColumns = WorkloadColumn.allCases.enumerated().filter { index, column in
-                            !columns[index].isEmpty && (filter == .all || (filter == .tucked ? column == .tucked : column != .tucked))
-                        }
+                    ScrollView(.horizontal) {
                         if visibleColumns.isEmpty {
                             VStack(spacing: 12) {
                                 Text(store.snapshot.requestNodes.isEmpty ? "No sessions yet" : filter == .tucked ? "No tucked-away sessions" : "No sessions match this view").pulsarText(.title)
@@ -177,20 +177,30 @@ struct ProgramsBoard: View {
                                 }
                             }.frame(maxWidth: .infinity).padding(20)
                         }
-                        if compact {
-                            LazyVStack(alignment: .leading, spacing: 24) {
-                                ForEach(visibleColumns, id: \.element) { index, column in
-                                    columnView(column, cards: columns[index], compact: true).id(column)
+                        HStack(alignment: .top, spacing: WorkloadBoardLayout.spacing) {
+                            ForEach(visibleColumns, id: \.element) { index, column in
+                                ScrollView(.vertical) {
+                                    columnView(column, cards: columns[index], width: layout.columnWidth)
+                                        .padding(.bottom, 20)
                                 }
-                            }.padding(20)
-                        } else {
-                            HStack(alignment: .top, spacing: 16) {
-                                ForEach(visibleColumns, id: \.element) { index, column in
-                                    columnView(column, cards: columns[index], compact: false).id(column)
-                                }
-                            }.padding(20)
+                                .frame(width: layout.columnWidth)
+                                .id(column)
+                            }
                         }
-                    }.scrollIndicators(.visible)
+                        .scrollTargetLayout()
+                    }.contentMargins(.horizontal, WorkloadBoardLayout.inset, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned)
+                    .defaultScrollAnchor(.leading)
+                    .safeAreaInset(edge: .bottom) {
+                        if visibleColumns.count > layout.visibleCount {
+                            HStack {
+                                Image(systemName: "arrow.left.and.right")
+                                Text("Scroll for more columns")
+                            }.pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        }
+                    }
+                    .scrollIndicators(.visible)
                     .onAppear {
                         if let id = presentation.lastFocusedID { proxy.scrollTo(id, anchor: .center); focusedCard = id }
                     }
@@ -210,7 +220,7 @@ struct ProgramsBoard: View {
         .onDisappear { store.workloadScrolling(false) }
     }
 
-    private func columnView(_ column: WorkloadColumn, cards: [WorkloadCardItem], compact: Bool) -> some View {
+    private func columnView(_ column: WorkloadColumn, cards: [WorkloadCardItem], width: CGFloat) -> some View {
         let open = !column.folded || expanded.contains(column)
         return VStack(alignment: .leading, spacing: 12) {
             if column.folded {
@@ -230,12 +240,11 @@ struct ProgramsBoard: View {
                 }
             }
         }
-        .frame(maxWidth: compact ? .infinity : nil, alignment: .topLeading)
-        .frame(width: compact ? nil : DesignTokens.Layout.column, alignment: .topLeading)
+        .frame(width: width, alignment: .topLeading)
     }
     static func countLabel(_ cards: [WorkloadCardItem]) -> String {
         let count = cards.reduce(0) { $0 + $1.allRequests.count }
-        return count > 0 ? "\(count) requests across \(cards.count) " + (cards.count == 1 ? "session" : "sessions") : "\(cards.count) sessions"
+        return count > 0 ? plural(count, "request") + " across " + plural(cards.count, "session") : plural(cards.count, "session")
     }
 
     private func columnHeader(_ column: WorkloadColumn, cards: [WorkloadCardItem], open: Bool) -> some View {
@@ -296,7 +305,7 @@ struct WorkloadCard<Actions: View>: View {
                         Text(item.summary).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }
                     if item.allRequests.count > 1 {
-                        Text("\(item.allRequests.count) requests").pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+                        Text(plural(item.allRequests.count, "request")).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                     }
                     if let section = item.namedSection {
                         Text(section).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)

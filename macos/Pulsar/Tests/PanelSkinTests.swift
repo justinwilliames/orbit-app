@@ -1,7 +1,16 @@
+import AppKit
 import XCTest
 @testable import Pulsar
 
 final class PanelSkinTests: XCTestCase {
+    func testAppearanceOverrideMapping() {
+        XCTAssertEqual(AppearanceOverride(rawValue: "light")?.appearance?.name, .aqua)
+        XCTAssertEqual(AppearanceOverride(rawValue: "dark")?.appearance?.name, .darkAqua)
+        XCTAssertEqual(AppearanceOverride(rawValue: "system"), .system)
+        XCTAssertNil(AppearanceOverride.system.appearance)
+        XCTAssertNil(AppearanceOverride(rawValue: "invalid"))
+    }
+
     func testVariablesPreserveTokenValues() {
         XCTAssertEqual(PanelSkin.cssVariables([("surface", "#fff"), ("radius", "8px")]),
                        "--pulsar-surface: #fff;\n--pulsar-radius: 8px;")

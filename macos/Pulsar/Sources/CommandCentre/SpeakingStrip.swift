@@ -1,32 +1,46 @@
 import SwiftUI
 
+enum SpeakingStripStatus {
+    static func label(activeCount: Int, speakingDrone: String?) -> String {
+        if let speakingDrone { return speakingDrone }
+        return activeCount == 0 ? "Quiet" : plural(activeCount, "active", "active")
+    }
+}
+
 struct SpeakingStrip: View {
+    var activeCount: Int = 0
     let viewModel: DashboardViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsHistory = false
 
     private var isSpeaking: Bool {
-        viewModel.speechSurface == .strip && viewModel.playback.isPlaying
+        viewModel.playback.isPlaying
     }
 
     private var category: String {
-        DroneRegistry.drone(for: viewModel.playback.currentAgentCategory ?? "pulsar")?.category ?? "pulsar"
+        let raw = viewModel.playback.currentAgentCategory ?? "pulsar"
+        if SeatMarkIdentity(category: raw) == .commandCentre { return "command-centre" }
+        return DroneRegistry.drone(for: SeatMarkIdentity(category: raw).portraitCategory ?? raw)?.category ?? "pulsar"
     }
 
     var body: some View {
         HStack(spacing: DesignTokens.Space.md) {
             if isSpeaking {
-                PortraitView(voiceName: category.capitalized,
+                if SeatMarkIdentity(category: category) == .commandCentre {
+                    CommandCentreMark(size: 20)
+                } else {
+                    PortraitView(voiceName: category.capitalized,
                              amplitude: reduceMotion ? 0 : viewModel.lipSync.amplitude,
                              size: 20,
                              voiceColor: DesignTokens.accent,
                              portraitManager: viewModel.portraitManager,
                              droneName: category)
-                    .accessibilityHidden(true)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
                     HStack(spacing: DesignTokens.Space.sm) {
-                        Text(category.capitalized).fontWeight(.semibold)
-                        Text(DroneRegistry.role(for: category)).foregroundStyle(DesignTokens.textSecondary)
+                        Text(SpeakingStripStatus.label(activeCount: activeCount, speakingDrone: category == "command-centre" ? "Command Centre" : category.capitalized)).fontWeight(.semibold)
+                        Text(category == "command-centre" ? "" : DroneRegistry.role(for: category)).foregroundStyle(DesignTokens.textSecondary)
                     }
                     .pulsarText(.label)
                     Text(viewModel.playback.currentText ?? "")
@@ -35,7 +49,7 @@ struct SpeakingStrip: View {
                         .lineLimit(1)
                 }
             } else {
-                Text("Quiet")
+                Text(SpeakingStripStatus.label(activeCount: activeCount, speakingDrone: nil))
                     .pulsarText(.label)
                     .foregroundStyle(DesignTokens.textTertiary)
             }

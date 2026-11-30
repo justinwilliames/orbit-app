@@ -29,7 +29,13 @@ struct RoutingFlowView: View {
     private func poll() async {
         guard visible else { return }
         while !Task.isCancelled {
-            let next = await reader.read()
+            let next: RoutingFlowSnapshot
+            if let fixture = MapFixture.snapshot() {
+                let sources = fixture.requestNodes.map { SessionSource(id: $0.id, title: $0.title, isRunning: true) }
+                next = RoutingFlowSnapshot(sources: Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) }))
+            } else {
+                next = await reader.read()
+            }
             guard !Task.isCancelled else { return }
             if snapshot != next { snapshot = next }
             loading = false

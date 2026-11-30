@@ -61,7 +61,7 @@ struct CommandCentreView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SpeakingStrip(viewModel: viewModel)
+            SpeakingStrip(activeCount: store.snapshot.runningSessions(tucked: store.isTucked).count, viewModel: viewModel)
                 .padding(.horizontal, DesignTokens.Space.lg)
             if onboarding {
                 HStack {
@@ -117,7 +117,7 @@ struct CommandCentreView: View {
             }.keyboardShortcut("r", modifiers: .command).hidden()
         }
         .background(UnifiedToolbar(title: tab.rawValue,
-            leading: AnyView(PulsarMark(size: DesignTokens.Layout.mark).foregroundStyle(DesignTokens.text)),
+            leading: AnyView(CommandCentreMark(size: DesignTokens.Layout.mark)),
             navigation: AnyView(SegmentedNav(selection: $tab, items: [
                 (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Map", 0)
             ])), trailing: AnyView(headerControls)))
@@ -299,7 +299,7 @@ struct CommandCentreView: View {
 
     private var mapStats: some View {
         let live = store.snapshot.activeScope(tucked: store.isTucked)
-        return Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(live.filter { $0.state == .stalled }.count) stalled")
+        return Text(plural(live.count, "session") + " · " + plural(store.snapshot.runningSessions(tucked: store.isTucked).count, "firing", "firing") + " · " + plural(live.filter { $0.state == .stalled }.count, "stalled", "stalled"))
             .pulsarText(.mono).foregroundStyle(DesignTokens.textSecondary)
     }
 
@@ -372,12 +372,25 @@ struct StatePill: View {
 struct DroneFace: View {
     let category: String
     let size: CGFloat
-    private var faceImage: NSImage? {
+    static func portraitResourceName(for category: String) -> String? {
+        guard let category = SeatMarkIdentity(category: category).portraitCategory else { return nil }
         let resolved = DroneRegistry.drone(for: category)?.category ?? "pulsar"
-        let name = "\(PortraitView.frameSet(for: resolved))-mouth-0"
+        return "\(PortraitView.frameSet(for: resolved))-mouth-0"
+    }
+    private var faceImage: NSImage? {
+        guard let name = Self.portraitResourceName(for: category) else { return nil }
         return NSImage(named: name) ?? Bundle.module.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
     }
     var body: some View {
+        Group {
+            if SeatMarkIdentity(category: category) == .commandCentre {
+                CommandCentreMark(size: size)
+            } else {
+                portrait
+            }
+        }
+    }
+    private var portrait: some View {
         Group {
             if let img = faceImage {
                 Image(nsImage: img).resizable().interpolation(.high).scaledToFit()
@@ -420,8 +433,12 @@ struct AgentChips: View {
 
     private func chip(_ c: String, speaking: Bool) -> some View {
         HStack(spacing: DesignTokens.Space.xs) {
-            DroneFace(category: c, size: DesignTokens.Layout.inlineIcon)
-            Text(c.capitalized).pulsarText(.label)
+            if SeatMarkIdentity(category: c) == .commandCentre {
+                CommandCentreMark(size: DesignTokens.Layout.inlineIcon)
+            } else {
+                DroneFace(category: SeatMarkIdentity(category: c).portraitCategory ?? c, size: DesignTokens.Layout.inlineIcon)
+            }
+            Text(SeatMarkIdentity(category: c) == .commandCentre ? "Command Centre" : c.capitalized).pulsarText(.label)
             if speaking { Icon(.audioLines) }
         }
         .padding(.leading, DesignTokens.Space.xxs).padding(.trailing, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
@@ -436,7 +453,7 @@ private struct RunCount: View {
     let node: AgentNode
     var body: some View {
         if node.runCount > 1 {
-            Text(WorkloadCardItem.runLabel(node.runCount) + " runs").pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+            Text(plural(node.runCount, "run")).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 .lineLimit(1).fixedSize()
         }
     }
