@@ -97,8 +97,8 @@ struct ProgramsBoard: View {
     private enum Filter: String, CaseIterable { case active = "Active", tucked = "Tucked away", all = "All" }
 
     @FocusState private var focusedCard: String?
-    static func columns(snapshot: AgentMapSnapshot, tucked: (String) -> Bool, activeOnly: Bool = false) -> [[WorkloadCardItem]] {
-        let requests = snapshot.requests
+    static func columns(snapshot: AgentMapSnapshot, tucked: (String) -> Bool, activeOnly: Bool = false, removed: (String) -> Bool = { _ in false }) -> [[WorkloadCardItem]] {
+        let requests = snapshot.requests.filter { !removed($0.session.id) }
         let requestedIDs = Set(requests.map { $0.session.id })
         var groups: [WorkloadColumn: [WorkloadCardItem]] = [:]
         let cutoff = Date().timeIntervalSince1970 * 1000 - TuckAway.quietPeriod
@@ -111,7 +111,7 @@ struct ProgramsBoard: View {
                 section: snapshot.source(for: newest.session.id)?.section, requests: ordered))
         }
         let activeIDs = Set(snapshot.activeScope(tucked: tucked).map(\.id))
-        let background = snapshot.requestNodes.filter { !requestedIDs.contains($0.id) && (!activeOnly || activeIDs.contains($0.id)) }
+        let background = snapshot.requestNodes.filter { !removed($0.id) && !requestedIDs.contains($0.id) && (!activeOnly || activeIDs.contains($0.id)) }
         // Routine folding is presentation only: unresolved requests above always survive it.
         let routines = Dictionary(grouping: background) {
             ($0.scheduledTaskId ?? $0.id) + ($0.state == .archived ? ":archived" : tucked($0.id) ? ":tucked" : ":active")
@@ -127,7 +127,7 @@ struct ProgramsBoard: View {
             return (groups[column] ?? []).sorted { $0.since == $1.since ? $0.id < $1.id : $0.since > $1.since }
         }
     }
-    private var columns: [[WorkloadCardItem]] { Self.columns(snapshot: store.snapshot, tucked: store.isTucked, activeOnly: filter == .active) }
+    private var columns: [[WorkloadCardItem]] { Self.columns(snapshot: store.snapshot, tucked: store.isTucked, activeOnly: filter == .active, removed: store.isRemoved) }
 
     var body: some View {
         let columns = columns
@@ -235,6 +235,7 @@ struct ProgramsBoard: View {
                         WorkloadCard(item: item, selected: presentation.selection?.id == item.id,
                             open: { presentation.open(item, in: cards) }, focus: $focusedCard) {
                                 if let request = item.requestItems.first { WorkloadActions(item: request) }
+                                WorkloadRemoveButton(id: item.node.id, title: item.node.title, store: store)
                             }.id(item.id).contextMenu { cardMenu(item.node) }
                     }
                 }
@@ -364,8 +365,24 @@ private struct WorkloadActions: View {
     }
 }
 
+struct WorkloadRemoveButton: View {
+    let id: String
+    let title: String
+    @ObservedObject var store: AgentMapStore
+    var body: some View {
+        if store.canRemove(id) {
+            Button("Remove") { store.remove(id) }
+                .buttonStyle(GhostButtonStyle()).controlSize(.small)
+                .disabled(store.isRemoved(id) || store.removalError != nil)
+                .accessibilityLabel("Remove " + title + " from Workload")
+                .help("Remove from Workload and ask the Orchestrator to mark done after five seconds")
+        }
+    }
+}
+
 struct WorkloadInspector: View {
     let item: WorkloadCardItem
+    @ObservedObject var store: AgentMapStore
     @ObservedObject var presentation: WorkloadPresentation
     @FocusState private var focused: Bool
     var body: some View {
@@ -379,6 +396,8 @@ struct WorkloadInspector: View {
             HStack {
                 Button("Previous session") { presentation.move(-1) }
                 Button("Next session") { presentation.move(1) }
+                Spacer(minLength: 0)
+                WorkloadRemoveButton(id: item.node.id, title: item.node.title, store: store)
             }.buttonStyle(SecondaryButtonStyle())
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {

@@ -4,7 +4,7 @@ import Darwin
 import SwiftUI
 import WebKit
 
-/// Shared page input path. Chat only inserts; the sole submission is in sendAccepted.
+/// Shared page input path. Chat only inserts; Accept and Remove share the sole submission transaction.
 enum OrchestratorComposer {
     static let findEditor = """
         const editors = [...document.querySelectorAll('[contenteditable="true"], textarea')]
@@ -52,7 +52,7 @@ enum OrchestratorComposer {
                 && !window.__pulsarMessages?.has(e)
                 // Sites reflow whitespace when rendering a message, so match the per-send nonce
                 // line and the via marker rather than the exact text.
-                && \(encoded(payload)).split('\\n').filter(l => l.startsWith('[pulsar:') || l.startsWith('(via: one-click accept)'))
+                && \(encoded(payload)).split('\\n').filter(l => l.startsWith('[pulsar:') || l.startsWith('(via: one-click accept)') || l.startsWith('(via: one-click remove)'))
                     .every(l => (e.innerText || '').includes(l.trim()))))()
         """
     }
@@ -66,6 +66,7 @@ struct AcceptedAction: Sendable {
 }
 
 struct AcceptJournal {
+    enum Kind: String, Codable, CaseIterable { case accept, remove }
     enum State: String, Codable { case queued, dispatched, confirmed, unknown, cancelled }
     struct Entry: Codable, Equatable {
         let id: String
@@ -76,6 +77,7 @@ struct AcceptJournal {
         let payloadDigest: String
         var title: String? = nil
         var state: State
+        var kind: Kind = .accept
     }
     let url: URL
     static var application: Self {
@@ -131,7 +133,26 @@ struct AcceptJournal {
     }
 }
 
-/// One native/page transaction shared by Chat, navigation, reload and Accept.
+// Missing kind means an Accept written by an earlier Pulsar version.
+extension AcceptJournal.Entry {
+    private enum CodingKeys: String, CodingKey {
+        case id, requestID, actionHash, nonce, destination, payloadDigest, title, state, kind
+    }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        requestID = try values.decode(String.self, forKey: .requestID)
+        actionHash = try values.decode(String.self, forKey: .actionHash)
+        nonce = try values.decode(String.self, forKey: .nonce)
+        destination = try values.decode(String.self, forKey: .destination)
+        payloadDigest = try values.decode(String.self, forKey: .payloadDigest)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        state = try values.decode(AcceptJournal.State.self, forKey: .state)
+        kind = try values.decodeIfPresent(AcceptJournal.Kind.self, forKey: .kind) ?? .accept
+    }
+}
+
+/// One native/page transaction shared by Chat, navigation, reload, Accept and Remove.
 @MainActor
 final class ComposerCoordinator {
     static let shared = ComposerCoordinator()
@@ -154,7 +175,7 @@ final class OrchestratorSender: ObservableObject {
             case .sending: return "Sending to Orchestrator…"
             case .sent: return "Shown in Orchestrator conversation"
             case .unconfirmed: return "Couldn't confirm — check the Orchestrator"
-            case .persistenceFailed: return "Accept journal unavailable — sending locked"
+            case .persistenceFailed: return "Orchestrator journal unavailable — sending locked"
             case .notAttempted: return "Not sent — check the Orchestrator composer, then retry"
             }
         }
@@ -202,30 +223,43 @@ final class OrchestratorSender: ObservableObject {
                 accepted.formUnion(try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: legacy)))
             }
             journalError = nil
-        } catch { journalError = "Couldn't read or save the Accept journal. Repair the journal and choose Retry journal; uncertain sends remain locked." }
+        } catch { journalError = "Couldn't read or save the Orchestrator journal. Repair the journal and choose Retry journal; uncertain sends remain locked." }
     }
     func canAccept(_ id: String) -> Bool {
         journalError == nil && !accepted.contains(id) && (phases[id] == nil || phases[id] == .notAttempted)
     }
     private func persist(_ entry: AcceptJournal.Entry) throws {
         do { try journal.append(entry); entries[entry.id] = entry }
-        catch { journalError = "Couldn't save Accept journal. No further sends are allowed until it is repaired."; throw error }
+        catch { journalError = "Couldn't save Orchestrator journal. No further sends are allowed until it is repaired."; throw error }
     }
 
-    /// The sole initiator is deliberate activation of the request's Accept button.
+    /// Only explicit Accept and Remove activations can queue a submission.
     func accept(_ action: AcceptedAction) {
-        let itemID = action.requestID, context = action.context
-        guard canAccept(itemID), !context.suggestedReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !entries.values.contains(where: { $0.actionHash == action.hash && $0.state != .cancelled }) else { return }
+        guard !action.context.suggestedReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        enqueue(action.context, itemID: action.requestID, hash: action.hash, kind: .accept)
+    }
+
+    @discardableResult
+    func remove(_ context: SessionContext, requestID: String) -> Bool {
+        guard context.id.hasPrefix("local_"), SessionLink.canOpen(context.id) else { return false }
+        // Each deliberate click has its own identity: a session can be removed again after new activity.
+        return enqueue(context, itemID: requestID,
+                       hash: AcceptJournal.digest("remove\n" + requestID + "\n" + context.id), kind: .remove)
+    }
+
+    @discardableResult
+    private func enqueue(_ context: SessionContext, itemID: String, hash: String, kind: AcceptJournal.Kind) -> Bool {
+        guard canAccept(itemID),
+              !entries.values.contains(where: { $0.actionHash == hash && $0.state != .cancelled }) else { return false }
         let destination = deliver == nil ? ChiefOfStaffWebModel.shared.sessionURL : URL(string: "https://claude.ai/code/session_fixture")!
         guard ChiefOfStaffWebModel.isClaude(destination), destination.path.hasPrefix("/code/") else {
             phases[itemID] = .notAttempted
-            return
+            return false
         }
         let nonce = UUID().uuidString.lowercased()
-        var entry = AcceptJournal.Entry(id: UUID().uuidString, requestID: itemID, actionHash: action.hash,
-            nonce: nonce, destination: destination.absoluteString, payloadDigest: AcceptJournal.digest(Self.acceptedText(context, nonce: nonce)), title: context.title, state: .queued)
-        do { try persist(entry) } catch { phases[itemID] = .persistenceFailed; return }
+        var entry = AcceptJournal.Entry(id: UUID().uuidString, requestID: itemID, actionHash: hash,
+            nonce: nonce, destination: destination.absoluteString, payloadDigest: AcceptJournal.digest(Self.messageText(context, nonce: nonce, kind: kind)), title: context.title, state: .queued, kind: kind)
+        do { try persist(entry) } catch { phases[itemID] = .persistenceFailed; return false }
         phases[itemID] = .undoable
         taskNonces[itemID] = nonce
         pending[itemID] = Task { [weak self] in
@@ -233,14 +267,16 @@ final class OrchestratorSender: ObservableObject {
             defer { if self.taskNonces[itemID] == nonce { self.pending[itemID] = nil; self.taskNonces[itemID] = nil } }
             do {
                 try await self.delay(.seconds(5))
+                guard !Task.isCancelled, self.taskNonces[itemID] == nonce else { return }
+                // Remove's global Undo window ends at five seconds, even if the composer is busy.
+                if kind == .remove { self.phases[itemID] = .sending }
                 try await ComposerCoordinator.shared.acquire()
             } catch { return }
             defer { ComposerCoordinator.shared.release() }
-            guard !Task.isCancelled, self.phases[itemID] == .undoable, self.taskNonces[itemID] == nonce, self.journalError == nil else { return }
+            guard !Task.isCancelled, self.phases[itemID] == (kind == .remove ? .sending : .undoable), self.taskNonces[itemID] == nonce, self.journalError == nil else { return }
             let boundary: (String) throws -> Void = { destination in
-                guard !Task.isCancelled, self.phases[itemID] == .undoable, destination == entry.destination else { throw CancellationError() }
-                entry = AcceptJournal.Entry(id: entry.id, requestID: itemID, actionHash: entry.actionHash,
-                    nonce: nonce, destination: destination, payloadDigest: entry.payloadDigest, title: entry.title, state: .dispatched)
+                guard !Task.isCancelled, self.phases[itemID] == (kind == .remove ? .sending : .undoable), destination == entry.destination else { throw CancellationError() }
+                entry.state = .dispatched
                 try self.persist(entry) // durable intent BEFORE the only Enter dispatch
                 self.phases[itemID] = .sending
             }
@@ -249,7 +285,7 @@ final class OrchestratorSender: ObservableObject {
                 do { try boundary(destination.absoluteString); outcome = await deliver(context, nonce) ? .confirmed : .unknown }
                 catch { outcome = .notAttempted }
             } else {
-                outcome = await Self.sendAccepted(context, nonce: nonce, destination: destination, beforeDispatch: boundary)
+                outcome = await Self.sendAccepted(context, nonce: nonce, destination: destination, kind: kind, beforeDispatch: boundary)
             }
             entry.state = outcome == .confirmed ? .confirmed : outcome == .unknown ? .unknown : .cancelled
             do { try self.persist(entry) } catch {
@@ -262,6 +298,7 @@ final class OrchestratorSender: ObservableObject {
             case .notAttempted: self.phases[itemID] = .notAttempted
             }
         }
+        return true
     }
     func undo(_ id: String) {
         guard phases[id] == .undoable else { return }
@@ -296,12 +333,29 @@ final class OrchestratorSender: ObservableObject {
     static func acceptedText(_ context: SessionContext, nonce: String) -> String {
         context.block() + "\n\nAccepted: " + context.suggestedReply + "\n(via: one-click accept) [pulsar:\(nonce)]"
     }
+    static func removedText(_ context: SessionContext, nonce: String) -> String {
+        """
+        [Pulsar session]
+        Local id: \(context.id)
+        Title: \(context.title)
+        [/Pulsar session]
+
+        Please mark this session as done in the sidebar (mark_completed on \(context.id)). Don't archive or delete it.
+        (via: one-click remove) [pulsar:\(nonce)]
+        """
+    }
+    static func messageText(_ context: SessionContext, nonce: String, kind: AcceptJournal.Kind) -> String {
+        switch kind {
+        case .accept: return acceptedText(context, nonce: nonce)
+        case .remove: return removedText(context, nonce: nonce)
+        }
+    }
     static func sendAccepted(_ context: SessionContext, nonce: String, destination expectedDestination: URL,
-                             beforeDispatch: (String) throws -> Void) async -> Delivery {
+                             kind: AcceptJournal.Kind = .accept, beforeDispatch: (String) throws -> Void) async -> Delivery {
         guard let webView = await ChiefOfStaffWebModel.shared.acceptedWebView(expectedURL: expectedDestination) else { return .notAttempted }
         let destination = webView.url
         let generation = ChiefOfStaffWebModel.shared.documentGeneration
-        return await performSubmission(context, nonce: nonce, evaluate: { script in
+        return await performSubmission(context, nonce: nonce, kind: kind, evaluate: { script in
             guard webView.url == destination, !webView.isLoading,
                   ChiefOfStaffWebModel.shared.documentGeneration == generation else { throw PageChanged.destination }
             return try await webView.evaluateJavaScript(script) ?? NSNull()
@@ -315,12 +369,12 @@ final class OrchestratorSender: ObservableObject {
                            now: () -> Date = Date.init) async -> Bool {
         await performSubmission(context, nonce: nonce, evaluate: evaluate, beforeDispatch: {}, pause: pause, now: now) == .confirmed
     }
-    static func performSubmission(_ context: SessionContext, nonce: String,
+    static func performSubmission(_ context: SessionContext, nonce: String, kind: AcceptJournal.Kind = .accept,
                            evaluate: (String) async throws -> Any,
                            beforeDispatch: () throws -> Void,
                            pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) },
                            now: () -> Date = Date.init) async -> Delivery {
-        let text = acceptedText(context, nonce: nonce)
+        let text = messageText(context, nonce: nonce, kind: kind)
         var possibleDispatch = false
         do {
             let inserted = try await evaluate(OrchestratorComposer.insertion(text, requiresEmpty: true)) as? String
@@ -349,19 +403,26 @@ final class OrchestratorSender: ObservableObject {
 
 /// Root-level lifetime: scrolling, switching areas and card removal cannot hide Undo.
 struct AcceptStatusBanner: View {
+    @ObservedObject var store: AgentMapStore
     @ObservedObject private var sender = OrchestratorSender.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let error = sender.journalError {
                 HStack { Text(error); Button("Retry journal") { sender.restore() } }
             }
+            if let error = store.removalError {
+                HStack { Text(error); Button("Retry removals") { store.loadRemoved() } }
+            }
             ForEach(sender.phases.keys.sorted(), id: \.self) { id in
                 if let phase = sender.phases[id], phase != .sent {
                     HStack {
-                        Text(sender.label(for: id) + " · " + phase.notice).lineLimit(2)
+                        let isRemove = sender.entries.values.contains { $0.requestID == id && $0.kind == .remove }
+                        Text(isRemove && phase == .undoable ? "Removed " + sender.label(for: id) + "." : sender.label(for: id) + " · " + phase.notice).lineLimit(2)
                         Spacer()
                         if phase == .undoable {
-                            Button("Undo") { sender.undo(id) }.accessibilityLabel("Undo queued Accept for \(id)")
+                            Button("Undo") {
+                                if isRemove { store.undoRemove(id) } else { sender.undo(id) }
+                            }.accessibilityLabel("Undo queued \(isRemove ? "Remove" : "Accept") for \(id)")
                         } else {
                             Button("Open Orchestrator") {
                                 NotificationCenter.default.post(name: SessionLink.showOrchestrator, object: nil)
@@ -377,7 +438,9 @@ struct AcceptStatusBanner: View {
         .pulsarText(.label).padding(.horizontal, 16)
         .accessibilityElement(children: .contain)
         .background {
-            Button("Undo queued Accepts") { sender.cancelQueued() }.keyboardShortcut("z", modifiers: [.command, .shift]).hidden()
+            Button("Undo queued actions") {
+                store.undoQueuedActions()
+            }.keyboardShortcut("z", modifiers: [.command, .shift]).hidden()
         }
     }
 }

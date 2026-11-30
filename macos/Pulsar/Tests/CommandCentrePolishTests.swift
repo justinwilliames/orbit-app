@@ -392,7 +392,7 @@ final class RedesignFoundationTests: XCTestCase {
         }
     }
 
-    func testSubmissionExistsOnlyInExplicitAcceptedSender() throws {
+    func testSubmissionExistsOnlyForExplicitAcceptAndRemove() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         let submit = try NSRegularExpression(pattern: #"\.\s*(?:requestSubmit|submit|dispatchEvent)\s*\(|new\s+KeyboardEvent\s*\(|(?:key|code)\s*:\s*['\"](?:Enter|NumpadEnter)['\"]|keyCode\s*[:=]\s*(?:13|36)\b"#)
@@ -408,6 +408,10 @@ final class RedesignFoundationTests: XCTestCase {
         let sender = try String(contentsOf: sources.appendingPathComponent("CommandCentre/OrchestratorSender.swift"), encoding: .utf8)
         XCTAssertEqual(sender.components(separatedBy: "new KeyboardEvent(").count - 1, 1)
         XCTAssertEqual(sender.components(separatedBy: ".dispatchEvent(").count - 1, 1)
+        XCTAssertEqual(AcceptJournal.Kind.allCases, [.accept, .remove])
+        XCTAssertEqual(sender.components(separatedBy: "enqueue(").count - 1, 3) // two explicit actions, one private implementation
+        XCTAssertTrue(sender.contains("enqueue(action.context, itemID: action.requestID, hash: action.hash, kind: .accept)"))
+        XCTAssertTrue(sender.contains("hash: AcceptJournal.digest(\"remove\\n\" + requestID + \"\\n\" + context.id), kind: .remove)"))
         XCTAssertEqual(sender.components(separatedBy: "Self.sendAccepted(").count - 1, 1)
         XCTAssertEqual(sender.components(separatedBy: "await performSubmission(").count - 1, 2)
         let chat = try String(contentsOf: sources.appendingPathComponent("CommandCentre/ChiefOfStaffPanel.swift"), encoding: .utf8)
