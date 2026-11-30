@@ -12,6 +12,7 @@ final class SetupModel: ObservableObject {
     @Published var foreignStatusLine = false
     @Published var pluginInstalled = false
     @Published var workspaceSkillInstalled = false
+    @Published var replacementSeat: SetupStatus.Seat?
 
     @Published var options = SetupOptions.recommended { didSet { touchedOptions = true } }
     private var touchedOptions = false
@@ -113,16 +114,42 @@ final class SetupModel: ObservableObject {
         }
     }
 
-    func setUpWorkspace(sections: [String], openOrchestrator: () -> Void) {
+    func replaceSeat(_ seat: SetupStatus.Seat) {
+        error = nil
+        do {
+            let url = CommandCentreConfig.url
+            let data = try SetupStatus.replacing(seat, in: Data(contentsOf: url))
+            try data.write(to: url, options: .atomic)
+            replacementSeat = seat
+            message = "The old session is kept. Open Claude to create your new \(seat.title) seat."
+        } catch { self.error = error.localizedDescription }
+        Task { await recheck() }
+    }
+
+    func setUpWorkspace(sections: [String], replacing seat: SetupStatus.Seat? = nil,
+                        openOrchestrator: () -> Void) {
         error = nil
         do {
             try ClaudeAddOns.installWorkspaceSkill()
-            let prompt = ClaudeAddOns.workspacePrefill(sections: sections)
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let ids = SetupStatus.seatIDs(home: home)
+            let replacement = seat.flatMap { ids[$0.rawValue] == nil ? $0 : nil }
+            let decision = SetupStatus.workspaceSetup(home: home, replacing: replacement)
+            guard decision != .missingSession else {
+                message = "Configured seat sessions could not be found. Restore them or use Replace in Settings. Repair invalid command-centre.json before continuing."
+                return
+            }
+            let prompt = ClaudeAddOns.workspacePrefill(sections: sections, replacing: replacement)
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(prompt, forType: .string)
-            if SetupStatus.readFiles(home: FileManager.default.homeDirectoryForCurrentUser).orchestratorExists {
-                openOrchestrator()
-                message = "Paste into the Orchestrator and send"
+            if case .reuse(let id) = decision {
+                if id == ids[SetupStatus.Seat.orchestrator.rawValue] {
+                    openOrchestrator()
+                    message = "Paste into the Orchestrator and send"
+                } else {
+                    SessionLink.openHostSession(id)
+                    message = "Paste into Command Centre and send"
+                }
             } else if let url = ClaudeAddOns.workspaceURL(prompt: prompt) {
                 AppLedger.noteHandoff(app: "claude")
                 NSWorkspace.shared.open(url)
@@ -149,6 +176,7 @@ struct SetupView: View {
     var openPulsarTeam: (() -> Void)? = nil
     var openSlack: (() -> Void)? = nil
     @State private var panel: OnboardingPanel?
+    @State private var seatToReplace: SetupStatus.Seat?
     private var kokoro: KokoroModelManager { .shared }
 
     var body: some View {
@@ -163,6 +191,20 @@ struct SetupView: View {
                 OnboardingView(setup: model, slack: slack, store: store,
                     openPulsarTeam: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } },
                     openSlack: { if let openSlack { openSlack() } else { panel = .slack } }, settings: true)
+                HStack {
+                    ForEach(SetupStatus.Seat.allCases) { seat in
+                        Button("Replace \(seat.title)…") { seatToReplace = seat }
+                            .disabled(model.busy || SetupStatus.seatIDs(home: FileManager.default.homeDirectoryForCurrentUser)[seat.rawValue] == nil)
+                    }
+                }
+                if let seat = model.replacementSeat {
+                    Text("Opens Claude once to create your \(seat.title) seat")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    Button("Set up \(seat.title)") {
+                        model.setUpWorkspace(sections: store.snapshot.sections.map(\.name), replacing: seat,
+                            openOrchestrator: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } })
+                    }.disabled(!model.status.claudeReady)
+                }
                 DisclosureGroup("Installation options and voice output") {
                     VStack(alignment: .leading, spacing: 14) {
                         voiceStep
@@ -179,6 +221,16 @@ struct SetupView: View {
         }
         .tint(.primary)
         .task { await model.recheck(slack: slack) }
+        .alert("Replace \(seatToReplace?.title ?? "seat")?", isPresented: Binding(
+            get: { seatToReplace != nil }, set: { if !$0 { seatToReplace = nil } }), presenting: seatToReplace) { seat in
+            Button("Replace", role: .destructive) {
+                model.replaceSeat(seat)
+                seatToReplace = nil
+            }
+            Button("Cancel", role: .cancel) { seatToReplace = nil }
+        } message: { _ in
+            Text("The old session is kept, not deleted. Pulsar will retire its seat ID and offer to open Claude once to create only this seat.")
+        }
         .sheet(item: $panel) { selected in
             VStack {
                 Button("Back to setup") { panel = nil }.buttonStyle(.borderless)

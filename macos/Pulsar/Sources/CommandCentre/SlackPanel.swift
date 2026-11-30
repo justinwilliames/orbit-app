@@ -72,11 +72,25 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: SlackWebModel.storeID)
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Dev-only layout experiments (unset in normal use): PULSAR_SLACK_UA replaces the
+        // user agent; PULSAR_SLACK_ZOOM sets page zoom; PULSAR_SLACK_TOUCH=1 emulates touch.
+        let env = ProcessInfo.processInfo.environment
+        if env["PULSAR_SLACK_TOUCH"] == "1" {
+            config.userContentController.addUserScript(WKUserScript(source: """
+                Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 });
+                window.ontouchstart = null;
+                const originalMatchMedia = window.matchMedia.bind(window);
+                window.matchMedia = query => {
+                    const result = originalMatchMedia(query);
+                    if (query === '(pointer: coarse)' || query === '(hover: none)') {
+                        Object.defineProperty(result, 'matches', { get: () => true });
+                    }
+                    return result;
+                };
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        }
         let wv = PanelWebView(frame: .zero, configuration: config)
         wv.customUserAgent = Self.userAgent
-        // Dev-only layout experiments (unset in normal use): PULSAR_SLACK_UA replaces the
-        // user agent for the Slack panel; PULSAR_SLACK_ZOOM sets its page zoom.
-        let env = ProcessInfo.processInfo.environment
         if let ua = env["PULSAR_SLACK_UA"], !ua.isEmpty { wv.customUserAgent = ua }
         wv.pageZoom = Self.pageZoom
         loadedWebView = wv

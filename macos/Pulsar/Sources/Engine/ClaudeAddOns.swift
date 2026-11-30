@@ -137,12 +137,16 @@ enum ClaudeAddOns {
     // MARK: - Workspace starter skill
 
     static func workspacePrefill(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                                 sections: [String]) -> String {
+                                 sections: [String], replacing seat: SetupStatus.Seat? = nil) -> String {
         var lines = ["Set up my Pulsar workspace using the pulsar-workspace skill."]
         let ids = SetupStatus.seatIDs(home: home)
         for key in ["chiefOfStaffSessionId", "commandCentreSessionId"] {
             if let id = ids[key] { lines.append("Existing \(key): \(id)") }
         }
+        if let seat {
+            lines.append("Create only the missing \(seat.title) seat (\(seat.rawValue)). Reuse the other seat; do not create or replace it. Never reuse a retiredSessionIds session as a seat.")
+        }
+        lines.append("Configured seats are permanent. Never rotate or replace them; compact in place and keep durable state under ~/.claude/handovers/.")
         if !sections.isEmpty { lines.append("Existing sidebar sections: " + sections.joined(separator: ", ")) }
         return lines.joined(separator: "\n")
     }
@@ -208,13 +212,24 @@ enum ClaudeAddOns {
     1. Discover the current session and existing sessions and sections. Read
        `~/.claude/command-centre.json` if present; invalid JSON must be repaired
        with the user, never replaced. Validate any configured seat ids against
-       actual sessions. Reuse existing seats; if multiple candidates exist, ask.
-    2. Create or reuse a section named "🛰️". Create or reuse two DISTINCT Code
-       sessions in it, both UNPINNED (use the desktop sidebar/session tools):
+       actual sessions. Once `chiefOfStaffSessionId` or `commandCentreSessionId`
+       points at an existing session, that seat is permanent. Never rotate or
+       replace it. When context fills, compact in place (auto-summary or `/compact`)
+       and keep durable state in handover files under `~/.claude/handovers/`.
+       Never create a replacement seat for context limits or a missing session
+       file. Only the user's confirmed Replace Orchestrator… or Replace Command
+       Centre… action in Pulsar Settings may retire a configured seat and clear
+       its key for replacement. Never reuse `retiredSessionIds` as seats.
+       Reuse existing seats; if multiple candidates exist, ask.
+    2. Create or reuse a section named "🛰️". Reuse configured seats; create
+       sessions only for unconfigured seats. Keep two DISTINCT Code sessions
+       in it, both UNPINNED (use the desktop sidebar/session tools):
        - "🧭 Orchestrator": the user's voice and front door. It talks with the user
          and delegates routing to Command Centre.
        - "🛰️ Command Centre": the router for work and agents.
-       This setup session may become Orchestrator if it is not already the router.
+       If the request limits setup to one seat, create only that seat. This setup
+       session may become Orchestrator only if its key is absent, the request
+       allows creating it, and this session is not already the router.
        Move both seats into the section and explicitly unpin them.
     3. In the Orchestrator seat, use the desktop session tool `set_remote_control`
        on ITSELF to turn Remote Control on. If running in another seat, ask the
@@ -226,7 +241,9 @@ enum ClaudeAddOns {
        account and organization directories). Re-read the latest
        `~/.claude/command-centre.json`, merge `chiefOfStaffSessionId` (Orchestrator)
        and `commandCentreSessionId` (Command Centre), preserve ALL other keys,
-       and write atomically. Create a new object only if the file is absent.
+       and write atomically. Never change a configured seat id. If it changed
+       during setup, reuse the latest configured seat instead. Create a new
+       object only if the file is absent.
     5. Ask which additional work areas the user wants as sidebar sections; "none
        for now" is valid. Never invent their team, company or areas. Create only
        missing sections with their exact names; offer lead sessions optionally.
@@ -234,7 +251,11 @@ enum ClaudeAddOns {
        user to return to Pulsar and choose Check again. Re-running repairs or
        adds only what is missing; never duplicate the seats.
     7. Give both seats this standing rule (state it in each seat once, so it
-       stays in their context): every session either seat starts is detached
+       stays in their context): your seat is permanent. Never rotate or create
+       a replacement seat. When context fills, compact in place (auto-summary or
+       `/compact`) and keep durable state in handover files under
+       `~/.claude/handovers/`. Only a confirmed replacement in Pulsar Settings
+       can retire your seat. Every session either seat starts is detached
        from it (the session detach tool) and filed into its work section (the
        sidebar move tool) in the same turn it is started, and reports back
        through the Command Centre. Pick the section from the user's own

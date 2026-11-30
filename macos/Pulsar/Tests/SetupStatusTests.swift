@@ -4,6 +4,78 @@ import UserNotifications
 
 @MainActor
 final class SetupStatusTests: XCTestCase {
+    func testExistingSeatsNeverRotate() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = home.appendingPathComponent(".claude/command-centre.json")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = Data(#"{"chiefOfStaffSessionId":"local_team","commandCentreSessionId":"router"}"#.utf8)
+        try data.write(to: config)
+        let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/account/scope")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for id in ["local_team", "router"] {
+            try Data("{}".utf8).write(to: root.appendingPathComponent("\(id).json"))
+        }
+        let before = try FileManager.default.subpathsOfDirectory(atPath: home.path).sorted()
+        for _ in 0..<2 {
+            XCTAssertEqual(SetupStatus.workspaceSetup(home: home), .reuse("local_team"))
+            XCTAssertEqual(SetupStatus.workspaceSetup(home: home, replacing: .orchestrator), .reuse("local_team"))
+            XCTAssertTrue(SetupStatus.readFiles(home: home).seatsReady)
+            XCTAssertEqual(SetupStatus.seatIDs(home: home), ["chiefOfStaffSessionId": "local_team", "commandCentreSessionId": "router"])
+            let prompt = ClaudeAddOns.workspacePrefill(home: home, sections: [])
+            XCTAssertTrue(prompt.contains("Configured seats are permanent"))
+        }
+        XCTAssertEqual(try Data(contentsOf: config), data)
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: home.path).sorted(), before)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("local_team.json"))
+        XCTAssertEqual(SetupStatus.workspaceSetup(home: home), .reuse("router"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("router.json"))
+        XCTAssertEqual(SetupStatus.workspaceSetup(home: home), .missingSession)
+        try Data("invalid".utf8).write(to: config)
+        XCTAssertEqual(SetupStatus.workspaceSetup(home: home), .missingSession)
+        try FileManager.default.removeItem(at: config)
+        XCTAssertEqual(SetupStatus.workspaceSetup(home: home), .create)
+    }
+
+    func testReplacePreservesOtherConfigKeys() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = home.appendingPathComponent(".claude/command-centre.json")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let original: [String: Any] = ["chiefOfStaffSessionId": "local_team", "commandCentreSessionId": "router",
+            "retiredSessionIds": ["older"], "regions": ["test-region"], "unknown": ["nested": 42], "enabled": true]
+        let data = try JSONSerialization.data(withJSONObject: original)
+        for seat in SetupStatus.Seat.allCases {
+            try data.write(to: config)
+            let replacement = try SetupStatus.replacing(seat, in: Data(contentsOf: config))
+            try replacement.write(to: config, options: .atomic)
+            let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? [String: Any])
+            var expected = original
+            expected.removeValue(forKey: seat.rawValue)
+            expected["retiredSessionIds"] = ["older", original[seat.rawValue] as! String]
+            XCTAssertEqual(raw as NSDictionary, expected as NSDictionary)
+            XCTAssertEqual(try SetupStatus.replacing(seat, in: replacement), replacement)
+            XCTAssertEqual(SetupStatus.workspaceSetup(home: home, replacing: seat), .create)
+            let prompt = ClaudeAddOns.workspacePrefill(home: home, sections: [], replacing: seat)
+            XCTAssertTrue(prompt.contains("Create only the missing \(seat.title) seat"))
+            XCTAssertTrue(prompt.contains("Reuse the other seat; do not create or replace it"))
+        }
+        XCTAssertThrowsError(try SetupStatus.replacing(.orchestrator, in: Data("invalid".utf8)))
+        XCTAssertThrowsError(try SetupStatus.replacing(.orchestrator, in: Data(#"{"retiredSessionIds":42}"#.utf8)))
+    }
+
+    func testWorkspaceSkillNeverRotatesSeats() {
+        let skill = ClaudeAddOns.workspaceSkill
+        XCTAssertTrue(skill.contains("that seat is permanent"))
+        XCTAssertTrue(skill.contains("Never rotate or"))
+        XCTAssertTrue(skill.contains("auto-summary or `/compact`"))
+        XCTAssertTrue(skill.contains("~/.claude/handovers/"))
+        let standingRule = skill.components(separatedBy: "7. Give both seats").last ?? ""
+        XCTAssertTrue(standingRule.contains("Never rotate or create"))
+        XCTAssertTrue(standingRule.contains("compact in place"))
+        XCTAssertTrue(standingRule.contains("~/.claude/handovers/"))
+    }
+
     func testSetupReadersAndWorkspacePrefill() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }

@@ -235,7 +235,11 @@ struct OnboardingView: View {
         case .claude:
             return "Install Claude desktop, sign in, and start a Code session. Pulsar checks the desktop app and the Claude CLI."
         case .seats:
-            return model.status.orchestratorExists ? "Set up or repair your seats in the Orchestrator tab." : "Opens Claude once to create your seats"
+            switch SetupStatus.workspaceSetup(home: FileManager.default.homeDirectoryForCurrentUser) {
+            case .reuse: return "Set up or repair your workspace in your existing seat."
+            case .create: return "Opens Claude once to create your seats"
+            case .missingSession: return "Restore your configured sessions or use Replace in Settings."
+            }
         case .integration:
             return "Install Pulsar's hooks, skills and Orchestrator plugin using the existing installer. Claude settings are merged and backed up. Reload plugins or start a new Claude session afterward."
         case .notifications:
@@ -268,7 +272,7 @@ struct OnboardingView: View {
                     .disabled(!done(.claude))
                 Button("Check again") { check(step) }
             }
-            Text(model.status.orchestratorExists ? "Paste into the Orchestrator and send" : "Paste and send if it isn't already there").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text("Existing seats are reused. Paste the setup prompt and send.").font(.system(size: 12)).foregroundStyle(.secondary)
             if let message = setup.message { Text(message).font(.system(size: 12)).foregroundStyle(.secondary) }
             if let error = setup.error { Text(error).font(.system(size: 12)) }
         case .integration:

@@ -3,6 +3,48 @@ import AVFoundation
 import UserNotifications
 
 struct SetupStatus {
+    enum Seat: String, CaseIterable, Identifiable {
+        case orchestrator = "chiefOfStaffSessionId"
+        case commandCentre = "commandCentreSessionId"
+
+        var id: String { rawValue }
+        var title: String { self == .orchestrator ? "Orchestrator" : "Command Centre" }
+    }
+
+    enum WorkspaceSetup: Equatable {
+        case reuse(String), create, missingSession
+    }
+
+    static func workspaceSetup(home: URL, replacing seat: Seat? = nil) -> WorkspaceSetup {
+        let config = home.appendingPathComponent(".claude/command-centre.json")
+        if FileManager.default.fileExists(atPath: config.path) {
+            guard let data = try? Data(contentsOf: config),
+                  (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { return .missingSession }
+        }
+        let ids = seatIDs(home: home)
+        if let seat, ids[seat.rawValue] == nil { return .create }
+        let found = sessionIDs(home: home)
+        for seat in Seat.allCases {
+            if let id = ids[seat.rawValue], found.contains(id) { return .reuse(id) }
+        }
+        return ids.isEmpty ? .create : .missingSession
+    }
+
+    static func replacing(_ seat: Seat, in data: Data) throws -> Data {
+        guard var raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              raw["retiredSessionIds"] == nil || raw["retiredSessionIds"] is [String] else {
+            throw NSError(domain: "Pulsar", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "Repair command-centre.json before replacing a seat."])
+        }
+        if let id = raw[seat.rawValue] as? String, !id.isEmpty {
+            var retired = raw["retiredSessionIds"] as? [String] ?? []
+            if !retired.contains(id) { retired.append(id) }
+            raw["retiredSessionIds"] = retired
+        }
+        raw.removeValue(forKey: seat.rawValue)
+        return try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+    }
+
     enum PluginState { case installed, missing, unavailable }
 
     var claudeAppFound = false
@@ -60,15 +102,13 @@ struct SetupStatus {
         guard let data = try? Data(contentsOf: config),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         var ids: [String: String] = [:]
-        for key in ["chiefOfStaffSessionId", "commandCentreSessionId"] {
+        for key in Seat.allCases.map(\.rawValue) {
             if let id = raw[key] as? String, !id.isEmpty { ids[key] = id }
         }
         return ids
     }
 
-    static func readFiles(home: URL) -> SetupStatus {
-        var status = SetupStatus()
-        let ids = seatIDs(home: home)
+    private static func sessionIDs(home: URL) -> Set<String> {
         let fm = FileManager.default
         let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
         var found = Set<String>()
@@ -80,6 +120,14 @@ struct SetupStatus {
                 }.map { $0.deletingPathExtension().lastPathComponent })
             }
         }
+        return found
+    }
+
+    static func readFiles(home: URL) -> SetupStatus {
+        var status = SetupStatus()
+        let ids = seatIDs(home: home)
+        let found = sessionIDs(home: home)
+        let fm = FileManager.default
         if let team = ids["chiefOfStaffSessionId"] { status.orchestratorExists = found.contains(team) }
         if let team = ids["chiefOfStaffSessionId"], let router = ids["commandCentreSessionId"] {
             status.seatsReady = team != router && found.contains(team) && found.contains(router)
