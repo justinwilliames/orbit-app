@@ -7,11 +7,12 @@ import SwiftUI
 /// Three views over the same live data — Needs you (default), Programs, Map —
 /// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case needs = "Needs you", programs = "Programs", map = "Map" }
+    enum Tab: String, CaseIterable { case needs = "Needs you", programs = "Programs", map = "Map", setup = "Setup" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var workspace: WorkspaceStatus
+    @ObservedObject var setup: SetupModel
     let viewModel: DashboardViewModel
     let arrange: () async -> WorkspaceArranger.Outcome
 
@@ -33,6 +34,7 @@ struct CommandCentreView: View {
                     case .needs: NeedsYouView(store: store)
                     case .programs: ProgramsBoard(store: store)
                     case .map: AgentMapList(store: store)
+                    case .setup: SetupView(model: setup, store: store)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -43,6 +45,11 @@ struct CommandCentreView: View {
             }
         }
         .environment(viewModel)
+        .onAppear {
+            // Land on Setup until voice, Claude and the integration are in place.
+            setup.recheck()
+            if !setup.requiredDone { tab = .setup }
+        }
         .frame(minWidth: showSlack ? 820 : 520, minHeight: 520)
         .background(Color.paper)
         .tint(.primary)
@@ -63,7 +70,8 @@ struct CommandCentreView: View {
             Spacer(minLength: 12)
             Picker("", selection: $tab) {
                 ForEach(Tab.allCases, id: \.self) { t in
-                    Text(t == .needs && !snap.needs.isEmpty ? "\(t.rawValue)  \(snap.needs.count)" : t.rawValue).tag(t)
+                    Text(t == .needs && !snap.needs.isEmpty ? "\(t.rawValue)  \(snap.needs.count)"
+                         : t == .setup && !setup.requiredDone ? "Setup  •" : t.rawValue).tag(t)
                 }
             }
             .pickerStyle(.segmented)
@@ -514,6 +522,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     private let viewModel: DashboardViewModel
     private let slack = SlackWebModel()
     private let workspace = WorkspaceStatus()
+    private let setup = SetupModel()
 
     init(store: AgentMapStore, viewModel: DashboardViewModel) {
         self.store = store
@@ -527,6 +536,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         // the Dock / ⌘-Tab, so become a regular app while the window is open.
         NSApp.setActivationPolicy(.regular)
         store.refresh()
+        setup.recheck()
         window.orderFrontRegardless()
         guard activate else { return }
         // The policy change only takes effect on the next run-loop pass; activating
@@ -572,7 +582,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         w.delegate = self
         w.setFrameAutosaveName("PulsarCommandCentre")
         w.contentView = NSHostingView(rootView: CommandCentreView(
-            store: store, slack: slack, workspace: workspace, viewModel: viewModel,
+            store: store, slack: slack, workspace: workspace, setup: setup, viewModel: viewModel,
             arrange: { [weak self] in await self?.arrange() ?? .noClaudeWindow }))
         if !w.setFrameUsingName("PulsarCommandCentre") { w.center() }
         return w

@@ -17,7 +17,7 @@ import Foundation
 ///   • The write is ATOMIC (temp file in the same dir, then rename).
 ///   • Any failure aborts cleanly with a clear message and leaves the original
 ///     settings.json untouched.
-struct ClaudeIntegrationInstaller {
+final class ClaudeIntegrationInstaller {
 
     // MARK: - Result types
 
@@ -185,6 +185,22 @@ struct ClaudeIntegrationInstaller {
             }
         }
 
+        // settings.json didn't exist before Pulsar and is empty again: remove it,
+        // so the profile is exactly as it was.
+        let manifest = SetupManifest.load(claudeDir: claudeDir)
+        if manifest?.createdSettings == true,
+           let left = try? loadSettings(settingsPath), left.isEmpty {
+            try? fm.removeItem(at: settingsPath)
+            // The safety backup only holds what Pulsar itself wrote.
+            if let b = wiring.backupPath { try? fm.removeItem(atPath: b) }
+        }
+        let skillsDir = claudeDir.appendingPathComponent("skills")
+        if manifest?.createdSkillsDir == true,
+           ((try? fm.contentsOfDirectory(atPath: skillsDir.path)) ?? ["x"]).filter({ $0 != ".DS_Store" }).isEmpty {
+            try? fm.removeItem(at: skillsDir)
+        }
+        SetupManifest.remove(claudeDir: claudeDir)
+
         return UninstallResult(
             settingsPath: settingsPath.path,
             backupPath: wiring.backupPath,
@@ -193,6 +209,9 @@ struct ClaudeIntegrationInstaller {
     }
 
     // MARK: - File copy
+
+    /// Files the last copy actually wrote (unchanged files are skipped).
+    private var copiedFiles: [String] = []
 
     private func copyPayload(from payloadDir: URL, skillDir: URL, scriptsDir: URL) throws {
         let fm = FileManager.default
@@ -276,9 +295,11 @@ struct ClaudeIntegrationInstaller {
                 "Missing bundled file: \(src.lastPathComponent)")
         }
         if fm.fileExists(atPath: dest.path) {
+            if fm.contentsEqual(atPath: src.path, andPath: dest.path) { return }
             try fm.removeItem(at: dest)
         }
         try fm.copyItem(at: src, to: dest)
+        copiedFiles.append(dest.path)
     }
 
     // MARK: - Hook wiring
@@ -286,6 +307,8 @@ struct ClaudeIntegrationInstaller {
     private struct WiringResult {
         let backupPath: String?
         let outcomes: [String]
+        var changed = true
+        var previousStatusLine: [String: Any]? = nil
     }
 
     /// The hook entries Pulsar manages, mirroring scripts/install-hooks.sh.
@@ -294,159 +317,170 @@ struct ClaudeIntegrationInstaller {
         let scriptName: String     // file under scripts/
         let label: String          // for the outcome string
         let timeout: Int
+        let group: SetupGroup
     }
 
     private let managedHooks: [ManagedHook] = [
-        .init(event: "Stop", scriptName: "stop-hook.sh", label: "Stop (voice)", timeout: 5),
-        .init(event: "Stop", scriptName: "chime.sh", label: "Stop (chime)", timeout: 5),
-        .init(event: "SessionStart", scriptName: "session-start-voice.sh", label: "SessionStart", timeout: 5),
-        .init(event: "UserPromptSubmit", scriptName: "turn-start.sh", label: "UserPromptSubmit", timeout: 5),
-        .init(event: "SubagentStart", scriptName: "subagent-start.sh", label: "SubagentStart (drones)", timeout: 5),
-        .init(event: "SubagentStop", scriptName: "subagent-stop.sh", label: "SubagentStop (drones)", timeout: 5),
+        .init(event: "Stop", scriptName: "stop-hook.sh", label: "Stop (voice)", timeout: 5, group: .voice),
+        .init(event: "Stop", scriptName: "chime.sh", label: "Stop (chime)", timeout: 5, group: .voice),
+        .init(event: "SessionStart", scriptName: "session-start-voice.sh", label: "SessionStart (voice directive + persona)", timeout: 5, group: .persona),
+        .init(event: "UserPromptSubmit", scriptName: "turn-start.sh", label: "UserPromptSubmit", timeout: 5, group: .voice),
+        .init(event: "SubagentStart", scriptName: "subagent-start.sh", label: "SubagentStart (drones)", timeout: 5, group: .drones),
+        .init(event: "SubagentStop", scriptName: "subagent-stop.sh", label: "SubagentStop (drones)", timeout: 5, group: .drones),
     ]
 
     private func wireHooks(settingsPath: URL, scriptsDir: URL) throws -> WiringResult {
+        try wireHooks(settingsPath: settingsPath, scriptsDir: scriptsDir, options: .everything, dryRun: false)
+    }
+
+    /// Read settings.json, or nil when there isn't one. Throws (and changes
+    /// nothing) when it exists but isn't a JSON object — Pulsar never edits a
+    /// file it can't parse.
+    private func loadSettings(_ settingsPath: URL) throws -> [String: Any]? {
+        guard FileManager.default.fileExists(atPath: settingsPath.path) else { return nil }
+        let data: Data
+        do { data = try Data(contentsOf: settingsPath) } catch {
+            throw InstallError.settingsUnreadable("Couldn't read \(settingsPath.path): \(error.localizedDescription)")
+        }
+        let parsed: Any
+        do { parsed = try JSONSerialization.jsonObject(with: data) } catch {
+            throw InstallError.settingsInvalidJSON(
+                "\(settingsPath.lastPathComponent) is not valid JSON, so Pulsar won't touch it. "
+                + "Fix or remove it, then retry. (\(error.localizedDescription))")
+        }
+        guard let obj = parsed as? [String: Any] else {
+            throw InstallError.settingsInvalidJSON("\(settingsPath.lastPathComponent) isn't a JSON object — Pulsar won't touch it.")
+        }
+        return obj
+    }
+
+    /// Merge the selected groups into settings.json. Never removes or rewrites a
+    /// hook Pulsar doesn't own; never replaces a status line it didn't write
+    /// (`.chain` wraps it and remembers the original for uninstall). With
+    /// `dryRun`, or when the merge changes nothing, nothing is written and no
+    /// backup is made — so a second run is a true no-op.
+    private func wireHooks(settingsPath: URL, scriptsDir: URL, options: SetupOptions, dryRun: Bool) throws -> WiringResult {
         let fm = FileManager.default
+        let original = try loadSettings(settingsPath)
+        var root = original ?? [:]
+        var hooks = (root["hooks"] as? [String: Any]) ?? [:]
+        var outcomes: [String] = []
+        var previousStatusLine: [String: Any]? = nil
 
-        // Load existing settings, or start a minimal valid object if absent.
-        var root: [String: Any]
+        for managed in managedHooks where options.groups.contains(managed.group) {
+            let command = scriptsDir.appendingPathComponent(managed.scriptName).path
+            let outcome = upsertHook(into: &hooks, event: managed.event, command: command,
+                                     scriptName: managed.scriptName, timeout: managed.timeout)
+            outcomes.append("\(managed.label): \(outcome)")
+        }
+        if !hooks.isEmpty || root["hooks"] != nil { root["hooks"] = hooks }
+
+        // Status line. Ours is identified by its installed path; anything else
+        // belongs to the user or another tool and is never replaced.
+        let ours = scriptsDir.appendingPathComponent("statusline.sh").path
+        let chain = scriptsDir.appendingPathComponent("statusline-chain.sh").path
+        let existing = (root["statusLine"] as? [String: Any])?["command"] as? String
+        let isOurs = existing.map { $0.hasSuffix("skills/pulsar/scripts/statusline.sh") || $0.hasSuffix("skills/pulsar/scripts/statusline-chain.sh") } ?? false
+        switch options.statusLine {
+        case .skip:
+            outcomes.append("statusLine: not requested")
+        case .add, .chain:
+            if root["statusLine"] == nil {
+                root["statusLine"] = ["type": "command", "command": ours, "refreshInterval": 30, "padding": 0]
+                outcomes.append("statusLine: added")
+            } else if isOurs {
+                outcomes.append("statusLine: already present")
+            } else if options.statusLine == .chain, let sl = root["statusLine"] as? [String: Any], existing != nil {
+                previousStatusLine = sl
+                var wrapped = sl
+                wrapped["command"] = chain
+                root["statusLine"] = wrapped
+                outcomes.append("statusLine: chained after your existing one (restored on uninstall)")
+            } else {
+                outcomes.append("statusLine: left as-is (yours)")
+            }
+        }
+
+        let changed = original.map { !NSDictionary(dictionary: $0).isEqual(to: root) } ?? true
+        if dryRun || !changed {
+            return WiringResult(backupPath: nil, outcomes: outcomes, changed: changed, previousStatusLine: previousStatusLine)
+        }
+
+        // Back up the file we're about to change.
         var backupPath: String? = nil
-
-        if fm.fileExists(atPath: settingsPath.path) {
-            let data: Data
-            do {
-                data = try Data(contentsOf: settingsPath)
-            } catch {
-                throw InstallError.settingsUnreadable(
-                    "Couldn't read \(settingsPath.path): \(error.localizedDescription)")
-            }
-            // Validate BEFORE editing.
-            let parsed: Any
-            do {
-                parsed = try JSONSerialization.jsonObject(with: data)
-            } catch {
-                throw InstallError.settingsInvalidJSON(
-                    "\(settingsPath.lastPathComponent) is not valid JSON, so Pulsar won't touch it. "
-                    + "Fix or remove it, then retry. (\(error.localizedDescription))")
-            }
-            guard let obj = parsed as? [String: Any] else {
-                throw InstallError.settingsInvalidJSON(
-                    "\(settingsPath.lastPathComponent) isn't a JSON object — Pulsar won't touch it.")
-            }
-            root = obj
-
-            // Back it up (timestamped) before any write.
+        if original != nil {
             let stamp = Int(Date().timeIntervalSince1970)
-            let backup = settingsPath
-                .deletingLastPathComponent()
-                .appendingPathComponent("settings.json.pulsar-bak.\(stamp)")
+            let backup = settingsPath.deletingLastPathComponent().appendingPathComponent("settings.json.pulsar-bak.\(stamp)")
             do {
                 if fm.fileExists(atPath: backup.path) { try fm.removeItem(at: backup) }
                 try fm.copyItem(at: settingsPath, to: backup)
                 backupPath = backup.path
             } catch {
                 throw InstallError.settingsWriteFailed(
-                    "Couldn't back up settings.json before editing — aborting to be safe. "
-                    + "(\(error.localizedDescription))")
+                    "Couldn't back up settings.json before editing — aborting to be safe. (\(error.localizedDescription))")
             }
         } else {
-            try? fm.createDirectory(at: settingsPath.deletingLastPathComponent(),
-                                    withIntermediateDirectories: true)
-            root = [:]
+            try? fm.createDirectory(at: settingsPath.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
 
-        // Mutate a working copy.
-        var hooks = (root["hooks"] as? [String: Any]) ?? [:]
-        var outcomes: [String] = []
-
-        for managed in managedHooks {
-            let command = scriptsDir.appendingPathComponent(managed.scriptName).path
-            let outcome = upsertHook(into: &hooks,
-                                     event: managed.event,
-                                     command: command,
-                                     scriptName: managed.scriptName,
-                                     timeout: managed.timeout)
-            outcomes.append("\(managed.label): \(outcome)")
+        if let previousStatusLine, let cmd = previousStatusLine["command"] as? String {
+            try writeChainScript(at: URL(fileURLWithPath: chain), originalCommand: cmd)
         }
-        root["hooks"] = hooks
+        try writeSettings(root, to: settingsPath, backupPath: backupPath)
+        return WiringResult(backupPath: backupPath, outcomes: outcomes, changed: true, previousStatusLine: previousStatusLine)
+    }
 
-        // statusLine is a top-level object, not a hook. Only set it if absent or
-        // if it already points at a Pulsar statusline.sh — never clobber a custom
-        // status line the user configured.
-        let statuslineCmd = scriptsDir.appendingPathComponent("statusline.sh").path
-        if let sl = root["statusLine"] as? [String: Any],
-           let existing = sl["command"] as? String {
-            // Only treat it as Pulsar-owned if it's our installed statusline path.
-            // A loose "*statusline.sh" suffix would wrongly claim a user's
-            // "my-custom-statusline.sh", so we match the full installed suffix.
-            if existing.hasSuffix("skills/pulsar/scripts/statusline.sh") {
-                if existing != statuslineCmd {
-                    var updated = sl
-                    updated["command"] = statuslineCmd
-                    root["statusLine"] = updated
-                    outcomes.append("statusLine: updated")
-                } else {
-                    outcomes.append("statusLine: already present")
-                }
-            } else {
-                outcomes.append("statusLine: left as-is (custom status line present)")
-            }
-        } else if root["statusLine"] == nil {
-            root["statusLine"] = [
-                "type": "command",
-                "command": statuslineCmd,
-                "refreshInterval": 30,
-                "padding": 0,
-            ]
-            outcomes.append("statusLine: added")
-        } else {
-            // Present but not a recognizable object — don't touch it.
-            outcomes.append("statusLine: left as-is")
-        }
+    /// The chain wrapper: runs the status line the user had, then Pulsar's, on
+    /// one line. The original command is kept beside it, not inlined, so it is
+    /// never re-quoted.
+    private func writeChainScript(at url: URL, originalCommand: String) throws {
+        let script = """
+        #!/bin/bash
+        # Written by Pulsar: your own status line first, then Pulsar's.
+        # Uninstalling Pulsar puts your original status line back.
+        DIR="$(cd "$(dirname "$0")" && pwd)"
+        INPUT="$(cat)"
+        ORIG="$(cat "$DIR/statusline-chain.cmd" 2>/dev/null)"
+        A=""; [ -n "$ORIG" ] && A="$(printf '%s' "$INPUT" | /bin/bash -c "$ORIG" 2>/dev/null)"
+        B="$(printf '%s' "$INPUT" | "$DIR/statusline.sh" 2>/dev/null)"
+        if [ -n "$A" ] && [ -n "$B" ]; then printf '%s  │  %s' "$A" "$B"; else printf '%s%s' "$A" "$B"; fi
 
-        // Serialize. Validate the serialized bytes re-parse BEFORE writing.
+        """
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try script.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        try originalCommand.write(to: url.deletingLastPathComponent().appendingPathComponent("statusline-chain.cmd"),
+                                  atomically: true, encoding: .utf8)
+    }
+
+    /// Serialize, re-parse, atomic write, re-read. Shared by install and uninstall.
+    private func writeSettings(_ root: [String: Any], to settingsPath: URL, backupPath: String?) throws {
+        let fm = FileManager.default
         let outData: Data
         do {
-            outData = try JSONSerialization.data(
-                withJSONObject: root,
-                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        } catch {
-            throw InstallError.settingsWriteFailed(
-                "Couldn't serialize the updated settings.json: \(error.localizedDescription)")
-        }
-        do {
+            outData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             _ = try JSONSerialization.jsonObject(with: outData)
         } catch {
-            throw InstallError.validationFailed(
-                "Internal error: produced invalid JSON. Your settings.json was NOT modified"
+            throw InstallError.validationFailed("Internal error: produced invalid JSON. Your settings.json was NOT modified"
                 + (backupPath.map { " (backup at \($0))" } ?? "") + ".")
         }
-
-        // Atomic write: temp file in the same directory, then rename over.
-        let tmp = settingsPath.deletingLastPathComponent()
-            .appendingPathComponent(".settings.json.pulsar-tmp.\(UUID().uuidString)")
+        let tmp = settingsPath.deletingLastPathComponent().appendingPathComponent(".settings.json.pulsar-tmp.\(UUID().uuidString)")
         do {
             try outData.write(to: tmp, options: .atomic)
-            _ = try fm.replaceItemAt(settingsPath, withItemAt: tmp)
+            if fm.fileExists(atPath: settingsPath.path) {
+                _ = try fm.replaceItemAt(settingsPath, withItemAt: tmp)
+            } else {
+                try fm.moveItem(at: tmp, to: settingsPath)
+            }
         } catch {
             try? fm.removeItem(at: tmp)
-            throw InstallError.settingsWriteFailed(
-                "Couldn't write settings.json: \(error.localizedDescription). "
-                + "Your original is unchanged"
+            throw InstallError.settingsWriteFailed("Couldn't write settings.json: \(error.localizedDescription). Your original is unchanged"
                 + (backupPath.map { " (backup at \($0))" } ?? "") + ".")
         }
-
-        // Validate AFTER: the file on disk must parse.
-        do {
-            let check = try Data(contentsOf: settingsPath)
-            _ = try JSONSerialization.jsonObject(with: check)
-        } catch {
-            throw InstallError.validationFailed(
-                "settings.json failed its post-write validation. "
+        do { _ = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsPath)) } catch {
+            throw InstallError.validationFailed("settings.json failed its post-write validation. "
                 + (backupPath.map { "Restore from \($0) if needed." } ?? ""))
         }
-
-        return WiringResult(backupPath: backupPath, outcomes: outcomes)
     }
 
     /// Inverse of `wireHooks`: strip every Pulsar-owned hook + statusLine from an
@@ -515,6 +549,16 @@ struct ClaudeIntegrationInstaller {
 
         // statusLine: remove ONLY if it's Pulsar's installed statusline.sh.
         if let sl = root["statusLine"] as? [String: Any],
+           let existing = sl["command"] as? String,
+           existing.hasSuffix("skills/pulsar/scripts/statusline-chain.sh") {
+            if let previous = SetupManifest.load(claudeDir: claudeDir)?.previousStatusLine {
+                root["statusLine"] = previous
+                outcomes.append("statusLine: your original restored")
+            } else {
+                root.removeValue(forKey: "statusLine")
+                outcomes.append("statusLine: removed (original not recorded)")
+            }
+        } else if let sl = root["statusLine"] as? [String: Any],
            let existing = sl["command"] as? String,
            existing.hasSuffix("skills/pulsar/scripts/statusline.sh") {
             root.removeValue(forKey: "statusLine")
@@ -724,5 +768,105 @@ enum PulsarStateRemover {
             total += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
         return total
+    }
+}
+
+
+// MARK: - Grouped, previewable setup (Command Centre onboarding)
+
+extension ClaudeIntegrationInstaller {
+    /// What one setup run would change (`dryRun`) or did change, grouped for the
+    /// preview list. A second run with the same options reports no changes and
+    /// writes nothing.
+    struct SetupReport {
+        var changes: [SetupChange] = []
+        var backupPath: String?
+        var anyChange: Bool { changes.contains { $0.isChange } }
+    }
+
+    func apply(options: SetupOptions, dryRun: Bool) throws -> SetupReport {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: claudeDir.path) else {
+            throw InstallError.claudeNotFound("Claude Code hasn't been set up on this Mac yet. Open the Claude app, sign in and start one Code session, then come back.")
+        }
+        guard let payloadDir, fm.fileExists(atPath: payloadDir.path) else {
+            throw InstallError.bundlePayloadMissing("Pulsar's Claude integration files are missing from the app bundle. Reinstall Pulsar and try again.")
+        }
+        let settingsPath = claudeDir.appendingPathComponent("settings.json")
+        // Validate settings.json FIRST, so a broken file stops setup before any
+        // file is copied.
+        let hadSettings = try loadSettings(settingsPath) != nil
+        let hadSkillsDir = fm.fileExists(atPath: claudeDir.appendingPathComponent("skills").path)
+
+        let skillDir = claudeDir.appendingPathComponent("skills/pulsar", isDirectory: true)
+        let scriptsDir = skillDir.appendingPathComponent("scripts", isDirectory: true)
+        var report = SetupReport()
+
+        // Files: the voice skill and its scripts are needed by every hook group.
+        if !options.groups.isEmpty || options.statusLine != .skip {
+            let missing = !fm.fileExists(atPath: skillDir.path)
+            if dryRun {
+                let differing = payloadDifferences(payloadDir: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
+                report.changes.append(SetupChange(group: .voice, text: missing
+                    ? "Add the Pulsar skill and its scripts in \(skillDir.path)"
+                    : differing == 0 ? "Pulsar skill files: already up to date"
+                    : "Update \(differing) Pulsar skill file\(differing == 1 ? "" : "s") that changed", isChange: missing || differing > 0))
+            } else {
+                copiedFiles = []
+                try copyPayload(from: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
+                report.changes.append(SetupChange(group: .voice, text: copiedFiles.isEmpty
+                    ? "Pulsar skill files: already up to date"
+                    : "Pulsar skill files: \(copiedFiles.count) written", isChange: !copiedFiles.isEmpty))
+            }
+        }
+
+        let wiring = try wireHooks(settingsPath: settingsPath, scriptsDir: scriptsDir, options: options, dryRun: dryRun)
+        report.backupPath = wiring.backupPath
+        for o in wiring.outcomes {
+            let group: SetupGroup = o.contains("drones") ? .drones : o.hasPrefix("SessionStart") ? .persona
+                : o.hasPrefix("statusLine") ? .statusLine : .voice
+            let isChange = !(o.contains("already present") || o.contains("left as-is") || o.contains("not requested"))
+            report.changes.append(SetupChange(group: group, text: o, isChange: isChange && (wiring.changed || dryRun)))
+        }
+
+        if !dryRun && wiring.changed {
+            var m = SetupManifest.load(claudeDir: claudeDir) ?? SetupManifest()
+            m.installedAt = Date()
+            m.groups = Array(Set(m.groups).union(options.groups.map(\.rawValue))).sorted()
+            if let prev = wiring.previousStatusLine { m.previousStatusLine = prev }
+            if !hadSettings { m.createdSettings = true }
+            if !hadSkillsDir { m.createdSkillsDir = true }
+            if let b = wiring.backupPath { m.backups.append(b) }
+            m.save(claudeDir: claudeDir)
+        }
+        return report
+    }
+
+    /// How many payload files differ from (or are missing in) the installed skill.
+    private func payloadDifferences(payloadDir: URL, skillDir: URL, scriptsDir: URL) -> Int {
+        let fm = FileManager.default
+        var pairs = Self.rootFiles.map { (payloadDir.appendingPathComponent($0), skillDir.appendingPathComponent($0)) }
+        pairs += Self.scriptNames.map { (payloadDir.appendingPathComponent("scripts/\($0)"), scriptsDir.appendingPathComponent($0)) }
+        return pairs.filter { !fm.contentsEqual(atPath: $0.0.path, andPath: $0.1.path) }.count
+    }
+
+    /// Whether each group is wired right now, read from settings.json.
+    func installedGroups() -> Set<SetupGroup> {
+        let settingsPath = claudeDir.appendingPathComponent("settings.json")
+        guard let root = try? loadSettings(settingsPath) else { return [] }
+        let blob = String(data: (try? JSONSerialization.data(withJSONObject: root, options: .withoutEscapingSlashes)) ?? Data(), encoding: .utf8) ?? ""
+        var out = Set<SetupGroup>()
+        if blob.contains("skills/pulsar/scripts/stop-hook.sh") { out.insert(.voice) }
+        if blob.contains("skills/pulsar/scripts/subagent-start.sh") { out.insert(.drones) }
+        if blob.contains("skills/pulsar/scripts/session-start-voice.sh") { out.insert(.persona) }
+        if blob.contains("skills/pulsar/scripts/statusline") { out.insert(.statusLine) }
+        return out
+    }
+
+    /// Whether settings.json has a status line that isn't Pulsar's.
+    func hasForeignStatusLine() -> Bool {
+        guard let root = try? loadSettings(claudeDir.appendingPathComponent("settings.json")),
+              let cmd = (root["statusLine"] as? [String: Any])?["command"] as? String else { return false }
+        return !cmd.contains("skills/pulsar/scripts/statusline")
     }
 }
