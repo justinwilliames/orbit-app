@@ -151,9 +151,11 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
             && webView.url.map { (Self.isSlack($0) && Self.isSignInPage($0)) || Self.isSignInHost($0) } == true
         if action.targetFrame?.isMainFrame != false && url.scheme == "https"
             && !Self.isSlack(url) && !Self.isSignInHost(url) && !signInRedirect {
+            logSignInDecision(webView, url, action, "external")
             NSWorkspace.shared.open(url)
             return decisionHandler(.cancel)
         }
+        if action.targetFrame?.isMainFrame != false { logSignInDecision(webView, url, action, "allow") }
         decisionHandler(action.shouldPerformDownload ? .download : .allow)
     }
 
@@ -165,6 +167,16 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         let attachment = disposition.split(separator: ";").first?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
         decisionHandler(!navigationResponse.canShowMIMEType || attachment ? .download : .allow)
+    }
+
+    /// Sign-in diagnostics for main-frame decisions off app.slack.com: allow, or external (handed
+    /// to the default browser, which drops a POST body). Host, two path segments, method and
+    /// navigation type only.
+    private func logSignInDecision(_ webView: WKWebView, _ url: URL, _ action: WKNavigationAction, _ decision: String) {
+        guard let host = url.host?.lowercased(), host != "app.slack.com" else { return }
+        let path = "/" + url.pathComponents.dropFirst().prefix(2).joined(separator: "/")
+        NSLog("[Pulsar] Slack sign-in nav (%@) %@ %@ %@%@ type %d", webView === self.webView ? "panel" : "popup",
+              decision, action.request.httpMethod ?? "GET", host, path, action.navigationType.rawValue)
     }
 
     /// Sign-in diagnostics: one unified-log line per main-frame response during sign-in
@@ -334,6 +346,10 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
+        NSLog("[Pulsar] Slack sign-in load failed (%@) %@ code %d", webView === self.webView ? "panel" : "popup",
+              failed.map { ($0.host ?? "?") + "/" + $0.pathComponents.dropFirst().prefix(2).joined(separator: "/") } ?? "?",
+              (error as NSError).code)
         if webView === self.webView { needsReconnect = true }
     }
 
