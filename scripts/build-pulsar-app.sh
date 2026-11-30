@@ -145,7 +145,7 @@ if [ -d "$RESOURCE_BUNDLE" ]; then
   # hardcoded roster in a build script is a silent-failure generator; the glob cannot
   # miss a character nobody remembered to add.
   copied=0
-  for f in $(cd "$RESOURCE_BUNDLE" 2>/dev/null && ls OrbitLogo*.png *-mouth-[0-4].png *-blink.png 2>/dev/null); do
+  for f in $(cd "$RESOURCE_BUNDLE" 2>/dev/null && ls Orbit*.png *-mouth-[0-4].png *-blink.png 2>/dev/null); do
     src="$RESOURCE_BUNDLE/$f"
     if [ -f "$src" ]; then
       cp "$src" "$APP_BUNDLE/Contents/Resources/$f"

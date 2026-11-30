@@ -38,8 +38,7 @@ struct AboutView: View {
                     Label("GitHub Repository", systemImage: "link")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.orbit)
+                .buttonStyle(.bordered)
 
                 HStack(spacing: 6) {
                     orbitLogoImage
@@ -73,7 +72,7 @@ struct AboutView: View {
     /// build script). Falls back gracefully to an SF Symbol if the PNG is absent.
     @ViewBuilder
     private var orbitLogoImage: some View {
-        if let nsImage = NSImage(named: "OrbitLogo") {
+        if let nsImage = OrbitGlyph.mark {
             Image(nsImage: nsImage)
                 .resizable()
                 .interpolation(.high)
@@ -82,7 +81,7 @@ struct AboutView: View {
             Image(systemName: "circle.fill")
                 .resizable()
                 .scaledToFit()
-                .foregroundStyle(Color.orbit)
+                .foregroundStyle(.secondary)
         }
     }
 

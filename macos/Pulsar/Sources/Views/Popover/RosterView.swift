@@ -21,7 +21,7 @@ struct RosterView: View {
     private var cast: [CastMember] {
         var out: [CastMember] = [
             CastMember(id: "pulsar", name: "Pulsar", role: "Chief of Staff",
-                       color: .orbitLight,
+                       color: .pulsarGlowLight,
                        blurb: "Runs the show — plans the work, delegates, and narrates the session.")
         ]
         let blurbs: [String: String] = [

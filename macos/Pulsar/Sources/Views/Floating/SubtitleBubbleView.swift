@@ -3,7 +3,7 @@ import SwiftUI
 /// Read-along caption bubble shown next to the floating Pulsar head.
 ///
 /// On-brand and visually fused to the head: the rim uses the SAME glow recipe as
-/// `FloatingPortraitView.rimGlow` (Orbit-indigo `.orbitLight`, identical base +
+/// `FloatingPortraitView.rimGlow` (Orbit-indigo `.pulsarGlowLight`, identical base +
 /// pulse intensity, width and blur), driven by the SHARED `PulsarPulse` so the
 /// bubble and head breathe on the exact same beat.
 ///
@@ -31,9 +31,9 @@ struct SubtitleBubbleView: View {
     var tailEdge: Edge = .top
     /// Hard ceiling on bubble height so an extreme line still fits on screen.
     var maxHeight: CGFloat = .greatestFiniteMagnitude
-    /// Rim-glow tint. Defaults to Pulsar indigo (`.orbitLight`); the active
+    /// Rim-glow tint. Defaults to Pulsar indigo (`.pulsarGlowLight`); the active
     /// drone's colour themes the rim when a sub-agent owns the line.
-    var activeColor: Color = .orbitLight
+    var activeColor: Color = .pulsarGlowLight
     /// Who is speaking. Rendered as an eyebrow INSIDE the bubble, so the name and
     /// the words are one object — a separate plate under the chin competed with
     /// the caption for the same strip of screen and read as two labels about two
@@ -69,10 +69,10 @@ struct SubtitleBubbleView: View {
     static let glowMargin: CGFloat = 16
 
     /// True when no drone owns the line (the default Pulsar indigo tint).
-    private var isPulsarTint: Bool { activeColor == .orbitLight }
+    private var isPulsarTint: Bool { activeColor == .pulsarGlowLight }
     /// The bubble's tint — drives the fill wash + core shadow. Pulsar keeps its
     /// deeper `#6366F1`; a speaking drone tints the whole bubble to its colour.
-    private var core: Color { isPulsarTint ? .orbit : activeColor }
+    private var core: Color { isPulsarTint ? .pulsarGlow : activeColor }
     /// The rim-glow tint — Pulsar indigo by default, the active drone's colour
     /// when a sub-agent owns the line.
     private var light: Color { activeColor }

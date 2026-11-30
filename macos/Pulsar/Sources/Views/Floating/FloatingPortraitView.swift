@@ -24,10 +24,10 @@ struct FloatingPortraitView: View {
     /// (default, indigo); a drone category swaps in that drone's frames so the
     /// active drone can take the central slot at full Pulsar size during a swap.
     var droneName: String = "pulsar"
-    /// Glow tint for the aura / rim / ripples. Pulsar = indigo (`.orbitLight`);
+    /// Glow tint for the aura / rim / ripples. Pulsar = indigo (`.pulsarGlowLight`);
     /// a speaking drone in the centre tints its glow to its own colour so the
     /// central occupant is unmistakably that character.
-    var glowColor: Color = .orbitLight
+    var glowColor: Color = .pulsarGlowLight
 
     private let portraitSize: CGFloat = 120
 
@@ -48,9 +48,9 @@ struct FloatingPortraitView: View {
     // centre tints all three glow layers to its own colour so the central
     // occupant reads unmistakably as that character.
     private var isPulsar: Bool { droneName == "pulsar" }
-    private var core: Color { isPulsar ? .orbit : glowColor }        // #6366F1 for Pulsar
-    private var light: Color { isPulsar ? .orbitLight : glowColor }  // #818CF8 for Pulsar
-    private var muted: Color { isPulsar ? .orbitMuted : glowColor }  // #A5B4FC for Pulsar
+    private var core: Color { isPulsar ? .pulsarGlow : glowColor }        // #6366F1 for Pulsar
+    private var light: Color { isPulsar ? .pulsarGlowLight : glowColor }  // #818CF8 for Pulsar
+    private var muted: Color { isPulsar ? .pulsarGlowMuted : glowColor }  // #A5B4FC for Pulsar
 
     var body: some View {
         TimelineView(.animation) { timeline in

@@ -11,14 +11,16 @@ struct PulsarApp: App {
                 updater: appDelegate.updaterController.updater
             )
         } label: {
-            // Pulsar's waveform mark, reflecting mute state at a glance from the
-            // menubar without opening the popover — FILLED when active, OUTLINE
-            // when muted. Deliberately NOT a "slash" variant: that camouflages
-            // among the system audio icons and reads as "gone", leaving the user
-            // unable to find it to unmute.
-            Image(systemName: appDelegate.viewModel.isMuted
-                ? "waveform.circle"
-                : "waveform.circle.fill")
+            // The Orbit glyph as a template image, so macOS tints it for the
+            // menu bar like every other status item. Muted dims it rather than
+            // swapping in a "slash" glyph, which reads as gone and hides
+            // among the system audio icons.
+            if let glyph = OrbitGlyph.menuBar {
+                Image(nsImage: glyph)
+                    .opacity(appDelegate.viewModel.isMuted ? 0.4 : 1)
+            } else {
+                Image(systemName: appDelegate.viewModel.isMuted ? "waveform.circle" : "waveform.circle.fill")
+            }
         }
         .menuBarExtraStyle(.window)
     }

@@ -57,6 +57,13 @@ let package = Package(
                 .copy("Resources/OrbitLogo.png"),
                 .copy("Resources/OrbitLogo@2x.png"),
                 .copy("Resources/OrbitLogo@3x.png"),
+                // Orbit planet glyph (from Orbit's own logo file) as template
+                // images: the 18pt menu-bar item and the in-app mark.
+                .copy("Resources/OrbitMenuTemplate.png"),
+                .copy("Resources/OrbitMenuTemplate@2x.png"),
+                .copy("Resources/OrbitMark.png"),
+                .copy("Resources/OrbitMark@2x.png"),
+                .copy("Resources/OrbitMark@3x.png"),
                 // Pulsar mouth sprites — 5 rendered frames of one robot, mouth
                 // closed (0) → full open (4). PortraitView crossfades adjacent
                 // frames by amplitude. Placed in Contents/Resources/ by the

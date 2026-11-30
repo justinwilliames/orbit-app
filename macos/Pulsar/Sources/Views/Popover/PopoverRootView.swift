@@ -111,7 +111,7 @@ struct PopoverRootView: View {
     private var orbitFooter: some View {
         HStack(spacing: 5) {
             Group {
-                if let nsImage = NSImage(named: "OrbitLogo") {
+                if let nsImage = OrbitGlyph.mark {
                     Image(nsImage: nsImage)
                         .resizable()
                         .interpolation(.high)
@@ -120,7 +120,7 @@ struct PopoverRootView: View {
                     Image(systemName: "circle.fill")
                         .resizable()
                         .scaledToFit()
-                        .foregroundStyle(Color.orbit)
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(width: 12, height: 12)
@@ -152,12 +152,21 @@ struct PopoverRootView: View {
                 .font(.callout.weight(.semibold))
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(Color.orbit)
-        .controlSize(.regular)
+        .buttonStyle(InkButtonStyle())
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .help("Your sessions, Slack and the Claude app, side by side.")
+    }
+
+    /// Black button with white text in light mode, inverted in dark.
+    private struct InkButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .foregroundStyle(Color.paper)
+                .padding(.vertical, 7)
+                .background(Color.ink.opacity(configuration.isPressed ? 0.75 : 1),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
     }
 
     private func openAbout() {

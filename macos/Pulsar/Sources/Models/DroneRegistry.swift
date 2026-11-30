@@ -9,7 +9,7 @@ import SwiftUI
 /// (`<category>-mouth-0…4` + `<category>-blink`) drives the lip-sync.
 ///
 /// The frame prefix is ALWAYS the category name. The default speaker is Pulsar
-/// (indigo `.orbitLight`), used for "pulsar", nil, or any unknown category.
+/// (indigo `.pulsarGlowLight`), used for "pulsar", nil, or any unknown category.
 enum DroneRegistry {
 
     /// A per-drone signature motion so each character moves distinctly rather
@@ -189,11 +189,11 @@ enum DroneRegistry {
     }
 
     /// The colour for a given category. Returns the drone's locked colour for a
-    /// known drone; otherwise the default Pulsar indigo (`.orbitLight`) for
+    /// known drone; otherwise the default Pulsar indigo (`.pulsarGlowLight`) for
     /// "pulsar", nil, or any unknown/unrecognised category.
     static func droneColor(for category: String?) -> Color {
         guard let category, let drone = byCategory[category.lowercased()] else {
-            return .orbitLight
+            return .pulsarGlowLight
         }
         return drone.color
     }
