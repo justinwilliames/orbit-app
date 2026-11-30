@@ -42,6 +42,7 @@ struct CommandCentreView: View {
         Group {
             if !onboardingChecked && !onboardingComplete && !onboardingSkipped {
                 VStack {
+                    SpeakingStrip(viewModel: viewModel)
                     HStack {
                         Spacer()
                         Button("Skip setup for now") { onboardingSkipped = true }
@@ -50,6 +51,7 @@ struct CommandCentreView: View {
                 }.padding(22)
             } else if !onboardingComplete && !onboardingSkipped {
                 VStack(alignment: .leading, spacing: 14) {
+                    SpeakingStrip(viewModel: viewModel)
                     HStack {
                         if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
                         Spacer()
@@ -74,6 +76,9 @@ struct CommandCentreView: View {
             } else {
                 VStack(spacing: 0) {
                     header
+                    SpeakingStrip(viewModel: viewModel)
+                        .padding(.horizontal, DesignTokens.Space.lg)
+                        .padding(.bottom, DesignTokens.Space.sm)
                     Divider()
                     GeometryReader { geometry in
                         HStack(spacing: 0) {
@@ -761,6 +766,12 @@ struct AgentRow: View {
 @MainActor
 final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+    var onSurfaceChanged: (() -> Void)?
+    var speechSurface: SpeechSurface {
+        SpeechSurface.current(windowIsKey: window?.isKeyWindow == true,
+                              appIsActive: NSApp.isActive,
+                              windowVisible: window?.isVisible == true && window?.isMiniaturized == false)
+    }
     private let store: AgentMapStore
     private let viewModel: DashboardViewModel
     private let slack = SlackWebModel()
@@ -817,7 +828,14 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         return w
     }
 
+    func windowDidBecomeKey(_ notification: Notification) { onSurfaceChanged?() }
+    func windowDidResignKey(_ notification: Notification) { onSurfaceChanged?() }
+    func windowDidMiniaturize(_ notification: Notification) { onSurfaceChanged?() }
+    func windowDidDeminiaturize(_ notification: Notification) { onSurfaceChanged?() }
+
     func windowWillClose(_ notification: Notification) {
+        window?.orderOut(nil)
+        onSurfaceChanged?()
         if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
             AppLedger.panel(surface: "slack", visible: false)
         }

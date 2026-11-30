@@ -589,7 +589,7 @@ struct FloatingHeadsView: View {
     }
 
     private var subtitlesActive: Bool {
-        viewModel.isSubtitlesEnabled && viewModel.isFloatingHeadEnabled
+        viewModel.isSubtitlesEnabled
     }
 
     private func updateCaption() {

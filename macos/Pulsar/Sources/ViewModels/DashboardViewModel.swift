@@ -5,6 +5,7 @@ import SwiftUI
 @Observable
 @MainActor
 final class DashboardViewModel {
+    var speechSurface: SpeechSurface = .floatingHead
     var playback = PlaybackState()
     var lipSync = LipSyncEngine()
     var portraitManager = PortraitManager()

@@ -3,6 +3,13 @@ import Foundation
 @Observable
 @MainActor
 final class PlaybackState {
+    struct SpokenLine: Identifiable {
+        let id = UUID()
+        let category: String
+        let text: String
+    }
+
+    var recentLines: [SpokenLine] = []
     var isPlaying = false
     var currentVoice: String?
     var currentText: String?
@@ -52,6 +59,12 @@ final class PlaybackState {
             elapsed = 0
             envelope = []
         } else {
+            if let text = data.text, !text.isEmpty,
+               !isPlaying || data.id != currentId || text != currentText || data.agent != currentAgentCategory {
+                let category = DroneRegistry.drone(for: data.agent ?? "pulsar")?.category ?? "pulsar"
+                recentLines.insert(SpokenLine(category: category, text: text), at: 0)
+                recentLines = Array(recentLines.prefix(5))
+            }
             isPlaying = true
             currentVoice = data.voice
             currentText = data.text

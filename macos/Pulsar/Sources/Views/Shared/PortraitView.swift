@@ -19,6 +19,8 @@ import SwiftUI
 /// the fallback monogram + API stability). The external signature is unchanged so
 /// FloatingPortraitView keeps working.
 struct PortraitView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let voiceName: String
     let amplitude: Float
     let size: CGFloat
@@ -82,13 +84,13 @@ struct PortraitView: View {
     }
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let blink = blinkAmount(now: t)            // 0…1 overlay opacity
+            let blink = reduceMotion ? 0 : blinkAmount(now: t)            // 0…1 overlay opacity
 
             ZStack {
                 if frames.count == 5 {
-                    frameStack(at: smoothedAmp)
+                    frameStack(at: reduceMotion ? 0 : smoothedAmp)
 
                     // Blink overlay — the eyes-closed frame faded in briefly over
                     // the (closed) mouth frame during a pause.
@@ -108,7 +110,7 @@ struct PortraitView: View {
             .frame(width: size, height: size)
             .clipShape(squircle)
             .overlay {
-                if amplitude > 0 {
+                if !reduceMotion && amplitude > 0 {
                     // strokeBorder, not stroke: `stroke` centres the line on the
                     // path, so 1pt of a 2pt line falls OUTSIDE the clipShape. While
                     // a passive head bobs by fractional points that outer half lands
@@ -126,7 +128,7 @@ struct PortraitView: View {
                 }
             }
             .onChange(of: timeline.date) { _, _ in
-                advance(now: t)
+                if !reduceMotion { advance(now: t) }
             }
             // The frames are seeded once in init from `droneName`; @State keeps
             // them across prop changes, so a view whose droneName flips (the centre
