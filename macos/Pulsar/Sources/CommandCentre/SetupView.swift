@@ -395,7 +395,7 @@ private struct StepCard<Actions: View, Extra: View>: View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
             HStack(alignment: .top, spacing: DesignTokens.Space.md) {
                 ZStack {
-                    Circle().fill(done ? DesignTokens.textPrimary : DesignTokens.raisedSurface).frame(width: DesignTokens.Layout.stepNumber, height: DesignTokens.Layout.stepNumber)
+                    Circle().fill(done ? DesignTokens.textPrimary : DesignTokens.raised).frame(width: DesignTokens.Layout.stepNumber, height: DesignTokens.Layout.stepNumber)
                     if done { Icon(.check).foregroundStyle(DesignTokens.surface) }
                     else { Text("\(number)").pulsarText(.label) }
                 }

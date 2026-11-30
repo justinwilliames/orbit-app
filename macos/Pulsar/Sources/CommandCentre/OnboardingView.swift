@@ -220,7 +220,7 @@ struct OnboardingView: View {
             }
         }
         .padding(DesignTokens.Space.md)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
+        .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous).strokeBorder(DesignTokens.border))
     }
 

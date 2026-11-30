@@ -24,10 +24,10 @@ final class CommandCentrePolishTests: XCTestCase {
         let snapshot = AgentMapSnapshot(sections: [AgentSection(id: "work", name: "Work", roots: [latest, review, quiet, moving])],
                                         workloadNodes: [asking, review, quiet, moving, olderRun])
 
-        XCTAssertEqual(snapshot.needs.count, 3)
+        XCTAssertEqual(snapshot.needs.count, 4)
         XCTAssertEqual(snapshot.quietNeeds.count, 1)
         let waitingCards = snapshot.needsSessions()
-        XCTAssertEqual(Set(waitingCards.map(\.id)), ["local_asking", "local_review"])
+        XCTAssertEqual(Set(waitingCards.map(\.id)), ["local_asking", "local_review", "local_older"])
         XCTAssertEqual(snapshot.needsSessionCount, waitingCards.count)
     }
 
@@ -51,6 +51,12 @@ final class RedesignFoundationTests: XCTestCase {
                   state: state, detail: "The complete source report", openPRs: 0,
                   proposals: [Proposal(id: "action", title: "Implement the suggested action", createdAt: 1)],
                   lastActivityAt: 1, children: [])
+    }
+
+    private func actionContext(_ id: String) -> SessionContext {
+        var context = node(id).context
+        context.suggestedReply = "Implement the suggested action"
+        return context
     }
 
     func testBundledFamiliesAndWeightAxesResolve() throws {
@@ -133,13 +139,10 @@ final class RedesignFoundationTests: XCTestCase {
         }
     }
 
-    func testOnlyStalledSessionsGoToStalledAndOlderBlocksStaySeparate() {
-        XCTAssertEqual(WorkloadColumn.classify(node("blocked", state: .blocked), needsIDs: [], tucked: false), .blocked)
+    func testOnlyStalledSessionsGoToStalledAndOlderBlocksGoQuiet() {
+        XCTAssertEqual(WorkloadColumn.classify(node("blocked", state: .blocked), needsIDs: [], tucked: false), .quiet)
         XCTAssertEqual(WorkloadColumn.classify(node("stalled", state: .stalled), needsIDs: [], tucked: false), .stalled)
         XCTAssertEqual(WorkloadColumn.classify(node("blocked", state: .blocked), needsIDs: ["blocked"], tucked: false), .waiting)
-        let columns = WorkloadColumn.allCases
-        XCTAssertEqual(columns.firstIndex(of: .blocked), columns.firstIndex(of: .idle)! + 1)
-        XCTAssertTrue(WorkloadColumn.blocked.folded)
     }
 
     func testInspectorMovesWithinColumnAndClosesWhenItemDisappears() {
@@ -159,8 +162,8 @@ final class RedesignFoundationTests: XCTestCase {
 
     func testInspectorTemporarilyReplacesSlackOnlyBelowBreakpoint() {
         XCTAssertTrue(WorkloadPresentation.replacesSlack(width: 640, isOpen: true))
-        XCTAssertTrue(WorkloadPresentation.replacesSlack(width: 1099, isOpen: true))
-        XCTAssertFalse(WorkloadPresentation.replacesSlack(width: 1100, isOpen: true))
+        XCTAssertTrue(WorkloadPresentation.replacesSlack(width: 1067, isOpen: true))
+        XCTAssertFalse(WorkloadPresentation.replacesSlack(width: 1068, isOpen: true))
         XCTAssertFalse(WorkloadPresentation.replacesSlack(width: 640, isOpen: false))
     }
 
@@ -222,10 +225,10 @@ final class RedesignFoundationTests: XCTestCase {
     func testAcceptUndoAndConfirmedPersistence() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let persistence = AcceptedIDsStore(url: root.appendingPathComponent("accepted.json"))
+        let persistence = AcceptJournal(url: root.appendingPathComponent("accepted.json"))
         var gate: CheckedContinuation<Void, Never>?
         var calls = 0
-        let sender = OrchestratorSender(persistence: persistence, delay: { duration in
+        let sender = OrchestratorSender(journal: persistence, delay: { duration in
             XCTAssertEqual(duration, .seconds(5))
             await withCheckedContinuation { gate = $0 }
         }, deliver: { context, nonce in
@@ -234,34 +237,35 @@ final class RedesignFoundationTests: XCTestCase {
             XCTAssertTrue(OrchestratorSender.acceptedText(context, nonce: nonce).contains("Accepted: Implement the suggested action\n(via: one-click accept) [pulsar:"))
             return true
         })
-        let context = node("first").context
-        sender.accept(itemID: "first", context: context)
+        var context = node("first").context
+        context.suggestedReply = "Implement the suggested action"
+        sender.accept(AcceptedAction(requestID: "first", context: context))
         for _ in 0..<100 where gate == nil { await Task.yield() }
         XCTAssertEqual(sender.phases["first"], .undoable)
         sender.undo("first")
         gate?.resume(); gate = nil
         for _ in 0..<10 { await Task.yield() }
         XCTAssertEqual(calls, 0)
-        XCTAssertTrue(persistence.read().isEmpty)
-        sender.accept(itemID: "first", context: context)
-        sender.accept(itemID: "first", context: context)
+        XCTAssertTrue(try persistence.read().allSatisfy { $0.state == .cancelled })
+        sender.accept(AcceptedAction(requestID: "first", context: context))
+        sender.accept(AcceptedAction(requestID: "first", context: context))
         for _ in 0..<100 where gate == nil { await Task.yield() }
         gate?.resume(); gate = nil
         for _ in 0..<100 where sender.phases["first"] != .sent { await Task.yield() }
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(sender.phases["first"], .sent)
-        XCTAssertEqual(persistence.read(), ["first"])
-        let reloaded = OrchestratorSender(persistence: persistence)
+        XCTAssertEqual(try persistence.read().filter { $0.state == .confirmed }.map(\.requestID), ["first"])
+        let reloaded = OrchestratorSender(journal: persistence)
         XCTAssertFalse(reloaded.canAccept("first"))
     }
 
-    func testDistinctAcceptsSerializeUseOfPersistentComposer() async {
+    func testDistinctAcceptsSerializeUseOfPersistentComposer() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var release: CheckedContinuation<Void, Never>?
         var calls = 0
         var active = 0
-        let sender = OrchestratorSender(persistence: AcceptedIDsStore(url: root.appendingPathComponent("accepted.json")), delay: { _ in }, deliver: { _, _ in
+        let sender = OrchestratorSender(journal: AcceptJournal(url: root.appendingPathComponent("accepted.json")), delay: { _ in }, deliver: { _, _ in
             active += 1
             calls += 1
             XCTAssertEqual(active, 1)
@@ -269,28 +273,29 @@ final class RedesignFoundationTests: XCTestCase {
             active -= 1
             return true
         })
-        sender.accept(itemID: "first", context: node("first").context)
-        sender.accept(itemID: "second", context: node("second").context)
+        sender.accept(AcceptedAction(requestID: "first", context: actionContext("first")))
+        sender.accept(AcceptedAction(requestID: "second", context: actionContext("second")))
         for _ in 0..<100 where release == nil { await Task.yield() }
         XCTAssertEqual(calls, 1)
         release?.resume()
+        try await Task.sleep(for: .milliseconds(120))
         for _ in 0..<100 where sender.phases["second"] != .sent || sender.phases["first"] != .sent { await Task.yield() }
         XCTAssertEqual(calls, 2)
         XCTAssertEqual(sender.accepted, ["first", "second"])
     }
 
-    func testFailedConfirmationDoesNotPersistOrRetry() async throws {
+    func testFailedConfirmationPersistsUnknownAndNeverRetries() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let persistence = AcceptedIDsStore(url: root.appendingPathComponent("accepted.json"))
+        let persistence = AcceptJournal(url: root.appendingPathComponent("accepted.json"))
         var calls = 0
-        let sender = OrchestratorSender(persistence: persistence, delay: { _ in }, deliver: { _, _ in calls += 1; return false })
-        sender.accept(itemID: "failed", context: node("failed").context)
+        let sender = OrchestratorSender(journal: persistence, delay: { _ in }, deliver: { _, _ in calls += 1; return false })
+        sender.accept(AcceptedAction(requestID: "failed", context: actionContext("failed")))
         for _ in 0..<100 where sender.phases["failed"] != .unconfirmed { await Task.yield() }
-        sender.accept(itemID: "failed", context: node("failed").context)
+        sender.accept(AcceptedAction(requestID: "failed", context: actionContext("failed")))
         XCTAssertEqual(sender.phases["failed"], .unconfirmed)
         XCTAssertEqual(calls, 1)
-        XCTAssertTrue(persistence.read().isEmpty)
+        XCTAssertEqual(try persistence.read().map(\.state), [.unknown])
     }
 
     func testPageSendDispatchesOnceAndRequiresUserMessageConfirmation() async {
@@ -335,7 +340,7 @@ final class RedesignFoundationTests: XCTestCase {
         for case let file as URL in files where file.pathExtension == "swift" {
             let source = try String(contentsOf: file, encoding: .utf8)
             if file.lastPathComponent != "OrchestratorSender.swift" {
-                XCTAssertFalse(source.contains("sendAccepted(") || source.contains("submitOnce("), file.lastPathComponent)
+                XCTAssertFalse(source.contains("sendAccepted(") || source.contains("submitOnce(") || source.contains("performSubmission("), file.lastPathComponent)
             }
             if submit.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)) != nil { submissionFiles.insert(file.lastPathComponent) }
         }
@@ -344,7 +349,7 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertEqual(sender.components(separatedBy: "new KeyboardEvent(").count - 1, 1)
         XCTAssertEqual(sender.components(separatedBy: ".dispatchEvent(").count - 1, 1)
         XCTAssertEqual(sender.components(separatedBy: "Self.sendAccepted(").count - 1, 1)
-        XCTAssertEqual(sender.components(separatedBy: "await submitOnce(").count - 1, 1)
+        XCTAssertEqual(sender.components(separatedBy: "await performSubmission(").count - 1, 2)
         let chat = try String(contentsOf: sources.appendingPathComponent("CommandCentre/ChiefOfStaffPanel.swift"), encoding: .utf8)
         XCTAssertTrue(chat.contains("OrchestratorComposer.insertion(context)"))
         XCTAssertFalse(chat.contains("sendAccepted("))

@@ -30,7 +30,7 @@ final class SessionLinkTests: XCTestCase {
             XCTAssertEqual(SessionLink.panelURL(remoteControl: node.remoteControl, bridge: node.bridgeSessionId, id: node.id) != nil,
                            node.id == "local_on")
             XCTAssertEqual(node.context.ask, "Choose an approach")
-            XCTAssertEqual(node.context.suggestedReply, "Proposed approach")
+            XCTAssertEqual(node.context.suggestedReply, "")
         }
         XCTAssertEqual(snapshot.workloadNodes.count, 3)
     }

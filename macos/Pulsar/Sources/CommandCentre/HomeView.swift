@@ -124,7 +124,7 @@ struct HomeView: View {
         }
         .padding(DesignTokens.Space.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+        .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium).strokeBorder(DesignTokens.border))
     }
 

@@ -467,12 +467,37 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 }
 
 final class PanelWebView: WKWebView {
+    var onReload: (() -> Void)?
+    private(set) var panelVisible = true
+    private weak var lastPanelResponder: NSView?
+    func setPanelVisible(_ visible: Bool) {
+        guard panelVisible != visible else { return }
+        if !visible, let responder = window?.firstResponder as? NSView,
+           responder === self || responder.isDescendant(of: self) {
+            lastPanelResponder = responder
+            window?.makeFirstResponder(nil)
+        }
+        panelVisible = visible
+        if visible {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.panelVisible, let window = self.window, window.isKeyWindow else { return }
+                window.makeFirstResponder(self.lastPanelResponder ?? self)
+            }
+        }
+    }
+    override var acceptsFirstResponder: Bool { panelVisible && super.acceptsFirstResponder }
+    override func keyDown(with event: NSEvent) {
+        guard panelVisible else { return }
+        super.keyDown(with: event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard panelVisible else { return false }
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
            event.charactersIgnoringModifiers?.lowercased() == "r",
            let responder = window?.firstResponder as? NSView,
            responder === self || responder.isDescendant(of: self) {
-            reload()
+            if let onReload { onReload() } else { reload() }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -481,8 +506,14 @@ final class PanelWebView: WKWebView {
 
 struct SlackWebView: NSViewRepresentable {
     let webView: WKWebView
+    @Environment(\.webPanelVisible) private var visible
     func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        if let panel = nsView as? PanelWebView { panel.setPanelVisible(visible) }
+        else if !visible, let responder = nsView.window?.firstResponder as? NSView,
+                responder === nsView || responder.isDescendant(of: nsView) { nsView.window?.makeFirstResponder(nil) }
+        nsView.isHidden = !visible
+    }
 }
 
 struct SlackPanel: View {
@@ -584,5 +615,13 @@ struct SlackAppIcon: View {
             }
         }
         .frame(width: size, height: size)
+    }
+}
+
+private struct WebPanelVisibleKey: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    var webPanelVisible: Bool {
+        get { self[WebPanelVisibleKey.self] }
+        set { self[WebPanelVisibleKey.self] = newValue }
     }
 }

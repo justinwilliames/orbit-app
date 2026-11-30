@@ -19,7 +19,7 @@ enum DesignTokens {
     // globals.css:242,246
     static let textSecondary = dynamic("textSecondary", light: .black.withAlphaComponent(0.70), dark: .white.withAlphaComponent(0.75))
     // Hardening R1 A1: tertiary text contrast.
-    static let textTertiary = dynamic("textTertiary", light: .black.withAlphaComponent(0.58), dark: .white.withAlphaComponent(0.45))
+    static let textTertiary = dynamic("textTertiary", light: .black.withAlphaComponent(0.58), dark: rgb(0xA1A1AA))
     // globals.css:24,26
     static let accent = dynamic("accent", light: rgb(0x6366F1), dark: rgb(0x818CF8))
     // globals.css:25 (dark extension)
@@ -34,9 +34,10 @@ enum DesignTokens {
     static let danger = dynamic("danger", light: rgb(0xB91C1C), dark: rgb(0xF87171))
     // Hardening R1 A1: white button labels require this fill in both appearances.
     static let primaryButtonFill = Color(nsColor: rgb(0x4F46E5))
+    static let accentText = dynamic("accentText", light: rgb(0x4F46E5), dark: rgb(0xA5B4FC))
+    static let cardSurface = dynamic("cardSurface", light: rgb(0xFFFFFF), dark: .white.withAlphaComponent(0.02))
+    static let controlFill = fill
     static let textPrimary = text
-    static let raisedSurface = fill
-    static let surfaceRaised = raised
     static let warning = attention
     static let success = done
 
@@ -95,8 +96,8 @@ enum DesignTokens {
         static let statusDot: CGFloat = 6
         static let column: CGFloat = 300
         static let foldedColumn: CGFloat = 160
-        static let inspector: CGFloat = 360
-        static let inspectorBreakpoint: CGFloat = 1100
+        static let inspector: CGFloat = 420
+        static let inspectorBreakpoint: CGFloat = 1068
         static let minimumPane: CGFloat = 320
         static let minimumWindow: CGFloat = 640
         static let minimumHeight: CGFloat = 520

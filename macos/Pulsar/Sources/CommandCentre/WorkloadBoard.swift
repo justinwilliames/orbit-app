@@ -7,13 +7,19 @@ struct WorkloadCardItem: Identifiable, Hashable {
     var need: NeedsItem?
     var section: String?
     var id: String { need?.id ?? node.id }
-    var summary: String { need?.text ?? node.detail }
+    var summary: String { need?.text ?? (node.statusDetail.isEmpty ? node.detail : node.statusDetail) }
     var since: Double { need?.since ?? node.lastActivityAt }
-    var suggestion: String {
-        if let need, need.kind == .proposal {
-            return node.proposals.first { need.id == node.id + ":proposal:" + $0.id }?.title ?? ""
-        }
-        return node.context.suggestedReply
+    var proposal: Proposal? {
+        guard let need, need.kind == .proposal else { return nil }
+        return node.proposals.first { need.id == node.id + ":proposal:" + $0.id }
+    }
+    var suggestion: String { proposal?.instruction ?? "" }
+    var action: AcceptedAction? {
+        guard let need, proposal != nil, !suggestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return AcceptedAction(requestID: need.id, context: context)
+    }
+    var namedSection: String? {
+        section.flatMap { ["Session", "Sessions", "Other sessions"].contains($0) ? nil : $0 }
     }
     var context: SessionContext {
         SessionContext(id: node.id, title: node.title, ask: summary, suggestedReply: suggestion, section: section)
@@ -31,19 +37,19 @@ struct WorkloadCardItem: Identifiable, Hashable {
 
 enum WorkloadColumn: String, CaseIterable {
     case waiting = "Waiting on you", moving = "Moving", stalled = "Stalled", idle = "Idle"
-    case blocked = "Blocked, older", done = "Done", quiet = "Gone quiet", tucked = "Tucked away"
-    var folded: Bool { [.blocked, .done, .quiet, .tucked].contains(self) }
+    case done = "Done", quiet = "Gone quiet", tucked = "Tucked away"
+    var folded: Bool { [.done, .quiet, .tucked].contains(self) }
 
     static func classify(_ node: AgentNode, needsIDs: Set<String>, tucked: Bool, now: Double = Date().timeIntervalSince1970 * 1000) -> Self {
         if needsIDs.contains(node.id) { return .waiting }
         if tucked { return .tucked }
-        if node.state == .blocked { return .blocked }
+        if node.state == .blocked { return .quiet }
         if [.done, .idle, .waiting].contains(node.state), now - node.lastActivityAt > TuckAway.quietPeriod { return .quiet }
         switch node.state {
         case .running: return .moving
         case .stalled: return .stalled
         case .done, .archived: return .done
-        case .blocked: return .blocked
+        case .blocked: return .quiet
         case .idle, .waiting: return .idle
         }
     }
@@ -52,12 +58,15 @@ enum WorkloadColumn: String, CaseIterable {
 @MainActor
 final class WorkloadPresentation: ObservableObject {
     @Published private(set) var selection: WorkloadCardItem?
+    @Published private(set) var focusReturnID: String?
+    var lastFocusedID: String?
     private var columnCards: [WorkloadCardItem] = []
     func open(_ item: WorkloadCardItem, in cards: [WorkloadCardItem]) {
         columnCards = cards
+        focusReturnID = nil
         selection = item
     }
-    func close() { selection = nil; columnCards = [] }
+    func close() { focusReturnID = selection?.id; selection = nil; columnCards = [] }
     static func replacesSlack(width: CGFloat, isOpen: Bool) -> Bool {
         isOpen && width < DesignTokens.Layout.inspectorBreakpoint
     }
@@ -69,7 +78,7 @@ final class WorkloadPresentation: ObservableObject {
     func refresh(_ columns: [[WorkloadCardItem]]) {
         guard let selection else { return }
         guard let cards = columns.first(where: { $0.contains { $0.id == selection.id } }),
-              let updated = cards.first(where: { $0.id == selection.id }) else { close(); return }
+              let updated = cards.first(where: { $0.id == selection.id }) else { close(); focusReturnID = columns.flatMap { $0 }.first?.id; return }
         columnCards = cards
         self.selection = updated
     }
@@ -83,20 +92,32 @@ struct ProgramsBoard: View {
     @State private var filter: Filter = .active
     private enum Filter: String, CaseIterable { case active = "Active", tucked = "Tucked away", all = "All" }
 
-    private var columns: [[WorkloadCardItem]] {
-        let needs = store.snapshot.needs
-        let needsIDs = Set(needs.map { $0.session.id })
-        let nodes = store.snapshot.needsSessions() + store.snapshot.workloadNodes.filter { !needsIDs.contains($0.id) }
+    @FocusState private var focusedCard: String?
+    static func columns(snapshot: AgentMapSnapshot, tucked: (String) -> Bool) -> [[WorkloadCardItem]] {
+        let requests = snapshot.requests
+        let requestedIDs = Set(requests.map { $0.session.id })
+        var groups: [WorkloadColumn: [WorkloadCardItem]] = [:]
+        let cutoff = Date().timeIntervalSince1970 * 1000 - TuckAway.quietPeriod
+        for request in requests {
+            let column: WorkloadColumn = request.since < cutoff ? .quiet : .waiting
+            groups[column, default: []].append(WorkloadCardItem(node: request.session, need: request, section: snapshot.source(for: request.session.id)?.section))
+        }
+        let background = snapshot.requestNodes.filter { !requestedIDs.contains($0.id) }
+        // Routine folding is presentation only: unresolved requests above always survive it.
+        let routines = Dictionary(grouping: background) { $0.scheduledTaskId ?? $0.id }
+        for runs in routines.values {
+            guard var node = runs.max(by: { $0.lastActivityAt < $1.lastActivityAt }) else { continue }
+            node.runCount = runs.count
+            node.olderRuns = runs.filter { $0.id != node.id }
+            let column = WorkloadColumn.classify(node, needsIDs: [], tucked: tucked(node.id))
+            groups[column, default: []].append(WorkloadCardItem(node: node, section: snapshot.source(for: node.id)?.section))
+        }
         return WorkloadColumn.allCases.map { column in
-            nodes.filter { WorkloadColumn.classify($0, needsIDs: needsIDs, tucked: store.isTucked($0.id)) == column }
-                .flatMap { node -> [WorkloadCardItem] in
-                    let section = store.snapshot.source(for: node.id)?.section
-                    let requests = (column == .waiting ? needs : store.snapshot.quietNeeds).filter { $0.session.id == node.id }
-                    return requests.isEmpty ? [WorkloadCardItem(node: node, section: section)]
-                        : requests.map { WorkloadCardItem(node: node, need: $0, section: section) }
-                }
+            if column == .waiting || column == .quiet { return groups[column] ?? [] }
+            return (groups[column] ?? []).sorted { $0.since > $1.since }
         }
     }
+    private var columns: [[WorkloadCardItem]] { Self.columns(snapshot: store.snapshot, tucked: store.isTucked) }
 
     var body: some View {
         let columns = columns
@@ -118,16 +139,59 @@ struct ProgramsBoard: View {
                     Button("Retry") { store.windowOpened() }.buttonStyle(SecondaryButtonStyle())
                 }.padding(.horizontal, DesignTokens.Space.twenty)
             }
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: DesignTokens.Space.lg) {
-                        ForEach(Array(WorkloadColumn.allCases.enumerated()), id: \.element) { index, column in
-                            columnView(column, cards: columns[index]).id(column)
+            if let reason = store.snapshot.staleReason {
+                HStack {
+                    Text(reason).lineLimit(2)
+                    if let date = store.snapshot.refreshedAt { Text("As of " + date.formatted(date: .omitted, time: .shortened)) }
+                    Button("Retry") { store.refresh() }
+                }.pulsarText(.label).padding(.horizontal, 20)
+            }
+            if store.snapshot.needs.isEmpty, !store.snapshot.requestNodes.isEmpty {
+                Text(store.snapshot.quietNeeds.isEmpty ? "Nothing waiting on you" : "Older requests are in Gone quiet")
+                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).padding(.horizontal, 20)
+            }
+            GeometryReader { geometry in
+                let compact = geometry.size.width < 1000
+                ScrollViewReader { proxy in
+                    ScrollView(compact ? .vertical : [.horizontal, .vertical]) {
+                        let visibleColumns = WorkloadColumn.allCases.enumerated().filter { index, column in
+                            !columns[index].isEmpty && (filter == .all || (filter == .tucked ? column == .tucked : column != .tucked))
                         }
-                    }.padding(DesignTokens.Space.twenty)
+                        if visibleColumns.isEmpty {
+                            VStack(spacing: 12) {
+                                Text(store.snapshot.requestNodes.isEmpty ? "No sessions yet" : filter == .tucked ? "No tucked-away sessions" : "No sessions match this view").pulsarText(.title)
+                                Button("Show all") { filter = .all }
+                                Button("Refresh") { store.refresh() }
+                                if store.snapshot.requestNodes.isEmpty {
+                                    Button("Open setup") { NotificationCenter.default.post(name: CommandCentreView.navigate, object: "Settings") }
+                                }
+                            }.frame(maxWidth: .infinity).padding(20)
+                        }
+                        if compact {
+                            LazyVStack(alignment: .leading, spacing: 24) {
+                                ForEach(visibleColumns, id: \.element) { index, column in
+                                    columnView(column, cards: columns[index], compact: true).id(column)
+                                }
+                            }.padding(20)
+                        } else {
+                            HStack(alignment: .top, spacing: 16) {
+                                ForEach(visibleColumns, id: \.element) { index, column in
+                                    columnView(column, cards: columns[index], compact: false).id(column)
+                                }
+                            }.padding(20)
+                        }
+                    }.scrollIndicators(.visible)
+                    .onAppear {
+                        if let id = presentation.lastFocusedID { proxy.scrollTo(id, anchor: .center); focusedCard = id }
+                    }
+                    .onChange(of: focusedCard) { _, id in if let id { presentation.lastFocusedID = id } }
+                    .onChange(of: waitingRequest) { _, _ in filter = .active; proxy.scrollTo(WorkloadColumn.waiting, anchor: .topLeading) }
+                    .onChange(of: presentation.focusReturnID) { _, id in
+                        guard let id else { return }
+                        proxy.scrollTo(id, anchor: .center)
+                        focusedCard = id
+                    }
                 }
-                .onAppear { if waitingRequest > 0 { filter = .active; proxy.scrollTo(WorkloadColumn.waiting, anchor: .leading) } }
-                .onChange(of: waitingRequest) { _, _ in filter = .active; proxy.scrollTo(WorkloadColumn.waiting, anchor: .leading) }
             }
         }
         .onChange(of: columns) { _, updated in presentation.refresh(updated) }
@@ -136,38 +200,36 @@ struct ProgramsBoard: View {
         .onDisappear { store.workloadScrolling(false) }
     }
 
-    private func columnView(_ column: WorkloadColumn, cards: [WorkloadCardItem]) -> some View {
+    private func columnView(_ column: WorkloadColumn, cards: [WorkloadCardItem], compact: Bool) -> some View {
         let open = !column.folded || expanded.contains(column)
-        let visible = filter == .all || (filter == .tucked ? column == .tucked : column != .tucked)
-        return VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
-            Button {
-                if expanded.contains(column) { expanded.remove(column) } else {
-                    expanded.insert(column)
-                    if (column == .tucked && filter == .active) || (column != .tucked && filter == .tucked) { filter = .all }
-                }
-            } label: {
-                HStack(spacing: DesignTokens.Space.sm) {
-                    Text(column.rawValue).pulsarText(.eyebrow).lineLimit(1).fixedSize()
-                    Text("\(Set(cards.map { $0.node.id }).count)").pulsarText(.mono)
-                    Spacer(minLength: 0)
-                    if column.folded { Icon(open ? .chevronDown : .chevronRight) }
-                }.foregroundStyle(DesignTokens.textSecondary)
-            }.buttonStyle(.plain).disabled(!column.folded)
-            .accessibilityValue(open ? "Expanded" : "Collapsed")
-            if open && visible {
-                ScrollView {
-                    LazyVStack(spacing: DesignTokens.Space.sm) {
-                        ForEach(cards) { item in
-                            WorkloadCard(item: item, selected: presentation.selection?.id == item.id,
-                                open: { presentation.open(item, in: cards) }) {
-                                    WorkloadActions(item: item, showsAccept: item.need != nil)
-                                }.contextMenu { cardMenu(item.node) }
-                        }
-                    }.padding(.top, DesignTokens.Space.xxs)
+        return VStack(alignment: .leading, spacing: 12) {
+            if column.folded {
+                Button {
+                    if open { expanded.remove(column) } else { expanded.insert(column) }
+                } label: { columnHeader(column, cards: cards, open: open) }
+                    .buttonStyle(.plain).accessibilityValue(open ? "Expanded" : "Collapsed")
+            } else { columnHeader(column, cards: cards, open: true) }
+            if open {
+                LazyVStack(spacing: 8) {
+                    ForEach(cards) { item in
+                        WorkloadCard(item: item, selected: presentation.selection?.id == item.id,
+                            open: { presentation.open(item, in: cards) }, focus: $focusedCard) {
+                                if item.need != nil { WorkloadActions(item: item, showsAccept: false) }
+                            }.id(item.id).contextMenu { cardMenu(item.node) }
+                    }
                 }
             }
         }
-        .frame(width: open && !cards.isEmpty ? DesignTokens.Layout.column : DesignTokens.Layout.foldedColumn, alignment: .topLeading)
+        .frame(maxWidth: compact ? .infinity : nil, alignment: .topLeading)
+        .frame(width: compact ? nil : DesignTokens.Layout.column, alignment: .topLeading)
+    }
+    private func columnHeader(_ column: WorkloadColumn, cards: [WorkloadCardItem], open: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(column.rawValue).pulsarText(.title)
+            Text("\(cards.count) " + (cards.contains { $0.need != nil } ? "requests" : "sessions")).pulsarText(.mono)
+            Spacer(minLength: 0)
+            if column.folded { Icon(open ? .chevronDown : .chevronRight) }
+        }.foregroundStyle(DesignTokens.textPrimary)
     }
 
     @ViewBuilder private func cardMenu(_ node: AgentNode) -> some View {
@@ -184,36 +246,49 @@ struct WorkloadCard<Actions: View>: View {
     let item: WorkloadCardItem
     let selected: Bool
     let open: () -> Void
+    var focus: FocusState<String?>.Binding? = nil
     @ViewBuilder var actions: Actions
     var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
+        VStack(alignment: .leading, spacing: item.need == nil ? 4 : 12) {
             // The reading surface is a button; footer controls are independent siblings.
             Button(action: open) {
-                VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
-                    HStack(spacing: DesignTokens.Space.sm) {
-                        if let need = item.need {
-                            HStack(spacing: DesignTokens.Space.xs) {
-                                Icon(item.kindIcon).foregroundStyle(need.kind == .blocked ? DesignTokens.danger : DesignTokens.textSecondary)
-                                Text(need.kind.rawValue).pulsarText(.eyebrow)
-                            }.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: item.need == nil ? 4 : 8) {
+                    if item.need != nil {
+                        HStack(spacing: DesignTokens.Space.sm) {
+                            if let need = item.need {
+                                HStack(spacing: DesignTokens.Space.xs) {
+                                    Icon(item.kindIcon).foregroundStyle(need.kind == .blocked ? DesignTokens.danger : DesignTokens.textSecondary)
+                                    Text(need.kind.rawValue).pulsarText(.eyebrow)
+                                }.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            }
+                            Spacer(minLength: DesignTokens.Space.xs)
+                            Text(relativeTime(item.since)).pulsarText(.label)
+                                .foregroundStyle(DesignTokens.textTertiary).lineLimit(1).fixedSize()
                         }
-                        Spacer(minLength: DesignTokens.Space.xs)
-                        Text(relativeTime(item.since)).pulsarText(.label)
-                            .foregroundStyle(DesignTokens.textTertiary).lineLimit(1).fixedSize()
                     }
-                    Text(item.node.title).pulsarText(.title).lineLimit(2)
+                    HStack {
+                        Text(item.proposal?.title ?? item.node.title).pulsarText(.title).lineLimit(2)
+                        if item.node.runCount > 1 { Text("×\(item.node.runCount)").pulsarText(.mono) }
+                        if item.need == nil {
+                            Spacer()
+                            Text(relativeTime(item.since)).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
+                        }
+                    }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(item.summary).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
-                    Chip(text: item.section ?? "Session")
-                    if !item.suggestion.isEmpty {
-                        Text(item.suggestion).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
-                            .lineLimit(1).truncationMode(.tail).help(item.suggestion)
+                    if !item.summary.isEmpty {
+                        Text(item.summary).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                    }
+                    if let section = item.namedSection {
+                        Text(section).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).help("Show session details")
+                .modifier(CardFocus(binding: focus, id: item.id))
+                .accessibilityLabel("Details for " + item.node.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             actions
         }
-        .padding(DesignTokens.Space.card)
+        .padding(item.need == nil ? 12 : DesignTokens.Space.card)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(CardStyle(selected: selected))
     }
@@ -245,17 +320,16 @@ private struct WorkloadActions: View {
                 Text(notice).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
             }
             HStack(spacing: DesignTokens.Space.sm) {
-                Button("Chat") { SessionLink.chat(item.context) }.buttonStyle(SecondaryButtonStyle())
-                if showsAccept {
-                    Button("Accept") { sender.accept(itemID: item.id, context: item.context) }
+                Button("Reply in chat") { SessionLink.chat(item.context) }.buttonStyle(SecondaryButtonStyle()).accessibilityLabel("Reply in chat about " + item.node.title)
+                if showsAccept, let action = item.action {
+                    Button("Accept") { sender.accept(action) }
                         .buttonStyle(SecondaryButtonStyle())
-                        .disabled(item.suggestion.isEmpty || !sender.canAccept(item.id))
+                        .disabled(!sender.canAccept(item.id))
+                        .accessibilityLabel("Send proposal to Orchestrator: " + item.summary)
                         .help(item.suggestion.isEmpty ? "No suggested action was reported" : "Send the suggested action to the Orchestrator after five seconds")
                 }
                 Spacer(minLength: 0)
-                Button { SessionLink.open(item.node) } label: {
-                    Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
-                }.buttonStyle(GhostButtonStyle()).help("Open in Pulsar").accessibilityLabel("Open in Pulsar")
+                if let link = item.need?.link { Link("Open pull request", destination: link).accessibilityLabel("Open pull request for " + item.node.title) }
             }
         }
     }
@@ -270,14 +344,18 @@ struct WorkloadInspector: View {
             HStack(alignment: .top) {
                 Text(item.node.title).pulsarText(.title).textSelection(.enabled)
                 Spacer(minLength: DesignTokens.Space.sm)
-                Button("Close") { presentation.close() }.buttonStyle(GhostButtonStyle())
-                    .keyboardShortcut(.cancelAction)
+                Button("Back") { presentation.close() }.buttonStyle(GhostButtonStyle())
+                    .keyboardShortcut(.cancelAction).focused($focused)
             }
+            HStack {
+                Button("Previous request") { presentation.move(-1) }
+                Button("Next request") { presentation.move(1) }
+            }.buttonStyle(SecondaryButtonStyle())
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
-                    Chip(text: item.section ?? "Session")
+                    if let section = item.namedSection { Text(section).pulsarText(.label) }
                     detail(item.need == nil ? "Now" : "Asking", item.summary)
-                    detail("Suggested action", item.suggestion.isEmpty ? "No suggested action was reported." : item.suggestion)
+                    if !item.suggestion.isEmpty { detail("Send proposal to Orchestrator", item.suggestion) }
                     detail("Source report", sourceReport)
                     Text("Session report · " + Date(timeIntervalSince1970: item.node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened))
                         .pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
@@ -292,10 +370,7 @@ struct WorkloadInspector: View {
         .padding(DesignTokens.Space.card)
         .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.xl))
         .overlay { RoundedRectangle(cornerRadius: DesignTokens.Radius.xl).strokeBorder(DesignTokens.border) }
-        .focusable().focused($focused).focusEffectDisabled()
         .onAppear { focused = true }
-        .onKeyPress(.upArrow) { presentation.move(-1); return .handled }
-        .onKeyPress(.downArrow) { presentation.move(1); return .handled }
         .onKeyPress(.escape) { presentation.close(); return .handled }
         .accessibilityLabel("Session inspector")
     }
@@ -319,4 +394,12 @@ private func relativeTime(_ ms: Double) -> String {
     if minutes < 60 { return "\(Int(minutes))m ago" }
     if minutes < 1440 { return "\(Int(minutes / 60))h ago" }
     return "\(Int(minutes / 1440))d ago"
+}
+
+private struct CardFocus: ViewModifier {
+    var binding: FocusState<String?>.Binding?
+    let id: String
+    @ViewBuilder func body(content: Content) -> some View {
+        if let binding { content.focused(binding, equals: id) } else { content }
+    }
 }

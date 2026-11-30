@@ -5,6 +5,8 @@ struct SegmentedNav<Selection: Hashable>: View {
     let items: [(Selection, String, Int)]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var focused: Selection?
     var body: some View {
         HStack(spacing: 0) {
             ForEach(items.indices, id: \.self) { index in
@@ -27,21 +29,31 @@ struct SegmentedNav<Selection: Hashable>: View {
                     }
                     .overlay(alignment: .bottom) {
                         // Selection remains distinct from AppKit's keyboard focus ring.
-                        Rectangle().fill(selected ? DesignTokens.accent : .clear)
+                        Rectangle().fill(selected && colorScheme == .dark ? DesignTokens.accent : .clear)
                             .frame(height: DesignTokens.Layout.selection)
                             .padding(.horizontal, DesignTokens.Space.sm)
                     }
                 }
                 .buttonStyle(.plain)
+                .focused($focused, equals: item.0)
+                .onKeyPress(.leftArrow) { move(-1); return .handled }
+                .onKeyPress(.rightArrow) { move(1); return .handled }
                 .focusEffectDisabled(false)
                 .accessibilityLabel(item.1)
                 .accessibilityValue(item.2 > 0 ? "\(item.2) waiting on you" : "")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Areas")
         .fixedSize(horizontal: true, vertical: false)
         .background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
         .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: selection)
+    }
+    private func move(_ offset: Int) {
+        guard let index = items.firstIndex(where: { $0.0 == selection }) else { return }
+        let next = min(items.count - 1, max(0, index + offset))
+        selection = items[next].0; focused = selection
     }
 }
 
@@ -58,7 +70,7 @@ private struct ControlButton: View {
             .pulsarText(.label)
             .padding(.horizontal, DesignTokens.Space.sm)
             .frame(height: 28)
-            .foregroundStyle(kind == .primary ? .white : selected ? DesignTokens.accent : DesignTokens.text)
+            .foregroundStyle(kind == .primary ? .white : selected ? DesignTokens.accentText : DesignTokens.text)
             .background(kind == .primary ? DesignTokens.primaryButtonFill : selected ? DesignTokens.accentTint : kind == .secondary ? DesignTokens.fill : .clear,
                         in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
             .overlay {
@@ -109,16 +121,15 @@ struct CardStyle: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
         content
-            .background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large))
+            .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large))
             .overlay {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.large)
-                    .strokeBorder(hovered ? DesignTokens.borderStrong : DesignTokens.border)
+                    .strokeBorder(DesignTokens.border)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.large)
                     .strokeBorder(selected ? DesignTokens.accent : .clear, lineWidth: 2)
             }
-            .offset(y: hovered && !reduceMotion ? -1 : 0)
             .onHover { hovered = $0 }
             .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: hovered)
     }

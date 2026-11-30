@@ -51,21 +51,47 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published private(set) var pasteNotice: String?
     @Published private(set) var contextSessionId: String?
     private var pendingContext: String?
+    private(set) var documentGeneration = 0
 
     func openSession(_ url: URL) {
-        seatGeneration += 1
-        pendingContext = nil
-        pasteNotice = nil
-        viewingSession = true
+        Task {
+            do { try await ComposerCoordinator.shared.acquire() } catch { return }
+            defer { ComposerCoordinator.shared.release() }
+            guard await navigatePreservingDraft(to: url) else { return }
+            seatGeneration += 1
+            pendingContext = nil
+            pasteNotice = nil
+            viewingSession = true
+        }
+    }
+    private func hasDraft() async -> Bool {
+        guard let webView else { return false }
+        let value = try? await webView.evaluateJavaScript("""
+            (() => { \(OrchestratorComposer.findEditor)
+                return !editor || !!(editor.value ?? editor.innerText ?? '').trim(); })()
+            """) as? Bool
+        return value ?? true // navigation fails closed when a draft cannot be checked
+    }
+    private func navigatePreservingDraft(to url: URL) async -> Bool {
+        if webView?.url == url { return true }
+        if await hasDraft() { pasteNotice = "Draft retained — finish or clear it before changing conversations"; return false }
         if let webView { webView.load(URLRequest(url: url)) }
         else { createMainWebView(at: url) }
+        return true
+    }
+    func reloadPreservingDraft() {
+        Task {
+            do { try await ComposerCoordinator.shared.acquire() } catch { return }
+            defer { ComposerCoordinator.shared.release() }
+            guard !(await hasDraft()) else { pasteNotice = "Draft retained — finish or clear it before reloading"; return }
+            webView?.reload()
+        }
     }
 
     func accept(_ context: String, sessionId: String) {
         contextSessionId = sessionId
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(context, forType: .string)
-        loading = true
         pendingContext = context
         pasteNotice = "Copied — paste into the Orchestrator"
         goHome()
@@ -80,13 +106,16 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
               window.makeFirstResponder(webView) else { return }
         pendingContext = nil
         Task { @MainActor in
+            do { try await ComposerCoordinator.shared.acquire() } catch { return }
+            defer { ComposerCoordinator.shared.release() }
+            let generation = self.documentGeneration
             guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else {
                 self.copiedFallback(); return
             }
             let result = try? await webView.evaluateJavaScript(OrchestratorComposer.insertion(context)) as? String
-            if result == "inserted" { self.pasteNotice = nil; return }
+            if result == "inserted", self.documentGeneration == generation { self.pasteNotice = nil; return }
             // Native paste is safe only if the page reports that nothing was inserted.
-            if result == "unchanged", self.webView === webView, window.isKeyWindow,
+            if result == "unchanged", self.documentGeneration == generation, self.webView === webView, window.isKeyWindow,
                NSPasteboard.general.string(forType: .string) == context,
                window.makeFirstResponder(webView) {
                 NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
@@ -108,15 +137,14 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     /// Resolve the actual configured Orchestrator, including when another session was opened.
     /// Never creates a conversation or sends to an arbitrary composer on the session list.
-    func acceptedWebView() async -> WKWebView? {
+    func acceptedWebView(expectedURL: URL) async -> WKWebView? {
         guard !signingOut, pendingContext == nil else { return nil }
         let session = await Task.detached(priority: .utility) { Self.discoverSession() }.value
-        guard let url = session.url, Self.isClaude(url), url.path.hasPrefix("/code/") else { return nil }
+        guard let url = session.url, url == expectedURL, Self.isClaude(url), url.path.hasPrefix("/code/") else { return nil }
         chiefOfStaffSessionId = session.id
         sessionURL = url
+        guard await navigatePreservingDraft(to: url) else { return nil }
         viewingSession = false
-        if webView == nil { createMainWebView(at: url) }
-        else if webView?.url != url { webView?.load(URLRequest(url: url)) }
         let deadline = Date().addingTimeInterval(10)
         while let webView, Date() < deadline {
             guard !signingOut, pendingContext == nil else { return nil }
@@ -127,6 +155,18 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
                     """) as? Bool
                 if ready == true { return webView }
             }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+        }
+        return nil
+    }
+
+    /// Read-only reconciliation against the frozen original conversation. Never resends.
+    func conversationWebView(at url: URL) async -> WKWebView? {
+        guard !signingOut, pendingContext == nil, Self.isClaude(url), url.path.hasPrefix("/code/"),
+              await navigatePreservingDraft(to: url) else { return nil }
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let webView, webView.url == url, !webView.isLoading { return webView }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
         }
         return nil
@@ -167,7 +207,11 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             self.sessionURL = url
             guard !self.signingOut else { return }
             if self.webView == nil { self.createMainWebView() }
-            else if openSession { self.webView?.load(URLRequest(url: url)) }
+            else if openSession {
+                do { try await ComposerCoordinator.shared.acquire() } catch { return }
+                _ = await self.navigatePreservingDraft(to: url)
+                ComposerCoordinator.shared.release()
+            }
             self.pasteContextIfReady()
         }
     }
@@ -206,6 +250,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         skin.install(in: config)
         let wv = PanelWebView(frame: .zero, configuration: config)
+        wv.onReload = { [weak self] in self?.reloadPreservingDraft() }
         skin.attach(wv)
         wv.customUserAgent = Self.userAgent
         wv.navigationDelegate = self
@@ -524,6 +569,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         NSLog("[Pulsar] Orchestrator navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
+        documentGeneration += 1
         loading = true
         needsReconnect = false
     }
@@ -617,7 +663,7 @@ struct ChiefOfStaffPanel: View {
                         .pulsarText(.label).buttonStyle(GhostButtonStyle())
                         .help("Reload the Orchestrator session.")
                 }
-                Button { model.webView?.reload() } label: {
+                Button { model.reloadPreservingDraft() } label: {
                     Icon(.rotateCw)
                 }
                 .pulsarText(.label).buttonStyle(GhostButtonStyle())

@@ -17,6 +17,7 @@ struct CommandCentreView: View {
     @State private var showsSettings = false
     @State private var waitingRequest = 0
     @StateObject private var workload = WorkloadPresentation()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
@@ -34,7 +35,7 @@ struct CommandCentreView: View {
     }
 
     private var panesWidth: CGFloat {
-        windowWidth - (inspectorVisible ? DesignTokens.Layout.inspector + DesignTokens.Space.sm : 0)
+        windowWidth - (sideInspector ? DesignTokens.Layout.inspector + DesignTokens.Space.sm : 0)
             - (slackVisible && !onboarding ? DesignTokens.Layout.dividerHitArea : 0)
     }
 
@@ -50,9 +51,12 @@ struct CommandCentreView: View {
     private var onboarding: Bool { !onboardingComplete && !onboardingSkipped }
     private var chiefVisible: Bool { onboarding ? onboardingPanel == .team : tab == .chief }
     private var inspectorVisible: Bool { !onboarding && tab == .programs && workload.selection != nil }
+    private var sideInspector: Bool { inspectorVisible && windowWidth >= DesignTokens.Layout.inspectorBreakpoint }
+    private var compactDetail: Bool { inspectorVisible && !sideInspector }
+    private var compactSlack: Bool { !onboarding && showSlack && !inspectorVisible && windowWidth < 972 }
     private var slackVisible: Bool {
         if onboarding { return onboardingPanel == .slack }
-        return showSlack && !WorkloadPresentation.replacesSlack(width: windowWidth, isOpen: inspectorVisible)
+        return showSlack && !inspectorVisible && (windowWidth >= 972 || compactSlack)
     }
 
     var body: some View {
@@ -66,56 +70,39 @@ struct CommandCentreView: View {
                     Button("Skip setup for now") { onboardingSkipped = true }
                 }.padding(.horizontal, DesignTokens.Space.twenty)
             }
+            if compactSlack {
+                HStack {
+                    Button("Back to " + tab.rawValue) { showSlack = false }.buttonStyle(SecondaryButtonStyle())
+                    Text("Slack").pulsarText(.title)
+                    Spacer()
+                }.padding(.horizontal, 16)
+            }
+            AcceptStatusBanner()
             Divider()
             GeometryReader { geometry in
                 HStack(spacing: 0) {
                     ZStack {
                         ChiefOfStaffPanel(model: .shared)
+                            .environment(\.webPanelVisible, chiefVisible && !compactSlack && !compactDetail)
                             .opacity(chiefVisible ? 1 : 0)
                             .allowsHitTesting(chiefVisible)
                             .accessibilityHidden(!chiefVisible)
-                        Group {
-                            if onboarding {
-                                if !onboardingChecked {
-                                    SkeletonLayout(text: "Checking setup…")
-                                } else if onboardingPanel == nil {
-                                    ScrollView {
-                                        OnboardingView(setup: setup, slack: slack, store: store,
-                                            openPulsarTeam: { tab = .chief; onboardingPanel = .team },
-                                            openSlack: { onboardingPanel = .slack })
-                                            .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
-                                    }
-                                }
-                            } else {
-                                switch tab {
-                                case .chief: EmptyView()
-                                case .programs:
-                                    if store.loading { SkeletonLayout(text: "Reading workload…") }
-                                    else if let error = store.snapshot.error {
-                                        ErrorState(text: error) { store.refresh() }
-                                    } else { ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest) }
-                                case .map:
-                                    RoutingFlowView()
-                                        .overlay(alignment: .bottomLeading) { mapStats.padding(DesignTokens.Space.twenty) }
-                                }
-                            }
-                        }
+                        mainContent
                     }
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                    .frame(width: onboarding && slackVisible ? 0 : nil)
+                    .frame(width: (onboarding && slackVisible) || compactDetail || compactSlack ? 0 : nil)
                     .clipped()
-                    .overlay { outsideInspectorTarget }
-                    if slackVisible && !onboarding { slackDivider }
+                    if slackVisible && !onboarding && !compactSlack { slackDivider }
                     SlackPanel(model: slack)
-                        .frame(width: slackVisible ? (onboarding ? geometry.size.width : currentSlackWidth) : 0)
+                        .environment(\.webPanelVisible, slackVisible)
+                        .frame(width: slackVisible ? (onboarding || compactSlack ? geometry.size.width : currentSlackWidth) : 0)
                         .opacity(slackVisible ? 1 : 0)
                         .allowsHitTesting(slackVisible)
                         .accessibilityHidden(!slackVisible)
                         .clipped()
-                        .overlay { if slackVisible { outsideInspectorTarget } }
                     if inspectorVisible, let item = workload.selection {
                         WorkloadInspector(item: item, presentation: workload)
-                            .frame(width: DesignTokens.Layout.inspector)
+                            .frame(width: sideInspector ? DesignTokens.Layout.inspector : geometry.size.width - 16)
                             .padding(.vertical, DesignTokens.Space.sm)
                             .padding(.trailing, DesignTokens.Space.sm)
                     }
@@ -132,7 +119,7 @@ struct CommandCentreView: View {
         .background(UnifiedToolbar(title: tab.rawValue,
             leading: AnyView(PulsarMark(size: DesignTokens.Layout.mark).foregroundStyle(DesignTokens.text)),
             navigation: AnyView(SegmentedNav(selection: $tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Map", 0)
+                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsRequestCount), (.map, "Map", 0)
             ])), trailing: AnyView(headerControls)))
         .background {
             Group {
@@ -166,6 +153,7 @@ struct CommandCentreView: View {
             else if route == "Settings" { showsSettings = true }
             else if route == "Voice" { Task { await viewModel.saveSettings(muted: !viewModel.isMuted) } }
             else if route == "Reload" { reloadPanel() }
+            else if route == "Undo queued Accepts" { OrchestratorSender.shared.cancelQueued() }
         }
         .onReceive(NotificationCenter.default.publisher(for: Self.showWaiting)) { _ in
             tab = .programs
@@ -184,7 +172,12 @@ struct CommandCentreView: View {
             tab = .chief
             if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }
         }
-        .onChange(of: tab) { _, _ in workload.close() }
+        .onChange(of: tab) { _, area in
+            if area != .programs { workload.close() }
+            transferFocus()
+        }
+        .onChange(of: slackVisible) { _, _ in transferFocus() }
+        .onChange(of: compactDetail) { _, _ in transferFocus() }
         .environment(viewModel)
         .task {
             let status = await setup.recheck(slack: slack)
@@ -202,13 +195,37 @@ struct CommandCentreView: View {
         .tint(DesignTokens.accent)
     }
 
-    @ViewBuilder
-    private var outsideInspectorTarget: some View {
-        if inspectorVisible {
-            Color.clear.contentShape(Rectangle()).onTapGesture { workload.close() }
-                .accessibilityLabel("Close inspector").accessibilityAddTraits(.isButton)
+    @ViewBuilder private var mainContent: some View {
+        if onboarding {
+            if !onboardingChecked {
+                SkeletonLayout(text: "Checking setup…")
+            } else if onboardingPanel == nil {
+                ScrollView {
+                    OnboardingView(setup: setup, slack: slack, store: store,
+                        openPulsarTeam: { tab = .chief; onboardingPanel = .team },
+                        openSlack: { onboardingPanel = .slack })
+                        .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
+                }
+            }
+        } else {
+            switch tab {
+            case .chief: EmptyView()
+            case .programs:
+                if store.loading { SkeletonLayout(text: "Reading workload…") }
+                else { ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest) }
+            case .map:
+                RoutingFlowView(store: store, open: { node in
+                    tab = .programs
+                    let requests = store.snapshot.requests.map { WorkloadCardItem(node: $0.session, need: $0, section: store.snapshot.source(for: $0.session.id)?.section) }
+                    let item = requests.first { $0.node.id == node.id } ?? WorkloadCardItem(node: node)
+                    workload.open(item, in: requests.contains { $0.id == item.id } ? requests : [item])
+                })
+                    .overlay(alignment: .bottomLeading) { mapStats.padding(DesignTokens.Space.twenty) }
+            }
         }
+
     }
+
 
     private var slackDivider: some View {
         let accent = DesignTokens.accent
@@ -224,12 +241,21 @@ struct CommandCentreView: View {
                         .foregroundStyle(DesignTokens.surface)
                         .padding(.vertical, DesignTokens.Space.xs).padding(.horizontal, DesignTokens.Space.xxs)
                         .background(accent, in: Capsule())
-                        .transition(.opacity)
+                        .transition(reduceMotion ? .identity : .opacity)
                     }
                 }
-                .animation(DesignTokens.Motion.easeOutExpo, value: dividerHovered)
+                .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: dividerHovered)
             }
             .contentShape(Rectangle())
+            .accessibilityLabel("Slack split width")
+            .accessibilityAdjustableAction { direction in
+                slackRatio = min(0.75, max(0.25, slackRatio + (direction == .increment ? 0.1 : -0.1)))
+            }
+            .contextMenu {
+                Button("Equal panes") { slackRatio = 0.5 }
+                Button("Wider Workload") { slackRatio = 0.33 }
+                Button("Wider Slack") { slackRatio = 0.67 }
+            }
             .help("Drag to resize Slack, double-click for 50/50")
             .onHover { hovering in
                 guard hovering != dividerHovered else { return }
@@ -253,12 +279,16 @@ struct CommandCentreView: View {
 
     static let navigate = Notification.Name("Pulsar.navigate")
 
+    private func transferFocus() {
+        (ChiefOfStaffWebModel.shared.webView as? PanelWebView)?.setPanelVisible(chiefVisible && !compactSlack && !compactDetail)
+        (slack.webView as? PanelWebView)?.setPanelVisible(slackVisible)
+    }
     private func reloadPanel() {
-        if slackVisible, let responder = NSApp.keyWindow?.firstResponder as? NSView,
-           responder === slack.webView || responder.isDescendant(of: slack.webView) {
+        guard let responder = NSApp.keyWindow?.firstResponder as? NSView else { return }
+        if slackVisible, responder === slack.webView || responder.isDescendant(of: slack.webView) {
             slack.webView.reload()
-        } else if chiefVisible { ChiefOfStaffWebModel.shared.webView?.reload() }
-        else if slackVisible { slack.webView.reload() }
+        } else if chiefVisible, !compactSlack, let chief = ChiefOfStaffWebModel.shared.webView,
+                  responder === chief || responder.isDescendant(of: chief) { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
     }
 
     private func toggleSlack() {
@@ -267,7 +297,7 @@ struct CommandCentreView: View {
     }
 
     private var mapStats: some View {
-        let live = store.snapshot.allNodes.filter { $0.state != .archived }
+        let live = store.snapshot.requestNodes.filter { $0.state != .archived }
         return Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(store.snapshot.stalledCount) stalled")
             .pulsarText(.mono).foregroundStyle(DesignTokens.textSecondary)
     }
@@ -293,7 +323,12 @@ struct CommandCentreView: View {
                 }
             }
             .buttonStyle(SecondaryButtonStyle(selected: showSlack))
-            .contextMenu { Button("Go to Slack home") { slack.goHome() } }
+            .contextMenu {
+                Button("Go to Slack home") { slack.goHome() }
+                Button("Equal panes") { slackRatio = 0.5 }
+                Button("Wider Workload") { slackRatio = 0.33 }
+                Button("Wider Slack") { slackRatio = 0.67 }
+            }
             .help("Toggle Slack (⌘\\)")
             .accessibilityLabel("Slack")
             .accessibilityValue(slack.unread > 0 ? "\(slack.unread) unread" : slack.hasUnread ? "Unread messages" : "No unread messages")
@@ -329,16 +364,21 @@ struct StatePill: View {
         .pulsarText(.label)
         .foregroundStyle(DesignTokens.textSecondary)
         .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
-        .background(DesignTokens.raisedSurface, in: Capsule())
+        .background(DesignTokens.raised, in: Capsule())
     }
 }
 
 struct DroneFace: View {
     let category: String
     let size: CGFloat
+    private var faceImage: NSImage? {
+        let resolved = DroneRegistry.drone(for: category)?.category ?? "pulsar"
+        let name = "\(PortraitView.frameSet(for: resolved))-mouth-0"
+        return NSImage(named: name) ?? Bundle.module.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
+    }
     var body: some View {
         Group {
-            if let img = NSImage(named: "\(category)-mouth-0") {
+            if let img = faceImage {
                 Image(nsImage: img).resizable().interpolation(.high).scaledToFit()
             } else {
                 Circle().fill(droneColor(for: category))
@@ -373,7 +413,7 @@ struct AgentChips: View {
     private func neutralChip(_ name: String) -> some View {
         Text(name).pulsarText(.label)
             .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
-            .background(DesignTokens.raisedSurface, in: Capsule())
+            .background(DesignTokens.raised, in: Capsule())
             .lineLimit(1).fixedSize()
     }
 
@@ -489,7 +529,7 @@ struct AgentRow: View {
                         if let r = node.region {
                             Text(r).pulsarText(.label)
                                 .padding(.horizontal, DesignTokens.Space.xs).padding(.vertical, DesignTokens.Space.xxs)
-                                .background(DesignTokens.raisedSurface, in: Capsule())
+                                .background(DesignTokens.raised, in: Capsule())
                         }
                         Spacer(minLength: DesignTokens.Space.sm)
                         if node.openPRs > 0 {
@@ -515,7 +555,7 @@ struct AgentRow: View {
 // MARK: - Window
 
 @MainActor
-final class CommandCentreWindowController: NSObject, NSWindowDelegate {
+final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuItemValidation {
     private var window: NSWindow?
     var onSurfaceChanged: (() -> Void)?
     var speechSurface: SpeechSurface {
@@ -589,14 +629,21 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         guard menu.item(withTitle: "View") == nil else { return }
         let item = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "View")
-        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Map", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r")] {
+        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Map", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r"), ("Undo queued Accepts", "z")] {
             let command = NSMenuItem(title: title, action: #selector(navigate(_:)), keyEquivalent: key)
-            command.keyEquivalentModifierMask = .command
+            command.keyEquivalentModifierMask = title == "Undo queued Accepts" ? [.command, .shift] : .command
             command.target = self
             submenu.addItem(command)
         }
         item.submenu = submenu
         menu.addItem(item)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.title == "Reload" else { return true }
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        let panels = [ChiefOfStaffWebModel.shared.webView, slack.webView].compactMap { $0 }
+        return panels.contains { !$0.isHiddenOrHasHiddenAncestor && (responder === $0 || responder.isDescendant(of: $0)) }
     }
 
     @objc private func navigate(_ sender: NSMenuItem) {
@@ -609,6 +656,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     func windowDidDeminiaturize(_ notification: Notification) { onSurfaceChanged?() }
 
     func windowWillClose(_ notification: Notification) {
+        OrchestratorSender.shared.cancelQueued()
         window?.orderOut(nil)
         onSurfaceChanged?()
         store.windowClosed()

@@ -18,7 +18,7 @@ struct SpeakingStrip: View {
             if isSpeaking {
                 PortraitView(voiceName: category.capitalized,
                              amplitude: reduceMotion ? 0 : viewModel.lipSync.amplitude,
-                             size: DesignTokens.Space.xxl + DesignTokens.Space.lg,
+                             size: 20,
                              voiceColor: DesignTokens.accent,
                              portraitManager: viewModel.portraitManager,
                              droneName: category)
@@ -32,10 +32,10 @@ struct SpeakingStrip: View {
                     Text(viewModel.playback.currentText ?? "")
                         .pulsarText(.body)
                         .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
                 }
             } else {
-                Text("Quiet")
+                Text("Speech history")
                     .pulsarText(.label)
                     .foregroundStyle(DesignTokens.textTertiary)
             }
@@ -72,10 +72,19 @@ struct SpeakingStrip: View {
                 .background(DesignTokens.raised)
             }
         }
-        .padding(isSpeaking ? DesignTokens.Space.md : 0)
-        .frame(minHeight: 28)
-        .background(isSpeaking ? DesignTokens.raisedSurface : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+        .frame(height: 28)
+        .background(isSpeaking ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium).strokeBorder(isSpeaking ? DesignTokens.border : .clear))
         .foregroundStyle(DesignTokens.textPrimary)
+        .overlay(alignment: .topLeading) {
+            if isSpeaking {
+                Text(viewModel.playback.currentText ?? "")
+                    .pulsarText(.body).lineLimit(3).padding(12)
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
+                    .offset(y: 30).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }.zIndex(10)
     }
 }

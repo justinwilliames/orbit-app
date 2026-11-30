@@ -1,309 +1,189 @@
 import AppKit
 import SwiftUI
 
-struct MapSession {
-    var source: SessionSource
-    var enteredAt: Date
-    var leftAt: Date?
-}
-struct MapEvent {
-    let hop: RoutingHop
-    let began: Date
-}
-
-// Map-only values: design/spec/SPEC.md, Motion → Map (Orbit extension).
-// Typography follows SPEC.md → Type; the light canvas is explicitly #FAFAFA.
-private enum MapStyle {
-    static let travel = 2.4
-    static let reveal = 0.5
-    static let pulse = 0.4
-    static let title = DesignTokens.Typography.title
-    static let body = DesignTokens.Typography.body
-    static let lightCanvas = DesignTokens.surfaceAlt
-
-    // Invert Orbit's cubic-bezier(0.16, 1, 0.3, 1), then evaluate y.
-    static func ease(_ progress: Double) -> Double {
-        let x = min(1, max(0, progress))
-        var low = 0.0, high = 1.0
-        for _ in 0..<14 {
-            let t = (low + high) / 2
-            let value = 3 * (1 - t) * (1 - t) * t * 0.16 + 3 * (1 - t) * t * t * 0.3 + t * t * t
-            if value < x { low = t } else { high = t }
-        }
-        return 1 - pow(1 - (low + high) / 2, 3)
-    }
-}
-
-/// All nodes, text, paths and packets share one drawing surface and clock.
-struct MapConstellation: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    let snapshot: RoutingFlowSnapshot
-    let metadata: AgentMapSnapshot
-    let nodes: [MapSession]
-    let events: [MapEvent]
-    let drone: String
-    let visible: Bool
-
-    // Reuse PortraitView's frames and registry identity without its second clock.
-    private var portrait: Image? {
-        let category = DroneRegistry.drone(for: drone)?.category ?? "pulsar"
-        let name = "\(PortraitView.frameSet(for: category))-mouth-0"
-        if let image = NSImage(named: name) { return Image(nsImage: image) }
-        if let url = Bundle.module.url(forResource: name, withExtension: "png"),
-           let image = NSImage(contentsOf: url) { return Image(nsImage: image) }
-        return nil
-    }
-
-    var body: some View {
-        let portrait = portrait
-        let details = Dictionary((metadata.allNodes + metadata.workloadNodes + metadata.seatNodes)
-            .map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        HStack(spacing: 0) {
-            TimelineView(.animation(minimumInterval: 1.0 / 60,
-                                    paused: !visible || reduceMotion)) { timeline in
-                Canvas { context, size in
-                    render(context, size: size, date: timeline.date, portrait: portrait, details: details)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityHidden(true)
-
-            Divider()
-            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
-                Text("Active sessions (\(snapshot.targets.count))")
-                    .font(MapStyle.title)
-                    .padding([.horizontal, .top], DesignTokens.Space.md)
-                if snapshot.targets.isEmpty {
-                    Text("Nothing routed in the last 10 minutes.")
-                        .font(MapStyle.body)
-                        .foregroundStyle(DesignTokens.textSecondary)
-                        .padding(.horizontal, DesignTokens.Space.md)
-                    Spacer()
-                } else {
-                    List(snapshot.targets, id: \.id) { source in
-                        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
-                            Text(source.label).font(MapStyle.title)
-                            if let section = source.section {
-                                Text(section).font(MapStyle.body)
-                                    .foregroundStyle(DesignTokens.textTertiary)
-                            }
-                            Text(details[source.id].flatMap { $0.detail.isEmpty ? nil : $0.detail } ?? "Working")
-                                .font(MapStyle.body)
-                                .foregroundStyle(DesignTokens.textSecondary)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                    .listStyle(.plain)
-                    .accessibilityLabel("Active sessions")
-                }
-            }
-            .frame(width: 220)
-        }
-        .background(DesignTokens.surface)
-    }
-
-    private func render(_ context: GraphicsContext, size: CGSize, date: Date,
-                        portrait: Image?, details: [String: AgentNode]) {
-        let centre = CGPoint(x: size.width / 2, y: size.height / 2)
-        let bounds = CGRect(origin: .zero, size: size)
-        context.fill(Path(bounds), with: .color(colorScheme == .dark ? DesignTokens.surface : MapStyle.lightCanvas))
-        if colorScheme == .dark {
-            context.fill(Path(bounds), with: .radialGradient(
-                Gradient(colors: [DesignTokens.accent.opacity(0.035), .clear, .black.opacity(0.16)]),
-                center: centre, startRadius: 0, endRadius: max(size.width, size.height) * 0.65))
-        }
-        let time = date.timeIntervalSinceReferenceDate
-        let active = !snapshot.targets.isEmpty
-        let recentHops = snapshot.hops.filter {
-            let age = date.timeIntervalSince($0.timestamp)
-            return age >= 0 && age < 600
-        }
-        // Ambient motion belongs to the core, independently of routing activity.
-        // A cosine gives the four-second pulse a gentle ease at both extremes.
-        let ambientTime = reduceMotion ? 0 : time
-        let glow = 0.12 + 0.08 * (1 - cos(phase(ambientTime / 4) * 2 * .pi)) / 2
-        context.fill(Path(ellipseIn: rect(centre, 210)), with: .radialGradient(
-            Gradient(colors: [DesignTokens.accent.opacity(glow), .clear]),
-            center: centre, startRadius: 12, endRadius: 105))
-        if active {
-            for factor: CGFloat in nodes.count > 6 ? [0.65, 1] : [1] {
-                let rx = max(70, size.width / 2 - 105) * factor
-                let ry = max(85, size.height / 2 - 110) * factor
-                context.stroke(Path(ellipseIn: CGRect(x: centre.x - rx, y: centre.y - ry, width: rx * 2, height: ry * 2)),
-                               with: .color(DesignTokens.border.opacity(0.35)), lineWidth: 0.5)
-            }
-            let user = CGPoint(x: max(28, centre.x * 0.2), y: centre.y - 27)
-            let orchestrator = CGPoint(x: max(76, centre.x * 0.56), y: centre.y + 29)
-            for (index, point) in [user, orchestrator].enumerated() {
-                let route = Route(from: point, to: centre)
-                context.stroke(route.path, with: .color(DesignTokens.border), lineWidth: 1)
-                if !reduceMotion {
-                    let count = min(4, recentHops.count)
-                    for slot in 0..<count {
-                        let progress = phase(time / MapStyle.travel + Double(slot) / Double(count) + Double(index) * 0.45)
-                        packet(context, route: route, progress: progress, returning: false)
-                        packet(context, route: route, progress: phase(progress + 0.5), returning: true)
-                    }
-                }
-                fixedNode(context, at: point, title: index == 0 ? "You" : "Orchestrator", portrait: index == 0 ? nil : portrait)
-            }
-        }
-        for (index, node) in nodes.enumerated() {
-            let opacity = reduceMotion ? (node.leftAt == nil ? 1.0 : 0.0)
-                : node.leftAt.map { 1 - MapStyle.ease(date.timeIntervalSince($0) / MapStyle.reveal) }
-                    ?? MapStyle.ease(date.timeIntervalSince(node.enteredAt) / MapStyle.reveal)
-            guard opacity > 0.001 else { continue }
-            let point = position(index, count: nodes.count, size: size, centre: centre)
-            let width = min(176, max(92, size.width * 0.24))
-            let endpoint = CGPoint(x: point.x + (point.x >= centre.x ? -width / 2 : width / 2), y: point.y)
-            let route = Route(from: centre, to: endpoint)
-            var layer = context
-            layer.opacity = opacity
-            layer.stroke(route.path, with: .color(DesignTokens.border), lineWidth: 1)
-            if !reduceMotion && node.leftAt == nil {
-                layer.stroke(route.path, with: .color(DesignTokens.accent.opacity(0.3)), lineWidth: 1)
-                let count = min(4, recentHops.filter { $0.partyID == node.source.id }.count)
-                for slot in 0..<count {
-                    let p = phase(time / MapStyle.travel + Double(slot) / Double(count) + Double(index) * 0.13)
-                    packet(layer, route: route, progress: p, returning: false)
-                    packet(layer, route: route, progress: phase(p + 0.5), returning: true)
-                }
-                for event in events where event.hop.partyID == node.source.id
-                    && recentHops.contains(where: { $0.id == event.hop.id }) {
-                    let elapsed = date.timeIntervalSince(event.began)
-                    if elapsed >= 0 && elapsed < MapStyle.travel {
-                        packet(layer, route: route, progress: elapsed / MapStyle.travel,
-                               returning: event.hop.kind == .incoming, real: true)
-                    }
-                    let pulse = (elapsed - MapStyle.travel) / MapStyle.pulse
-                    if pulse >= 0 && pulse < 1 {
-                        let receiver = event.hop.kind == .incoming ? centre : endpoint
-                        layer.stroke(Path(ellipseIn: rect(receiver, 18 + pulse * 32)),
-                                     with: .color(DesignTokens.accent.opacity(1 - pulse)), lineWidth: 1)
-                    }
-                }
-            }
-            card(layer, node: node, detail: details[node.source.id]?.detail, at: point, width: width, scale: 0.94 + 0.06 * opacity)
-        }
-        context.fill(Path(ellipseIn: rect(centre, 56)), with: .color(DesignTokens.surface))
-        if let portrait {
-            var clipped = context
-            clipped.clip(to: Path(ellipseIn: rect(centre, 56)))
-            clipped.draw(portrait, in: rect(centre, 56))
-        } else {
-            label(context, "C", at: centre, font: MapStyle.title, color: DesignTokens.accent)
-        }
-        context.stroke(Path(ellipseIn: rect(centre, 56)), with: .color(DesignTokens.accent.opacity(0.4)), lineWidth: 1)
-        var rotating = context
-        rotating.translateBy(x: centre.x, y: centre.y)
-        rotating.rotate(by: .degrees(phase(ambientTime / 60) * 360))
-        rotating.stroke(Path(ellipseIn: rect(.zero, 72)), with: .color(DesignTokens.accent.opacity(0.5)),
-                        style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [2, 7]))
-        // These faint particles stay on the core's own ring; they never imply a hop.
-        for slot in 0..<3 {
-            let angle = (phase(ambientTime / 24 + Double(slot) / 3) * 2 * .pi)
-            let point = CGPoint(x: centre.x + cos(angle) * 36,
-                                y: centre.y + sin(angle) * 36)
-            context.fill(Path(ellipseIn: rect(point, 3)),
-                         with: .color(DesignTokens.accent.opacity(0.25)))
-        }
-        label(context, "Command Centre", at: CGPoint(x: centre.x, y: centre.y + 55),
-              font: DesignTokens.Typography.display, color: DesignTokens.textPrimary)
-        if !active {
-            label(context, "Nothing routed in the last 10 minutes.", at: CGPoint(x: centre.x, y: centre.y + 84),
-                  font: MapStyle.body, color: DesignTokens.textSecondary)
-        }
-        let live = metadata.allNodes.filter { $0.state != .archived }
-        context.draw(Text("\(snapshot.targets.count) active").font(DesignTokens.Typography.eyebrow).tracking(1.32)
-            .foregroundStyle(DesignTokens.textSecondary), at: CGPoint(x: 20, y: 23), anchor: .leading)
-        context.draw(Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(metadata.stalledCount) stalled")
-            .font(DesignTokens.Typography.mono).foregroundStyle(DesignTokens.textTertiary), at: CGPoint(x: 20, y: 43), anchor: .leading)
-    }
-
-    private func position(_ index: Int, count: Int, size: CGSize, centre: CGPoint) -> CGPoint {
-        let two = count > 6
-        let ringIndex = two ? index % 2 : 0
-        let slot = two ? index / 2 : index
-        let slots = two ? (count + 1 - ringIndex) / 2 : count
-        // Reserve the left equator for the two fixed ingress nodes.
-        let angle = (-145 + 290 * (Double(slot) + 0.5) / Double(max(1, slots))) * .pi / 180
-        let radius: CGFloat = two && ringIndex == 0 ? 0.65 : 1
-        return CGPoint(x: centre.x + cos(angle) * max(70, size.width / 2 - 105) * radius,
-                       y: centre.y + sin(angle) * max(85, size.height / 2 - 110) * radius)
-    }
-
-    private func card(_ context: GraphicsContext, node: MapSession, detail: String?, at point: CGPoint, width: CGFloat, scale: Double) {
-        var layer = context
-        layer.translateBy(x: point.x, y: point.y)
-        layer.scaleBy(x: scale, y: scale)
-        let box = CGRect(x: -width / 2, y: -30, width: width, height: 60)
-        let path = Path(roundedRect: box, cornerRadius: DesignTokens.Radius.large)
-        layer.fill(path, with: .color(DesignTokens.surface))
-        layer.stroke(path, with: .color(DesignTokens.border), lineWidth: 1)
-        // No section colour taxonomy exists: stable section tones of the brand accent.
-        let tone = (node.source.section ?? "").utf8.reduce(0) { ($0 + Int($1)) % 5 }
-        layer.fill(Path(ellipseIn: CGRect(x: box.minX + 12, y: -16, width: 6, height: 6)),
-                   with: .color(DesignTokens.accent.opacity(0.5 + Double(tone) * 0.125)))
-        layer.draw(layer.resolve(Text(node.source.label).font(MapStyle.title).tracking(-0.15)
-            .foregroundColor(DesignTokens.textPrimary)),
-                   in: CGRect(x: box.minX + 25, y: -22, width: width - 37, height: 22))
-        layer.draw(layer.resolve(Text(detail.flatMap { $0.isEmpty ? nil : $0 } ?? "Working").font(MapStyle.body)
-            .foregroundColor(DesignTokens.textSecondary)),
-                   in: CGRect(x: box.minX + 12, y: 3, width: width - 24, height: 19))
-    }
-
-    private func fixedNode(_ context: GraphicsContext, at point: CGPoint, title: String, portrait: Image?) {
-        context.fill(Path(ellipseIn: rect(point, 30)), with: .color(DesignTokens.surface))
-        if let portrait {
-            var layer = context
-            layer.clip(to: Path(ellipseIn: rect(point, 30)))
-            layer.draw(portrait, in: rect(point, 30))
-        } else {
-            let icon = context.resolve(Image(systemName: "person"))
-            context.draw(icon, in: rect(point, 14))
-        }
-        context.stroke(Path(ellipseIn: rect(point, 30)), with: .color(DesignTokens.border), lineWidth: 1)
-        label(context, title, at: CGPoint(x: point.x, y: point.y + 29), font: DesignTokens.Typography.label, color: DesignTokens.textSecondary)
-    }
-
-    private func packet(_ context: GraphicsContext, route: Route, progress: Double, returning: Bool, real: Bool = false) {
-        for tail in (0...6).reversed() {
-            let p = progress - Double(tail) * 0.012
-            guard p >= 0 else { continue }
-            let point = route.point(returning ? 1 - p : p)
-            let diameter = real ? 6.0 : 4.0
-            context.fill(Path(ellipseIn: rect(point, diameter * (1 - Double(tail) * 0.075))),
-                         with: .color(DesignTokens.accent.opacity((real ? 1 : 0.85) * (1 - Double(tail) / 7))))
-            if real && tail == 0 {
-                context.fill(Path(ellipseIn: rect(point, 2)), with: .color(DesignTokens.textPrimary))
-            }
-        }
-    }
-    private func rect(_ point: CGPoint, _ diameter: CGFloat) -> CGRect {
-        CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2, width: diameter, height: diameter)
-    }
-    private func phase(_ value: Double) -> Double { value - floor(value) }
-    private func label(_ context: GraphicsContext, _ text: String, at point: CGPoint, font: Font, color: Color) {
-        context.draw(Text(text).font(font).foregroundStyle(color), at: point)
-    }
-    private struct Route {
+/// Prepared when membership/size changes, outside the animation clock.
+struct MapGeometry {
+    struct Route {
         let from: CGPoint
         let to: CGPoint
-        var control: CGPoint {
+        let control: CGPoint
+        let path: Path
+        init(from: CGPoint, to: CGPoint) {
+            self.from = from; self.to = to
             let dx = to.x - from.x, dy = to.y - from.y
-            return CGPoint(x: (from.x + to.x) / 2 - dy * 0.16, y: (from.y + to.y) / 2 + dx * 0.16)
-        }
-        var path: Path {
-            var path = Path()
-            path.move(to: from)
-            path.addQuadCurve(to: to, control: control)
-            return path
+            control = CGPoint(x: (from.x + to.x) / 2 - dy * 0.16, y: (from.y + to.y) / 2 + dx * 0.16)
+            var path = Path(); path.move(to: from); path.addQuadCurve(to: to, control: control)
+            self.path = path
         }
         func point(_ t: Double) -> CGPoint {
             let u = 1 - t
-            return CGPoint(x: u * u * from.x + 2 * u * t * control.x + t * t * to.x,
-                           y: u * u * from.y + 2 * u * t * control.y + t * t * to.y)
+            return CGPoint(x: u*u*from.x + 2*u*t*control.x + t*t*to.x,
+                           y: u*u*from.y + 2*u*t*control.y + t*t*to.y)
         }
+    }
+    struct Packet {
+        let route: Route
+        let offset: Double
+        let incoming: Bool
+        let real: Bool
+    }
+    static let nodeLimit = 12
+    static let packetLimit = 24
+    let centre: CGPoint
+    let user: CGPoint
+    let orchestrator: CGPoint
+    let points: [CGPoint]
+    let routes: [Route]
+    let packets: [Packet]
+    let cardWidth: CGFloat
+
+    init(size: CGSize, targets: [SessionSource], hops: [RoutingHop]) {
+        centre = CGPoint(x: size.width / 2, y: size.height / 2)
+        user = CGPoint(x: centre.x - min(85, size.width * 0.15), y: centre.y)
+        orchestrator = CGPoint(x: centre.x - min(65, size.width * 0.1), y: centre.y - 95)
+        cardWidth = min(210, max(140, size.width * 0.28))
+        let capacity = max(1, Int(size.width / 240)) * max(1, Int(size.height / 180))
+        var count = min(Self.nodeLimit, capacity, targets.count)
+        let cardWidth = self.cardWidth
+        let centre = self.centre
+        let fixed = [CGRect(x: centre.x - 70, y: centre.y - 35, width: 140, height: 100),
+                     CGRect(x: user.x - 25, y: user.y - 20, width: 50, height: 65),
+                     CGRect(x: orchestrator.x - 60, y: orchestrator.y - 20, width: 120, height: 65)]
+        func positions(_ count: Int) -> [CGPoint] {
+            (0..<count).map { index in
+                let angle = (-90 + 360 * Double(index) / Double(max(1, count))) * .pi / 180
+                return CGPoint(x: size.width / 2 + cos(angle) * max(30, size.width / 2 - cardWidth / 2 - 24),
+                               y: size.height / 2 + sin(angle) * max(40, size.height / 2 - 100))
+            }
+        }
+        var arranged = positions(count)
+        // Reserve actual label rectangles too. Smaller canvases route overflow to List.
+        while count > 0 {
+            let boxes = arranged.map { CGRect(x: $0.x - cardWidth/2 - 6, y: $0.y - 46, width: cardWidth + 12, height: 92) }
+            let collision = boxes.enumerated().contains { index, box in
+                fixed.contains { $0.intersects(box) } || boxes.prefix(index).contains { $0.intersects(box) }
+            }
+            if !collision { break }
+            count -= 1
+            arranged = positions(count)
+        }
+        points = arranged
+        routes = [Route(from: user, to: centre), Route(from: orchestrator, to: centre)]
+            + points.map { Route(from: centre, to: $0) }
+        let weights = Dictionary(grouping: hops.compactMap(\.partyID), by: { $0 }).mapValues(\.count)
+        var packets: [Packet] = []
+        // Always-on illustrative stream is an explicit owner decision. Real hops add weight.
+        for (index, route) in routes.enumerated() {
+            packets.append(Packet(route: route, offset: Double(index) * 0.17, incoming: index % 2 == 1, real: false))
+        }
+        for (index, source) in targets.prefix(count).enumerated() {
+            for slot in 0..<min(3, weights[source.id] ?? 0) where packets.count < Self.packetLimit {
+                packets.append(Packet(route: routes[index + 2], offset: Double(slot + 1) * 0.24,
+                                      incoming: hops.first { $0.partyID == source.id }?.kind == .incoming, real: true))
+            }
+        }
+        self.packets = Array(packets.prefix(Self.packetLimit))
+    }
+}
+
+struct MapConstellation: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    let snapshot: RoutingFlowSnapshot
+    let metadata: AgentMapSnapshot
+    let visible: Bool
+    var open: (AgentNode) -> Void = { SessionLink.open($0) }
+    @State private var showsList = false
+
+    var body: some View {
+        let targets = snapshot.targets
+        let details = Dictionary((metadata.requestNodes + metadata.seatNodes).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        GeometryReader { proxy in
+            let geometry = MapGeometry(size: proxy.size, targets: targets, hops: snapshot.hops)
+            ZStack(alignment: .topTrailing) {
+                Canvas { context, _ in
+                    for route in geometry.routes { context.stroke(route.path, with: .color(DesignTokens.border), lineWidth: 1) }
+                }.accessibilityHidden(true)
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible || reduceMotion)) { timeline in
+                    Canvas { context, _ in
+                        let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+                        let ring = CGRect(x: geometry.centre.x - 39, y: geometry.centre.y - 39, width: 78, height: 78)
+                        var core = context
+                        core.translateBy(x: geometry.centre.x, y: geometry.centre.y)
+                        core.rotate(by: .degrees(time.truncatingRemainder(dividingBy: 60) * 6))
+                        core.stroke(Path(ellipseIn: CGRect(x: -39, y: -39, width: 78, height: 78)), with: .color(DesignTokens.accent.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [2, 7]))
+                        context.fill(Path(ellipseIn: ring.insetBy(dx: -35, dy: -35)), with: .radialGradient(Gradient(colors: [DesignTokens.accent.opacity(0.08), .clear]), center: geometry.centre, startRadius: 20, endRadius: 74))
+                        if !reduceMotion {
+                            for packet in geometry.packets {
+                                let phase = (time / 2.4 + packet.offset).truncatingRemainder(dividingBy: 1)
+                                let point = packet.route.point(packet.incoming ? 1 - phase : phase)
+                                let diameter: CGFloat = packet.real ? 6 : 4
+                                context.fill(Path(ellipseIn: CGRect(x: point.x - diameter/2, y: point.y - diameter/2, width: diameter, height: diameter)), with: .color(DesignTokens.accent.opacity(packet.real ? 0.9 : 0.45)))
+                            }
+                        }
+                    }
+                }.accessibilityHidden(true)
+                seat("Command Centre", drone: "atlas").position(geometry.centre)
+                seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator)
+                Image(systemName: "person.crop.circle.fill").font(.system(size: 28)).foregroundStyle(DesignTokens.accentText)
+                    .overlay(alignment: .bottom) { Text("You").pulsarText(.label).offset(y: 22) }
+                    .position(geometry.user)
+                ForEach(Array(targets.prefix(geometry.points.count).enumerated()), id: \.element.id) { index, source in
+                    Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.id) } } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(source.label).pulsarText(.title).lineLimit(2)
+                            Text(status(details[source.id])).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                        }.frame(width: geometry.cardWidth - 24, alignment: .leading).padding(12)
+                            .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.border))
+                    }.buttonStyle(.plain).position(geometry.points[index])
+                        .accessibilityLabel("Open details for " + source.label)
+                }
+                VStack(alignment: .trailing, spacing: 8) {
+                    Button(showsList ? "Hide list" : "List") { showsList.toggle() }.buttonStyle(SecondaryButtonStyle(selected: showsList))
+                    if targets.count > geometry.points.count {
+                        Button("+\(targets.count - geometry.points.count) more") { showsList = true }.buttonStyle(SecondaryButtonStyle())
+                    }
+                    if showsList || voiceOver { routingList(targets, details: details).frame(width: min(320, proxy.size.width - 32), height: min(440, proxy.size.height - 96)) }
+                }.padding(16)
+                VStack {
+                    Spacer()
+                    HStack {
+                        Text(snapshot.reason.map { "Routing history unavailable: " + $0 } ?? "Illustrative stream · recent hops add weight")
+                            .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+                        Spacer()
+                    }
+                }.padding(.horizontal, 20).padding(.bottom, 44).allowsHitTesting(false)
+            }
+        }.background(DesignTokens.surfaceAlt)
+    }
+    private func status(_ node: AgentNode?) -> String {
+        guard let node else { return "Status unavailable" }
+        return node.statusDetail.isEmpty ? node.state.label : node.statusDetail
+    }
+    private func seat(_ title: String, drone: String) -> some View {
+        DroneFace(category: drone, size: title == "Command Centre" ? 56 : 30)
+            .overlay(alignment: .bottom) { Text(title).pulsarText(.label).fixedSize().offset(y: 24) }
+    }
+    private func routingList(_ targets: [SessionSource], details: [String: AgentNode]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if targets.isEmpty { Text("No routed or running sessions").pulsarText(.body) }
+                ForEach(targets, id: \.id) { source in
+                    Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.id) } } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(source.label).pulsarText(.title).lineLimit(2)
+                            Text(status(details[source.id])).pulsarText(.body)
+                            if let hop = snapshot.hops.first(where: { $0.partyID == source.id }) {
+                                Text((hop.kind == .incoming ? "From session · " : "To session · ") + hop.timestamp.formatted(date: .omitted, time: .shortened)).pulsarText(.label)
+                            } else if let node = details[source.id] {
+                                Text("Last activity " + Date(timeIntervalSince1970: node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened)).pulsarText(.label)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("Open details for " + source.label)
+                }
+            }.padding(16)
+        }.background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.border))
     }
 }

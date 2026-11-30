@@ -47,7 +47,7 @@ enum PanelSkin {
         let appearance = NSAppearance(named: mode == .dark ? .darkAqua : .aqua)!
         var values: [(String, String)] = []
         appearance.performAsCurrentDrawingAppearance {
-            for (name, token) in [("surface", DesignTokens.surface), ("raised", DesignTokens.raisedSurface),
+            for (name, token) in [("surface", DesignTokens.surface), ("raised", DesignTokens.raised),
                                   ("border", DesignTokens.border), ("text", DesignTokens.textPrimary),
                                   ("text-secondary", DesignTokens.textSecondary), ("text-tertiary", DesignTokens.textTertiary),
                                   ("accent", DesignTokens.accent), ("success", DesignTokens.success),
@@ -62,6 +62,9 @@ enum PanelSkin {
         return cssVariables(values)
     }
 
+    // Native content uses registered Inter/Bricolage/JetBrains. Embedded service content
+    // and controls use the service-safe system stack, preserving code/semantic typefaces.
+    // See design/spec/HARDENING-R2-IMPLEMENTATION.md for the amended typography boundary.
     static func stylesheet(panel: Panel, probesPassed: Bool) -> String {
         let scope = "html[data-pulsar-panel=\"\(panel.rawValue)\"]"
         let base = """
