@@ -1,17 +1,16 @@
 import SwiftUI
 
-/// Shared source label; the ref always resolves to the desktop session when known.
+/// Source labels use the same in-app route as session rows.
 struct SessionSourceChip: View {
     let source: SessionSource
 
     var body: some View {
-        Button { SessionLink.open(source.openRef) } label: {
+        Button { SessionLink.open(source.id) } label: {
             HStack(spacing: DesignTokens.Space.xs) {
                 // The section is extra context; a resolved title without one is still a known source.
                 if let section = source.section {
                     Text(section).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                 }
-                Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
                 Text(source.label).fontWeight(source.title == nil ? .regular : .semibold)
                     .lineLimit(1).truncationMode(.tail)
             }

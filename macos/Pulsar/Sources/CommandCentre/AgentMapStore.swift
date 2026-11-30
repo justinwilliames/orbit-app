@@ -65,7 +65,13 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     var cliIds: [String] = []
     /// Named Pulsar agents (sub-agent drones) working in this session right now.
     var agents: [String] = []
+    var remoteControl: Bool? = nil
+    var bridgeSessionId: String? = nil
     var children: [AgentNode]
+
+    var context: SessionContext {
+        SessionContext(id: id, title: title, ask: detail, suggestedReply: proposals.first?.title ?? "", section: region)
+    }
 
     /// True when a spoken line's `session_ref` (host id minus `local_`, or a
     /// CLI session id) points at this session.
@@ -110,6 +116,7 @@ struct AgentMapSnapshot: Sendable {
     var chiefOfStaff: AgentNode?
     var sections: [AgentSection] = []
     var workloadNodes: [AgentNode] = []
+    var seatNodes: [AgentNode] = []
     var tuckSessions: [TuckAway.Session] = []
     var sessionFileCount = 0
     var error: String?
@@ -235,6 +242,8 @@ final class AgentMapReader: @unchecked Sendable {
         let isStarred: Bool
         let parent: String?
         let category: String?
+        let remoteControl: Bool?
+        let bridgeSessionId: String?
         let needsAction: String
         let detail: String
         let openPRs: Int
@@ -369,7 +378,7 @@ final class AgentMapReader: @unchecked Sendable {
                 region: region, state: state(s), detail: s.detail, openPRs: s.openPRs,
                 prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
-                reviewReady: s.category == "review_ready", cliIds: s.cliIds, children: children)
+                reviewReady: s.category == "review_ready", cliIds: s.cliIds, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: children)
         }
 
         var snap = AgentMapSnapshot(sessionFileCount: S.count)
@@ -387,8 +396,14 @@ final class AgentMapReader: @unchecked Sendable {
             AgentNode(id: s.id, title: s.title, depth: 0, role: .program, region: nil,
                 state: state(s), detail: s.detail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
-                reviewReady: s.category == "review_ready", cliIds: s.cliIds, children: [])
+                reviewReady: s.category == "review_ready", cliIds: s.cliIds, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
         }.sorted { $0.lastActivityAt > $1.lastActivityAt }
+        snap.seatNodes = excluded.values.map { s in
+            AgentNode(id: s.id, title: s.title, depth: 0, role: .orchestrator, region: nil,
+                state: state(s), detail: s.detail, openPRs: s.openPRs, proposals: s.proposals,
+                lastActivityAt: s.lastActivityAt, cliIds: s.cliIds,
+                remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
+        }
         // Section order from the sidebar config; membership from group assignments.
         let sectionsCfg = (((prefs["dframe-code-sections"] as? [String: Any])?[key] as? [String: Any])?["sections"]
             as? [[String: Any]]) ?? []
@@ -498,6 +513,8 @@ final class AgentMapReader: @unchecked Sendable {
             isStarred: d["isStarred"] as? Bool ?? false,
             parent: detached ? nil : sf?["sessionId"] as? String,
             category: pts["status_category"] as? String,
+            remoteControl: d["remoteControlUserEnabled"] as? Bool,
+            bridgeSessionId: (d["bridgeSessionIds"] as? [String])?.last,
             needsAction: needs, detail: detail,
             openPRs: prs.filter { ($0["state"] as? String) == "OPEN" }.count,
             cliSessionId: d["cliSessionId"] as? String,

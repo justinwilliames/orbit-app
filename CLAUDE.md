@@ -72,16 +72,19 @@ caller involvement (override with `--session NAME` / `--session-ref ID`):
 The daemon carries both through the queue into `voice_active`, `/queue` and
 `/history`. On the floating panel the name is a **hover reveal**: point at the
 speaking drone's face and a nameplate fades in on its lower edge. Clicking the
-face or the plate opens `claude://resume?session=<ref>` — the desktop app's own
-deep link, which focuses an already-open session rather than importing a second
-copy. Sub-agents inherit the env, so a drone attributes to — and clicks through
-to — its parent session.
+face or the plate routes its session through `SessionLink` inside Pulsar. Sub-agents
+inherit the env, so a drone attributes to — and clicks through to — its parent session.
 
 Hover uses an explicit `.activeAlways` `NSTrackingArea` (`HoverTracker`), not
 SwiftUI's `.onHover`: Pulsar is a background app with a non-activating panel, so
 hover has to work while another app is frontmost.
 
 ## Command Centre
+
+Open stays in Pulsar; the arrow icon is the only way out to the Claude app.
+Chat and Accept put session context into the Orchestrator composer for review; they never send.
+Remote Control sessions open inside the panel with Back to Orchestrator.
+The first-run “Opens Claude once to create your seats” setup is the exception.
 
 Menu bar → **Open Command Centre** opens a resizable window (`Sources/CommandCentre/`).
 The app switches to a regular activation policy while it is open (Dock, ⌘-Tab,
@@ -91,7 +94,7 @@ native full screen) and back to menu-bar-only when it closes.
   plus `claude_desktop_config.json` → `epitaxyPrefs` (`dframe-group-scopes`, `dframe-code-sections`)
   every 5s, read-only. Rules match the Orbit Chief of Staff mod's `data.js`: running = record
   written in the last 90s; blocked / waiting (needs_input, review_ready, needs_action) / done / idle.
-  Rows open `claude://claude.ai/epitaxy/<local_id>`.
+  Rows open inside Pulsar through `SessionLink`.
 - Personal settings come from `~/.claude/command-centre.json` (shared with that mod). Never
   commit user data: the repo is public.
 - State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`

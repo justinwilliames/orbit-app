@@ -128,6 +128,11 @@ Accept the hook trust prompt and start a new Codex task. Pulsar's Codex integrat
 
 ## Command Centre
 
+Open stays in Pulsar; the arrow icon is the only way out to the Claude app.
+Chat and Accept put session context into the Orchestrator composer for review; they never send.
+Remote Control sessions open inside the panel with Back to Orchestrator.
+The first-run “Opens Claude once to create your seats” setup is the exception.
+
 One place to work all day with your agents. Open it from the menu-bar popover.
 
 - **Setup** (shown first until done, rechecked every time): download the voice model, check
@@ -139,13 +144,14 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   run. Uninstall puts your settings back as they were. The workspace step installs a one-time
   `/pulsar-workspace` skill. Your Orchestrator session runs it, files both seats in a 🛰️ section, asks which areas
   you want, and creates those sections with Claude's own tools.
-- **Needs you** (the default once set up): every question, block, proposal card and open PR
-  across your sessions, newest first, with a button to open each one.
+- **Orchestrator** (the default once set up): the embedded chat and front door for session context.
+- **Needs you**: every question, block, proposal card and open PR
+  across your sessions, ordered by urgency then longest waiting, with Chat and suggested actions.
 - **Workload**: one card per session, in columns by state.
 
 - **Sessions.** Your Claude desktop app's Code sessions, grouped by its own sidebar
   sections, with orchestrators, their programs, and state (running, waiting on you,
-  blocked, done). Click a row to jump to that session in Claude. Read from Claude's
+  blocked, done). Click a source chip to open the session inside Pulsar. Read from Claude's
   local session files; Pulsar never writes to them.
 - **Drone cast.** Each top-level session in a section gets a drone voice. When a session
   becomes blocked, starts waiting on you, or finishes, its drone says so through the

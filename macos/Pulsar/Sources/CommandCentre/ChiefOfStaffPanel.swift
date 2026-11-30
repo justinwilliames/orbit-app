@@ -35,6 +35,67 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published private(set) var sessionURL = ChiefOfStaffWebModel.home
     @Published private(set) var webView: WKWebView?
 
+    @Published private(set) var viewingSession = false
+    @Published private(set) var pasteNotice: String?
+    @Published private(set) var contextSessionId: String?
+    private var pendingContext: String?
+
+    func openSession(_ url: URL) {
+        seatGeneration += 1
+        pendingContext = nil
+        pasteNotice = nil
+        viewingSession = true
+        if let webView { webView.load(URLRequest(url: url)) }
+        else { createMainWebView(at: url) }
+    }
+
+    func accept(_ context: String, sessionId: String) {
+        contextSessionId = sessionId
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(context, forType: .string)
+        loading = true
+        pendingContext = context
+        pasteNotice = "Copied — paste into the Orchestrator"
+        goHome()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.pasteContextIfReady()
+        }
+    }
+
+    func pasteContextIfReady() {
+        guard !loading, let context = pendingContext, let webView,
+              let window = webView.window, window.isKeyWindow,
+              window.makeFirstResponder(webView) else { return }
+        pendingContext = nil
+        Task { @MainActor in
+            // Focus only a single visible composer; ambiguous or signed-out pages keep the clipboard fallback.
+            guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else { return }
+            let focused = try? await webView.evaluateJavaScript("""
+                (() => {
+                    const editors = [...document.querySelectorAll('[contenteditable="true"][role="textbox"], textarea')]
+                        .filter(e => e.getClientRects().length && !e.disabled && !e.readOnly);
+                    if (editors.length !== 1) return false;
+                    editors[0].focus();
+                    return document.activeElement === editors[0];
+                })()
+                """) as? Bool
+            guard focused == true, self.webView === webView, window.isKeyWindow,
+                  NSPasteboard.general.string(forType: .string) == context,
+                  window.makeFirstResponder(webView),
+                  let responder = window.firstResponder as? NSView,
+                  responder === webView || responder.isDescendant(of: webView) else { return }
+            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+            guard let encoded = try? JSONSerialization.data(withJSONObject: [context]),
+                  let expected = String(data: encoded, encoding: .utf8) else { return }
+            let confirmed = try? await webView.evaluateJavaScript("""
+                (() => { const e = document.activeElement;
+                    return !!e && (e.isContentEditable || e.tagName === 'TEXTAREA')
+                        && (e.value || e.innerText || '').includes(\(expected)[0]); })()
+                """) as? Bool
+            if confirmed == true { self.pasteNotice = nil }
+        }
+    }
+
     @Published var showSignInHint = false
     @Published var signedIn = false
     @Published var signingOut = false
@@ -71,7 +132,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             self.sessionURL = url
             guard !self.signingOut else { return }
             if self.webView == nil { self.createMainWebView() }
-            else if changed || openSession { self.webView?.load(URLRequest(url: url)) }
+            else if openSession || (changed && !self.viewingSession) { self.webView?.load(URLRequest(url: url)) }
+            self.pasteContextIfReady()
         }
     }
 
@@ -123,6 +185,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     func goHome() {
         guard !signingOut else { return }
+        viewingSession = false
         refreshSeat(openSession: true)
     }
 
@@ -173,6 +236,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             for org in orgs {
                 let file = org.appendingPathComponent("\(id).json")
                 guard let json = readSessionJSON(at: file),
+                      json["remoteControlUserEnabled"] as? Bool == true,
                       let bridge = (json["bridgeSessionIds"] as? [String])?.last,
                       bridge.range(of: #"\Asession_[A-Za-z0-9]{1,128}\z"#, options: .regularExpression) != nil
                 else { continue }
@@ -442,6 +506,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         guard webView === self.webView else { return }
         needsReconnect = false
         loading = false
+        pasteContextIfReady()
         hasFinishedInitialLoad = true
         Task { await refreshSignIn() }
     }
@@ -496,6 +561,9 @@ struct ChiefOfStaffPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
+                if model.viewingSession {
+                    Button("Back to Orchestrator") { model.goHome() }.buttonStyle(.borderless)
+                }
                 Icon(.userRoundCheck)
                 Text(model.chiefOfStaffSessionId != nil ? "Orchestrator" : "Claude")
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
@@ -531,6 +599,10 @@ struct ChiefOfStaffPanel: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
             Divider()
+            if let notice = model.pasteNotice {
+                Text(notice).font(.system(size: DesignTokens.TypeSize.caption))
+                    .foregroundStyle(DesignTokens.textSecondary).padding(6)
+            }
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
                     .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
@@ -557,6 +629,7 @@ struct ChiefOfStaffPanel: View {
             if let webView = model.webView {
                 SlackWebView(webView: webView)
                     .id(ObjectIdentifier(webView))
+                    .onAppear { model.pasteContextIfReady() }
                     .overlay {
                         if model.needsReconnect {
                             SurfaceError(message: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }

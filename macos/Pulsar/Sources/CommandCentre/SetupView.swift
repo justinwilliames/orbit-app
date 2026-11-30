@@ -147,8 +147,8 @@ final class SetupModel: ObservableObject {
                     openOrchestrator()
                     message = "Paste into the Orchestrator and send"
                 } else {
-                    SessionLink.openHostSession(id)
-                    message = "Paste into Command Centre and send"
+                    SessionLink.chat(SessionContext(id: id, title: "Command Centre", ask: prompt))
+                    message = "Copied — paste into the Orchestrator"
                 }
             } else if let url = ClaudeAddOns.workspaceURL(prompt: prompt) {
                 AppLedger.noteHandoff(app: "claude")

@@ -11,7 +11,7 @@ struct CommandCentreView: View {
     @ObservedObject var setup: SetupModel
     let viewModel: DashboardViewModel
 
-    @State private var tab: Tab = .needs
+    @State private var tab: Tab = .chief
     @State private var previousTab: Tab = .needs
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
@@ -110,6 +110,10 @@ struct CommandCentreView: View {
                     }
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SessionLink.showOrchestrator)) { _ in
+            tab = .chief
+            if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }
         }
         .environment(viewModel)
         .task {
@@ -485,18 +489,56 @@ private struct NeedsRow: View {
                         Spacer(minLength: 4)
                         Text("waiting \(ago(item.since))").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).monospacedDigit()
                     }
-                    Text(item.text).font(.system(size: DesignTokens.TypeSize.body)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    Text(item.text).font(.system(size: DesignTokens.TypeSize.body)).lineLimit(1).fixedSize(horizontal: false, vertical: true)
+                    SessionSourceChip(source: SessionSource(id: n.id, title: n.title, section: n.region))
+                    if !n.detail.isEmpty && n.detail != item.text {
+                        Text(n.detail).font(.system(size: DesignTokens.TypeSize.caption)).lineLimit(1)
+                    }
+                    SessionActions(node: n, ask: item.text, suggestion: n.proposals.first { item.id.hasSuffix(":proposal:" + $0.id) }?.title)
                     AgentChips(node: n)
                 }
                 VStack(spacing: 6) {
-                    Button { SessionLink.openHostSession(n.id) } label: {
-                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
-                    }
-                    .buttonStyle(.plain).help("Open in Claude app").accessibilityLabel("Open in Claude app")
                     if let link = item.link {
                         Button("PR") { NSWorkspace.shared.open(link) }.buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption))
                     }
                 }
+            }
+        }
+    }
+}
+
+private struct SessionActions: View {
+    let node: AgentNode
+    var ask: String? = nil
+    var section: String? = nil
+    var suggestion: String? = nil
+    @ObservedObject private var panel = ChiefOfStaffWebModel.shared
+
+    private func chat() {
+        var context = node.context
+        context.ask = ask ?? context.ask
+        context.section = section ?? context.section
+        context.suggestedReply = suggestion ?? context.suggestedReply
+        SessionLink.chat(context)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
+            if let suggested = suggestion ?? node.proposals.first?.title {
+                Text(suggested).font(.system(size: DesignTokens.TypeSize.caption))
+                    .foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+            }
+            HStack(spacing: DesignTokens.Space.sm) {
+                Button("Chat") { chat() }.buttonStyle(.borderless)
+                if !node.proposals.isEmpty { Button("Accept") { chat() }.buttonStyle(.borderless) }
+                if panel.contextSessionId == node.id, let notice = panel.pasteNotice {
+                    Text(notice).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Button { SessionLink.openInClaudeApp(node.id) } label: {
+                    Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
+                }
+                .buttonStyle(.plain).help("Open in Claude app").accessibilityLabel("Open in Claude app")
             }
         }
     }
@@ -646,16 +688,14 @@ private struct ProgramCard: View {
                     Spacer()
                     StatePill(state: state)
                 }
-                Button { SessionLink.openHostSession(node.id) } label: {
-                    HStack {
-                        Text(node.title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold)).multilineTextAlignment(.leading)
-                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
-                        RunCount(node: node)
-                    }
-                }.buttonStyle(.plain)
-                if !node.detail.isEmpty {
-                    Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(3)
+                HStack {
+                    SessionSourceChip(source: SessionSource(id: node.id, title: node.title, section: section))
+                    RunCount(node: node)
                 }
+                if !node.detail.isEmpty {
+                    Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                }
+                SessionActions(node: node, section: section)
                 AgentChips(node: node)
                 HStack(spacing: DesignTokens.Space.sm) {
                     Text(ago(node.lastActivityAt) == "now" ? "just now" : "\(ago(node.lastActivityAt)) ago").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textTertiary)
@@ -669,8 +709,8 @@ private struct ProgramCard: View {
                             .buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                     }
                     if let link {
-                        Button { NSWorkspace.shared.open(link) } label: { Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary) }
-                            .buttonStyle(.borderless).help("Open in your tracker").accessibilityLabel("Open in your tracker")
+                        Button("Tracker") { NSWorkspace.shared.open(link) }
+                            .buttonStyle(.borderless).font(.system(size: DesignTokens.TypeSize.caption))
                     }
                 }
             }
@@ -745,7 +785,7 @@ struct AgentRow: View {
     let node: AgentNode
 
     var body: some View {
-        Button { SessionLink.openHostSession(node.id) } label: {
+        Button { SessionLink.open(node) } label: {
             AgentCard(drone: node.agents.first, emphasis: node.state == .running) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: DesignTokens.Space.sm) {
@@ -762,7 +802,6 @@ struct AgentRow: View {
                                 .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                         }
                         StatePill(state: node.state)
-                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
                     }
                     if !node.detail.isEmpty {
                         Text(node.detail).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
@@ -774,7 +813,7 @@ struct AgentRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Open “\(node.title)” in Claude")
+        .help("Open “\(node.title)” in Pulsar")
     }
 }
 
