@@ -110,6 +110,7 @@ enum PanelSkin {
             \(root) .p-view_contents--primary { position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; height: auto !important; min-width: 0 !important; z-index: 1 !important; }
             \(root) .p-view_contents--sidebar { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: auto !important; max-width: none !important; min-width: 0 !important; z-index: 10002 !important; background: var(--pulsar-slack-sidebar, transparent) !important; opacity: 1 !important; }
             \(root) .p-tab_rail, \(root) .p-tab_rail * { display: none !important; visibility: hidden !important; }
+            \(root) .p-control_strip { display: \(pane == "sidebar" ? "flex" : "none") !important; z-index: 10003 !important; }
             """
         }.joined(separator: "\n")
         return base + "\n" + site + "\n" + topBar + "\n\(compact) { overflow: hidden; }\n" + compactRules
@@ -137,7 +138,7 @@ enum PanelSkin {
             };
             const hideOverlappingControls = () => {
                 restoreControls();
-                const composer = document.querySelector('.p-message_pane_input [role="textbox"], [data-qa="message_input"]');
+                const composer = document.querySelector('.workspace__primary_view_footer [class*="messageInput"], .p-message_pane_input [role="textbox"], [data-qa="message_input"]');
                 const box = composer?.getBoundingClientRect();
                 const client = document.querySelector('.p-client_workspace')?.getBoundingClientRect();
                 const popup = '[role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"], .c-popover';
@@ -150,7 +151,7 @@ enum PanelSkin {
                     el.style.setProperty('visibility', 'hidden', 'important');
                 }
                 let overlaps = 0;
-                const area = composer?.closest('.p-message_pane_input') || composer;
+                const area = composer?.closest('.workspace__primary_view_footer, .p-message_pane_input') || composer;
                 const zone = area?.getBoundingClientRect();
                 if (zone && zone.width > 0 && zone.height > 0) {
                     const seen = new Set();
@@ -301,6 +302,19 @@ enum PanelSkin {
                     for (const c of el.children) walk(c, depth + 1);
                 };
                 walk(document.body, 0);
+                // Bottom strip of the conversation: what sits where the composer is (class names only).
+                const primary = document.querySelector('.p-view_contents--primary')?.getBoundingClientRect();
+                if (primary) for (const fx of [0.04, 0.12, 0.5, 0.9]) {
+                    const x = primary.left + primary.width * fx, y = primary.bottom - 40;
+                    const chain = [];
+                    for (let el = document.elementFromPoint(x, y); el && el !== document.body && chain.length < 9; el = el.parentElement) {
+                        chain.push(el.tagName.toLowerCase() + (el.getAttribute('role') ? '[role=' + el.getAttribute('role') + ']' : '') +
+                            (el.dataset.qa ? '[qa=' + el.dataset.qa + ']' : '') +
+                            (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : '') +
+                            '{' + getComputedStyle(el).position + '}');
+                    }
+                    out.push('bottom@' + fx + ': ' + chain.join(' < '));
+                }
                 report({diag: out});
             }, 20000);
         })();

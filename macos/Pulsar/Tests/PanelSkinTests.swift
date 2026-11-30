@@ -108,7 +108,7 @@ extension PanelSkinTests {
                 style: {getPropertyValue: k => values[k] || '', getPropertyPriority: k => pr[k] || '',
                     setProperty: (k, v, p) => { values[k] = v; pr[k] = p; }, removeProperty: k => { delete values[k]; }},
                 getBoundingClientRect: () => box,
-                closest(sel) { for (let e = this; e; e = e.parentElement) { if (sel.includes('dialog') && e.popup) return e; if (sel === '.p-message_pane_input' && e === area) return e; } return null; },
+                closest(sel) { for (let e = this; e; e = e.parentElement) { if (sel.includes('dialog') && e.popup) return e; if (sel.includes('p-message_pane_input') && e === area) return e; } return null; },
                 contains(o) { for (let e = o; e; e = e.parentElement) if (e === this) return true; return false; }};
         }
         const body = node('static', rect(0, 0, 800, 600));
