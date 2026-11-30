@@ -23,6 +23,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private var signInSheets: [ObjectIdentifier: NSWindow] = [:]
 
     private var titleObservation: NSKeyValueObservation?
+    private var urlObservation: NSKeyValueObservation?
     var store: WKWebsiteDataStore { webView.configuration.websiteDataStore }
 
     @Published var workspaceName: String?
@@ -32,7 +33,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published var signedIn = false
     @Published var signingOut = false
     @Published var hasFinishedInitialLoad = false
-    @Published var showCodeHint = false
+    @Published var showSignInHint = false
 
     override init() {
         super.init()
@@ -61,6 +62,12 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         config.websiteDataStore.httpCookieStore.add(self)
         titleObservation = wv.observe(\.title, options: [.new]) { [weak self] webView, _ in
             Task { @MainActor [weak self] in self?.updateTitle(webView) }
+        }
+        urlObservation = wv.observe(\.url, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.showSignInHint = self.webView.url.map(Self.isSignInPage) ?? false
+            }
         }
         wv.load(URLRequest(url: start))
         return wv
@@ -337,10 +344,6 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         sheet.sheetParent?.endSheet(sheet)
     }
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if webView === self.webView { showCodeHint = false }
-    }
-
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if webView === self.webView { needsReconnect = true }
     }
@@ -363,14 +366,13 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         updateTitle(webView)
         refreshSignIn()
         hasFinishedInitialLoad = true
-        showCodeHint = false
-        if let url = webView.url, Self.isSignInPage(url) {
-            webView.evaluateJavaScript("document.body.innerText.includes('code')") { [weak self, weak webView] result, error in
-                guard let self, let webView, webView.url == url else { return }
-                self.showCodeHint = error == nil && (result as? Bool) == true
-            }
-        }
-        if let url = webView.url, Self.isSlack(url), url.host?.lowercased() == "app.slack.com" {
+        // Remember the client, and also a workspace's own sign-in page (e.g. an Enterprise
+        // Grid org's), so a relaunch mid-sign-in starts on the right route instead of
+        // Slack's generic "find your team". Never a page with a query string (flow tokens).
+        if let url = webView.url, Self.isSlack(url),
+           url.host?.lowercased() == "app.slack.com"
+            || (Self.isSignInPage(url) && url.query == nil && !Self.isSignInHost(url)
+                && url.host?.lowercased() != "slack.com") {
             UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
         }
     }
@@ -386,6 +388,9 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 "sso.jumpcloud.com", "login.live.com"].contains(h)
             || h.hasSuffix(".okta.com") || h.hasSuffix(".onelogin.com")
             || h.hasSuffix(".jumpcloud.com") || h.hasSuffix(".auth0.com") || h.hasSuffix(".duosecurity.com")
+            // Cloudflare Access fronts some orgs' SAML (e.g. in front of JumpCloud). Without it,
+            // a click on its IdP chooser left the panel and the browser lost the POST (Google 400).
+            || h.hasSuffix(".cloudflareaccess.com")
     }
 }
 
@@ -425,6 +430,20 @@ struct SlackPanel: View {
                     Text(workspace).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if model.signedIn {
+                    Menu {
+                        Text(model.workspaceName.map { "Signed in · \($0)" } ?? "Signed in")
+                            .disabled(true)
+                        Button("Switch account") { model.signOut() }
+                        Button("Sign out") { model.signOut() }
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                    }
+                    .font(.system(size: 12)).menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden).fixedSize()
+                    .help("Account")
+                    .disabled(model.signingOut)
+                }
                 if model.needsReconnect {
                     Button("Reconnect Slack") { model.goHome() }
                         .font(.system(size: 11)).buttonStyle(.borderless)
@@ -433,19 +452,17 @@ struct SlackPanel: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
             Divider()
+            if model.showSignInHint {
+                Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5).padding(.horizontal, 4)
+                    .background(.regularMaterial)
+            }
             SlackWebView(webView: model.webView)
                 .overlay {
                     if !model.hasFinishedInitialLoad && !model.needsReconnect { ProgressView().controlSize(.small) }
-                }
-                .overlay(alignment: .top) {
-                    if model.showCodeHint {
-                        Text("Email links open in your browser — choose the code option to sign in here.")
-                            .font(.system(size: 9)).foregroundStyle(.secondary)
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5).padding(.horizontal, 4)
-                            .background(.regularMaterial)
-                    }
                 }
         }
     }

@@ -20,6 +20,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     private var signInSheets: [ObjectIdentifier: (window: NSWindow, webView: WKWebView)] = [:]
     private var blankPopupBootstraps: Set<ObjectIdentifier> = []
+    private var urlObservation: NSKeyValueObservation?
     private var signInGeneration = 0
     private let websiteDataStore = WKWebsiteDataStore(forIdentifier: ChiefOfStaffWebModel.storeID)
     var store: WKWebsiteDataStore { websiteDataStore }
@@ -31,6 +32,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published private(set) var sessionURL = ChiefOfStaffWebModel.home
     @Published private(set) var webView: WKWebView?
 
+    @Published var showSignInHint = false
     @Published var signedIn = false
     @Published var signingOut = false
     @Published var needsReconnect = false
@@ -50,7 +52,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         }
     }
 
-    private func createMainWebView() {
+    private func createMainWebView(at url: URL? = nil) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -60,7 +62,13 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = false
         webView = wv
-        wv.load(URLRequest(url: sessionURL))
+        urlObservation = wv.observe(\.url, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.showSignInHint = self.webView?.url.map(Self.isSignInPage) ?? false
+            }
+        }
+        wv.load(URLRequest(url: url ?? sessionURL))
     }
 
     func goHome() {
@@ -132,10 +140,13 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         let generation = signInGeneration
         store.httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self, !self.signingOut, self.signInGeneration == generation else { return }
-            self.signedIn = cookies.contains {
+            let claudeCookies = cookies.filter {
                 let domain = $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                return $0.name == "sessionKey" && (domain == "claude.ai" || domain.hasSuffix(".claude.ai"))
+                return domain == "claude.ai" || domain.hasSuffix(".claude.ai")
             }
+            // If sessionKey is absent, assume another session-named claude.ai cookie indicates sign-in.
+            self.signedIn = claudeCookies.contains { $0.name == "sessionKey" }
+                || claudeCookies.contains { $0.name.lowercased().contains("session") }
         }
     }
 
@@ -159,11 +170,13 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         blankPopupBootstraps.removeAll()
         if let webView { stopAndDetach(webView) }
         webView = nil
+        urlObservation = nil
+        showSignInHint = false
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
             guard let self else { return }
             self.signedIn = false
             self.signingOut = false
-            self.createMainWebView()
+            self.createMainWebView(at: URL(string: "https://claude.ai/login")!)
         }
     }
 
@@ -179,6 +192,12 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     static func isClaude(_ url: URL) -> Bool {
         guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
         return host == "claude.ai"
+    }
+
+    private static func isSignInPage(_ url: URL) -> Bool {
+        let path = url.path.lowercased()
+        return isSignInHost(url) || (isClaude(url)
+            && (path.contains("login") || path.contains("signin") || path.contains("magic-link")))
     }
 
     private static func isSignInHost(_ url: URL) -> Bool {
@@ -351,6 +370,48 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 }
 
+extension ChiefOfStaffWebModel {
+    /// Email sign-in on claude.ai can arrive as a link; pasting it here opens it in this
+    /// panel's own store, so the session lands in Pulsar rather than the browser.
+    /// Only https://claude.ai links are accepted.
+    @discardableResult
+    func openSignInLink(_ text: String) -> Bool {
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme == "https", url.host?.lowercased() == "claude.ai",
+              let webView else { return false }
+        webView.load(URLRequest(url: url))
+        return true
+    }
+}
+
+/// "Paste a sign-in link" — Pulsar's own field, never part of the page.
+private struct SignInLinkField: View {
+    let open: (String) -> Bool
+    @State private var text = ""
+    @State private var rejected = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField("Paste a sign-in link from your email", text: $text)
+                .textFieldStyle(.roundedBorder).font(.system(size: 11))
+                .onSubmit(submit)
+            Button("Open", action: submit).font(.system(size: 11)).disabled(text.isEmpty)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .overlay(alignment: .bottomLeading) {
+            if rejected {
+                Text("Only claude.ai sign-in links work here.").font(.system(size: 10))
+                    .foregroundStyle(.secondary).offset(x: 10, y: 12)
+            }
+        }
+    }
+
+    private func submit() {
+        rejected = !open(text)
+        if !rejected { text = "" }
+    }
+}
+
 struct ChiefOfStaffPanel: View {
     @ObservedObject var model: ChiefOfStaffWebModel
 
@@ -358,7 +419,7 @@ struct ChiefOfStaffPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "person.crop.circle.badge.checkmark").font(.system(size: 12))
-                Text(model.chiefOfStaffSessionId != nil ? "Chief of Staff" : "Claude")
+                Text(model.chiefOfStaffSessionId != nil ? "Pulsar Team" : "Claude")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer(minLength: 0)
                 if model.needsReconnect {
@@ -368,23 +429,33 @@ struct ChiefOfStaffPanel: View {
                 if model.chiefOfStaffSessionId != nil {
                     Button("Open session") { model.goHome() }
                         .font(.system(size: 11)).buttonStyle(.borderless)
-                        .help("Reload the Chief of Staff session.")
+                        .help("Reload the Pulsar Team session.")
                 }
                 if model.signedIn {
-                    Button("Sign out of Claude") { model.signOut() }
-                        .font(.system(size: 11)).buttonStyle(.borderless)
-                        .disabled(model.signingOut)
+                    Menu {
+                        Text("Signed in").disabled(true)
+                        Button("Switch account") { model.signOut() }
+                        Button("Sign out") { model.signOut() }
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                    }
+                    .font(.system(size: 12)).menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden).fixedSize()
+                    .help("Account")
+                    .disabled(model.signingOut)
                 }
             }
             .padding(.horizontal, 10)
             .frame(height: 30)
             Divider()
-            if !model.signedIn {
-                Text("Sign in to Claude")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
+            if model.showSignInHint {
+                Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 5).padding(.horizontal, 4)
                     .background(.regularMaterial)
+                SignInLinkField { model.openSignInLink($0) }
             }
             if let webView = model.webView {
                 SlackWebView(webView: webView)
