@@ -161,7 +161,22 @@ struct AgentMapSnapshot: Sendable {
         }
     }
 
-    var needsSessionCount: Int { Set(needs.map { $0.session.id }).count }
+    func needsSessions() -> [AgentNode] {
+        var seen = Set<String>()
+        return needs.map(\.session).filter { seen.insert($0.id).inserted }
+    }
+
+    var needsSessionCount: Int { needsSessions().count }
+
+    func source(for ref: String) -> SessionSource? {
+        let nodes = allNodes + allNodes.flatMap(\.olderRuns) + workloadNodes + seatNodes
+        guard let node = nodes.first(where: { $0.matches(sessionRef: ref) }), !node.title.isEmpty else { return nil }
+        func contains(_ root: AgentNode) -> Bool {
+            root.id == node.id || root.olderRuns.contains { $0.id == node.id } || root.children.contains(where: contains)
+        }
+        let section = sections.first { $0.roots.contains(where: contains) }?.name
+        return SessionSource(id: node.id, title: node.title, section: section)
+    }
 
     var stalledCount: Int { allNodes.filter { $0.state == .stalled }.count }
 
@@ -437,7 +452,10 @@ final class AgentMapReader: @unchecked Sendable {
                 }
                 .sorted { (S[$0]?.lastActivityAt ?? 0) > (S[$1]?.lastActivityAt ?? 0) }
                 .compactMap { node($0, depth: 0) }
-            snap.sections.append(AgentSection(id: gid, name: g["name"] as? String ?? "Section", roots: roots))
+            let name = g["name"] as? String ?? "Section"
+            let emoji = g["emoji"] as? String ?? ""
+            let label = emoji.isEmpty || name.hasPrefix(emoji) ? name : "\(emoji) \(name)"
+            snap.sections.append(AgentSection(id: gid, name: label, roots: roots))
         }
 
         // Recent sessions that weren't placed in a sidebar section.

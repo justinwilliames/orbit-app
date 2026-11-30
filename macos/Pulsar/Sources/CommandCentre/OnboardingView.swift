@@ -219,9 +219,9 @@ struct OnboardingView: View {
                     .disabled(model.requesting.contains(step))
             }
         }
-        .padding(14)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).strokeBorder(DesignTokens.border))
+        .padding(DesignTokens.Space.md)
+        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous).strokeBorder(DesignTokens.border))
     }
 
     private func failure(_ step: OnboardingStep) -> String? {

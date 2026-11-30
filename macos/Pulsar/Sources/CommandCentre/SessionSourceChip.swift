@@ -3,6 +3,7 @@ import SwiftUI
 /// Source labels use the same in-app route as session rows.
 struct SessionSourceChip: View {
     let source: SessionSource
+    var showsTitle = true
 
     var body: some View {
         Button { SessionLink.open(source.id) } label: {
@@ -11,8 +12,10 @@ struct SessionSourceChip: View {
                 if let section = source.section {
                     Text(section).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                 }
-                Text(source.label).fontWeight(source.title == nil ? .regular : .semibold)
-                    .lineLimit(1).truncationMode(.tail)
+                if showsTitle {
+                    Text(source.label).fontWeight(source.title == nil ? .regular : .semibold)
+                        .lineLimit(1).truncationMode(.tail)
+                }
             }
             .font(.system(size: DesignTokens.TypeSize.caption))
             .foregroundStyle(source.title == nil || source.isRetired ? DesignTokens.textSecondary : DesignTokens.textPrimary)

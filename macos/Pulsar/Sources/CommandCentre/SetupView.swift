@@ -262,9 +262,9 @@ struct SetupView: View {
                 .frame(width: 230)
             }
         }
-        .padding(14)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).strokeBorder(DesignTokens.border))
+        .padding(DesignTokens.Space.md)
+        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous).strokeBorder(DesignTokens.border))
     }
 
     // MARK: Steps
@@ -370,7 +370,7 @@ struct SetupView: View {
                 }
             }
         }
-        .padding(10)
+        .padding(DesignTokens.Space.md)
         .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
     }
 
@@ -413,8 +413,8 @@ private struct StepCard<Actions: View, Extra: View>: View {
             }
             extra.padding(.leading, 38)
         }
-        .padding(14)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).strokeBorder(DesignTokens.border))
+        .padding(DesignTokens.Space.md)
+        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous).strokeBorder(DesignTokens.border))
     }
 }

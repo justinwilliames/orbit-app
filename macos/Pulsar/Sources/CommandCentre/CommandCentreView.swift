@@ -94,7 +94,7 @@ struct CommandCentreView: View {
                                         }
                                         ChiefOfStaffPanel(model: .shared)
                                     }
-                                case .home: HomeView()
+                                case .home: HomeView(snapshot: store.snapshot)
                                 case .needs: NeedsYouView(store: store)
                                 case .programs:
                                     if store.loading { SurfaceLoading(message: "Reading workload…") }
@@ -328,9 +328,9 @@ struct AgentCard<Content: View>: View {
         content
             .padding(DesignTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
+            .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
                     .strokeBorder(drone.map { droneColor(for: $0) }
                                   ?? DesignTokens.border, lineWidth: emphasis ? 2 : 1.5))
     }
@@ -457,17 +457,17 @@ struct NeedsYouView: View {
         } else {
             ScrollView {
                 LazyVStack(spacing: 10) {
-                    ForEach(items) { item in NeedsRow(item: item) }
+                    ForEach(items) { item in NeedsRow(item: item, source: store.snapshot.source(for: item.session.id)) }
                     if !quietItems.isEmpty {
                         DisclosureGroup("Gone quiet (\(Set(quietItems.map { $0.session.id }).count))", isExpanded: $quietExpanded) {
                             LazyVStack(spacing: 10) {
-                                ForEach(quietItems) { item in NeedsRow(item: item) }
+                                ForEach(quietItems) { item in NeedsRow(item: item, source: store.snapshot.source(for: item.session.id)) }
                             }
                             .padding(.top, 10)
                         }
                     }
                 }
-                .padding(18)
+                .padding(DesignTokens.Space.lg)
             }
         }
     }
@@ -475,6 +475,7 @@ struct NeedsYouView: View {
 
 private struct NeedsRow: View {
     let item: NeedsItem
+    let source: SessionSource?
     private var kindIcon: Icon.Name {
         switch item.kind {
         case .question: return .circleHelp
@@ -502,7 +503,9 @@ private struct NeedsRow: View {
                         Text("waiting \(ago(item.since))").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).monospacedDigit()
                     }
                     Text(item.text).font(.system(size: DesignTokens.TypeSize.body)).lineLimit(1).fixedSize(horizontal: false, vertical: true)
-                    SessionSourceChip(source: SessionSource(id: n.id, title: n.title, section: n.region))
+                    if let source, let section = source.section, section != n.title {
+                        SessionSourceChip(source: source, showsTitle: false)
+                    }
                     if !n.detail.isEmpty && n.detail != item.text {
                         Text(n.detail).font(.system(size: DesignTokens.TypeSize.caption)).lineLimit(1)
                     }
@@ -541,8 +544,10 @@ private struct SessionActions: View {
                     .foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
             }
             HStack(spacing: DesignTokens.Space.sm) {
-                Button("Chat") { chat() }.buttonStyle(.borderless)
-                if !node.proposals.isEmpty { Button("Accept") { chat() }.buttonStyle(.borderless) }
+                Button { chat() } label: {
+                    HStack(spacing: DesignTokens.Space.xs) { Icon(.messagesSquare); Text("Chat") }
+                }.buttonStyle(SessionActionButton())
+                if !node.proposals.isEmpty { Button("Accept") { chat() }.buttonStyle(SessionActionButton()) }
                 if panel.contextSessionId == node.id, let notice = panel.pasteNotice {
                     Text(notice).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 }
@@ -553,6 +558,17 @@ private struct SessionActions: View {
                 .buttonStyle(.plain).help("Open in Claude app").accessibilityLabel("Open in Claude app")
             }
         }
+    }
+}
+
+struct SessionActionButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: DesignTokens.TypeSize.caption))
+            .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
+            .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.small).strokeBorder(DesignTokens.border))
+            .opacity(configuration.isPressed ? DesignTokens.Opacity.pressed : 1)
     }
 }
 
@@ -580,9 +596,9 @@ struct ProgramsBoard: View {
         var folded: Bool { self == .done || self == .quiet || self == .tucked }
     }
 
-    private func column(_ node: AgentNode) -> Column {
+    private func column(_ node: AgentNode, needsIDs: Set<String>) -> Column {
+        if needsIDs.contains(node.id) { return .waiting }
         if store.isTucked(node.id) { return .tucked }
-        if node.state == .waiting || node.state == .blocked || !node.proposals.isEmpty || node.openPRs > 0 { return .waiting }
         if (node.state == .done || node.state == .idle),
            Date().timeIntervalSince1970 * 1000 - node.lastActivityAt > TuckAway.quietPeriod { return .quiet }
         switch node.state {
@@ -590,12 +606,15 @@ struct ProgramsBoard: View {
         case .stalled: return .stalled
         case .done, .archived: return .done
         case .idle: return .idle
-        case .waiting, .blocked: return .waiting
+        case .waiting: return .idle
+        case .blocked: return .stalled
         }
     }
 
     var body: some View {
-        let nodes = store.snapshot.workloadNodes
+        let needs = store.snapshot.needsSessions()
+        let needsIDs = Set(needs.map(\.id))
+        let nodes = needs + store.snapshot.workloadNodes.filter { !needsIDs.contains($0.id) }
         let tuckedCount = nodes.filter { store.isTucked($0.id) }.count
         let links = CommandCentreConfig.load().0.programLinks
         VStack(alignment: .leading, spacing: 0) {
@@ -613,9 +632,9 @@ struct ProgramsBoard: View {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(Column.allCases, id: \.self) { col in
-                        columnView(col, cards: nodes.filter { column($0) == col }, links: links)
+                        columnView(col, cards: nodes.filter { column($0, needsIDs: needsIDs) == col }, links: links)
                     }
-                }.padding(18)
+                }.padding(DesignTokens.Space.lg)
             }
             HStack(spacing: 6) {
                 ForEach(Filter.allCases, id: \.self) { choice in
@@ -651,7 +670,7 @@ struct ProgramsBoard: View {
                 .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                 .monospacedDigit()
             }.buttonStyle(.plain).disabled(!col.folded)
-            if (!col.folded || expanded.contains(col)) && (filter == .all || (filter == .tucked ? col == .tucked : col != .tucked)) {
+            if !cards.isEmpty && (!col.folded || expanded.contains(col)) && (filter == .all || (filter == .tucked ? col == .tucked : col != .tucked)) {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(cards) { node in
@@ -662,7 +681,7 @@ struct ProgramsBoard: View {
                     }
                 }
             }
-        }.frame(width: 260, alignment: .topLeading)
+        }.frame(width: cards.isEmpty ? 120 : 260, alignment: .topLeading)
     }
 
     private func section(_ id: String) -> String {
@@ -701,7 +720,7 @@ private struct ProgramCard: View {
                     StatePill(state: state)
                 }
                 HStack {
-                    SessionSourceChip(source: SessionSource(id: node.id, title: node.title, section: section))
+                    Text(node.title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold)).lineLimit(2)
                     RunCount(node: node)
                 }
                 if !node.detail.isEmpty {
@@ -753,7 +772,7 @@ struct AgentMapList: View {
                     }
                 }
             }
-            .padding(18)
+            .padding(DesignTokens.Space.lg)
         }
     }
 

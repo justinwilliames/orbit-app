@@ -37,7 +37,7 @@ struct SpeakingStrip: View {
             } else {
                 Text("Quiet")
                     .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(DesignTokens.textSecondary)
+                    .foregroundStyle(DesignTokens.textTertiary)
             }
             Spacer(minLength: DesignTokens.Space.sm)
             Button { showsHistory.toggle() } label: {
@@ -72,9 +72,10 @@ struct SpeakingStrip: View {
                 .background(DesignTokens.surface)
             }
         }
-        .padding(DesignTokens.Space.sm)
-        .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium).strokeBorder(DesignTokens.border))
+        .padding(isSpeaking ? DesignTokens.Space.md : 0)
+        .frame(minHeight: DesignTokens.Space.xl)
+        .background(isSpeaking ? DesignTokens.raisedSurface : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium).strokeBorder(isSpeaking ? DesignTokens.border : .clear))
         .foregroundStyle(DesignTokens.textPrimary)
     }
 }

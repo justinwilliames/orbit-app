@@ -77,7 +77,7 @@ struct RoutingFlowView: View {
                     }
                 }
             }
-            .padding(18)
+            .padding(DesignTokens.Space.lg)
         }
     }
 

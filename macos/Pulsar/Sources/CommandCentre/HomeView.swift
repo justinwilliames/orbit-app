@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HomeView: View {
+    let snapshot: AgentMapSnapshot
     @StateObject private var store = HomeStore()
     @State private var showingSkipped = false
 
@@ -72,12 +73,15 @@ struct HomeView: View {
                         Text(size).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)).monospaced()
                             .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
                             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.small).strokeBorder(DesignTokens.border))
-                            .accessibilityLabel("Size \(size)")
+                            .fixedSize()
+                            .padding(.trailing, DesignTokens.Space.xs)
+                            .help("Size: " + sizeName(size))
+                            .accessibilityLabel("Size: " + sizeName(size))
                     }
                 }
                 VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
                     Text(item.why)
-                    let attribution = [item.source, item.date].compactMap { $0 }.joined(separator: " · ")
+                    let attribution = [item.source.flatMap { sourceLabel($0) }, item.date].compactMap { $0 }.joined(separator: " · ")
                     if !attribution.isEmpty { Text(attribution).font(.system(size: DesignTokens.TypeSize.caption)) }
                 }
                 .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
@@ -94,8 +98,9 @@ struct HomeView: View {
                     HStack(spacing: DesignTokens.Space.sm) {
                         Text(status.state == .done ? "Done" : "Started")
                             .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                        SessionSourceChip(source: SessionSource(id: status.sessionId,
-                                                                title: "Started session", section: nil))
+                        if let source = snapshot.source(for: status.sessionId) {
+                            SessionSourceChip(source: source)
+                        }
                     }
                 } else {
                     if store.actions[item.id]?.action == .start {
@@ -117,10 +122,24 @@ struct HomeView: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.lg)
+        .padding(DesignTokens.Space.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium).strokeBorder(DesignTokens.border))
+    }
+
+    private func sizeName(_ size: String) -> String {
+        switch size {
+        case "S": return "Small"
+        case "M": return "Medium"
+        case "L": return "Large"
+        default: return size
+        }
+    }
+
+    private func sourceLabel(_ source: String) -> String? {
+        if let resolved = snapshot.source(for: source) { return resolved.title }
+        return source.hasPrefix("local_") ? nil : source
     }
 
     @ViewBuilder
@@ -129,7 +148,9 @@ struct HomeView: View {
                               : AnyLayout(HStackLayout(spacing: DesignTokens.Space.sm))
         layout {
             ForEach(Array(item.evidence.enumerated()), id: \.offset) { _, source in
-                SessionSourceChip(source: source)
+                if let resolved = snapshot.source(for: source.id) {
+                    SessionSourceChip(source: resolved)
+                }
             }
         }
     }
