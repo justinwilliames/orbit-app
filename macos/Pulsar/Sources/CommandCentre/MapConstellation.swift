@@ -134,7 +134,8 @@ struct MapConstellation: View {
                             Text(source.label).pulsarText(.title).lineLimit(2)
                             Text(status(details[source.id])).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                         }.frame(width: geometry.cardWidth - 24, height: geometry.cardHeight - 24, alignment: .leading).padding(12)
-                            .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: 12))
+                            // Opaque so routes end at the card edge instead of showing through it.
+                            .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12))
                             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.border))
                     }.buttonStyle(.plain).position(geometry.points[index])
                         .accessibilityLabel("Open details for " + source.label)
