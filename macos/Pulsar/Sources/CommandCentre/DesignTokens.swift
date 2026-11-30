@@ -21,6 +21,7 @@ enum DesignTokens {
     // Hardening R1 A1: tertiary text contrast.
     static let textTertiary = dynamic("textTertiary", light: .black.withAlphaComponent(0.58), dark: .white.withAlphaComponent(0.45))
     // globals.css:24,26
+    static let primaryButtonFill = Color(nsColor: rgb(0x4F46E5))
     static let accent = dynamic("accent", light: rgb(0x6366F1), dark: rgb(0x818CF8))
     // globals.css:25 (dark extension)
     static let accentStrong = dynamic("accentStrong", light: rgb(0x4F46E5), dark: rgb(0x6366F1))

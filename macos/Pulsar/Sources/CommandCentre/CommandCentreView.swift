@@ -485,9 +485,9 @@ struct InkCapsuleButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-            .foregroundStyle(DesignTokens.surface)
+            .foregroundStyle(.white)
             .padding(.horizontal, 14).padding(.vertical, 5)
-            .background(DesignTokens.textPrimary.opacity(configuration.isPressed ? DesignTokens.Opacity.pressed : 1), in: Capsule())
+            .background(DesignTokens.primaryButtonFill.opacity(configuration.isPressed ? DesignTokens.Opacity.pressed : 1), in: Capsule())
     }
 }
 
