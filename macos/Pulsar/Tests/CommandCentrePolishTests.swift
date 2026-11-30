@@ -34,7 +34,7 @@ final class CommandCentrePolishTests: XCTestCase {
     @MainActor
     func testSessionGroupingShowsNewestAskAndPreservesEveryRequestInInspector() throws {
         let now = Date().timeIntervalSince1970 * 1000
-        let n = AgentNode(id: "session", title: "Black Friday review refresh", depth: 0, role: .program,
+        let n = AgentNode(id: "session", title: "Fixture review session", depth: 0, role: .program,
             region: nil, state: .waiting, detail: "Full current question", openPRs: 0,
             proposals: [Proposal(id: "old", title: "Earlier proposal", createdAt: now - 9 * 86_400_000, instruction: "Full old instruction"),
                         Proposal(id: "new", title: "Newest proposal", createdAt: now + 1, instruction: "Full newest instruction")],

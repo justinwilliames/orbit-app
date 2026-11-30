@@ -2,7 +2,7 @@
 
 Reviewed 1 December 2026. **16 findings: 3 block, 11 major, 2 minor. Verdict: BLOCK.** Block means unsafe action delivery or lost actionable work; major means a material interaction, accessibility, performance, or visual-quality failure; minor means a bounded consistency defect.
 
-Code reviewed: branch `feat/redesign-foundation`, HEAD `3c171d35c917a21eaf81c4174ea3bfb116f5a738`, at `/private/tmp/claude-502/-Users-justinwilliames-code-pulsar/9af282ee-fcbf-4694-9aa9-b0c592e205d3/scratchpad/wt-r1`. Unless qualified, Swift paths below are relative to `macos/Pulsar/Sources/CommandCentre/` in that worktree. Specification and R1 are the supplied files in the main checkout, not assumed copies in the worktree.
+Code reviewed: branch `feat/redesign-foundation`, HEAD `3c171d35c917a21eaf81c4174ea3bfb116f5a738`, at `<scratchpad>/wt-r1`. Unless qualified, Swift paths below are relative to `macos/Pulsar/Sources/CommandCentre/` in that worktree. Specification and R1 are the supplied files in the main checkout, not assumed copies in the worktree.
 
 All four supplied JPEGs were opened and inspected as images: `workload-light.jpg`, `workload-dark.jpg`, `map-light.jpg`, and `map-dark.jpg`, under `design/ux-review-2026-12-01/redesign/`. They are main-column captures: the cropped trailing content is not proof that the complete window clips those controls. No app input, sends, builds, or tests were executed. Findings distinguish source-proven behavior from runtime risks; CPU, VoiceOver behavior, and real claude.ai delivery remain unmeasured.
 
@@ -28,7 +28,7 @@ Only confirmed item IDs are persisted, after the send. Nonces, attempts, pending
 
 ### R2-02 — block — Accept can authorize an unrelated action and duplicate it across cards
 
-**Evidence:** `WorkloadBoard.swift:12–19,247–253`; `AgentMapStore.swift:75–76,143–156,568–576`; screenshot pair `workload-*.jpg`, “Bloods not-booked chaser” block/proposal cards.
+**Evidence:** `WorkloadBoard.swift:12–19,247–253`; `AgentMapStore.swift:75–76,143–156,568–576`; screenshot pair `workload-*.jpg`, “<session title>” block/proposal cards.
 
 A proposal card resolves its own proposal title, but every other request uses `node.context.suggestedReply`, which is simply the first proposal's title. A question asking for a gallery lock can therefore Accept an unrelated proposal to create a chaser flow. The question and proposal have different item IDs, so both can send the same action despite the per-item guard. The screenshots already show the same suggested flow on two cards. A PR/review card can inherit that proposal too. Most questions have no proposal and instead show a disabled, unhelpful Accept.
 
