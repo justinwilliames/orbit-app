@@ -1,6 +1,6 @@
 """HALO — is the background the SAME kind of black-plus-glow on every character?
 
-THE PROPERTY. Justin, 2026-08-14: "make sure all backgrounds are consistent —
+THE PROPERTY. the user, 2026-08-14: "make sure all backgrounds are consistent —
 they should be black with their colour glow and nothing more."
 
 Two separate things have to hold, and only one of them was ever measured. The
@@ -30,7 +30,7 @@ luminance is checked separately — the far corners must actually be black, beca
 a glow that reaches the frame edge is a wash, not a halo.
 
 THRESHOLD PROVENANCE.
-  Saturation band 75-225, loosened from 90-210 on Justin's call (2026-08-14): "it
+  Saturation band 75-225, loosened from 90-210 on the user's call (2026-08-14): "it
   doesn't need to be absolutely perfect, just to the point where it's visibly the
   same theme." The cast's middle six sit 151-192. 75 keeps Vector's 82 — a genuine
   near-miss that reads correctly on screen — while still catching Voyager at 54 and

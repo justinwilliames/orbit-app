@@ -6,7 +6,7 @@ import MLX
 /// Apple Silicon GPU. The OPT-IN second engine — `say` (NativeVoiceClient) stays
 /// the default and the fallback, so a stock install never depends on this.
 ///
-/// Why a second engine rather than a replacement (2026-08-13, Justin):
+/// Why a second engine rather than a replacement (2026-08-13, the user):
 ///   • the 9-drone cast is built from macOS voices that ship on every Mac
 ///     (DroneRegistry), including novelty voices Kokoro has no analogue for.
 ///     Replacing `say` would collapse the cast; running alongside keeps it.
@@ -53,7 +53,7 @@ enum KokoroVoiceClient {
     /// exactly like Pulsar, which is worse than an error because nothing reports it.
     /// `vector` was missing and did precisely that.
     ///
-    /// Casting notes, applying Justin's calls where Kokoro can:
+    /// Casting notes, applying the user's calls where Kokoro can:
     ///   • sentinel → af_sarah: he asked for "the californian". American female.
     ///   • nova     → bf_emma:  he asked for Irish. KOKORO HAS NO IRISH VOICE — the
     ///     voice ids encode accent as American (a) or British (b) only. bf_emma is
@@ -168,7 +168,7 @@ enum KokoroVoiceClient {
     ///
     /// Pulsar speaks one line at a time, but nine `/speak` calls enqueue nine synth
     /// jobs at once, and back-to-back GPU work gave the allocator no chance to hand
-    /// memory back before the next line grabbed more. Justin's call (13 Aug 2026):
+    /// memory back before the next line grabbed more. the user's call (13 Aug 2026):
     /// a slight delay before a drone speaks is fine if it buys stability. Playback
     /// of one line runs seconds long anyway, so this is almost never audible — the
     /// synth is still comfortably ahead of the speaker.
@@ -374,7 +374,7 @@ enum KokoroVoiceClient {
         // sample above 0.004, keeping 25ms of margin — and a word that OPENS on a
         // soft consonant starts below that threshold. The onset was being sliced
         // off, so the word arrived clipped or, at small volumes, effectively
-        // missing. Justin heard it as whole words being skipped ("pre-header").
+        // missing. the user heard it as whole words being skipped ("pre-header").
         //
         // Only multi-sentence lines are trimmed at all, which matches the symptom:
         // it showed up on long lines and never on short ones.

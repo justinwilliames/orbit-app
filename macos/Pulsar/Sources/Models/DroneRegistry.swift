@@ -46,7 +46,7 @@ enum DroneRegistry {
     static let pulsarVoice = "Daniel"
 
     /// The LOCKED taxonomy + colours, plus a unique voice per character —
-    /// EVERY voice ships on a STOCK Mac (2026-07-20, Justin: any user who
+    /// EVERY voice ships on a STOCK Mac (2026-07-20, the user: any user who
     /// downloads Pulsar gets the full unique-voice cast, zero voice downloads).
     /// Order is the canonical category list.
     ///
@@ -119,7 +119,7 @@ enum DroneRegistry {
     }
 
     static let drones: [Drone] = [
-        // Pulsar is a DRONE like every other, not a privileged seat (Justin,
+        // Pulsar is a DRONE like every other, not a privileged seat (the user,
         // 2026-08-13). He previously had NO registry record at all — his title
         // lived only in RosterView — so every lookup for "pulsar" fell through
         // to the defaults, which is exactly why a spawned pulsar rendered as a

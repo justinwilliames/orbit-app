@@ -117,7 +117,7 @@ Accept the hook trust prompt and start a new Codex task. Pulsar's Codex integrat
 
 ## What it does
 
-- Announces each completed Claude Code or Codex turn with a short contextual line
+- Speaks freshly written work updates from the Orchestrator and named drones; the Command Centre seat stays silent
 - Shows active subagents and routes each category to its own Kokoro voice
 - Supports mute, pause, skip, voice preview, model management, and speech history
 - Persists runtime state under `~/.pulsar`

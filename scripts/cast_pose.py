@@ -86,7 +86,7 @@ def face_anchors(path):
     """Eye centres, nose tip and mouth centre — the four points a face is judged by.
 
     Interocular distance alone fixes face WIDTH and nothing else, so a longer or
-    shorter face still reads as a different zoom even when the eyes match. Justin's
+    shorter face still reads as a different zoom even when the eyes match. the user's
     instruction (2026-08-13): "Use eye, nose and mouth as a reference point for
     position, size & zoom of each face."
 

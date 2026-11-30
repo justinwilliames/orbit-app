@@ -66,7 +66,7 @@ struct PortraitView: View {
     /// Instantaneous amplitude is not enough to tell "between lines" from "between
     /// sentences". Kokoro renders a line sentence by sentence and joins them with a
     /// 320ms gap, during which amplitude is flat zero — so the old gate fired blinks
-    /// mid-sentence. Justin caught Meridian doing it on a two-sentence line.
+    /// mid-sentence. the user caught Meridian doing it on a two-sentence line.
     /// Blinking is for when a drone is PASSIVE, so require the quiet to outlast any
     /// gap inside a line. 800ms cleared Kokoro's 320ms sentence join, but not the
     /// slower voices: Meridian (bm_george) is deliberately measured, and his pauses

@@ -1,6 +1,6 @@
 """VECTOR — headroom. Is the top of the head actually inside the frame?
 
-THE PROPERTY. Justin's call (2026-08-13): "the zoom is good — but make sure when
+THE PROPERTY. the user's call (2026-08-13): "the zoom is good — but make sure when
 they are final that none of their head is cut off at the top. Design them as such."
 
 Those two halves pull against each other, which is exactly why this needs measuring
@@ -31,7 +31,7 @@ Voyager-normalised crop:
 A clipped crown measures 0.0 because the head is still cutting the top row. The
 tightest character that still shows its whole head sits at 2.9. The bar goes at 2.0:
 below it the head is touching or leaving the frame, above it there is real air. It is
-deliberately NOT set at 2.9 — that would fail the two units Justin has already
+deliberately NOT set at 2.9 — that would fail the two units the user has already
 approved, and a check that condemns the standard is measuring the wrong thing.
 """
 import cv2

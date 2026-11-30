@@ -174,7 +174,7 @@ def check(name):
     if not (GLOW_MIN <= vals["glow"] <= GLOW_MAX):
         fails.append(f"glow {vals['glow']:.2f}%")
 
-    # Chest orbs are PERMITTED (Justin, 2026-08-13, reversing the earlier cut). They
+    # Chest orbs are PERMITTED (the user, 2026-08-13, reversing the earlier cut). They
     # are measured for the record but never gate: an orb may sit anywhere, including
     # partly outside the crop, and must not influence framing.
     chest = img[int(H * .70):, :]

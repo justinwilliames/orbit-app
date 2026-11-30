@@ -1,6 +1,6 @@
 """FACESIZE — is every face actually the same size in frame?
 
-THE PROPERTY. Justin, 2026-08-13: "zoom everyone in so they are the same size/crop as
+THE PROPERTY. the user, 2026-08-13: "zoom everyone in so they are the same size/crop as
 Voyager" and then, when it still looked uneven, "Use eye, nose and mouth as a reference
 point for position, size & zoom of each face."
 
@@ -11,7 +11,7 @@ DISTANCE, which fixes face WIDTH and nothing else. Measured across the ten:
     eye-to-mouth distance  172-209 px     22% variation
 
 So ten faces could match perfectly on eye spacing and still read at visibly different
-zooms, because a long face at the same eye spacing is a bigger face. Justin saw it; the
+zooms, because a long face at the same eye spacing is a bigger face. the user saw it; the
 gate could not, because nothing measured whole-face size.
 
 MEASURED. The mean distance of four facial anchors — both iris centres, the nose tip and
@@ -27,7 +27,7 @@ applying the anchor scale at all.
 
 THRESHOLD PROVENANCE — target 0.1006, tolerance +/-8%.
 
-  The target is Voyager's own anchor radius at the crop Justin approved as the reference:
+  The target is Voyager's own anchor radius at the crop the user approved as the reference:
   103.0 px of 1024 = 0.1006 of frame width.
 
   Measured across the cast immediately after the anchor scale was wired in:

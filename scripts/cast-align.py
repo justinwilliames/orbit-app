@@ -10,7 +10,7 @@ from PIL import Image
 G = 'generated-images'
 VER = sys.argv[1] if len(sys.argv) > 1 else 'v8'
 OUT_SZ, IOD, EYE_CY = 1024, 0.166, 0.395
-# ^ Voyager's measured framing, adopted as the cast reference on Justin's call
+# ^ Voyager's measured framing, adopted as the cast reference on the user's call
 #   (2026-08-13): "zoom everyone in so they are the same size/crop as Voyager...
 #   I don't care what gets cropped on their gear / bust."
 #   EYE_CY moved 0.366 -> 0.395 after the scale law changed: matching whole-face
@@ -30,7 +30,7 @@ OUT_SZ, IOD, EYE_CY = 1024, 0.166, 0.395
 # about.
 GLOBAL_SCALE_MODE = False
 # Mean distance of the four facial anchors from their centroid, as a fraction
-# of frame width. Measured on Voyager — the character Justin named as the
+# of frame width. Measured on Voyager — the character the user named as the
 # framing reference — at his approved crop.
 ANCHOR_RADIUS = 0.1006
 CROWN_MARGIN = 0.045   # only consulted when GLOBAL_SCALE_MODE is on
@@ -168,7 +168,7 @@ for n in CAST:
     # Interocular distance fixes face WIDTH and nothing else. Measured across the
     # cast it varied only 7% while eye-to-mouth distance varied 22% — so faces that
     # matched perfectly on eye spacing still read at visibly different zooms, which
-    # is exactly what Justin kept seeing. Scale instead on the mean radius of the
+    # is exactly what the user kept seeing. Scale instead on the mean radius of the
     # four facial anchors (both eyes, nose tip, mouth centre) about their centroid:
     # a single number that carries face width AND face length, which is what a
     # person means by "the same zoom".
@@ -204,7 +204,7 @@ for n in CAST:
     # Crown anchoring kept every head fully in frame, but it made the eye line ride
     # with hair and headgear height — the cast spanned 32.9% to 42.6%, so faces sat
     # at visibly different heights and the portraits did not read as one shoot.
-    # Justin's call (2026-08-13): match Voyager's crop, "I don't care what gets
+    # the user's call (2026-08-13): match Voyager's crop, "I don't care what gets
     # cropped on their gear / bust". A shared eye line is what makes ten portraits
     # look like ten photographs taken on the same day, and the cost is the top of a
     # hood or a tall haircut — which is the cheaper thing to lose.

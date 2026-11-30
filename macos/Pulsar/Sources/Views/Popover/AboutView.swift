@@ -99,6 +99,6 @@ struct AboutView: View {
 
     private var copyrightLabel: String {
         Bundle.main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String
-            ?? "© 2026 Justin Williames. Forked from speak (MIT)."
+            ?? "© 2026 Pulsar contributors. Forked from speak (MIT)."
     }
 }
