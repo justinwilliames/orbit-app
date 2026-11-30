@@ -375,8 +375,10 @@ struct WorkloadRemoveButton: View {
     @ObservedObject var store: AgentMapStore
     var body: some View {
         if store.canRemove(id) {
-            Button("Remove") { store.remove(id) }
-                .buttonStyle(GhostButtonStyle()).controlSize(.small)
+            Button { store.remove(id) } label: {
+                Label { Text("Remove") } icon: { Icon(.circleCheck) }
+            }
+                .buttonStyle(SecondaryButtonStyle())
                 .disabled(store.isRemoved(id) || store.removalError != nil)
                 .accessibilityLabel("Remove " + title + " from Workload")
                 .help("Remove from Workload and ask the Orchestrator to mark done after five seconds")
