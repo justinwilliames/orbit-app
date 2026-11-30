@@ -53,6 +53,11 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.customUserAgent = Self.userAgent
+        // Dev-only layout experiments (unset in normal use): PULSAR_SLACK_UA replaces the
+        // user agent for the Slack panel; PULSAR_SLACK_ZOOM sets its page zoom.
+        let env = ProcessInfo.processInfo.environment
+        if let ua = env["PULSAR_SLACK_UA"], !ua.isEmpty { wv.customUserAgent = ua }
+        if let z = env["PULSAR_SLACK_ZOOM"].flatMap(Double.init), z > 0.3, z < 2 { wv.pageZoom = z }
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = false
