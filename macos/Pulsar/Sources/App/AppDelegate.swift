@@ -106,10 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         floatingPanel = FloatingPanelController(viewModel: viewModel)
 
+        commandCentre.onSurfaceChanged = { [weak self] in self?.updateSpeechSurface() }
         viewModel.onPlaybackChanged = { [weak self] isActive in
-            DispatchQueue.main.async {
-                self?.updateFloatingPanel(isActive: isActive)
-            }
+            self?.updateFloatingPanel(isActive: isActive)
         }
 
         viewModel.connect()
@@ -194,19 +193,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         aboutWindow = window
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) { updateSpeechSurface() }
+    func applicationDidResignActive(_ notification: Notification) { updateSpeechSurface() }
+
+    private func updateSpeechSurface() {
+        let next = commandCentre.speechSurface
+        let handoff = viewModel.speechSurface.handoff(to: next, isPlaying: viewModel.playback.isPlaying)
+        // Ordering out is immediate: a focus handoff must never fade over the strip.
+        if next == .strip { concealFloatingPanel() }
+        viewModel.speechSurface = next
+        if handoff == .floatingHead || (next == .floatingHead && viewModel.panelShouldBeVisible) {
+            updateFloatingPanel(isActive: true)
+        }
+    }
+
+    private func concealFloatingPanel() {
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+        maxVisibleWorkItem?.cancel()
+        maxVisibleWorkItem = nil
+        isFadingOut = false
+        floatingPanel?.orderOut(nil)
+        floatingPanel?.alphaValue = 1
+    }
+
     private func updateFloatingPanel(isActive: Bool) {
         guard let panel = floatingPanel else {
             NSLog("[Pulsar] updateFloatingPanel called but panel is nil")
             return
         }
 
-        // Honour the floating-head setting. When off, the head never appears —
-        // the voice still plays. If it's somehow on screen (setting flipped
-        // mid-utterance), take it down now.
+        // The user's head toggle still wins; otherwise the strip owns lines while
+        // Command Centre is frontmost.
         guard PulsarConfig.shared.floatingHeadEnabled else {
-            if panel.isVisible {
-                hidePanel(reason: "floating-head-disabled")
-            }
+            if panel.isVisible { hidePanel(reason: "floating-head-disabled") }
+            return
+        }
+        guard viewModel.speechSurface == .floatingHead else {
+            concealFloatingPanel()
             return
         }
 

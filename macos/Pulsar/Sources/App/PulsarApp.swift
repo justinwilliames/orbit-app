@@ -27,7 +27,10 @@ private struct MenuBarLabel: View {
     var body: some View {
         let needs = store.snapshot.needsSessionCount
         HStack(spacing: 3) {
-            if let glyph = OrbitGlyph.menuBar {
+            if viewModel.playback.isPlaying {
+                Image(systemName: "waveform")
+                    .accessibilityLabel("Pulsar speaking")
+            } else if let glyph = OrbitGlyph.menuBar {
                 Image(nsImage: glyph).opacity(viewModel.isMuted ? 0.4 : 1)
             } else {
                 Image(systemName: viewModel.isMuted ? "waveform.circle" : "waveform.circle.fill")
