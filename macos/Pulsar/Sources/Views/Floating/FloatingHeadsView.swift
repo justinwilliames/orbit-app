@@ -478,49 +478,9 @@ struct FloatingHeadsView: View {
                                    color: droneColor(for: nil),
                                    isCentre: true, orbitIndex: 0))
         }
-        // else: nobody speaking → no centre occupant; all participants orbit.
+        // else: nobody speaking → no centre occupant.
 
-        // Orbit = every OTHER present participant — the in-flight drone types
-        // (excluding the centred speaker) AND Pulsar himself when he's present
-        // but NOT the centre speaker. Pulsar is a genuine PEER: when a drone
-        // takes the centre (or Pulsar has just finished while drones are still
-        // in-flight), Pulsar occupies an orbit slot and GLIDES centre→orbit as
-        // the SAME single view (see ParticipantSlotView) — he does NOT vanish.
-        // He only leaves the swarm when the whole panel goes idle/hidden, which
-        // `panelShouldBeVisible` / the linger logic decides — untouched here.
-        var orbitKeys: [(id: String, category: String?)] = []
-
-        // Pulsar orbits whenever he's present (main session active — drones
-        // in-flight or audio playing) but isn't the one holding the centre.
-        // Gate on `showAgents` too: with agents hidden the swarm is suppressed,
-        // so the peer-orbit Pulsar thumbnail is suppressed with it (only a
-        // speaking Pulsar shows a head then, via the centre branch above).
-        let pulsarOrbits = showAgents && viewModel.pulsarIsPresent && !pulsarSpeaking
-        if pulsarOrbits {
-            orbitKeys.append((id: "pulsar", category: nil))
-        }
-
-        let present = showAgents ? inFlightCategories : []
-        for category in DroneRegistry.categories
-        where category != speakingCategory && present.contains(category) {
-            orbitKeys.append((id: category, category: category))
-        }
-
-        // Cap the ARC while someone holds the centre. The idle cluster was
-        // hardened for nine, but the speaking state puts the centre head at
-        // ~2.4× over the same arc: at eight-plus orbiters the thumbnails reduce
-        // to slivers and stack behind the speaker — crowding worst at the exact
-        // moment legibility matters most (screenshot-confirmed 2026-07-30).
-        // Idle keeps the full nine-slot cluster; the queued-thumbnail row uses
-        // the same shape of cap (see dedupedQueuedItems).
-        if speaker != nil, orbitKeys.count > Self.speakingOrbitCap {
-            orbitKeys = Array(orbitKeys.prefix(Self.speakingOrbitCap))
-        }
-        for (i, k) in orbitKeys.enumerated() {
-            out.append(Participant(id: k.id, category: k.category,
-                                   color: droneColor(for: k.category),
-                                   isCentre: false, orbitIndex: i))
-        }
+        // Only the speaker shows; the orbiting swarm of in-flight drones is gone.
         return out
     }
 

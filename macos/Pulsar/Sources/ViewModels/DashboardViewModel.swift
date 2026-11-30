@@ -68,7 +68,10 @@ final class DashboardViewModel {
     /// existing trailing linger. When showActiveAgents is OFF, drone-only
     /// in-flight activity does NOT open the panel (nothing would render).
     var panelShouldBeVisible: Bool {
-        hasRenderableContent
+        // Heads appear only when someone has something to say (Justin, 30 Nov:
+        // "Kill floating heads entirely, just pop them up when they have something
+        // to talk to me about"). Drones merely in flight no longer open the panel.
+        playback.isPlaying || playback.queuedCount > 0
     }
 
     /// Last value pushed to `onPlaybackChanged`, so we only fire on a real edge.
