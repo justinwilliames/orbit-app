@@ -72,10 +72,30 @@ struct CommandCentreView: View {
     }
 
     private var slackDivider: some View {
-        Color.clear
-            .frame(width: 6)
-            .overlay { Rectangle().fill(Color.primary.opacity(0.2)).frame(width: 1) }
+        let accent = Color(nsColor: .controlAccentColor)
+        return Color.clear
+            .frame(width: 10)
+            .overlay {
+                ZStack {
+                    Rectangle()
+                        .fill(dividerHovered || dragStartWidth != nil ? accent : Color.primary.opacity(0.2))
+                        .frame(width: dividerHovered || dragStartWidth != nil ? 3 : 1)
+                    if dividerHovered || dragStartWidth != nil {
+                        // Grip: three dots centred on the bar.
+                        VStack(spacing: 3) {
+                            ForEach(0..<3, id: \.self) { _ in
+                                Circle().fill(Color.paper).frame(width: 3, height: 3)
+                            }
+                        }
+                        .padding(.vertical, 5).padding(.horizontal, 2)
+                        .background(accent, in: Capsule())
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.12), value: dividerHovered)
+            }
             .contentShape(Rectangle())
+            .help("Drag to widen Slack, double-click to reset")
             .onHover { hovering in
                 guard hovering != dividerHovered else { return }
                 dividerHovered = hovering
@@ -85,14 +105,15 @@ struct CommandCentreView: View {
             .onDisappear {
                 if dividerHovered { NSCursor.pop(); dividerHovered = false }
             }
-            .gesture(DragGesture(coordinateSpace: .named("commandCentre"))
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("commandCentre"))
                 .onChanged { value in
                     if dragStartWidth == nil { dragStartWidth = currentSlackWidth }
                     slackWidth = min(max(320, dragStartWidth! - value.translation.width),
                                      max(320, min(720, windowWidth / 2)))
                 }
                 .onEnded { _ in dragStartWidth = nil })
-            .onTapGesture(count: 2) { slackWidth = 400 }
+            // Simultaneous so the drag recogniser never swallows the double-click.
+            .simultaneousGesture(TapGesture(count: 2).onEnded { slackWidth = 400 })
     }
 
     // MARK: Header
