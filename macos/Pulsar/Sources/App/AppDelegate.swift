@@ -107,9 +107,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         NSLog("[Pulsar] AppDelegate finished launching, floatingPanel=\(floatingPanel != nil), SSE connecting, httpServer on \(PulsarHTTPServer.migrationPort)")
+
+        // Launching Pulsar opens the Command Centre, not just the menu-bar item. After a
+        // crash (no clean-exit marker: the LaunchAgent restarted us) it opens without taking
+        // focus, so it never jumps over what the user is doing.
+        let cleanExit = FileManager.default.fileExists(atPath: Self.cleanExitMarker.path)
+        try? FileManager.default.removeItem(at: Self.cleanExitMarker)
+        commandCentre.show(activate: cleanExit)
+    }
+
+    /// Clicking the app (Dock, Finder, Spotlight) while it runs with no window open.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        commandCentre.show()
+        return true
+    }
+
+    private static var cleanExitMarker: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Pulsar/clean-exit")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        try? FileManager.default.createDirectory(at: Self.cleanExitMarker.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: Self.cleanExitMarker.path, contents: nil)
         // Stop speech FIRST — synchronously — so a mid-line quit goes quiet
         // immediately and no afplay/say child outlives the app. The audio child
         // is an INDEPENDENT process; without this it keeps playing to completion
