@@ -109,6 +109,8 @@ struct AgentSection: Identifiable, Hashable, Sendable {
 struct AgentMapSnapshot: Sendable {
     var chiefOfStaff: AgentNode?
     var sections: [AgentSection] = []
+    var workloadNodes: [AgentNode] = []
+    var tuckSessions: [TuckAway.Session] = []
     var sessionFileCount = 0
     var error: String?
 
@@ -191,7 +193,7 @@ struct CommandCentreConfig: Sendable {
             .appendingPathComponent(".claude/command-centre.json")
     }
 
-    static func load() -> (CommandCentreConfig, [String: Any]) {
+    static func load(from url: URL = url) -> (CommandCentreConfig, [String: Any]) {
         guard let data = try? Data(contentsOf: url),
               let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return (CommandCentreConfig(), [:]) }
@@ -242,13 +244,20 @@ final class AgentMapReader: @unchecked Sendable {
         let proposals: [Proposal]
         let turnOpen: Bool
         let awaitingPerson: Bool
+        let containerReferences: [String]
+        let autoArchiveExempt: Bool
     }
 
     /// A session counts as running when the app wrote its record this recently.
     static let runningWindowMs: Double = 90_000
 
-    private let appDir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Claude")
+    private let appDir: URL
+    private let configURL: URL
+
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        appDir = home.appendingPathComponent("Library/Application Support/Claude")
+        configURL = home.appendingPathComponent(".claude/command-centre.json")
+    }
     private let lock = NSLock()
     private var cache: [String: (mtime: Date, size: Int, slim: Slim)] = [:]
 
@@ -260,7 +269,7 @@ final class AgentMapReader: @unchecked Sendable {
     func build() -> AgentMapSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        let (config, _) = CommandCentreConfig.load()
+        let (config, _) = CommandCentreConfig.load(from: configURL)
         let sessionsDir = appDir.appendingPathComponent("claude-code-sessions")
         let acct = json(appDir.appendingPathComponent("config.json"))?["lastKnownAccountUuid"] as? String
         let prefs = ((json(appDir.appendingPathComponent("claude_desktop_config.json"))?["preferences"]
@@ -302,6 +311,10 @@ final class AgentMapReader: @unchecked Sendable {
             S[slim.id] = slim
         }
 
+        // Container references include archived and detached records, before seat exclusion.
+        let containerIds = Set(S.values.flatMap(\.containerReferences)
+            + [config.chiefOfStaffSessionId, config.commandCentreSessionId].compactMap { $0 })
+        let allSessions = S
         let excludedIds = Set(([config.chiefOfStaffSessionId, config.commandCentreSessionId]
             .compactMap { $0 } + config.retiredSessionIds).filter { !$0.isEmpty })
         let excluded = S.filter { id, session in
@@ -327,9 +340,9 @@ final class AgentMapReader: @unchecked Sendable {
         func state(_ s: Slim) -> AgentNode.State {
             if s.isArchived { return .archived }
             if s.category == "blocked" { return .blocked }
-            if s.category == "needs_input" || s.category == "waiting" || s.category == "review_ready" { return .waiting }
-            if s.category == "completed" { return .done }
+            if s.category == "needs_input" || s.category == "waiting" || s.category == "review_ready" || s.category == "needs_action" { return .waiting }
             if s.awaitingPerson || !s.needsAction.isEmpty { return .waiting }
+            if s.category == "completed" { return .done }
             if now - s.lastActivityAt < Self.runningWindowMs { return .running }
             // Heuristic from files alone: a turn is open but nothing has been
             // written for a while. Can misfire on sessions the app left mid-edge.
@@ -360,6 +373,22 @@ final class AgentMapReader: @unchecked Sendable {
         }
 
         var snap = AgentMapSnapshot(sessionFileCount: S.count)
+        snap.tuckSessions = allSessions.values.map { s in
+            TuckAway.Session(id: s.id, archived: s.isArchived, state: state(s), category: s.category,
+                container: containerIds.contains(s.id)
+                    || containerIds.contains(String(s.id.dropFirst(s.id.hasPrefix("local_") ? 6 : 0)))
+                    || s.cliSessionId.map { containerIds.contains($0) } == true,
+                openPR: s.openPRs > 0,
+                pendingProposal: !s.proposals.isEmpty, autoArchiveExempt: s.autoArchiveExempt,
+                needsUser: s.awaitingPerson || !s.needsAction.isEmpty, routine: s.scheduledTaskId,
+                createdAt: s.createdAt, activity: s.lastActivityAt)
+        }
+        snap.workloadNodes = S.values.filter { !$0.isArchived }.map { s in
+            AgentNode(id: s.id, title: s.title, depth: 0, role: .program, region: nil,
+                state: state(s), detail: s.detail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
+                lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
+                reviewReady: s.category == "review_ready", cliIds: s.cliIds, children: [])
+        }.sorted { $0.lastActivityAt > $1.lastActivityAt }
         // Section order from the sidebar config; membership from group assignments.
         let sectionsCfg = (((prefs["dframe-code-sections"] as? [String: Any])?[key] as? [String: Any])?["sections"]
             as? [[String: Any]]) ?? []
@@ -405,7 +434,6 @@ final class AgentMapReader: @unchecked Sendable {
                 return !seen.contains(parent)
             }
             .sorted { $0.lastActivityAt > $1.lastActivityAt }
-            .prefix(20)
             .compactMap { node($0.id, depth: 0) }
         if !otherRoots.isEmpty {
             snap.sections.append(AgentSection(
@@ -481,7 +509,13 @@ final class AgentMapReader: @unchecked Sendable {
             // A turn the user started that hasn't reached its end edge yet.
             turnOpen: ((d["latestUserFrameAt"] as? NSNumber)?.doubleValue ?? 0)
                 > ((d["lastTurnEdgeAt"] as? NSNumber)?.doubleValue ?? 0),
-            awaitingPerson: (d["interruptedAwaitingPerson"] as? Bool) ?? false)
+            awaitingPerson: (d["interruptedAwaitingPerson"] as? Bool) ?? false,
+            containerReferences: [
+                (d["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
+                (d["previousSpawnedFrom"] as? [String: Any])?["sessionId"] as? String,
+                (d["startChain"] as? [String: Any])?["firstSessionId"] as? String
+            ].compactMap { $0 },
+            autoArchiveExempt: d["autoArchiveExempt"] as? Bool ?? false)
     }
 
     /// Unresolved, unexpired proposal cards. Only ids, titles and times are
@@ -545,6 +579,80 @@ final class AgentMapStore: ObservableObject {
     @Published private(set) var snapshot = AgentMapSnapshot()
     @Published private(set) var loading = true
 
+    @Published private(set) var cleared: [String: TuckAway.Record] = [:]
+    @Published private(set) var tuckError: String?
+    private var windowOpen = false
+    private var lastTuckRun: Double = 0
+    private var tuckOnOpen = false
+    private var scrollingUntil = Date.distantPast
+    private var scrolling = false
+
+    func windowOpened() {
+        if !windowOpen || tuckError != nil {
+            tuckOnOpen = true
+            do { cleared = try TuckAway.load(); tuckError = nil }
+            catch { tuckError = "Couldn't read tucked-away sessions: \(error.localizedDescription)" }
+        }
+        windowOpen = true
+        refresh()
+    }
+
+    func windowClosed() { windowOpen = false; scrolling = false }
+
+    func workloadScrolling(_ active: Bool) {
+        scrolling = active
+        scrollingUntil = Date().addingTimeInterval(1)
+    }
+
+    func isTucked(_ id: String) -> Bool { cleared[id]?.tucked == true }
+
+    func tuck(_ id: String) {
+        guard let session = snapshot.tuckSessions.first(where: { $0.id == id }),
+              TuckAway.canTuck(session, record: cleared[id]) else { return }
+        var records = cleared
+        records[id] = TuckAway.Record(clearedAt: Date().timeIntervalSince1970 * 1000, rule: "manual", by: "user",
+                                     activityAtClear: session.activity, keep: false)
+        persist(records)
+    }
+
+    func bringBack(_ id: String) {
+        var records = cleared
+        records[id]?.clearedAt = 0
+        persist(records)
+    }
+
+    func keep(_ id: String) {
+        guard let session = snapshot.tuckSessions.first(where: { $0.id == id }) else { return }
+        var records = cleared
+        let keep = records[id]?.keep != true
+        records[id] = TuckAway.Record(clearedAt: 0, rule: "manual", by: "user", activityAtClear: session.activity, keep: keep)
+        persist(records)
+    }
+
+    private func persist(_ records: [String: TuckAway.Record]) {
+        guard tuckError == nil else { return }
+        do { try TuckAway.save(records); cleared = records }
+        catch { tuckError = "Couldn't save tucked-away sessions: \(error.localizedDescription)" }
+    }
+
+    private func updateTucked(_ snap: AgentMapSnapshot) {
+        guard tuckError == nil, snap.error == nil else { return }
+        let now = Date().timeIntervalSince1970 * 1000
+        let runRules = windowOpen && !scrolling && Date() > scrollingUntil && (tuckOnOpen || now - lastTuckRun >= 3_600_000)
+        var records = cleared
+        for session in snap.tuckSessions {
+            if var record = records[session.id], record.tucked, TuckAway.comesBack(session, record: record) {
+                record.clearedAt = 0
+                records[session.id] = record
+            } else if runRules, records[session.id]?.tucked != true,
+                      let rule = TuckAway.rule(for: session, among: snap.tuckSessions, record: records[session.id], now: now) {
+                records[session.id] = TuckAway.Record(clearedAt: now, rule: rule, by: "automatic", activityAtClear: session.activity, keep: false)
+            }
+        }
+        if runRules { lastTuckRun = now; tuckOnOpen = false }
+        if records != cleared { persist(records) }
+    }
+
     private let reader = AgentMapReader()
     private let codexProbe = CodexProbe()
     private var pollTask: Task<Void, Never>?
@@ -605,6 +713,7 @@ final class AgentMapStore: ObservableObject {
             return n
         }
         var out = snap
+        out.workloadNodes = out.workloadNodes.map(fill)
         out.chiefOfStaff = out.chiefOfStaff.map(fill)
         out.sections = out.sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill)) }
         if var chief = out.chiefOfStaff {
@@ -619,6 +728,7 @@ final class AgentMapStore: ObservableObject {
 
     private func apply(_ snap: AgentMapSnapshot) {
         // State announcements belong to the Orchestrator seat's digest; the app never speaks on its own.
+        updateTucked(snap)
         snapshot = snap
         loading = false
         onChange?(snap)

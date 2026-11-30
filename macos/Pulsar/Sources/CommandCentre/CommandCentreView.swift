@@ -514,101 +514,123 @@ struct InkCapsuleButton: ButtonStyle {
 
 // MARK: - Programs board
 
-/// One card per non-archived session, in columns or stacked sections by state.
-/// Read-only; links out to the user's own tracker when they've configured one.
 struct ProgramsBoard: View {
     @ObservedObject var store: AgentMapStore
+    @State private var expanded = Set<Column>()
+    @State private var filter: Filter = .active
 
+    private enum Filter: String, CaseIterable { case active = "Active", tucked = "Tucked away", all = "All" }
     private enum Column: String, CaseIterable {
-        case waiting = "Waiting on you", moving = "Moving", stalled = "Stalled", idle = "Idle", done = "Done"
-        static func of(_ s: AgentNode.State) -> Column {
-            switch s {
-            case .running: return .moving
-            case .stalled: return .stalled
-            case .waiting, .blocked: return .waiting
-            case .done, .archived: return .done
-            case .idle: return .idle
-            }
+        case waiting = "Waiting on you", moving = "Moving", stalled = "Stalled", idle = "Idle"
+        case done = "Done", quiet = "Gone quiet", tucked = "Tucked away"
+        var folded: Bool { self == .done || self == .quiet || self == .tucked }
+    }
+
+    private func column(_ node: AgentNode) -> Column {
+        if store.isTucked(node.id) { return .tucked }
+        if node.state == .waiting || node.state == .blocked || !node.proposals.isEmpty || node.openPRs > 0 { return .waiting }
+        if (node.state == .done || node.state == .idle),
+           Date().timeIntervalSince1970 * 1000 - node.lastActivityAt > TuckAway.quietPeriod { return .quiet }
+        switch node.state {
+        case .running: return .moving
+        case .stalled: return .stalled
+        case .done, .archived: return .done
+        case .idle: return .idle
+        case .waiting, .blocked: return .waiting
         }
     }
 
     var body: some View {
-        let snap = store.snapshot
-        let needsIds = Set(snap.needs.map { $0.session.id })
-        var programs: [(String, AgentNode)] {
-            var result: [(String, AgentNode)] = []
-            func walk(_ n: AgentNode, section: String) {
-                if n.state != .archived { result.append((section, n)) }
-                n.children.forEach { walk($0, section: section) }
-            }
-            if let chief = snap.chiefOfStaff { walk(chief, section: "Orchestrator") }
-            snap.sections.forEach { section in section.roots.forEach { walk($0, section: section.name) } }
-            return result
-        }
-        let groups = Column.allCases.map { col in
-            (col, programs.filter { needsIds.contains($0.1.id) ? col == .waiting : Column.of($0.1.state) == col })
-        }
-        let counts = groups.map { $0.1.count }
-        // Same number as the Needs you badge: waiting = sessions with an active ask; the rest of the column went quiet.
-        let activeWaiting = groups[0].1.filter { needsIds.contains($0.1.id) }.count
-        let quietWaiting = counts[0] - activeWaiting
-        let summary = "\(programs.count) sessions · \(activeWaiting) waiting · \(quietWaiting) quiet · \(counts[1]) moving · \(counts[2]) stalled · \(counts[3]) idle · \(counts[4]) done"
+        let nodes = store.snapshot.workloadNodes
+        let tuckedCount = nodes.filter { store.isTucked($0.id) }.count
         let links = CommandCentreConfig.load().0.programLinks
         VStack(alignment: .leading, spacing: 0) {
-            GeometryReader { geo in
-                if geo.size.width >= 36 + 220 * 5 + 14 * 4 {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(groups, id: \.0) { col, cards in
-                            VStack(alignment: .leading, spacing: 10) {
-                                sectionHeader(col, count: col == .waiting ? activeWaiting : cards.count, quiet: col == .waiting ? quietWaiting : 0)
-                                ScrollView {
-                                    LazyVStack(spacing: 10) {
-                                        ForEach(cards, id: \.1.id) { pair in
-                                            ProgramCard(section: pair.0, node: pair.1, state: pair.1.state,
-                                                        link: links[pair.1.id].flatMap(URL.init(string:)))
-                                        }
-                                    }
-                                }
-                            }
-                            .frame(width: columnWidth(geo.size.width), alignment: .topLeading)
-                        }
+            Text("Workload").font(.system(size: DesignTokens.TypeSize.title, weight: .semibold))
+                .padding(.horizontal, 18).padding(.top, 14)
+            Text("Your sessions, grouped")
+                .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                .padding(.horizontal, 18).padding(.top, 4)
+            if let error = store.tuckError {
+                HStack {
+                    Text(error).font(.system(size: DesignTokens.TypeSize.caption))
+                    Button("Retry") { store.windowOpened() }
+                }.padding(.horizontal, 18)
+            }
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(Column.allCases, id: \.self) { col in
+                        columnView(col, cards: nodes.filter { column($0) == col }, links: links)
                     }
-                    .padding(18)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            ForEach(groups, id: \.0) { col, cards in
-                                VStack(alignment: .leading, spacing: 10) {
-                                    sectionHeader(col, count: col == .waiting ? activeWaiting : cards.count, quiet: col == .waiting ? quietWaiting : 0)
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 240))], spacing: 10) {
-                                        ForEach(cards, id: \.1.id) { pair in
-                                            ProgramCard(section: pair.0, node: pair.1, state: pair.1.state,
-                                                        link: links[pair.1.id].flatMap(URL.init(string:)))
-                                        }
-                                    }
-                                }
-                            }
+                }.padding(18)
+            }
+            HStack(spacing: 6) {
+                ForEach(Filter.allCases, id: \.self) { choice in
+                    if choice != .active { Text("·").foregroundStyle(DesignTokens.textTertiary) }
+                    Button(choice == .tucked ? "Tucked away (\(tuckedCount))" : choice.rawValue) {
+                        filter = choice
+                        if choice == .tucked { expanded.insert(.tucked) }
+                    }
+                        .buttonStyle(.plain)
+                        .font(.system(size: DesignTokens.TypeSize.caption, weight: filter == choice ? .bold : .regular))
+                        .foregroundStyle(filter == choice ? DesignTokens.textPrimary : DesignTokens.textSecondary)
+                }
+            }.padding(.horizontal, 18).padding(.bottom, 10)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { _ in store.workloadScrolling(true) }
+        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didEndLiveScrollNotification)) { _ in store.workloadScrolling(false) }
+        .onDisappear { store.workloadScrolling(false) }
+    }
+
+    private func columnView(_ col: Column, cards: [AgentNode], links: [String: String]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                if expanded.contains(col) { expanded.remove(col) } else {
+                    expanded.insert(col)
+                    if (col == .tucked && filter == .active) || (col != .tucked && filter == .tucked) { filter = .all }
+                }
+            } label: {
+                HStack {
+                    Text("\(col.rawValue) (\(cards.count))")
+                    Spacer()
+                    if col.folded { Text(expanded.contains(col) ? "−" : "+") }
+                }
+                .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                .monospacedDigit()
+            }.buttonStyle(.plain).disabled(!col.folded)
+            if (!col.folded || expanded.contains(col)) && (filter == .all || (filter == .tucked ? col == .tucked : col != .tucked)) {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(cards) { node in
+                            ProgramCard(section: section(node.id), node: node, state: node.state,
+                                        link: links[node.id].flatMap(URL.init(string:)))
+                                .contextMenu { cardMenu(node) }
                         }
-                        .padding(18)
                     }
                 }
             }
-            Text(summary).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 18).padding(.bottom, 10)
+        }.frame(width: 260, alignment: .topLeading)
+    }
+
+    private func section(_ id: String) -> String {
+        func contains(_ node: AgentNode) -> Bool {
+            node.id == id || node.olderRuns.contains { $0.id == id } || node.children.contains(where: contains)
         }
+        return store.snapshot.sections.first { $0.roots.contains(where: contains) }?.name ?? "Session"
     }
 
-    private func sectionHeader(_ column: Column, count: Int, quiet: Int = 0) -> some View {
-        Text("\(column.rawValue) \(count)" + (quiet > 0 ? " · \(quiet) quiet" : "")).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-            .monospacedDigit().padding(.horizontal, DesignTokens.Space.xs)
+    @ViewBuilder
+    private func cardMenu(_ node: AgentNode) -> some View {
+        if store.isTucked(node.id) {
+            Button("Bring back") { store.bringBack(node.id) }
+        } else {
+            Button("Tuck away") { store.tuck(node.id) }
+                .disabled(!store.snapshot.tuckSessions.contains { $0.id == node.id && TuckAway.canTuck($0, record: store.cleared[node.id]) })
+        }
+        Toggle("Keep", isOn: Binding(
+            get: { store.cleared[node.id]?.keep == true },
+            set: { _ in store.keep(node.id) }))
     }
 
-    /// Keep the existing column widths when all five fit.
-    private func columnWidth(_ total: CGFloat) -> CGFloat {
-        let n = CGFloat(Column.allCases.count)
-        return max(220, (total - 36 - 14 * (n - 1)) / n)
-    }
 }
 
 private struct ProgramCard: View {
@@ -780,7 +802,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
         // A menu-bar (accessory) app can't own a full-screen window or appear in
         // the Dock / ⌘-Tab, so become a regular app while the window is open.
         NSApp.setActivationPolicy(.regular)
-        store.refresh()
+        store.windowOpened()
         ChiefOfStaffWebModel.shared.refreshSeat()
         Task { await setup.recheck(slack: slack) }
         window.orderFrontRegardless()
@@ -818,6 +840,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        store.windowClosed()
         if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
             AppLedger.panel(surface: "slack", visible: false)
         }
