@@ -256,6 +256,16 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         return h == "accounts.google.com" || h == "appleid.apple.com"
     }
 
+    /// Frame sources claude.ai's own Content-Security-Policy declares for sign-in checks and
+    /// billing (read from the live login page, 30 Nov 2026). Without them its browser check
+    /// ("Couldn't verify your browser") can never load. Frames only, never top-level pages.
+    private static func isClaudeFrameSource(_ url: URL) -> Bool {
+        guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        if host.hasSuffix(".claude.ai") || host.hasSuffix(".hcaptcha.com") { return true }
+        return ["challenges.cloudflare.com", "hcaptcha.com", "js.stripe.com", "m.stripe.network",
+                "b.stripecdn.com", "r.stripe.com"].contains(host)
+    }
+
     private static func isArtifactOrPreviewHost(_ url: URL) -> Bool {
         guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
         // Exact production sandbox hosts from claude.ai's frame-src CSP and
@@ -284,6 +294,11 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard !signingOut, let url = action.request.url else { return decisionHandler(.cancel) }
         let childID = ObjectIdentifier(webView)
+        // Blank and srcdoc subframes inherit the page's origin; claude.ai's sign-in check
+        // and widgets create them first. (Top-level about:blank stays limited to pop-ups.)
+        if action.targetFrame?.isMainFrame == false, url.scheme == "about" {
+            return decisionHandler(.allow)
+        }
         if url.absoluteString == "about:blank" {
             let initialChildLoad = blankPopupBootstraps.remove(childID) != nil
                 && action.targetFrame?.isMainFrame == true
@@ -295,9 +310,11 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         blankPopupBootstraps.remove(childID)
         let isSubframe = action.targetFrame?.isMainFrame == false
         let allowed = isSubframe
-            ? Self.isClaude(url) || Self.isArtifactOrPreviewHost(url)
+            ? Self.isClaude(url) || Self.isArtifactOrPreviewHost(url) || Self.isClaudeFrameSource(url)
             : Self.isAllowedDestination(url)
         guard allowed else {
+            NSLog("[Pulsar] Orchestrator panel cancelled %@ %@%@", isSubframe ? "subframe" : "page",
+                  url.host ?? url.scheme ?? "?", "/" + url.pathComponents.dropFirst().prefix(2).joined(separator: "/"))
             if url.scheme == "https", action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
             return decisionHandler(.cancel)
         }
