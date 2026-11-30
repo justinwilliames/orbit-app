@@ -203,6 +203,10 @@ struct AgentMapSnapshot: Equatable, Sendable {
         return SessionSource(id: node.id, title: node.title, section: section)
     }
 
+    func activeScope(tucked: (String) -> Bool) -> [AgentNode] {
+        requestNodes.filter { $0.state != .archived && !tucked($0.id) }
+    }
+
     var stalledCount: Int { requestNodes.filter { $0.state == .stalled }.count }
 
     var allNodes: [AgentNode] {

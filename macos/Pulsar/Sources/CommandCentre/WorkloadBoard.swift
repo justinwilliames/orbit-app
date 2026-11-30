@@ -6,7 +6,11 @@ struct WorkloadCardItem: Identifiable, Hashable {
     let node: AgentNode
     var need: NeedsItem?
     var section: String?
-    var id: String { need?.id ?? node.id }
+    var requests: [NeedsItem] = []
+    var id: String { requests.isEmpty ? (need?.id ?? node.id) : node.id }
+    var allRequests: [NeedsItem] { requests.isEmpty ? need.map { [$0] } ?? [] : requests }
+    var requestItems: [WorkloadCardItem] { allRequests.map { WorkloadCardItem(node: node, need: $0, section: section) } }
+    static func runLabel(_ count: Int) -> String { count > 99 ? "99+" : "×\(count)" }
     var summary: String { need?.text ?? (node.statusDetail.isEmpty ? node.detail : node.statusDetail) }
     var since: Double { need?.since ?? node.lastActivityAt }
     var proposal: Proposal? {
@@ -93,31 +97,37 @@ struct ProgramsBoard: View {
     private enum Filter: String, CaseIterable { case active = "Active", tucked = "Tucked away", all = "All" }
 
     @FocusState private var focusedCard: String?
-    static func columns(snapshot: AgentMapSnapshot, tucked: (String) -> Bool) -> [[WorkloadCardItem]] {
+    static func columns(snapshot: AgentMapSnapshot, tucked: (String) -> Bool, activeOnly: Bool = false) -> [[WorkloadCardItem]] {
         let requests = snapshot.requests
         let requestedIDs = Set(requests.map { $0.session.id })
         var groups: [WorkloadColumn: [WorkloadCardItem]] = [:]
         let cutoff = Date().timeIntervalSince1970 * 1000 - TuckAway.quietPeriod
-        for request in requests {
-            let column: WorkloadColumn = request.since < cutoff ? .quiet : .waiting
-            groups[column, default: []].append(WorkloadCardItem(node: request.session, need: request, section: snapshot.source(for: request.session.id)?.section))
+        let bySession = Dictionary(grouping: requests, by: { $0.session.id })
+        for sessionRequests in bySession.values {
+            let ordered = sessionRequests.sorted { $0.since == $1.since ? $0.id < $1.id : $0.since > $1.since }
+            guard let newest = ordered.first else { continue }
+            let column: WorkloadColumn = newest.since < cutoff ? .quiet : .waiting
+            groups[column, default: []].append(WorkloadCardItem(node: newest.session, need: newest,
+                section: snapshot.source(for: newest.session.id)?.section, requests: ordered))
         }
-        let background = snapshot.requestNodes.filter { !requestedIDs.contains($0.id) }
+        let activeIDs = Set(snapshot.activeScope(tucked: tucked).map(\.id))
+        let background = snapshot.requestNodes.filter { !requestedIDs.contains($0.id) && (!activeOnly || activeIDs.contains($0.id)) }
         // Routine folding is presentation only: unresolved requests above always survive it.
-        let routines = Dictionary(grouping: background) { $0.scheduledTaskId ?? $0.id }
+        let routines = Dictionary(grouping: background) {
+            ($0.scheduledTaskId ?? $0.id) + ($0.state == .archived ? ":archived" : tucked($0.id) ? ":tucked" : ":active")
+        }
         for runs in routines.values {
             guard var node = runs.max(by: { $0.lastActivityAt < $1.lastActivityAt }) else { continue }
-            node.runCount = runs.count
+            node.runCount = runs.filter { activeIDs.contains($0.id) }.count
             node.olderRuns = runs.filter { $0.id != node.id }
             let column = WorkloadColumn.classify(node, needsIDs: [], tucked: tucked(node.id))
             groups[column, default: []].append(WorkloadCardItem(node: node, section: snapshot.source(for: node.id)?.section))
         }
         return WorkloadColumn.allCases.map { column in
-            if column == .waiting || column == .quiet { return groups[column] ?? [] }
-            return (groups[column] ?? []).sorted { $0.since > $1.since }
+            return (groups[column] ?? []).sorted { $0.since == $1.since ? $0.id < $1.id : $0.since > $1.since }
         }
     }
-    private var columns: [[WorkloadCardItem]] { Self.columns(snapshot: store.snapshot, tucked: store.isTucked) }
+    private var columns: [[WorkloadCardItem]] { Self.columns(snapshot: store.snapshot, tucked: store.isTucked, activeOnly: filter == .active) }
 
     var body: some View {
         let columns = columns
@@ -214,7 +224,7 @@ struct ProgramsBoard: View {
                     ForEach(cards) { item in
                         WorkloadCard(item: item, selected: presentation.selection?.id == item.id,
                             open: { presentation.open(item, in: cards) }, focus: $focusedCard) {
-                                if item.need != nil { WorkloadActions(item: item, showsAccept: false) }
+                                if let request = item.requestItems.first { WorkloadActions(item: request) }
                             }.id(item.id).contextMenu { cardMenu(item.node) }
                     }
                 }
@@ -223,12 +233,19 @@ struct ProgramsBoard: View {
         .frame(maxWidth: compact ? .infinity : nil, alignment: .topLeading)
         .frame(width: compact ? nil : DesignTokens.Layout.column, alignment: .topLeading)
     }
+    static func countLabel(_ cards: [WorkloadCardItem]) -> String {
+        let count = cards.reduce(0) { $0 + $1.allRequests.count }
+        return count > 0 ? "\(count) requests across \(cards.count) " + (cards.count == 1 ? "session" : "sessions") : "\(cards.count) sessions"
+    }
+
     private func columnHeader(_ column: WorkloadColumn, cards: [WorkloadCardItem], open: Bool) -> some View {
-        HStack(spacing: 8) {
-            Text(column.rawValue).pulsarText(.title)
-            Text("\(cards.count) " + (cards.contains { $0.need != nil } ? "requests" : "sessions")).pulsarText(.mono)
-            Spacer(minLength: 0)
-            if column.folded { Icon(open ? .chevronDown : .chevronRight) }
+        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
+            HStack(spacing: 8) {
+                Text(column.rawValue).pulsarText(.title)
+                Spacer(minLength: 0)
+                if column.folded { Icon(open ? .chevronDown : .chevronRight) }
+            }
+            Text(Self.countLabel(cards)).pulsarText(.mono)
         }.foregroundStyle(DesignTokens.textPrimary)
     }
 
@@ -267,8 +284,8 @@ struct WorkloadCard<Actions: View>: View {
                         }
                     }
                     HStack {
-                        Text(item.proposal?.title ?? item.node.title).pulsarText(.title).lineLimit(2)
-                        if item.node.runCount > 1 { Text("×\(item.node.runCount)").pulsarText(.mono) }
+                        Text(item.requests.isEmpty ? (item.proposal?.title ?? item.node.title) : item.node.title).pulsarText(.title).lineLimit(2)
+                        if item.node.runCount > 1 { Text(WorkloadCardItem.runLabel(item.node.runCount)).pulsarText(.mono) }
                         if item.need == nil {
                             Spacer()
                             Text(relativeTime(item.since)).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
@@ -277,6 +294,9 @@ struct WorkloadCard<Actions: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !item.summary.isEmpty {
                         Text(item.summary).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                    }
+                    if item.allRequests.count > 1 {
+                        Text("\(item.allRequests.count) requests").pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                     }
                     if let section = item.namedSection {
                         Text(section).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
@@ -320,7 +340,7 @@ private struct WorkloadActions: View {
                 Text(notice).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
             }
             HStack(spacing: DesignTokens.Space.sm) {
-                Button("Reply in chat") { SessionLink.chat(item.context) }.buttonStyle(SecondaryButtonStyle()).accessibilityLabel("Reply in chat about " + item.node.title)
+                Button("Chat") { SessionLink.chat(item.context) }.buttonStyle(SecondaryButtonStyle()).accessibilityLabel("Reply in chat about " + item.node.title)
                 if showsAccept, let action = item.action {
                     Button("Accept") { sender.accept(action) }
                         .buttonStyle(SecondaryButtonStyle())
@@ -348,14 +368,21 @@ struct WorkloadInspector: View {
                     .keyboardShortcut(.cancelAction).focused($focused)
             }
             HStack {
-                Button("Previous request") { presentation.move(-1) }
-                Button("Next request") { presentation.move(1) }
+                Button("Previous session") { presentation.move(-1) }
+                Button("Next session") { presentation.move(1) }
             }.buttonStyle(SecondaryButtonStyle())
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
                     if let section = item.namedSection { Text(section).pulsarText(.label) }
-                    detail(item.need == nil ? "Now" : "Asking", item.summary)
-                    if !item.suggestion.isEmpty { detail("Send proposal to Orchestrator", item.suggestion) }
+                    if item.allRequests.isEmpty { detail("Now", item.summary) }
+                    ForEach(item.requestItems) { request in
+                        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                            detail(request.need?.kind.rawValue ?? "Asking", request.summary)
+                            Text(relativeTime(request.since)).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
+                            if !request.suggestion.isEmpty { detail("Send proposal to Orchestrator", request.suggestion) }
+                            WorkloadActions(item: request)
+                        }
+                    }
                     detail("Source report", sourceReport)
                     Text("Session report · " + Date(timeIntervalSince1970: item.node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened))
                         .pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
@@ -363,7 +390,7 @@ struct WorkloadInspector: View {
                         Link("Open source report", destination: link).buttonStyle(SecondaryButtonStyle())
                     }
                     Button("Open in Pulsar") { SessionLink.open(item.node) }.buttonStyle(SecondaryButtonStyle())
-                    WorkloadActions(item: item)
+                    if item.allRequests.isEmpty { WorkloadActions(item: item) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }

@@ -35,18 +35,18 @@ struct SpeakingStrip: View {
                         .lineLimit(1)
                 }
             } else {
-                Text("Speech history")
+                Text("Quiet")
                     .pulsarText(.label)
                     .foregroundStyle(DesignTokens.textTertiary)
             }
             Spacer(minLength: DesignTokens.Space.sm)
             Button { showsHistory.toggle() } label: {
-                Icon(.messagesSquare)
+                Icon(.list)
             }
             .buttonStyle(GhostButtonStyle())
             .foregroundStyle(DesignTokens.textSecondary)
-            .accessibilityLabel("Recent spoken lines")
-            .help("Recent spoken lines")
+            .accessibilityLabel("Speech history")
+            .help("Speech history")
             .popover(isPresented: $showsHistory) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DesignTokens.Space.md) {

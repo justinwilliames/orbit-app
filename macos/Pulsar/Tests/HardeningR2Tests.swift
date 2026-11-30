@@ -200,11 +200,11 @@ final class HardeningR2Tests: XCTestCase {
         let columns = ProgramsBoard.columns(snapshot: snapshot, tucked: { _ in true })
         let waiting = columns[WorkloadColumn.allCases.firstIndex(of: .waiting)!]
         let quiet = columns[WorkloadColumn.allCases.firstIndex(of: .quiet)!]
-        XCTAssertEqual(Set((waiting + quiet).map(\.id)), Set(snapshot.requests.map(\.id)))
-        XCTAssertEqual(waiting.count, snapshot.needsRequestCount)
-        XCTAssertEqual(quiet.filter { $0.need != nil }.count, snapshot.quietNeeds.count)
-        XCTAssertEqual((waiting + quiet).count, 72)
-        for card in waiting + quiet {
+        XCTAssertEqual(Set((waiting + quiet).flatMap(\.allRequests).map(\.id)), Set(snapshot.requests.map(\.id)))
+        XCTAssertEqual(waiting.count, snapshot.needsSessionCount)
+        XCTAssertEqual(quiet.flatMap(\.allRequests).count, snapshot.quietNeeds.count)
+        XCTAssertEqual((waiting + quiet).count, 36)
+        for card in (waiting + quiet).flatMap(\.requestItems) {
             if card.need?.kind == .proposal { XCTAssertNotNil(card.action) }
             else { XCTAssertNil(card.action) }
         }
@@ -445,7 +445,7 @@ extension HardeningR2Tests {
         XCTAssertEqual(Set(snapshot.needs.map(\.kind)), [.reviewReady, .pr])
         XCTAssertEqual(snapshot.quietNeeds.map(\.kind), [.proposal])
         let columns = ProgramsBoard.columns(snapshot: snapshot, tucked: { _ in true })
-        XCTAssertEqual(Set(columns.flatMap { $0 }.compactMap(\.need).map(\.id)), Set(snapshot.requests.map(\.id)))
+        XCTAssertEqual(Set(columns.flatMap { $0 }.flatMap(\.allRequests).map(\.id)), Set(snapshot.requests.map(\.id)))
         XCTAssertEqual(snapshot.needsRequestCount, 2)
     }
 }
@@ -466,7 +466,7 @@ extension HardeningR2Tests {
         XCTAssertEqual(snapshot.sections.flatMap(\.roots).count, 20)
         XCTAssertEqual(snapshot.requests.count, 28)
         let waiting = ProgramsBoard.columns(snapshot: snapshot, tucked: { _ in false })[0]
-        XCTAssertEqual(Set(waiting.map(\.id)), Set(snapshot.requests.map(\.id)))
+        XCTAssertEqual(Set(waiting.flatMap(\.allRequests).map(\.id)), Set(snapshot.requests.map(\.id)))
     }
     func testRestartCancellationInvalidatesAnOlderProcessQueuedTask() async throws {
         let journal = temporaryJournal()

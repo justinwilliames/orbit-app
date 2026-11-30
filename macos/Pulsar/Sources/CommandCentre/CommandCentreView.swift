@@ -119,7 +119,7 @@ struct CommandCentreView: View {
         .background(UnifiedToolbar(title: tab.rawValue,
             leading: AnyView(PulsarMark(size: DesignTokens.Layout.mark).foregroundStyle(DesignTokens.text)),
             navigation: AnyView(SegmentedNav(selection: $tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsRequestCount), (.map, "Map", 0)
+                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Map", 0)
             ])), trailing: AnyView(headerControls)))
         .background {
             Group {
@@ -216,9 +216,10 @@ struct CommandCentreView: View {
             case .map:
                 RoutingFlowView(store: store, open: { node in
                     tab = .programs
-                    let requests = store.snapshot.requests.map { WorkloadCardItem(node: $0.session, need: $0, section: store.snapshot.source(for: $0.session.id)?.section) }
-                    let item = requests.first { $0.node.id == node.id } ?? WorkloadCardItem(node: node)
-                    workload.open(item, in: requests.contains { $0.id == item.id } ? requests : [item])
+                    let columns = ProgramsBoard.columns(snapshot: store.snapshot, tucked: store.isTucked)
+                    let cards = columns.first { $0.contains { $0.node.id == node.id } } ?? []
+                    let item = cards.first { $0.node.id == node.id } ?? WorkloadCardItem(node: node)
+                    workload.open(item, in: cards.isEmpty ? [item] : cards)
                 })
                     .overlay(alignment: .bottomLeading) { mapStats.padding(DesignTokens.Space.twenty) }
             }
@@ -297,8 +298,8 @@ struct CommandCentreView: View {
     }
 
     private var mapStats: some View {
-        let live = store.snapshot.requestNodes.filter { $0.state != .archived }
-        return Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(store.snapshot.stalledCount) stalled")
+        let live = store.snapshot.activeScope(tucked: store.isTucked)
+        return Text("\(live.count) sessions · \(live.filter { $0.state == .running }.count) firing · \(live.filter { $0.state == .stalled }.count) stalled")
             .pulsarText(.mono).foregroundStyle(DesignTokens.textSecondary)
     }
 
@@ -435,7 +436,7 @@ private struct RunCount: View {
     let node: AgentNode
     var body: some View {
         if node.runCount > 1 {
-            Text("×\(node.runCount) runs").pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+            Text(WorkloadCardItem.runLabel(node.runCount) + " runs").pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 .lineLimit(1).fixedSize()
         }
     }
