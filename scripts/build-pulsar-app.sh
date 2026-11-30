@@ -89,6 +89,14 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 cp "$BINARY" "$APP_BUNDLE/Contents/MacOS/Pulsar"
 cp "$APP_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+GIT_HEAD="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
+GIT_DIRTY=false
+# Ignore only untracked design files; tracked design changes still mark the build dirty.
+if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all | sed '/^?? design\//d; /^?? "design\//d')" ]; then
+  GIT_DIRTY=true
+fi
+/usr/libexec/PlistBuddy -c "Add :PulsarGitCommit string $GIT_HEAD" "$APP_BUNDLE/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :PulsarGitDirty string $GIT_DIRTY" "$APP_BUNDLE/Contents/Info.plist"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 # Bundle resources — the app icon (Info.plist sets CFBundleIconFile=AppIcon)

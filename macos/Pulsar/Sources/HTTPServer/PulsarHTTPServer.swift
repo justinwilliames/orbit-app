@@ -195,7 +195,10 @@ final class PulsarHTTPServer: @unchecked Sendable {
         router.get("/health") { _, _ -> Response in
             return try Self.json(HealthResponse(
                 status: "ok",
-                version: "swift-2.0",
+                version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "swift-2.0",
+                git: Bundle.main.object(forInfoDictionaryKey: "PulsarGitCommit") as? String ?? "unknown",
+                dirty: (Bundle.main.object(forInfoDictionaryKey: "PulsarGitDirty") as? String) == "true",
+                pid: ProcessInfo.processInfo.processIdentifier,
                 queue_size: 0,
                 source: "swift",
             ))
@@ -1413,6 +1416,9 @@ final class PulsarHTTPServer: @unchecked Sendable {
 private struct HealthResponse: Encodable, Sendable {
     let status: String
     let version: String
+    let git: String
+    let dirty: Bool
+    let pid: Int32
     let queue_size: Int
     let source: String
 }
