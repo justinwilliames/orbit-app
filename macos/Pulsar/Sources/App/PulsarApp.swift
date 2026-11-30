@@ -25,7 +25,7 @@ private struct MenuBarLabel: View {
     @ObservedObject var store: AgentMapStore
 
     var body: some View {
-        let needs = store.snapshot.needs.count
+        let needs = store.snapshot.needsSessionCount
         HStack(spacing: 3) {
             if let glyph = OrbitGlyph.menuBar {
                 Image(nsImage: glyph).opacity(viewModel.isMuted ? 0.4 : 1)

@@ -72,7 +72,7 @@ struct CommandCentreView: View {
         .layoutPriority(1)
         let tabPicker = Picker("", selection: $tab) {
             ForEach(Tab.allCases.filter { $0 != .setup }, id: \.self) { t in
-                Text(t == .needs && !snap.needs.isEmpty ? "\(t.rawValue)  \(snap.needs.count)"
+                Text(t == .needs && snap.needsSessionCount > 0 ? "\(t.rawValue)  \(snap.needsSessionCount)"
                      : t.rawValue).tag(t)
             }
         }
@@ -202,9 +202,9 @@ private struct ChromeToggle: View {
 
 // MARK: - Shared pieces
 
-/// A rounded card outlined in its agent's colour.
+/// A rounded card coloured only by live sub-agent drones.
 struct AgentCard<Content: View>: View {
-    let drone: String
+    var drone: String? = nil
     var emphasis = false
     @ViewBuilder var content: Content
     var body: some View {
@@ -214,7 +214,8 @@ struct AgentCard<Content: View>: View {
             .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(droneColor(for: drone).opacity(emphasis ? 1 : 0.85), lineWidth: emphasis ? 2 : 1.5))
+                    .strokeBorder(drone.map { droneColor(for: $0).opacity(emphasis ? 1 : 0.85) }
+                                  ?? Color.primary.opacity(0.12), lineWidth: emphasis ? 2 : 1.5))
     }
 }
 
@@ -251,22 +252,32 @@ struct DroneFace: View {
     }
 }
 
-/// The named Pulsar agents on a session right now: its lead drone, the sub-agent
-/// drones in flight under it, and a ring on whichever one is speaking.
+/// Visible agents roll up from the session and its descendants.
 struct AgentChips: View {
     @Environment(DashboardViewModel.self) private var vm
     let node: AgentNode
     var body: some View {
-        let lead = node.role == .chiefOfStaff ? "pulsar" : node.drone
-        let speaking = node.matches(sessionRef: vm.playback.sessionRef) ? vm.playback.currentAgentCategory?.lowercased() : nil
-        HStack(spacing: 4) {
-            chip(lead, speaking: speaking == lead, lead: true)
-            ForEach(node.agents.filter { $0 != lead }, id: \.self) { chip($0, speaking: speaking == $0, lead: false) }
-            if let s = speaking, s != lead, !node.agents.contains(s) { chip(s, speaking: true, lead: false) }
+        if node.hasClaude || node.hasCodex || !node.agents.isEmpty {
+            let speaking = node.matches(sessionRef: vm.playback.sessionRef) ? vm.playback.currentAgentCategory?.lowercased() : nil
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    if node.hasClaude { neutralChip("Claude") }
+                    ForEach(node.agents, id: \.self) { chip($0, speaking: speaking == $0) }
+                    if node.hasCodex { neutralChip("Codex") }
+                }
+            }
+            .frame(height: 20)
         }
     }
 
-    private func chip(_ c: String, speaking: Bool, lead: Bool) -> some View {
+    private func neutralChip(_ name: String) -> some View {
+        Text(name).font(.system(size: 10.5, weight: .semibold))
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .lineLimit(1).fixedSize()
+    }
+
+    private func chip(_ c: String, speaking: Bool) -> some View {
         HStack(spacing: 4) {
             DroneFace(category: c, size: 16)
             Text(c.capitalized).font(.system(size: 10.5, weight: .semibold))
@@ -275,7 +286,18 @@ struct AgentChips: View {
         .padding(.leading, 2).padding(.trailing, 7).padding(.vertical, 2)
         .background(droneColor(for: c).opacity(speaking ? 0.28 : 0.12), in: Capsule())
         .overlay(Capsule().strokeBorder(droneColor(for: c).opacity(speaking ? 1 : 0), lineWidth: 1.5))
-        .help(lead ? "\(c.capitalized) leads this session" : "\(c.capitalized) is working in this session")
+        .lineLimit(1).fixedSize()
+        .help("\(c.capitalized) is working in this session")
+    }
+}
+
+private struct RunCount: View {
+    let node: AgentNode
+    var body: some View {
+        if node.runCount > 1 {
+            Text("×\(node.runCount) runs").font(.system(size: 11)).foregroundStyle(.secondary)
+                .lineLimit(1).fixedSize()
+        }
     }
 }
 
@@ -303,17 +325,27 @@ private struct EmptyState: View {
 
 struct NeedsYouView: View {
     @ObservedObject var store: AgentMapStore
+    @State private var quietExpanded = false
     var body: some View {
         let items = store.snapshot.needs
+        let quietItems = store.snapshot.quietNeeds
         if store.loading {
             ProgressView("Reading Claude sessions…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if items.isEmpty {
+        } else if items.isEmpty && quietItems.isEmpty {
             EmptyState(icon: "checkmark.circle", title: "Nothing needs you",
                        detail: "Questions, blocks, proposals and PRs from any session show up here.")
         } else {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     ForEach(items) { item in NeedsRow(item: item) }
+                    if !quietItems.isEmpty {
+                        DisclosureGroup("Gone quiet (\(Set(quietItems.map { $0.session.id }).count))", isExpanded: $quietExpanded) {
+                            LazyVStack(spacing: 10) {
+                                ForEach(quietItems) { item in NeedsRow(item: item) }
+                            }
+                            .padding(.top, 10)
+                        }
+                    }
                 }
                 .padding(18)
             }
@@ -325,7 +357,7 @@ private struct NeedsRow: View {
     let item: NeedsItem
     var body: some View {
         let n = item.session
-        AgentCard(drone: n.role == .chiefOfStaff ? "pulsar" : n.drone, emphasis: item.kind == .blocked) {
+        AgentCard(drone: n.agents.first, emphasis: item.kind == .blocked) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
@@ -334,6 +366,7 @@ private struct NeedsRow: View {
                             .foregroundStyle(item.kind == .blocked ? Color.red : .secondary)
                         Text("·").foregroundStyle(.tertiary)
                         Text(n.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        RunCount(node: n)
                         Spacer(minLength: 4)
                         Text("waiting \(ago(item.since))").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
                     }
@@ -383,9 +416,23 @@ struct ProgramsBoard: View {
     }
 
     var body: some View {
-        let programs = store.snapshot.sections.flatMap { sec in sec.roots.map { (sec.name, $0) } }
+        let snap = store.snapshot
+        let needsIds = Set(snap.needs.map { $0.session.id })
+        let programs = snap.sections.flatMap { sec in sec.roots.map { (sec.name, $0) } }
+        var waiting: [(String, AgentNode)] {
+            var result: [(String, AgentNode)] = []
+            func walk(_ n: AgentNode, section: String) {
+                if needsIds.contains(n.id) {
+                    result.append((section, n))
+                }
+                n.children.forEach { walk($0, section: section) }
+            }
+            if let chief = snap.chiefOfStaff { walk(chief, section: "Chief of Staff") }
+            snap.sections.forEach { section in section.roots.forEach { walk($0, section: section.name) } }
+            return result
+        }
         let links = CommandCentreConfig.load().0.programLinks
-        if programs.isEmpty && !store.loading {
+        if programs.isEmpty && waiting.isEmpty && !store.loading {
             EmptyState(icon: "square.grid.2x2", title: "No programs yet",
                        detail: "Group sessions into sidebar sections in Claude; each top-level session there becomes a program card.")
         } else {
@@ -393,17 +440,20 @@ struct ProgramsBoard: View {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(Column.allCases, id: \.self) { col in
-                        let cards = programs.filter { Column.of(rollup($0.1)) == col }
+                        let cards = col == .waiting ? waiting : programs.filter {
+                            !needsIds.contains($0.1.id)
+                                && Column.of($0.1.state) == col
+                        }
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text(col.rawValue).font(.system(size: 12, weight: .semibold))
-                                Text("\(cards.count)").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                                Text("\(col == .waiting ? snap.needsSessionCount : cards.count)").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
                             }
                             .padding(.horizontal, 4)
                             ScrollView {
                                 VStack(spacing: 10) {
                                     ForEach(cards, id: \.1.id) { pair in
-                                        ProgramCard(section: pair.0, node: pair.1, state: rollup(pair.1),
+                                        ProgramCard(section: pair.0, node: pair.1, state: pair.1.state,
                                                     link: links[pair.1.id].flatMap(URL.init(string:)))
                                     }
                                 }
@@ -423,15 +473,6 @@ struct ProgramsBoard: View {
         let n = CGFloat(Column.allCases.count)
         return max(220, (total - 36 - 14 * (n - 1)) / n)
     }
-
-    /// A program is as urgent as its most urgent session.
-    private func rollup(_ n: AgentNode) -> AgentNode.State {
-        var all: [AgentNode.State] = []
-        func walk(_ x: AgentNode) { all.append(x.state); x.children.forEach(walk) }
-        walk(n)
-        for s in [AgentNode.State.blocked, .waiting, .stalled, .running] where all.contains(s) { return s }
-        return n.state
-    }
 }
 
 private struct ProgramCard: View {
@@ -440,7 +481,7 @@ private struct ProgramCard: View {
     let state: AgentNode.State
     let link: URL?
     var body: some View {
-        AgentCard(drone: node.drone) {
+        AgentCard(drone: node.agents.first) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Text(section.uppercased()).font(.system(size: 9.5, weight: .bold)).tracking(0.6).foregroundStyle(.secondary)
@@ -448,7 +489,10 @@ private struct ProgramCard: View {
                     StatePill(state: state)
                 }
                 Button { SessionLink.openHostSession(node.id) } label: {
-                    Text(node.title).font(.system(size: 13, weight: .semibold)).multilineTextAlignment(.leading)
+                    HStack {
+                        Text(node.title).font(.system(size: 13, weight: .semibold)).multilineTextAlignment(.leading)
+                        RunCount(node: node)
+                    }
                 }.buttonStyle(.plain)
                 if !node.detail.isEmpty {
                     Text(node.detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(3)
@@ -543,10 +587,11 @@ struct AgentRow: View {
 
     var body: some View {
         Button { SessionLink.openHostSession(node.id) } label: {
-            AgentCard(drone: node.role == .chiefOfStaff ? "pulsar" : node.drone, emphasis: node.state == .running) {
+            AgentCard(drone: node.agents.first, emphasis: node.state == .running) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Text(node.title).font(.system(size: 13, weight: node.depth == 0 ? .semibold : .regular)).lineLimit(1)
+                        RunCount(node: node)
                         if let r = node.region {
                             Text(r).font(.system(size: 9.5, weight: .bold))
                                 .padding(.horizontal, 5).padding(.vertical, 1)

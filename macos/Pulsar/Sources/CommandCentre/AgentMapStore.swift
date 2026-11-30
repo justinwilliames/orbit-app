@@ -44,7 +44,7 @@ struct AgentNode: Identifiable, Hashable, Sendable {
 
     let id: String
     let title: String
-    let depth: Int
+    var depth: Int
     let role: Role
     let region: String?
     let state: State
@@ -54,8 +54,12 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     /// Proposal cards this session put up that the user hasn't started or dismissed.
     var proposals: [Proposal] = []
     let lastActivityAt: Double
-    /// The drone that speaks for this node's subtree (its orchestrator's drone).
-    let drone: String
+    var scheduledTaskId: String?
+    var runCount = 1
+    var olderRuns: [AgentNode] = []
+    var reviewReady = false
+    var hasClaude = false
+    var hasCodex = false
     /// Claude Code (CLI) session ids behind this desktop session — how Pulsar's
     /// sub-agent hooks and spoken lines name it.
     var cliIds: [String] = []
@@ -76,7 +80,7 @@ struct Proposal: Hashable, Sendable { let id: String; let title: String; let cre
 
 /// One thing waiting on the user, from any session.
 struct NeedsItem: Identifiable, Hashable, Sendable {
-    enum Kind: String, Sendable { case question = "Question", blocked = "Blocked", proposal = "Proposal", pr = "Pull request" }
+    enum Kind: String, Sendable { case question = "Question", reviewReady = "Review ready", blocked = "Blocked", proposal = "Proposal", pr = "Pull request" }
     let id: String
     let kind: Kind
     let session: AgentNode
@@ -84,6 +88,16 @@ struct NeedsItem: Identifiable, Hashable, Sendable {
     /// ms since epoch — when it started waiting (best available signal).
     let since: Double
     var link: URL?
+
+    var tier: Int {
+        switch kind {
+        case .blocked: return 0
+        case .question: return 1
+        case .reviewReady: return 2
+        case .pr: return 3
+        case .proposal: return 4
+        }
+    }
 }
 
 struct AgentSection: Identifiable, Hashable, Sendable {
@@ -103,15 +117,20 @@ struct AgentMapSnapshot: Sendable {
             .sorted { $0.lastActivityAt > $1.lastActivityAt }
     }
 
-    /// Everything waiting on the user, newest first: questions and blocks from
+    /// Active needs and quiet needs share the same urgency ordering.
+    var needs: [NeedsItem] { needs(quiet: false) }
+    var quietNeeds: [NeedsItem] { needs(quiet: true) }
+
+    /// Everything waiting on the user, by urgency then oldest first: questions and blocks from
     /// the session's own end-of-turn summary, unanswered proposal cards, and
     /// open PRs on sessions that have finished their part.
-    var needs: [NeedsItem] {
+    private func needs(quiet: Bool) -> [NeedsItem] {
+        let quietCutoff = Date().timeIntervalSince1970 * 1000 - 3 * 24 * 60 * 60 * 1000
         var out: [NeedsItem] = []
-        for n in allNodes where n.state != .archived {
+        for n in allNodes where n.state != .archived && (n.lastActivityAt < quietCutoff) == quiet {
             if n.state == .blocked || n.state == .waiting {
                 out.append(NeedsItem(
-                    id: "\(n.id):ask:\(n.detail.hashValue)", kind: n.state == .blocked ? .blocked : .question,
+                    id: "\(n.id):ask:\(n.detail.hashValue)", kind: n.state == .blocked ? .blocked : (n.reviewReady ? .reviewReady : .question),
                     session: n, text: n.detail.isEmpty ? "Waiting for your reply." : n.detail, since: n.lastActivityAt))
             }
             for p in n.proposals {
@@ -126,8 +145,14 @@ struct AgentMapSnapshot: Sendable {
                 }
             }
         }
-        return out.sorted { $0.since > $1.since }
+        return out.sorted {
+            if $0.tier != $1.tier { return $0.tier < $1.tier }
+            if $0.since != $1.since { return $0.since < $1.since }
+            return $0.id < $1.id
+        }
     }
+
+    var needsSessionCount: Int { Set(needs.map { $0.session.id }).count }
 
     var stalledCount: Int { allNodes.filter { $0.state == .stalled }.count }
 
@@ -191,12 +216,13 @@ struct CommandCentreConfig: Sendable {
 
 // MARK: - Reader
 
-/// Parses Claude's session files. Not an actor: owned by one serial background
-/// task in `AgentMapStore`, which is the only caller.
+/// Parses Claude's session files. Polling and manual refresh share a locked
+/// cache; both call the reader off the main thread.
 final class AgentMapReader: @unchecked Sendable {
     private struct Slim {
         let id: String
         let title: String
+        let scheduledTaskId: String?
         let createdAt: Double
         let lastActivityAt: Double
         let isArchived: Bool
@@ -218,6 +244,7 @@ final class AgentMapReader: @unchecked Sendable {
 
     private let appDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Claude")
+    private let lock = NSLock()
     private var cache: [String: (mtime: Date, size: Int, slim: Slim)] = [:]
 
     private func json(_ url: URL) -> [String: Any]? {
@@ -226,6 +253,8 @@ final class AgentMapReader: @unchecked Sendable {
     }
 
     func build() -> AgentMapSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
         let (config, _) = CommandCentreConfig.load()
         let sessionsDir = appDir.appendingPathComponent("claude-code-sessions")
         let acct = json(appDir.appendingPathComponent("config.json"))?["lastKnownAccountUuid"] as? String
@@ -292,18 +321,19 @@ final class AgentMapReader: @unchecked Sendable {
 
         func state(_ s: Slim) -> AgentNode.State {
             if s.isArchived { return .archived }
-            if now - s.lastActivityAt < Self.runningWindowMs { return .running }
             if s.category == "blocked" { return .blocked }
-            if s.awaitingPerson || s.category == "needs_input" || s.category == "review_ready" || !s.needsAction.isEmpty { return .waiting }
+            if s.category == "needs_input" || s.category == "waiting" || s.category == "review_ready" { return .waiting }
+            if s.category == "completed" { return .done }
+            if s.awaitingPerson || !s.needsAction.isEmpty { return .waiting }
+            if now - s.lastActivityAt < Self.runningWindowMs { return .running }
             // Heuristic from files alone: a turn is open but nothing has been
             // written for a while. Can misfire on sessions the app left mid-edge.
             if s.turnOpen && now - s.lastActivityAt > config.stalledAfterMinutes * 60_000 { return .stalled }
-            if s.category == "completed" { return .done }
             return .idle
         }
 
         var seen = Set<String>()
-        func node(_ id: String, depth: Int, drone: String?) -> AgentNode? {
+        func node(_ id: String, depth: Int) -> AgentNode? {
             guard !seen.contains(id), let s = S[id], live(id) else { return nil }
             seen.insert(id)
             let region = regionRegex.flatMap { re -> String? in
@@ -312,17 +342,17 @@ final class AgentMapReader: @unchecked Sendable {
                       let rr = Range(m.range(at: 1), in: s.title) else { return nil }
                 return String(s.title[rr])
             }
-            let myDrone = drone ?? Self.drone(for: id, config: config)
             let children = (kids[id] ?? [])
                 .filter { $0 != cosId }
                 .sorted { (S[$0]?.createdAt ?? 0) < (S[$1]?.createdAt ?? 0) }
-                .compactMap { node($0, depth: depth + 1, drone: myDrone) }
+                .compactMap { node($0, depth: depth + 1) }
             return AgentNode(
                 id: id, title: s.title, depth: depth,
                 role: depth == 0 ? .orchestrator : (region != nil ? .region : .program),
                 region: region, state: state(s), detail: s.detail, openPRs: s.openPRs,
                 prs: s.prs, proposals: s.proposals,
-                lastActivityAt: s.lastActivityAt, drone: myDrone, cliIds: s.cliIds, children: children)
+                lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
+                reviewReady: s.category == "review_ready", cliIds: s.cliIds, children: children)
         }
 
         var snap = AgentMapSnapshot(sessionFileCount: S.count)
@@ -330,7 +360,8 @@ final class AgentMapReader: @unchecked Sendable {
             snap.chiefOfStaff = AgentNode(
                 id: cosId, title: s.title, depth: 0, role: .chiefOfStaff, region: nil,
                 state: state(s), detail: s.detail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
-                lastActivityAt: s.lastActivityAt, drone: "pulsar", cliIds: s.cliIds, children: [])
+                lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
+                reviewReady: s.category == "review_ready", cliIds: s.cliIds, children: [])
             seen.insert(cosId)
         }
 
@@ -353,7 +384,7 @@ final class AgentMapReader: @unchecked Sendable {
                     return assignments["code:" + p] != gid
                 }
                 .sorted { (S[$0]?.lastActivityAt ?? 0) > (S[$1]?.lastActivityAt ?? 0) }
-                .compactMap { node($0, depth: 0, drone: nil) }
+                .compactMap { node($0, depth: 0) }
             snap.sections.append(AgentSection(id: gid, name: g["name"] as? String ?? "Section", roots: roots))
         }
 
@@ -367,12 +398,49 @@ final class AgentMapReader: @unchecked Sendable {
             }
             .sorted { $0.lastActivityAt > $1.lastActivityAt }
             .prefix(20)
-            .compactMap { node($0.id, depth: 0, drone: nil) }
+            .compactMap { node($0.id, depth: 0) }
         if !otherRoots.isEmpty {
             snap.sections.append(AgentSection(
                 id: "__other", name: snap.sections.isEmpty ? "Sessions" : "Other sessions", roots: otherRoots))
         }
-        return snap
+        // Full records supply counts only; they must never expand the visible tree.
+        var runCounts: [String: Int] = [:]
+        for s in S.values {
+            if let taskId = s.scheduledTaskId { runCounts[taskId, default: 0] += 1 }
+        }
+        return Self.collapse(snap, runCounts: runCounts)
+    }
+
+    private static func collapse(_ snap: AgentMapSnapshot, runCounts: [String: Int]) -> AgentMapSnapshot {
+        let groups = Dictionary(grouping: snap.allNodes.filter { $0.scheduledTaskId != nil }) { $0.scheduledTaskId! }
+        var shown = Set<String>()
+        func collapse(_ n: AgentNode, depth: Int) -> AgentNode? {
+            let runs = n.scheduledTaskId.flatMap { groups[$0] } ?? [n]
+            let sorted = runs.sorted {
+                if $0.lastActivityAt != $1.lastActivityAt { return $0.lastActivityAt > $1.lastActivityAt }
+                return $0.id < $1.id
+            }
+            guard let latest = sorted.first, shown.insert(latest.id).inserted else { return nil }
+            var result = latest
+            result.depth = depth
+            result.runCount = n.scheduledTaskId.flatMap { runCounts[$0] } ?? 1
+            result.olderRuns = sorted.dropFirst().map { run in
+                var run = run
+                run.children = []
+                return run
+            }
+            result.children = sorted.flatMap(\.children).compactMap { collapse($0, depth: depth + 1) }
+            return result
+        }
+        var out = snap
+        out.chiefOfStaff = snap.chiefOfStaff.flatMap { collapse($0, depth: 0) }
+        out.sections = snap.sections.map { section in
+            var roots = section.roots.compactMap { collapse($0, depth: 0) }
+            if section.id == "__other" { roots.sort { $0.lastActivityAt > $1.lastActivityAt } }
+            return AgentSection(id: section.id, name: section.name,
+                                roots: section.id == "__other" ? Array(roots.prefix(20)) : roots)
+        }
+        return out
     }
 
     private static func slim(_ d: [String: Any]) -> Slim? {
@@ -387,6 +455,7 @@ final class AgentMapReader: @unchecked Sendable {
         return Slim(
             id: id,
             title: (d["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled",
+            scheduledTaskId: (d["scheduledTaskId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             createdAt: (d["createdAt"] as? NSNumber)?.doubleValue ?? 0,
             lastActivityAt: (d["lastActivityAt"] as? NSNumber)?.doubleValue ?? 0,
             isArchived: d["isArchived"] as? Bool ?? false,
@@ -417,17 +486,45 @@ final class AgentMapReader: @unchecked Sendable {
             return Proposal(id: id, title: t["title"] as? String ?? "Untitled", createdAt: (t["createdAt"] as? NSNumber)?.doubleValue ?? 0)
         }
     }
+}
 
-    /// The drone cast minus Pulsar (the Chief of Staff's own voice) and the
-    /// "unknown" placeholder. Orchestrators are spread over it by a stable hash
-    /// so the same orchestrator keeps the same voice across launches.
-    static let orchestratorCast = DroneRegistry.categories.filter { $0 != "pulsar" && $0 != "unknown" }
+actor CodexProbe {
+    private var lastScan: Date?
+    private var cached = Set<String>()
+    private var inFlight: Task<Set<String>, Never>?
 
-    static func drone(for id: String, config: CommandCentreConfig) -> String {
-        if let c = config.drones[id], DroneRegistry.isDrone(c) { return c }
-        var h: UInt64 = 5381
-        for b in id.utf8 { h = (h &* 33) &+ UInt64(b) }
-        return orchestratorCast[Int(h % UInt64(orchestratorCast.count))]
+    func sessions() async -> Set<String> {
+        if let inFlight { return await inFlight.value }
+        if let lastScan, Date().timeIntervalSince(lastScan) < 15 { return cached }
+        let scan = Task.detached(priority: .utility) {
+            let process = Process()
+            let pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/ps")
+            process.arguments = ["-E", "-ww", "-A", "-o", "pid=,command="]
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            do { try process.run() } catch { return Set<String>() }
+            // Drain before waiting: the process listing can exceed the pipe buffer.
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return Set<String>() }
+            var ids = Set<String>()
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                guard line.contains("codex"), line.contains("exec") else { continue }
+                for token in line.split(whereSeparator: { $0.isWhitespace }) {
+                    let prefix = "CLAUDE_CODE_HOST_SESSION_ID="
+                    guard token.hasPrefix(prefix) else { continue }
+                    let id = String(token.dropFirst(prefix.count))
+                    if id.hasPrefix("local_"), id.count > "local_".count { ids.insert(id) }
+                }
+            }
+            return ids
+        }
+        inFlight = scan
+        cached = await scan.value
+        lastScan = Date()
+        inFlight = nil
+        return cached
     }
 }
 
@@ -445,6 +542,7 @@ final class AgentMapStore: ObservableObject {
     }
 
     private let reader = AgentMapReader()
+    private let codexProbe = CodexProbe()
     private var pollTask: Task<Void, Never>?
     private var lastStates: [String: AgentNode.State]?
     private var lastSpoken: [String: Date] = [:]
@@ -460,7 +558,8 @@ final class AgentMapStore: ObservableObject {
                 let snap = await Task.detached(priority: .utility) { reader.build() }.value
                 let drones = await DaemonAPI().fetchDrones()
                 guard let self else { return }
-                self.apply(Self.attach(drones, to: snap))
+                let codexSessions = await self.codexProbe.sessions()
+                self.apply(Self.attach(drones, to: snap, codexSessions: codexSessions))
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -476,24 +575,36 @@ final class AgentMapStore: ObservableObject {
         Task {
             let snap = await Task.detached(priority: .userInitiated) { reader.build() }.value
             let drones = await DaemonAPI().fetchDrones()
-            self.apply(Self.attach(drones, to: snap))
+            let codexSessions = await self.codexProbe.sessions()
+            self.apply(Self.attach(drones, to: snap, codexSessions: codexSessions))
         }
     }
 
     /// Put each in-flight sub-agent drone on the session that spawned it.
-    nonisolated static func attach(_ drones: [DaemonAPI.InFlightDrone], to snap: AgentMapSnapshot) -> AgentMapSnapshot {
+    nonisolated static func attach(_ drones: [DaemonAPI.InFlightDrone], to snap: AgentMapSnapshot, codexSessions: Set<String> = []) -> AgentMapSnapshot {
         var bySession: [String: [String]] = [:]
         for d in drones { if let sid = d.session_id { bySession[sid, default: []].append(d.category) } }
-        guard !bySession.isEmpty else { return snap }
         func fill(_ n: AgentNode) -> AgentNode {
             var n = n
-            n.agents = Array(Set(n.cliIds.flatMap { bySession[$0] ?? [] })).sorted()
             n.children = n.children.map(fill)
+            n.olderRuns = n.olderRuns.map(fill)
+            n.hasClaude = n.state == .running || n.children.contains { $0.hasClaude } || n.olderRuns.contains { $0.hasClaude }
+            n.hasCodex = codexSessions.contains(n.id) || n.children.contains { $0.hasCodex } || n.olderRuns.contains { $0.hasCodex }
+            let refs = [n.id, String(n.id.dropFirst(n.id.hasPrefix("local_") ? 6 : 0))] + n.cliIds
+            n.agents = Array(Set(refs.flatMap { bySession[$0] ?? [] }
+                + n.children.flatMap(\.agents) + n.olderRuns.flatMap(\.agents))).sorted()
             return n
         }
         var out = snap
         out.chiefOfStaff = out.chiefOfStaff.map(fill)
         out.sections = out.sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill)) }
+        if var chief = out.chiefOfStaff {
+            let nodes = out.sections.flatMap(\.roots)
+            chief.agents = Array(Set(chief.agents + nodes.flatMap(\.agents))).sorted()
+            chief.hasClaude = chief.hasClaude || nodes.contains { $0.hasClaude }
+            chief.hasCodex = chief.hasCodex || nodes.contains { $0.hasCodex }
+            out.chiefOfStaff = chief
+        }
         return out
     }
 
@@ -517,14 +628,13 @@ final class AgentMapStore: ObservableObject {
         onChange?(snap)
     }
 
-    /// Speak through Pulsar's own queue in the session's drone voice. At most
+    /// Speak through Pulsar's own voice queue. At most
     /// once a minute per session, so a busy session can't talk over the rest.
     private func speak(_ n: AgentNode, _ line: String) {
         guard speakUpdates else { return }
         if let t = lastSpoken[n.id], Date().timeIntervalSince(t) < 60 { return }
         lastSpoken[n.id] = Date()
         let text = String(line.trimmingCharacters(in: .whitespacesAndNewlines).prefix(220))
-        let agent = n.role == .chiefOfStaff ? "pulsar" : n.drone
-        Task { await DaemonAPI().speak(text: text, agent: agent, session: n.title, sessionRef: n.id) }
+        Task { await DaemonAPI().speak(text: text, agent: "pulsar", session: n.title, sessionRef: n.id) }
     }
 }
