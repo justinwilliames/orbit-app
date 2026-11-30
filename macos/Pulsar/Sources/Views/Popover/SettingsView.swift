@@ -17,6 +17,8 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                UserPhotoSection()
+                Divider()
                 recoveryBanners
                 Toggle("Restyle Slack", isOn: $restyleSlack)
                 Toggle("Restyle Claude", isOn: $restyleClaude)

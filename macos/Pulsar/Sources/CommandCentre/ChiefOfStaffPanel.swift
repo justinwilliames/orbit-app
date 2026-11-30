@@ -674,7 +674,7 @@ struct ChiefOfStaffPanel: View {
                         Button("Switch account") { model.signOut() }
                         Button("Sign out") { model.signOut() }
                     } label: {
-                        Icon(.circleUserRound)
+                        UserAvatar(size: DesignTokens.Layout.inlineIcon)
                     }
                     .pulsarText(.label).menuStyle(.borderlessButton)
                     .menuIndicator(.hidden).fixedSize()

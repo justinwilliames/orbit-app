@@ -180,3 +180,25 @@ struct ErrorState: View {
     let retry: () -> Void
     var body: some View { EmptyState(text: text, action: retry, actionLabel: "Retry") }
 }
+
+/// Shared local user identity, including the default person glyph.
+@MainActor
+struct UserAvatar: View {
+    let size: CGFloat
+    @ObservedObject private var photo = UserPhoto.shared
+
+    var body: some View {
+        Group {
+            if let image = photo.image {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable().scaledToFit()
+                    .foregroundStyle(DesignTokens.accentText)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityLabel("Your photo")
+    }
+}
