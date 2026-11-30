@@ -10,7 +10,8 @@ enum PanelSkin {
         var host: String { self == .slack ? "app.slack.com" : "claude.ai" }
         var probes: [String] {
             switch self {
-            case .slack: return [".p-client_workspace", ".p-workspace", ".p-workspace__sidebar", ".p-workspace__primary_view", ".p-tab_rail"]
+            // Selectors observed on the live client, 30 Nov 2026; the probe falls back if they change.
+            case .slack: return [".p-client_workspace", ".p-tab_rail", ".p-view_contents--sidebar", ".p-view_contents--primary"]
             case .claude: return ["main", "header"]
             }
         }
@@ -76,7 +77,7 @@ enum PanelSkin {
         """
         guard probesPassed else { return base }
         let surfaces = panel == .slack
-            ? [".p-client_workspace", ".p-workspace", ".p-workspace__sidebar", ".p-workspace__primary_view", ".p-tab_rail"]
+            ? [".p-client_workspace", ".p-tab_rail", ".p-view_contents--sidebar", ".p-view_contents--primary"]
             : ["main", "header"]
         let selectors = surfaces.map { "\(scope) \($0)" }.joined(separator: ", ")
         let site = """
@@ -94,8 +95,8 @@ enum PanelSkin {
         let compactRules = ["conversation", "sidebar"].map { pane in
             let root = "\(scope)[data-pulsar-pane=\(pane)]"
             return """
-            \(root) .p-workspace__primary_view { position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; height: auto !important; min-width: 0 !important; z-index: 1 !important; }
-            \(root) .p-workspace__sidebar { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 68px !important; right: 0 !important; width: auto !important; max-width: none !important; min-width: 0 !important; z-index: 10002 !important; background: var(--pulsar-surface) !important; }
+            \(root) .p-view_contents--primary { position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; height: auto !important; min-width: 0 !important; z-index: 1 !important; }
+            \(root) .p-view_contents--sidebar { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 68px !important; right: 0 !important; width: auto !important; max-width: none !important; min-width: 0 !important; z-index: 10002 !important; background: var(--pulsar-surface) !important; }
             \(root) .p-tab_rail { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; width: 68px !important; z-index: 10002 !important; background: var(--pulsar-surface) !important; }
             """
         }.joined(separator: "\n")
@@ -121,7 +122,7 @@ enum PanelSkin {
                     return;
                 }
                 const degraded = !probes.every(selector => document.querySelector(selector));
-                const workspace = document.querySelector('.p-workspace');
+                const workspace = document.querySelector('.p-client_workspace');
                 if (workspace) root.style.setProperty('--pulsar-content-top', Math.max(0, workspace.getBoundingClientRect().top) + 'px');
                 root.setAttribute('data-pulsar-panel', \(json(panel.rawValue)));
                 root.setAttribute('data-pulsar-pane', degraded ? 'stock' : pane);
@@ -137,7 +138,7 @@ enum PanelSkin {
                 if (!style) { style = document.createElement('style'); style.id = 'pulsar-skin'; (document.head || root).appendChild(style); }
                 const css = degraded ? safeCSS : siteCSS;
                 if (style.textContent !== css) style.textContent = css;
-                if (lastDegraded !== degraded) { lastDegraded = degraded; report({skinDegraded: degraded}); }
+                if (lastDegraded !== degraded) { lastDegraded = degraded; report({skinDegraded: degraded, missing: probes.filter(selector => !document.querySelector(selector))}); }
             };
             window.__pulsarSkinUpdate = (nextEnabled, nextPane) => { enabled = nextEnabled; pane = nextPane; apply(); };
             let scheduled = false;
@@ -151,6 +152,24 @@ enum PanelSkin {
                 if (event.key === 'Escape' && enabled && pane === 'sidebar') report({escape: true});
             }, true);
             apply();
+            if (\(ProcessInfo.processInfo.environment["PULSAR_SKIN_DIAG"] == "1")) setTimeout(() => {
+                // Dev-only: layout structure (tag, id, role, testid, classes) of large boxes. Never text.
+                const vw = innerWidth * innerHeight, out = [];
+                const walk = (el, depth) => {
+                    if (depth > 22 || out.length > 160) return;
+                    const r = el.getBoundingClientRect();
+                    if (r.width * r.height > vw * 0.15 || (r.left < 4 && r.width < 90 && r.height > innerHeight * 0.5)) {
+                        out.push(depth + ' ' + el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') +
+                            (el.getAttribute('role') ? '[role=' + el.getAttribute('role') + ']' : '') +
+                            (el.dataset.testid ? '[testid=' + el.dataset.testid + ']' : '') +
+                            (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).slice(0, 4).join('.') : '') +
+                            ' ' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+                    }
+                    for (const c of el.children) walk(c, depth + 1);
+                };
+                walk(document.body, 0);
+                report({diag: out});
+            }, 20000);
         })();
         """
     }
@@ -218,12 +237,14 @@ final class PanelSkinController: NSObject, ObservableObject, WKScriptMessageHand
               message.frameInfo.securityOrigin.protocol == "https", message.frameInfo.securityOrigin.host == panel.host,
               let body = message.body as? [String: Any] else { return }
         if let degraded = body["skinDegraded"] as? Bool {
-            if degraded != skinDegraded {
-                skinDegraded = degraded
-                if degraded { NSLog("[Pulsar] %@ skinDegraded; using base styles", panel.rawValue) }
-            } else if degraded { NSLog("[Pulsar] %@ skinDegraded; using base styles", panel.rawValue) }
+            skinDegraded = degraded
+            // Selector names only, never page text: lets a site layout change be diagnosed.
+            let missing = (body["missing"] as? [String] ?? []).joined(separator: " ")
+            NSLog("[Pulsar] %@ skin %@%@", panel.rawValue, degraded ? "degraded; base styles only" : "applied",
+                  missing.isEmpty ? "" : " (missing: \(missing))")
             update()
         }
+        if let diag = body["diag"] as? [String] { NSLog("[Pulsar] %@ skin diag\n%@", panel.rawValue, diag.joined(separator: "\n")) }
         if body["escape"] as? Bool == true { update(event: .escape) }
     }
 }
