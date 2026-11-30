@@ -156,7 +156,7 @@ struct CommandCentreConfig: Sendable {
     /// Minutes without activity mid-turn before a session counts as stalled.
     var stalledAfterMinutes: Double = 10
     /// Optional links from a program's session id to the user's own tracker
-    /// (Linear, Notion, Jira…). Shown on the Programs board; nothing is synced.
+    /// (Linear, Notion, Jira…). Shown on the Workload board; nothing is synced.
     var programLinks: [String: String] = [:]
 
     static var url: URL {

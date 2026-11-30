@@ -4,10 +4,10 @@ import SwiftUI
 /// The Command Centre window. Black-and-white chrome; the only colour comes from
 /// the drones, so a card's border says which named agent it belongs to.
 ///
-/// Three views over the same live data — Needs you (default), Programs, Map —
+/// Three views over the same live data — Needs you (default), Workload, Map —
 /// with Slack docked as a phone-width panel on the right.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case needs = "Needs you", programs = "Programs", map = "Map", setup = "Setup" }
+    enum Tab: String, CaseIterable { case needs = "Needs you", programs = "Workload", map = "Map", setup = "Setup" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel

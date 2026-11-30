@@ -109,7 +109,7 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   you want, and creates those sections with Claude's own tools.
 - **Needs you** (the default once set up): every question, block, proposal card and open PR
   across your sessions, newest first, with a button to open each one.
-- **Programs**: one card per program, in columns by state.
+- **Workload**: one card per session, in columns by state.
 
 - **Sessions.** Your Claude desktop app's Code sessions, grouped by its own sidebar
   sections, with orchestrators, their programs, and state (running, waiting on you,
