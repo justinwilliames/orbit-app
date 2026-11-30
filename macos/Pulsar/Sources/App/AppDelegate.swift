@@ -7,6 +7,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var floatingPanel: FloatingPanelController?
     private var httpServer: PulsarHTTPServer?
     private var aboutWindow: NSWindow?
+    fileprivate lazy var commandCentre = CommandCentreWindowController()
+    /// Direct handle for SwiftUI views: under @NSApplicationDelegateAdaptor,
+    /// `NSApp.delegate` is SwiftUI's proxy, so casting it to AppDelegate fails.
+    private(set) static weak var shared: AppDelegate?
+    /// Posted (distributed) by scripts or a Claude mod to open the Command Centre.
+    static let openCommandCentreNotification = Notification.Name("team.yourorbit.Pulsar.openCommandCentre")
     let viewModel = DashboardViewModel()
 
     // Private GitHub releases cannot serve Sparkle's unauthenticated feed.
@@ -55,6 +61,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppDelegate.shared = self
+        DistributedNotificationCenter.default().addObserver(
+            forName: AppDelegate.openCommandCentreNotification, object: nil, queue: .main
+        ) { note in
+            // Options ride in `object` (a string), which distributed notifications
+            // always deliver: "noarrange" skips tiling Claude, "nofocus" brings the
+            // window up without taking keyboard focus from the user's current app.
+            let opts = (note.object as? String ?? "").split(separator: ",").map(String.init)
+            MainActor.assumeIsolated {
+                AppDelegate.shared?.commandCentre.show(
+                    arrangeWithClaude: !opts.contains("noarrange"), activate: !opts.contains("nofocus"))
+            }
+        }
         floatingPanel = FloatingPanelController(viewModel: viewModel)
 
         viewModel.onPlaybackChanged = { [weak self] isActive in
@@ -91,6 +110,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // exits). Then stop the HTTP server so no new line can enqueue.
         LiveAudioProcesses.shared.terminateAll()
         httpServer?.stop()
+    }
+
+    /// Open the Command Centre window and tile the Claude desktop app beside it.
+    func openCommandCentre() {
+        NSLog("[Pulsar] opening Command Centre")
+        commandCentre.show(arrangeWithClaude: true)
     }
 
     func showAbout() {

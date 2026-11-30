@@ -81,6 +81,27 @@ Hover uses an explicit `.activeAlways` `NSTrackingArea` (`HoverTracker`), not
 SwiftUI's `.onHover`: Pulsar is a background app with a non-activating panel, so
 hover has to work while another app is frontmost.
 
+## Command Centre
+
+Menu bar → **Open Command Centre** opens a resizable window (`Sources/CommandCentre/`).
+The app switches to a regular activation policy while it is open (Dock, ⌘-Tab,
+native full screen) and back to menu-bar-only when it closes.
+
+- `AgentMapStore` reads `~/Library/Application Support/Claude/claude-code-sessions/<scope>/local_*.json`
+  plus `claude_desktop_config.json` → `epitaxyPrefs` (`dframe-group-scopes`, `dframe-code-sections`)
+  every 5s, read-only. Rules match the Orbit Chief of Staff mod's `data.js`: running = record
+  written in the last 90s; blocked / waiting (needs_input, review_ready, needs_action) / done / idle.
+  Rows open `claude://claude.ai/epitaxy/<local_id>`.
+- Personal settings come from `~/.claude/command-centre.json` (shared with that mod). Never
+  commit user data: the repo is public.
+- State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`
+  with the orchestrator's drone; at most once a minute per session.
+- `SlackPanel` is a top-level WKWebView (Slack sends `X-Frame-Options: SAMEORIGIN`, so no iframe).
+- `WorkspaceArranger` tiles the Claude desktop app beside the window with the Accessibility API:
+  size → position → size (a full-width window clamps position), then read back after ~1.2s
+  and retry once (Claude runs with `AXEnhancedUserInterface`, which animates moves).
+  An ad-hoc-signed rebuild invalidates the Accessibility grant; re-toggle Pulsar in Settings.
+
 ## Sub-agent Drone Swarm
 
 When Claude Code spawns sub-agents, each in-flight agent renders as a colour-coded drone orbiting Pulsar in the UI. Wired via Claude Code hooks:

@@ -88,13 +88,46 @@ Accept the hook trust prompt and start a new Codex task. Pulsar's Codex integrat
 - Supports mute, pause, skip, voice preview, model management, and speech history
 - Persists runtime state under `~/.pulsar`
 - Runs the HTTP control API only on `127.0.0.1:7865` with a local token
+- **Command Centre** (menu bar → Open Command Centre): a resizable, full-screen-capable
+  window with your Claude Code sessions, Slack, and the Claude desktop app tiled beside it.
+  See [Command Centre](#command-centre).
+
+## Command Centre
+
+One place to work all day with your agents. Open it from the menu-bar popover.
+
+- **Sessions.** Your Claude desktop app's Code sessions, grouped by its own sidebar
+  sections, with orchestrators, their programs, and state (running, waiting on you,
+  blocked, done). Click a row to jump to that session in Claude. Read from Claude's
+  local session files; Pulsar never writes to them.
+- **Drone cast.** Each top-level session in a section gets a drone voice. When a session
+  becomes blocked, starts waiting on you, or finishes, its drone says so through the
+  normal Kokoro queue. Turn this off with **Speak updates**.
+- **Slack.** app.slack.com in a panel. Sign in to any workspace once and it is remembered.
+- **Arrange with Claude.** Tiles the real Claude desktop app beside the Command Centre,
+  so nothing Claude can do is lost. Needs a one-time Accessibility grant
+  (System Settings → Privacy & Security → Accessibility → Pulsar).
+
+Optional, personal settings live in `~/.claude/command-centre.json`, never in this repo:
+
+```json
+{ "chiefOfStaffSessionId": "local_…", "regions": ["US", "EU"], "drones": { "local_…": "nova" } }
+```
+
+Without it, a starred session titled "Chief of Staff" is pinned at the top, no titles
+are tagged as regions, and drones are assigned by a stable hash. Scripts can open the
+window with a distributed notification named `team.yourorbit.Pulsar.openCommandCentre`
+(object `"noarrange"`, `"nofocus"`, or both comma-separated).
 
 ## Privacy and network access
 
 Speech text is synthesized locally and is not sent to a speech service. Pulsar makes network requests for:
 
 - the user-initiated first-time Kokoro model download from Hugging Face; and
-- the public GitHub Releases page when the user opens the update link. Sparkle's background checker stays off; updates are manual.
+- the public GitHub Releases page when the user opens the update link. Sparkle's background checker stays off; updates are manual; and
+- Slack (app.slack.com and the sign-in pages it uses) while the Command Centre's Slack panel is open. Pulsar does not read the page or its cookies.
+
+The Command Centre reads the Claude desktop app's session files on this Mac and sends nothing about them anywhere.
 
 See [docs/PRIVACY.md](docs/PRIVACY.md) for the full data-flow description.
 

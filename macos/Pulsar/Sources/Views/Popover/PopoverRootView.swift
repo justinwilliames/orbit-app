@@ -61,6 +61,7 @@ struct PopoverRootView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            commandCentreButton
             tabPicker
             tabContent
             orbitFooter
@@ -141,6 +142,22 @@ struct PopoverRootView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(.regularMaterial)
+    }
+
+    private var commandCentreButton: some View {
+        Button {
+            AppDelegate.shared?.openCommandCentre()
+        } label: {
+            Label("Open Command Centre", systemImage: "rectangle.split.2x1.fill")
+                .font(.callout.weight(.semibold))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Color.orbit)
+        .controlSize(.regular)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .help("Your sessions, Slack and the Claude app, side by side.")
     }
 
     private func openAbout() {

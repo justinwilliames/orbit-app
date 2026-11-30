@@ -53,13 +53,24 @@ for f in say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh statu
 done
 
 echo "Building release binary (this can take a minute)..."
-swift build -c release
+# The newer SwiftPM build system tries to compile MLX's .metal kernels, which
+# needs Xcode's optional Metal Toolchain. We never use those kernels — the
+# prebuilt mlx.metallib is fetched below — so without the toolchain, fall back
+# to the native build system, which skips .metal sources.
+SWIFT_BUILD_FLAGS=""
+if ! xcrun metal --version >/dev/null 2>&1; then
+  echo "Metal Toolchain not installed; building with --build-system native."
+  SWIFT_BUILD_FLAGS="--build-system native"
+fi
+# shellcheck disable=SC2086
+swift build -c release $SWIFT_BUILD_FLAGS
 
 # Ask SwiftPM where it put the products rather than guessing. Older SwiftPM uses
 # .build/<triple>/release; the one in Xcode 27 uses .build/out/Products/Release and
 # leaves .build/release as a SYMLINK to it, which find does not descend — so every
 # find-based lookup came back empty and the app shipped with no faces.
-PRODUCTS_DIR="$(swift build -c release --show-bin-path)"
+# shellcheck disable=SC2086
+PRODUCTS_DIR="$(swift build -c release $SWIFT_BUILD_FLAGS --show-bin-path)"
 BINARY="$PRODUCTS_DIR/Pulsar"
 
 # Resource bundles: flat on older SwiftPM, macOS layout (Contents/Resources/) on

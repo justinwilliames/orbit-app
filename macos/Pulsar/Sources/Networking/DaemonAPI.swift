@@ -134,6 +134,21 @@ struct DaemonAPI: Sendable {
     // MARK: - Private
 
     @discardableResult
+    // MARK: - Speech
+
+    /// Enqueue a line on Pulsar's own voice queue, tagged to a drone and the
+    /// session it is about. Best-effort: a failed post is logged, never thrown.
+    func speak(text: String, agent: String, session: String?, sessionRef: String?) async {
+        var body: [String: Any] = ["text": text, "agent": agent]
+        if let session { body["session"] = session }
+        if let sessionRef {
+            body["session_ref"] = sessionRef.hasPrefix("local_") ? String(sessionRef.dropFirst(6)) : sessionRef
+        }
+        do { _ = try await post("speak", body: body) } catch {
+            NSLog("[Pulsar] command centre speak failed: \(error.localizedDescription)")
+        }
+    }
+
     private func post(_ path: String, body: [String: Any]? = nil) async throws -> Data {
         var request = Self.authorized(baseURL.appendingPathComponent(path))
         request.httpMethod = "POST"

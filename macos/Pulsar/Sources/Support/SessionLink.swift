@@ -42,4 +42,20 @@ enum SessionLink {
         NSLog("[Pulsar] session link: opening \(url.absoluteString)")
         NSWorkspace.shared.open(url)
     }
+
+    /// The desktop app's link to one of its own Code sessions by its full
+    /// `local_…` id — the route the Claude sidebar itself uses. Same character
+    /// gate as `url(for:)`; the id comes from Claude's own session files.
+    static func sessionURL(forHostId id: String) -> URL? {
+        guard !id.isEmpty, id.count <= 80,
+              id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        return URL(string: "claude://claude.ai/epitaxy/\(id)")
+    }
+
+    static func openHostSession(_ id: String) {
+        guard let url = sessionURL(forHostId: id) else { return }
+        NSLog("[Pulsar] command centre: opening \(url.absoluteString)")
+        NSWorkspace.shared.open(url)
+    }
 }
