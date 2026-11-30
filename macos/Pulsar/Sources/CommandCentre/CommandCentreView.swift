@@ -246,7 +246,7 @@ struct CommandCentreView: View {
             ), label: "Voice", showLabel: showLabels)
                 .help("Voice: hear the Orchestrator when it speaks.")
             Button { showSlack.toggle(); AppLedger.panel(surface: "slack", visible: showSlack) } label: {
-                Icon(.messagesSquare, size: .medium)
+                SlackAppIcon(size: 18)
                     .frame(height: 14)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(showSlack ? DesignTokens.border : DesignTokens.raisedSurface, in: Capsule())

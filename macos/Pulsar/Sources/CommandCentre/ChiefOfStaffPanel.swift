@@ -10,6 +10,16 @@ import WebKit
 /// sign-in is remembered across launches and signing out clears only this panel.
 @MainActor
 final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
+    // WebKit's master-key hooks (both selector forms exist in current WebKit): answering
+    // them keeps WebKit from reading or creating its keychain item. See WebCryptoMasterKey.
+    @objc(_webCryptoMasterKeyForWebView:)
+    func webCryptoMasterKey(forWebView webView: WKWebView) -> Data? { WebCryptoMasterKey.key() }
+
+    @objc(_webCryptoMasterKeyForWebView:completionHandler:)
+    func webCryptoMasterKey(forWebView webView: WKWebView, completionHandler: @escaping (Data?) -> Void) {
+        completionHandler(WebCryptoMasterKey.key())
+    }
+
     let skin = PanelSkinController(panel: .claude)
     /// One model for the window's lifetime, so switching tabs keeps the chat loaded.
     static let shared = ChiefOfStaffWebModel()

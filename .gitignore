@@ -10,6 +10,7 @@ __pycache__/
 # Internal engineering/team-review artifacts — never publish (contain internal notes)
 design/pulsar-team-*/
 design/team-review-*/
+design/ux-review-*/
 
 # Cast pipeline working directories — large, regenerable, or superseded.
 # The APPROVED masters (generated-images/*-android-v8-aligned.png) and the

@@ -10,6 +10,16 @@ import WebKit
 /// dedicated persistent store, so it is remembered across launches.
 @MainActor
 final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKHTTPCookieStoreObserver {
+    // WebKit's master-key hooks (both selector forms exist in current WebKit): answering
+    // them keeps WebKit from reading or creating its keychain item. See WebCryptoMasterKey.
+    @objc(_webCryptoMasterKeyForWebView:)
+    func webCryptoMasterKey(forWebView webView: WKWebView) -> Data? { WebCryptoMasterKey.key() }
+
+    @objc(_webCryptoMasterKeyForWebView:completionHandler:)
+    func webCryptoMasterKey(forWebView webView: WKWebView, completionHandler: @escaping (Data?) -> Void) {
+        completionHandler(WebCryptoMasterKey.key())
+    }
+
     let skin = PanelSkinController(panel: .slack)
     static let home = URL(string: "https://app.slack.com/client")!
     // The identifier keeps login stable across rebuilds and separate from future panels (claude.ai).
@@ -482,13 +492,25 @@ struct SlackPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if skin.pane != .stock {
-                    Button { skin.toggle() } label: { Icon(.panelLeft) }
-                        .buttonStyle(.borderless)
-                        .help("Toggle channels and direct messages")
+                    Button { skin.toggle() } label: {
+                        let open = skin.pane == .sidebar
+                        HStack(spacing: DesignTokens.Space.xs) {
+                            Icon(.panelLeft)
+                            Text("Channels").font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                        }
+                        .foregroundStyle(open ? DesignTokens.surface : DesignTokens.textPrimary)
+                        .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
+                        .background(open ? DesignTokens.accent : DesignTokens.raisedSurface,
+                                    in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small))
+                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.small)
+                            .strokeBorder(open ? Color.clear : DesignTokens.border, lineWidth: 1))
+                    }
+                        .buttonStyle(.plain)
+                        .help(skin.pane == .sidebar ? "Hide channels and DMs (Esc)" : "Show channels and DMs")
                         .accessibilityLabel("Toggle channels and direct messages")
                         .accessibilityValue(skin.pane == .sidebar ? "Open" : "Closed")
                 }
-                Icon(.messagesSquare)
+                SlackAppIcon(size: 14)
                 Text("Slack").font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                 if let workspace = model.workspaceName {
                     Text(workspace).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
@@ -543,5 +565,24 @@ struct SlackPanel: View {
                 .onChange(of: geometry.size.width) { _, width in skin.resize(width) }
         })
         .background(DesignTokens.surface)
+    }
+}
+
+// Slack's own app icon from the installed Slack app (the user asked for the real icon, not a glyph).
+struct SlackAppIcon: View {
+    let size: CGFloat
+    private static let icon: NSImage? = NSWorkspace.shared
+        .urlForApplication(withBundleIdentifier: "com.tinyspeck.slackmacgap")
+        .map { NSWorkspace.shared.icon(forFile: $0.path) }
+
+    var body: some View {
+        Group {
+            if let icon = Self.icon {
+                Image(nsImage: icon).resizable().scaledToFit()
+            } else {
+                Icon(.messagesSquare, size: .medium)
+            }
+        }
+        .frame(width: size, height: size)
     }
 }

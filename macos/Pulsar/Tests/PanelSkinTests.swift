@@ -69,3 +69,14 @@ final class PanelSkinTests: XCTestCase {
         XCTAssertTrue(script.contains("degraded ? safeCSS : siteCSS"))
     }
 }
+
+extension PanelSkinTests {
+    // Lets CI or a developer syntax-check the injected script with `node --check`.
+    func testScriptCanBeDumped() throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_DUMP_SKIN_JS"] else { return }
+        for panel in [PanelSkin.Panel.slack, .claude] {
+            try PanelSkin.script(panel: panel, enabled: true, pane: .sidebar)
+                .write(toFile: path + "-\(panel.rawValue).js", atomically: true, encoding: .utf8)
+        }
+    }
+}

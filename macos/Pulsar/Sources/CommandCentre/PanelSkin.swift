@@ -77,7 +77,8 @@ enum PanelSkin {
         """
         guard probesPassed else { return base }
         let surfaces = panel == .slack
-            ? [".p-client_workspace", ".p-tab_rail", ".p-view_contents--sidebar", ".p-view_contents--primary"]
+            // Not the rail or sidebar: Slack themes them light-on-dark, so a Pulsar surface there hides the text.
+            ? [".p-client_workspace", ".p-view_contents--primary"]
             : ["main", "header"]
         let selectors = surfaces.map { "\(scope) \($0)" }.joined(separator: ", ")
         let site = """
@@ -96,8 +97,8 @@ enum PanelSkin {
             let root = "\(scope)[data-pulsar-pane=\(pane)]"
             return """
             \(root) .p-view_contents--primary { position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; height: auto !important; min-width: 0 !important; z-index: 1 !important; }
-            \(root) .p-view_contents--sidebar { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 68px !important; right: 0 !important; width: auto !important; max-width: none !important; min-width: 0 !important; z-index: 10002 !important; background: var(--pulsar-surface) !important; }
-            \(root) .p-tab_rail { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; width: 68px !important; z-index: 10002 !important; background: var(--pulsar-surface) !important; }
+            \(root) .p-view_contents--sidebar { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: auto !important; max-width: none !important; min-width: 0 !important; z-index: 10002 !important; background: var(--pulsar-slack-sidebar, transparent) !important; opacity: 1 !important; }
+            \(root) .p-tab_rail { display: none !important; }
             """
         }.joined(separator: "\n")
         return base + "\n" + site + "\n\(compact) { overflow: hidden; }\n" + compactRules
@@ -113,7 +114,7 @@ enum PanelSkin {
             const probes = \(json(probes ?? panel.probes));
             const safeCSS = \(json(stylesheet(panel: panel, probesPassed: false)));
             const siteCSS = \(json(stylesheet(panel: panel, probesPassed: true)));
-            let enabled = \(enabled), pane = \(json(pane.rawValue)), lastDegraded;
+            let enabled = \(enabled), pane = \(json(pane.rawValue)), lastDegraded, lastProbedPane = null, lastProbeAt = 0;
             const report = value => window.webkit.messageHandlers.pulsarSkin.postMessage(value);
             const apply = () => {
                 if (!enabled) {
@@ -121,9 +122,11 @@ enum PanelSkin {
                     root.removeAttribute('data-pulsar-panel'); root.removeAttribute('data-pulsar-pane');
                     return;
                 }
-                const degraded = !probes.every(selector => document.querySelector(selector));
+                let degraded = !probes.every(selector => document.querySelector(selector));
                 const workspace = document.querySelector('.p-client_workspace');
                 if (workspace) root.style.setProperty('--pulsar-content-top', Math.max(0, workspace.getBoundingClientRect().top) + 'px');
+                const themeBg = document.querySelector('.p-theme_background');
+                if (themeBg) root.style.setProperty('--pulsar-slack-sidebar', getComputedStyle(themeBg).backgroundColor);
                 root.setAttribute('data-pulsar-panel', \(json(panel.rawValue)));
                 root.setAttribute('data-pulsar-pane', degraded ? 'stock' : pane);
                 // Only noninteractive branding leaves may disappear; header controls stay reachable.
@@ -138,15 +141,35 @@ enum PanelSkin {
                 if (!style) { style = document.createElement('style'); style.id = 'pulsar-skin'; (document.head || root).appendChild(style); }
                 const css = degraded ? safeCSS : siteCSS;
                 if (style.textContent !== css) style.textContent = css;
+                // Legibility probe: if sidebar text falls below WCAG AA (4.5:1) against what is
+                // actually behind it, drop to Slack's stock layout rather than show unreadable text.
+                const probeNow = Date.now();
+                if (!degraded && \(panel == .slack ? "true" : "false") && (pane !== lastProbedPane || probeNow - lastProbeAt > 10000)) {
+                    lastProbedPane = pane; lastProbeAt = probeNow;
+                    const lum = c => { const m = c.match(/[\\d.]+/g); if (!m) return null;
+                        const [r, g, b] = m.slice(0, 3).map(v => { v = v / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+                        return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+                    const bgOf = el => { for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor;
+                        const a = (c.match(/[\\d.]+/g) || [])[3]; if (c && c !== 'transparent' && (a === undefined || +a > 0.5)) return c; } return null; };
+                    const name = document.querySelector('.p-view_contents--sidebar .p-channel_sidebar__name, .p-view_contents--sidebar [data-qa="channel_sidebar_name"]');
+                    if (name && name.getClientRects().length) {
+                        const fg = lum(getComputedStyle(name).color), bg = lum(bgOf(name) || 'rgb(255,255,255)');
+                        if (fg !== null && bg !== null) {
+                            const ratio = (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+                            if (ratio < 4.5) { degraded = true; root.setAttribute('data-pulsar-pane', 'stock'); style.textContent = safeCSS; }
+                        }
+                    }
+                }
                 if (lastDegraded !== degraded) { lastDegraded = degraded; report({skinDegraded: degraded, missing: probes.filter(selector => !document.querySelector(selector))}); }
             };
             window.__pulsarSkinUpdate = (nextEnabled, nextPane) => { enabled = nextEnabled; pane = nextPane; apply(); };
-            let scheduled = false;
+            // Streaming chat and Slack's live UI mutate the DOM constantly; re-applying on
+            // every frame made both panels sluggish. A trailing debounce on structure only.
+            let timer = null;
             new MutationObserver(() => {
-                if (scheduled) return;
-                scheduled = true; requestAnimationFrame(() => { scheduled = false; apply(); });
-            }).observe(root, {childList: true, subtree: true, attributes: true,
-                attributeFilter: ['class', 'role', 'data-testid', 'tabindex', 'contenteditable']});
+                if (timer) clearTimeout(timer);
+                timer = setTimeout(() => { timer = null; apply(); }, 600);
+            }).observe(root, {childList: true, subtree: true});
             window.addEventListener('resize', apply);
             document.addEventListener('keydown', event => {
                 if (event.key === 'Escape' && enabled && pane === 'sidebar') report({escape: true});
