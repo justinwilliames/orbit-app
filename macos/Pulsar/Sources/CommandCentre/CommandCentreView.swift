@@ -19,13 +19,23 @@ struct CommandCentreView: View {
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
 
-    @AppStorage("commandCentre.slackWidth") private var slackWidth = 400.0
+    /// Slack's share of the window (0.5 = 50/50), so the split holds as the window resizes.
+    @AppStorage("commandCentre.slackRatio") private var slackRatio = 0.5
     @State private var windowWidth: CGFloat = 1280
     @State private var dragStartWidth: CGFloat?
     @State private var dividerHovered = false
 
     private var currentSlackWidth: CGFloat {
-        min(max(320, slackWidth), max(320, min(720, windowWidth / 2)))
+        clampedSlackWidth(windowWidth * slackRatio)
+    }
+
+    /// Either side can be the big one; each keeps at least 320pt.
+    private func clampedSlackWidth(_ w: CGFloat) -> CGFloat {
+        Self.clampSplit(w, window: windowWidth)
+    }
+
+    static func clampSplit(_ w: CGFloat, window: CGFloat) -> CGFloat {
+        min(max(320, w), max(320, window - 320))
     }
 
     var body: some View {
@@ -66,7 +76,7 @@ struct CommandCentreView: View {
             setup.recheck()
             if !setup.requiredDone { tab = .setup }
         }
-        .frame(minWidth: showSlack ? 420 + currentSlackWidth : 520, minHeight: 520)
+        .frame(minWidth: showSlack ? 640 : 520, minHeight: 520)
         .background(Color.paper)
         .tint(.primary)
     }
@@ -95,7 +105,7 @@ struct CommandCentreView: View {
                 .animation(.easeOut(duration: 0.12), value: dividerHovered)
             }
             .contentShape(Rectangle())
-            .help("Drag to widen Slack, double-click to reset")
+            .help("Drag to resize Slack, double-click for 50/50")
             .onHover { hovering in
                 guard hovering != dividerHovered else { return }
                 dividerHovered = hovering
@@ -108,12 +118,12 @@ struct CommandCentreView: View {
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("commandCentre"))
                 .onChanged { value in
                     if dragStartWidth == nil { dragStartWidth = currentSlackWidth }
-                    slackWidth = min(max(320, dragStartWidth! - value.translation.width),
-                                     max(320, min(720, windowWidth / 2)))
+                    let w = clampedSlackWidth(dragStartWidth! - value.translation.width)
+                    slackRatio = windowWidth > 0 ? Double(w / windowWidth) : 0.5
                 }
                 .onEnded { _ in dragStartWidth = nil })
             // Simultaneous so the drag recogniser never swallows the double-click.
-            .simultaneousGesture(TapGesture(count: 2).onEnded { slackWidth = 400 })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { slackRatio = 0.5 })
     }
 
     // MARK: Header
