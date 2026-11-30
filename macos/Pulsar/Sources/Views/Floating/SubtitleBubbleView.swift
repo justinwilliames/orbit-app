@@ -43,19 +43,6 @@ struct SubtitleBubbleView: View {
     /// "Meridian" alone means nothing to anyone who has not memorised the cast.
     var speakerRole: String? = nil
 
-    /// The bubble's effective fill: the dark base blended with the 30% speaker
-    /// wash that sits on top of it. Approximated rather than sampled because the
-    /// real fill is a gradient — this takes the LIGHTER end, so the correction is
-    /// judged against the hardest case rather than the friendliest.
-    private var bubbleFillApprox: NSColor {
-        let base = NSColor(srgbRed: 0.14, green: 0.14, blue: 0.26, alpha: 1)
-        guard let acc = NSColor(activeColor).usingColorSpace(.sRGB) else { return base }
-        return NSColor(srgbRed: base.redComponent * 0.7 + acc.redComponent * 0.3,
-                       green: base.greenComponent * 0.7 + acc.greenComponent * 0.3,
-                       blue: base.blueComponent * 0.7 + acc.blueComponent * 0.3,
-                       alpha: 1)
-    }
-
     /// Bubble box max width. Widened so a long line wraps into a SHORT, readable
     /// block instead of a tall narrow column (which stacked ~13 lines and ran off
     /// the bottom of the screen). The hosting panel is this same width; the caption
@@ -129,23 +116,16 @@ struct SubtitleBubbleView: View {
                     Text(speakerName.uppercased())
                         .font(.system(size: 9, weight: .heavy, design: .rounded))
                         .tracking(1.2)
-                        // Contrast-corrected, not raw. The accent is chosen to be
-                        // distinct against BLACK portraits; the bubble is a dark
-                        // base plus a 30% wash of that same accent, so a dark
-                        // drone colour lands on a background made of itself.
-                        // Measured against that fill: Meridian 1.96:1, Pulsar
-                        // 2.29, Atlas 2.77 — all under the 3:1 floor, and those
-                        // are exactly the three that were hard to read.
-                        .foregroundStyle(activeColor.legible(on: bubbleFillApprox, target: 4.5))
+                        .foregroundStyle(activeColor.legible(on: .windowBackgroundColor))
                     if let speakerRole {
                         Text("·").font(.system(size: 9, weight: .heavy))
-                            .foregroundStyle(.white.opacity(0.35))
+                            .foregroundStyle(.tertiary)
                         Text(speakerRole.uppercased())
                             .font(.system(size: 9, weight: .semibold, design: .rounded))
                             .tracking(0.9)
                             // Quieter than the name: the role is context, not the
                             // headline, and two elements at equal weight fight.
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -166,7 +146,7 @@ struct SubtitleBubbleView: View {
     private func captionText(_ s: String) -> some View {
         Text(s)
             .font(.system(size: 12, weight: .medium, design: .rounded))
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)   // no truncation — wrap fully
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -175,26 +155,8 @@ struct SubtitleBubbleView: View {
     // MARK: - Glass + glow (matched to the head)
 
     private var bubbleBackground: some View {
-        // ONE shape for box + tail so the tail is genuinely part of the bubble.
-        // The base stays a dark gradient for TEXT LEGIBILITY, but the bottom stop
-        // is pulled toward the speaker's colour and a stronger colour wash sits on
-        // top — so the bubble OBVIOUSLY reads as the active speaker's hue at a
-        // glance (azure for Sentinel, indigo for Pulsar) rather than a faint tint.
-        let shape = SpeechBubbleShape(tailOnTop: tailEdge == .top, tailHeight: tailHeight)
-        return shape
-            // Dark base for text legibility…
-            .fill(LinearGradient(
-                colors: [Color(.sRGB, red: 0.14, green: 0.14, blue: 0.26, opacity: 1),
-                         Color(.sRGB, red: 0.09, green: 0.09, blue: 0.18, opacity: 1)],
-                startPoint: .top, endPoint: .bottom))
-            // …then a strong speaker-colour wash so the hue reads at a glance:
-            // a flat tint plus a brighter top-down gradient of the same colour.
-            .overlay { shape.fill(core.opacity(0.30)) }
-            .overlay {
-                shape.fill(LinearGradient(
-                    colors: [core.opacity(0.30), core.opacity(0.12)],
-                    startPoint: .top, endPoint: .bottom))
-            }
+        SpeechBubbleShape(tailOnTop: tailEdge == .top, tailHeight: tailHeight)
+            .fill(Color.paper)
     }
 
     /// Identical recipe to `FloatingPortraitView.rimGlow`: a soft, bright rim

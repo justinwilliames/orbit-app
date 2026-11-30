@@ -318,7 +318,7 @@ struct AgentCard<Content: View>: View {
             .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(drone.map { droneColor(for: $0).opacity(emphasis ? 1 : 0.85) }
+                    .strokeBorder(drone.map { droneColor(for: $0) }
                                   ?? Color.primary.opacity(0.12), lineWidth: emphasis ? 2 : 1.5))
     }
 }
@@ -388,7 +388,7 @@ struct AgentChips: View {
             if speaking { Image(systemName: "waveform").font(.system(size: 9, weight: .bold)).symbolEffect(.variableColor.iterative) }
         }
         .padding(.leading, 2).padding(.trailing, 7).padding(.vertical, 2)
-        .background(droneColor(for: c).opacity(speaking ? 0.28 : 0.12), in: Capsule())
+        .background(droneColor(for: c).opacity(speaking ? 0.12 : 0.08), in: Capsule())
         .overlay(Capsule().strokeBorder(droneColor(for: c).opacity(speaking ? 1 : 0), lineWidth: 1.5))
         .lineLimit(1).fixedSize()
         .help("\(c.capitalized) is working in this session")

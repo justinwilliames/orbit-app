@@ -188,14 +188,14 @@ enum DroneRegistry {
         return drone.voice
     }
 
-    /// The colour for a given category. Returns the drone's locked colour for a
+    /// The colour for a given category. Returns the drone's adaptive accent for a
     /// known drone; otherwise the default Pulsar indigo (`.pulsarGlowLight`) for
     /// "pulsar", nil, or any unknown/unrecognised category.
     static func droneColor(for category: String?) -> Color {
         guard let category, let drone = byCategory[category.lowercased()] else {
-            return .pulsarGlowLight
+            return Color.pulsarGlowLight.legible(on: .windowBackgroundColor)
         }
-        return drone.color
+        return drone.color.legible(on: .windowBackgroundColor)
     }
 
     /// Whether `category` names an actual drone (not Pulsar / nil / unknown).
@@ -257,19 +257,6 @@ func droneMotion(for category: String?) -> DroneRegistry.MotionTrait {
 
 // MARK: - Legible-on-surface accents
 
-/// A drone's accent adjusted until it is READABLE AS TEXT on the current surface.
-///
-/// The cast palette is chosen for mutual distinctness against a BLACK portrait
-/// background. That is a different job from being legible as small text on a light
-/// panel, and measured against white the raw accents are indefensible: six of ten
-/// fail even the 3:1 large-text bar, and Echo's lime sits at 1.29:1 — effectively
-/// invisible. Colour is also the ONLY channel carrying the role label, so a reader
-/// who cannot resolve it loses the information entirely.
-///
-/// So the identity (hue) is preserved and only the lightness moves, stepping the
-/// colour darker on a light surface (or lighter on a dark one) until it clears the
-/// WCAG AA contrast bar. The portrait ring and glow keep the raw accent, because
-/// there it sits on black and is decoration rather than text.
 extension Color {
     /// Relative luminance per WCAG 2.1.
     private static func luminance(_ c: NSColor) -> Double {
@@ -288,29 +275,29 @@ extension Color {
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
 
-    /// This colour, darkened or lightened just enough to reach `target` contrast
-    /// against `background`. Hue and saturation are untouched, so the drone stays
-    /// recognisably itself.
     func legible(on background: NSColor, target: Double = 4.5) -> Color {
-        guard let base = NSColor(self).usingColorSpace(.sRGB) else { return self }
-        if Color.contrast(base, background) >= target { return self }
-
-        // Darken on a light surface, lighten on a dark one.
-        let goDarker = Color.luminance(background) > 0.5
-        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        base.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-
-        var best = base
-        for step in 1...20 {
-            let f = CGFloat(step) / 20
-            let nb = goDarker ? b * (1 - f) : b + (1 - b) * f
-            // Deepening a colour without lifting saturation reads as muddy grey.
-            let ns = goDarker ? min(1, s + f * 0.25) : max(0, s - f * 0.35)
-            let candidate = NSColor(hue: h, saturation: ns, brightness: nb, alpha: a)
-            guard let srgb = candidate.usingColorSpace(.sRGB) else { continue }
-            best = srgb
-            if Color.contrast(srgb, background) >= target { break }
-        }
-        return Color(nsColor: best)
+        let source = NSColor(self)
+        // Resolve both colours inside the provider so corrections survive live appearance changes.
+        return Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+            var result = source
+            appearance.performAsCurrentDrawingAppearance {
+                guard let base = source.usingColorSpace(.sRGB),
+                      let surface = background.usingColorSpace(.sRGB) else { return }
+                result = base
+                guard Color.contrast(base, surface) < target else { return }
+                let endpoint: CGFloat = Color.luminance(surface) > 0.5 ? 0 : 1
+                // Mixing toward black or white preserves hue, including fully saturated navy.
+                for step in 1...100 {
+                    let fraction = CGFloat(step) / 100
+                    let candidate = NSColor(srgbRed: base.redComponent + (endpoint - base.redComponent) * fraction,
+                                            green: base.greenComponent + (endpoint - base.greenComponent) * fraction,
+                                            blue: base.blueComponent + (endpoint - base.blueComponent) * fraction,
+                                            alpha: 1)
+                    result = candidate
+                    if Color.contrast(candidate, surface) >= target { break }
+                }
+            }
+            return result
+        }))
     }
 }

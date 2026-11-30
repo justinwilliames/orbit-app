@@ -121,7 +121,7 @@ struct PortraitView: View {
                     // shape and the speaking border suddenly read twice as heavy.
                     // 1pt restores the weight that was actually on screen before.
                     squircle
-                        .strokeBorder(voiceColor.opacity(0.6), lineWidth: 1)
+                        .strokeBorder(voiceColor.legible(on: .windowBackgroundColor), lineWidth: 1)
                         .shadow(color: voiceColor.opacity(0.4), radius: 6)
                 }
             }
@@ -176,11 +176,11 @@ struct PortraitView: View {
 
     @ViewBuilder private var fallback: some View {
         squircle
-            .fill(voiceColor.opacity(0.3))
+            .fill(voiceColor.opacity(0.12))
             .overlay {
                 Text(String(voiceName.prefix(1)).uppercased())
                     .font(.system(size: size * 0.4, weight: .bold))
-                    .foregroundStyle(voiceColor)
+                    .foregroundStyle(.primary)
             }
     }
 

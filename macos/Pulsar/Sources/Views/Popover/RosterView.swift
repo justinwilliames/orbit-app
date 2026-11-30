@@ -138,7 +138,7 @@ struct RosterView: View {
                 .fill(member.color.opacity(0.08))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(member.color.opacity(0.25), lineWidth: 1)
+                        .strokeBorder(member.color.legible(on: .windowBackgroundColor), lineWidth: 1)
                 )
         )
     }
@@ -158,17 +158,17 @@ struct RosterView: View {
                     .aspectRatio(contentMode: .fill)
             } else {
                 squircle
-                    .fill(member.color.opacity(0.3))
+                    .fill(member.color.opacity(0.12))
                     .overlay(
                         Text(String(member.name.prefix(1)))
                             .font(.system(size: size * 0.4, weight: .bold))
-                            .foregroundStyle(member.color)
+                            .foregroundStyle(.primary)
                     )
             }
         }
         .frame(width: size, height: size)
         .clipShape(squircle)
-        .overlay(squircle.strokeBorder(member.color.opacity(0.6), lineWidth: 1.5))
+        .overlay(squircle.strokeBorder(member.color.legible(on: .windowBackgroundColor), lineWidth: 1.5))
         .shadow(color: member.color.opacity(0.5), radius: 6)
     }
 }

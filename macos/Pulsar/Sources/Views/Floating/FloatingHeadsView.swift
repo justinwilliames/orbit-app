@@ -333,13 +333,13 @@ struct FloatingHeadsView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .foregroundStyle(.white.opacity(0.95))
+        .foregroundStyle(.primary)
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
         .frame(maxWidth: Self.headZoneWidth - 60)
         .fixedSize(horizontal: true, vertical: false)
-        .background(.black.opacity(0.55), in: Capsule())
-        .overlay(Capsule().strokeBorder(tint.opacity(0.55), lineWidth: 0.75))
+        .background(Color.paper, in: Capsule())
+        .overlay(Capsule().strokeBorder(tint, lineWidth: 0.75))
         .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
 
         if let ref = sessionRef {
