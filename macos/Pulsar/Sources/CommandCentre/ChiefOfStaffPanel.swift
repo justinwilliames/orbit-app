@@ -10,6 +10,7 @@ import WebKit
 /// sign-in is remembered across launches and signing out clears only this panel.
 @MainActor
 final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
+    let skin = PanelSkinController(panel: .claude)
     /// One model for the window's lifetime, so switching tabs keeps the chat loaded.
     static let shared = ChiefOfStaffWebModel()
     static let home = URL(string: "https://claude.ai/code")!
@@ -106,7 +107,9 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        skin.install(in: config)
         let wv = PanelWebView(frame: .zero, configuration: config)
+        skin.attach(wv)
         wv.customUserAgent = Self.userAgent
         wv.navigationDelegate = self
         wv.uiDelegate = self
@@ -560,7 +563,7 @@ struct ChiefOfStaffPanel: View {
                     .overlay {
                         if model.needsReconnect {
                             SurfaceError(message: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }
-                        } else if model.loading { SurfaceLoading(message: "Loading Orchestrator…") }
+                        } else if !model.hasFinishedInitialLoad { SurfaceLoading(message: "Loading Orchestrator…") }
                     }
             } else {
                 SurfaceLoading(message: "Loading Orchestrator…")

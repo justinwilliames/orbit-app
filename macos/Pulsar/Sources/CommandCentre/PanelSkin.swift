@@ -1,0 +1,238 @@
+import AppKit
+import SwiftUI
+import WebKit
+
+enum PanelSkin {
+    enum Panel: String {
+        case slack, claude
+
+        var defaultsKey: String { "commandCentre.restyle" + (self == .slack ? "Slack" : "Claude") }
+        var host: String { self == .slack ? "app.slack.com" : "claude.ai" }
+        var probes: [String] {
+            switch self {
+            case .slack: return [".p-client_workspace", ".p-workspace", ".p-workspace__sidebar", ".p-workspace__primary_view", ".p-tab_rail"]
+            case .claude: return ["main", "header"]
+            }
+        }
+    }
+
+    enum Mode { case light, dark }
+    enum Pane: String { case stock, conversation, sidebar }
+    enum Event { case none, toggle, navigation, escape }
+
+    static func compactPane(width: CGFloat, overlayOpen: Bool, event: Event = .none,
+                            enabled: Bool = true, degraded: Bool = false) -> Pane {
+        guard enabled, !degraded, width < 700 else { return .stock }
+        switch event {
+        case .navigation, .escape: return .conversation
+        case .toggle: return overlayOpen ? .conversation : .sidebar
+        case .none: return overlayOpen ? .sidebar : .conversation
+        }
+    }
+
+    static func conversationID(_ url: URL?) -> String? {
+        guard let url, url.scheme == "https", url.host == Panel.slack.host else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count == 3, parts[0] == "client", !parts[1].isEmpty,
+              parts[2].first.map({ "CDG".contains($0) }) == true else { return nil }
+        return parts[1] + "/" + parts[2]
+    }
+
+    static func cssVariables(_ values: [(String, String)]) -> String {
+        values.map { "--pulsar-\($0.0): \($0.1);" }.joined(separator: "\n")
+    }
+
+    static func tokenVariables(mode: Mode) -> String {
+        let appearance = NSAppearance(named: mode == .dark ? .darkAqua : .aqua)!
+        var values: [(String, String)] = []
+        appearance.performAsCurrentDrawingAppearance {
+            for (name, token) in [("surface", DesignTokens.surface), ("raised", DesignTokens.raisedSurface),
+                                  ("border", DesignTokens.border), ("text", DesignTokens.textPrimary),
+                                  ("text-secondary", DesignTokens.textSecondary), ("text-tertiary", DesignTokens.textTertiary),
+                                  ("accent", DesignTokens.accent), ("success", DesignTokens.success),
+                                  ("warning", DesignTokens.warning), ("danger", DesignTokens.danger)] {
+                let color = NSColor(token).usingColorSpace(.sRGB)!
+                values.append((name, String(format: "rgba(%d, %d, %d, %.3f)",
+                    Int((color.redComponent * 255).rounded()), Int((color.greenComponent * 255).rounded()),
+                    Int((color.blueComponent * 255).rounded()), Double(color.alphaComponent))))
+            }
+        }
+        values.append(("radius", "\(Int(DesignTokens.Radius.medium))px"))
+        return cssVariables(values)
+    }
+
+    static func stylesheet(panel: Panel, probesPassed: Bool) -> String {
+        let scope = "html[data-pulsar-panel=\"\(panel.rawValue)\"]"
+        let base = """
+        \(scope) { \(tokenVariables(mode: .light)) }
+        @media (prefers-color-scheme: dark) { \(scope) { \(tokenVariables(mode: .dark)) } }
+        \(scope) body, \(scope) button, \(scope) input, \(scope) textarea, \(scope) select {
+            font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
+        }
+        \(scope) * { scrollbar-color: var(--pulsar-border) transparent; scrollbar-width: thin; }
+        \(scope) ::-webkit-scrollbar { width: 8px; height: 8px; }
+        \(scope) ::-webkit-scrollbar-thumb { background: var(--pulsar-border); border-radius: var(--pulsar-radius); }
+        \(scope) ::-webkit-scrollbar-track { background: transparent; }
+        """
+        guard probesPassed else { return base }
+        let surfaces = panel == .slack
+            ? [".p-client_workspace", ".p-workspace", ".p-workspace__sidebar", ".p-workspace__primary_view", ".p-tab_rail"]
+            : ["main", "header"]
+        let selectors = surfaces.map { "\(scope) \($0)" }.joined(separator: ", ")
+        let site = """
+        \(scope), \(scope) body { margin: 0 !important; padding: 0 !important; background: var(--pulsar-surface) !important; }
+        \(selectors) { background-color: var(--pulsar-surface) !important; border-color: var(--pulsar-border) !important; }
+        \(scope) \(panel == .slack ? ".p-client_workspace" : "main") {
+            border: 0 !important; border-radius: 0 !important; box-shadow: none !important;
+        }
+        \(scope) [data-pulsar-chrome] { display: none !important; }
+        \(scope) textarea, \(scope) [contenteditable=true] { border-color: var(--pulsar-border) !important; border-radius: var(--pulsar-radius) !important; }
+        """
+        guard panel == .slack else { return base + "\n" + site }
+        // Native panel points govern compact mode; pageZoom makes CSS viewport width unsuitable.
+        let compact = "\(scope)[data-pulsar-pane=conversation], \(scope)[data-pulsar-pane=sidebar]"
+        let compactRules = ["conversation", "sidebar"].map { pane in
+            let root = "\(scope)[data-pulsar-pane=\(pane)]"
+            return """
+            \(root) .p-workspace__primary_view { position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; height: auto !important; min-width: 0 !important; z-index: 1 !important; }
+            \(root) .p-workspace__sidebar { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 68px !important; right: 0 !important; width: auto !important; max-width: none !important; min-width: 0 !important; z-index: 10002 !important; background: var(--pulsar-surface) !important; }
+            \(root) .p-tab_rail { display: \(pane == "sidebar" ? "flex" : "none") !important; position: fixed !important; top: var(--pulsar-content-top) !important; bottom: 0 !important; left: 0 !important; width: 68px !important; z-index: 10002 !important; background: var(--pulsar-surface) !important; }
+            """
+        }.joined(separator: "\n")
+        return base + "\n" + site + "\n\(compact) { overflow: hidden; }\n" + compactRules
+    }
+
+    static func script(panel: Panel, enabled: Bool, pane: Pane, probes: [String]? = nil) -> String {
+        func json<T: Encodable>(_ value: T) -> String { String(data: try! JSONEncoder().encode(value), encoding: .utf8)! }
+        return """
+        /* pulsar-skin */
+        (() => {
+            if (location.protocol !== 'https:' || location.hostname !== \(json(panel.host))) return;
+            const root = document.documentElement;
+            const probes = \(json(probes ?? panel.probes));
+            const safeCSS = \(json(stylesheet(panel: panel, probesPassed: false)));
+            const siteCSS = \(json(stylesheet(panel: panel, probesPassed: true)));
+            let enabled = \(enabled), pane = \(json(pane.rawValue)), lastDegraded;
+            const report = value => window.webkit.messageHandlers.pulsarSkin.postMessage(value);
+            const apply = () => {
+                if (!enabled) {
+                    document.getElementById('pulsar-skin')?.remove();
+                    root.removeAttribute('data-pulsar-panel'); root.removeAttribute('data-pulsar-pane');
+                    return;
+                }
+                const degraded = !probes.every(selector => document.querySelector(selector));
+                const workspace = document.querySelector('.p-workspace');
+                if (workspace) root.style.setProperty('--pulsar-content-top', Math.max(0, workspace.getBoundingClientRect().top) + 'px');
+                root.setAttribute('data-pulsar-panel', \(json(panel.rawValue)));
+                root.setAttribute('data-pulsar-pane', degraded ? 'stock' : pane);
+                // Only noninteractive branding leaves may disappear; header controls stay reachable.
+                const chromeSelector = \(json(panel == .slack ? ".p-top_nav .p-top_nav__workspace_name" : "header [data-testid='claude-logo']"));
+                document.querySelectorAll('[data-pulsar-chrome], ' + chromeSelector).forEach(node => {
+                    const interactive = 'a,button,input,textarea,select,label,summary,[role],[tabindex],[contenteditable]';
+                    if (node.matches(chromeSelector) && !node.closest(interactive) && !node.querySelector(interactive) && !node.children.length)
+                        node.setAttribute('data-pulsar-chrome', '');
+                    else node.removeAttribute('data-pulsar-chrome');
+                });
+                let style = document.getElementById('pulsar-skin');
+                if (!style) { style = document.createElement('style'); style.id = 'pulsar-skin'; (document.head || root).appendChild(style); }
+                const css = degraded ? safeCSS : siteCSS;
+                if (style.textContent !== css) style.textContent = css;
+                if (lastDegraded !== degraded) { lastDegraded = degraded; report({skinDegraded: degraded}); }
+            };
+            window.__pulsarSkinUpdate = (nextEnabled, nextPane) => { enabled = nextEnabled; pane = nextPane; apply(); };
+            let scheduled = false;
+            new MutationObserver(() => {
+                if (scheduled) return;
+                scheduled = true; requestAnimationFrame(() => { scheduled = false; apply(); });
+            }).observe(root, {childList: true, subtree: true, attributes: true,
+                attributeFilter: ['class', 'role', 'data-testid', 'tabindex', 'contenteditable']});
+            window.addEventListener('resize', apply);
+            document.addEventListener('keydown', event => {
+                if (event.key === 'Escape' && enabled && pane === 'sidebar') report({escape: true});
+            }, true);
+            apply();
+        })();
+        """
+    }
+}
+
+@MainActor
+final class PanelSkinController: NSObject, ObservableObject, WKScriptMessageHandler {
+    let panel: PanelSkin.Panel
+    @Published private(set) var skinDegraded = true
+    @Published private(set) var pane: PanelSkin.Pane = .stock
+    private weak var webView: WKWebView?
+    private var defaultsObservation: NSObjectProtocol?
+    private var width: CGFloat = 1000
+    private var lastConversation: String?
+    private var enabled: Bool { UserDefaults.standard.object(forKey: panel.defaultsKey) as? Bool ?? true }
+
+    init(panel: PanelSkin.Panel) {
+        self.panel = panel
+        super.init()
+        defaultsObservation = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
+            object: UserDefaults.standard, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.update() }
+            }
+    }
+
+    deinit { if let defaultsObservation { NotificationCenter.default.removeObserver(defaultsObservation) } }
+
+    func install(in configuration: WKWebViewConfiguration) {
+        configuration.userContentController.add(WeakSkinHandler(self), name: "pulsarSkin")
+        configuration.userContentController.addUserScript(WKUserScript(source: PanelSkin.script(panel: panel, enabled: enabled, pane: pane),
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    }
+
+    func attach(_ webView: WKWebView) {
+        self.webView = webView
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.underPageBackgroundColor = NSColor(DesignTokens.surface)
+    }
+
+    func resize(_ width: CGFloat) { self.width = width; update() }
+    func toggle() { update(event: .toggle) }
+    func closeSidebar() { update(event: .escape) }
+    func navigated(to url: URL?) {
+        let next = PanelSkin.conversationID(url)
+        defer { lastConversation = next }
+        if let next, next != lastConversation { update(event: .navigation) }
+    }
+
+    private func update(event: PanelSkin.Event = .none) {
+        let next = panel == .slack ? PanelSkin.compactPane(width: width, overlayOpen: pane == .sidebar,
+            event: event, enabled: enabled, degraded: skinDegraded) : .stock
+        if pane != next { pane = next }
+        guard let webView else { return }
+        let content = webView.configuration.userContentController
+        let others = content.userScripts.filter { !$0.source.hasPrefix("/* pulsar-skin */") }
+        content.removeAllUserScripts()
+        others.forEach { content.addUserScript($0) }
+        content.addUserScript(WKUserScript(source: PanelSkin.script(panel: panel, enabled: enabled, pane: pane),
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        webView.evaluateJavaScript("window.__pulsarSkinUpdate?.(\(enabled), '\(pane.rawValue)')", completionHandler: nil)
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.webView === webView, message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.protocol == "https", message.frameInfo.securityOrigin.host == panel.host,
+              let body = message.body as? [String: Any] else { return }
+        if let degraded = body["skinDegraded"] as? Bool {
+            if degraded != skinDegraded {
+                skinDegraded = degraded
+                if degraded { NSLog("[Pulsar] %@ skinDegraded; using base styles", panel.rawValue) }
+            } else if degraded { NSLog("[Pulsar] %@ skinDegraded; using base styles", panel.rawValue) }
+            update()
+        }
+        if body["escape"] as? Bool == true { update(event: .escape) }
+    }
+}
+
+@MainActor
+private final class WeakSkinHandler: NSObject, WKScriptMessageHandler {
+    weak var target: PanelSkinController?
+    init(_ target: PanelSkinController) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}

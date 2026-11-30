@@ -10,6 +10,7 @@ import WebKit
 /// dedicated persistent store, so it is remembered across launches.
 @MainActor
 final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKHTTPCookieStoreObserver {
+    let skin = PanelSkinController(panel: .slack)
     static let home = URL(string: "https://app.slack.com/client")!
     // The identifier keeps login stable across rebuilds and separate from future panels (claude.ai).
     private static let storeID = UUID(uuidString: "9C02598D-D743-48B3-ACB5-3CF4D20AE9B7")!
@@ -90,7 +91,9 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 };
                 """, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
+        skin.install(in: config)
         let wv = PanelWebView(frame: .zero, configuration: config)
+        skin.attach(wv)
         wv.customUserAgent = Self.userAgent
         if let ua = env["PULSAR_SLACK_UA"], !ua.isEmpty { wv.customUserAgent = ua }
         wv.pageZoom = Self.pageZoom
@@ -109,6 +112,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.showSignInHint = self.webView.url.map(Self.isSignInPage) ?? false
+                self.skin.navigated(to: self.webView.url)
             }
         }
         wv.load(URLRequest(url: start))
@@ -467,10 +471,23 @@ struct SlackWebView: NSViewRepresentable {
 
 struct SlackPanel: View {
     @ObservedObject var model: SlackWebModel
+    @ObservedObject private var skin: PanelSkinController
+
+    init(model: SlackWebModel) {
+        self.model = model
+        self.skin = model.skin
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
+                if skin.pane != .stock {
+                    Button { skin.toggle() } label: { Icon(.panelLeft) }
+                        .buttonStyle(.borderless)
+                        .help("Toggle channels and direct messages")
+                        .accessibilityLabel("Toggle channels and direct messages")
+                        .accessibilityValue(skin.pane == .sidebar ? "Open" : "Closed")
+                }
                 Icon(.messagesSquare)
                 Text("Slack").font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                 if let workspace = model.workspaceName {
@@ -516,8 +533,15 @@ struct SlackPanel: View {
                 .overlay {
                     if model.needsReconnect {
                         SurfaceError(message: "Slack couldn’t load. Check your connection and try again.") { model.goHome() }
-                    } else if model.loading { SurfaceLoading(message: "Loading Slack…") }
+                    } else if !model.hasFinishedInitialLoad { SurfaceLoading(message: "Loading Slack…") }
                 }
         }
+        .onExitCommand { skin.closeSidebar() }
+        .background(GeometryReader { geometry in
+            Color.clear
+                .onAppear { skin.resize(geometry.size.width) }
+                .onChange(of: geometry.size.width) { _, width in skin.resize(width) }
+        })
+        .background(DesignTokens.surface)
     }
 }

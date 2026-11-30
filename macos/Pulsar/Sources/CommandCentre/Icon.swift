@@ -16,6 +16,7 @@ struct Icon: View {
         case gripVertical = "grip-vertical"
         case listTodo = "list-todo"
         case messagesSquare = "messages-square"
+        case panelLeft = "panel-left"
         case rotateCw = "rotate-cw"
         case settings = "settings"
         case squareArrowOutUpRight = "square-arrow-out-up-right"
