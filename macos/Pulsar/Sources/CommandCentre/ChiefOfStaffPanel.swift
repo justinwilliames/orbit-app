@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import WebKit
 
@@ -7,7 +8,6 @@ import WebKit
 ///
 /// It has its own persistent WebKit store, separate from Slack's, so the claude.ai
 /// sign-in is remembered across launches and signing out clears only this panel.
-/// Pop-up and sign-in handling follow SlackWebModel.
 @MainActor
 final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
     /// One model for the window's lifetime, so switching tabs keeps the chat loaded.
@@ -18,14 +18,18 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
-    private var signInSheets: [ObjectIdentifier: NSWindow] = [:]
-    var store: WKWebsiteDataStore { webView.configuration.websiteDataStore }
+    private var signInSheets: [ObjectIdentifier: (window: NSWindow, webView: WKWebView)] = [:]
+    private var blankPopupBootstraps: Set<ObjectIdentifier> = []
+    private var signInGeneration = 0
+    private let websiteDataStore = WKWebsiteDataStore(forIdentifier: ChiefOfStaffWebModel.storeID)
+    var store: WKWebsiteDataStore { websiteDataStore }
 
     /// The Chief of Staff session, if ~/.claude/command-centre.json names one.
-    let chiefOfStaffSessionId: String?
+    @Published private(set) var chiefOfStaffSessionId: String?
     /// claude.ai/code address of that session's Remote Control link, when the desktop
     /// app's session record has one; otherwise the claude.ai/code session list.
-    let sessionURL: URL
+    @Published private(set) var sessionURL = ChiefOfStaffWebModel.home
+    @Published private(set) var webView: WKWebView?
 
     @Published var signedIn = false
     @Published var signingOut = false
@@ -33,43 +37,74 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published var hasFinishedInitialLoad = false
 
     override init() {
-        let id = Self.readChiefOfStaffSessionId()
-        chiefOfStaffSessionId = id
-        sessionURL = id.flatMap(Self.remoteSessionURL(forLocalId:)) ?? Self.home
         super.init()
+        store.httpCookieStore.add(self)
+        Task { @MainActor [weak self] in
+            let session = await Task.detached(priority: .utility) {
+                Self.discoverSession()
+            }.value
+            guard let self else { return }
+            self.chiefOfStaffSessionId = session.id
+            self.sessionURL = session.url ?? Self.home
+            if !self.signingOut, self.webView == nil { self.createMainWebView() }
+        }
     }
 
-    lazy var webView: WKWebView = {
+    private func createMainWebView() {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: ChiefOfStaffWebModel.storeID)
+        config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.customUserAgent = Self.userAgent
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = false
-        config.websiteDataStore.httpCookieStore.add(self)
+        webView = wv
         wv.load(URLRequest(url: sessionURL))
-        return wv
-    }()
+    }
 
-    func goHome() { webView.load(URLRequest(url: sessionURL)) }
+    func goHome() {
+        guard !signingOut else { return }
+        webView?.load(URLRequest(url: sessionURL))
+    }
 
     // MARK: Session lookup (read-only)
 
-    private static func readChiefOfStaffSessionId() -> String? {
+    private nonisolated static func discoverSession() -> (id: String?, url: URL?) {
+        let id = readChiefOfStaffSessionId()
+        return (id, id.flatMap(remoteSessionURL(forLocalId:)))
+    }
+
+    /// Open without following symlinks or blocking on FIFOs, then validate the
+    /// actual descriptor. Even a file that grows during the read is capped at 1 MB.
+    private nonisolated static func readSessionJSON(at url: URL) -> [String: Any]? {
+        let limit = 1_048_576
+        let descriptor = url.withUnsafeFileSystemRepresentation { path in
+            path.map { Darwin.open($0, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) } ?? -1
+        }
+        guard descriptor >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size >= 0, info.st_size <= limit,
+              let data = try? handle.read(upToCount: limit),
+              fstat(descriptor, &info) == 0, info.st_size == data.count else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private nonisolated static func readChiefOfStaffSessionId() -> String? {
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/command-centre.json")
-        guard let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let json = readSessionJSON(at: url),
               let id = json["chiefOfStaffSessionId"] as? String,
-              id.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { return nil }
+              id.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil else { return nil }
         return id
     }
 
     /// The desktop app records a Remote Control session's claude.ai id under
     /// `bridgeSessionIds` in its per-session file. Use the newest one, if any.
-    private static func remoteSessionURL(forLocalId id: String) -> URL? {
+    private nonisolated static func remoteSessionURL(forLocalId id: String) -> URL? {
         let fm = FileManager.default
         let root = fm.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
@@ -79,10 +114,9 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             guard let orgs = try? fm.contentsOfDirectory(at: account, includingPropertiesForKeys: nil) else { continue }
             for org in orgs {
                 let file = org.appendingPathComponent("\(id).json")
-                guard let data = try? Data(contentsOf: file),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                guard let json = readSessionJSON(at: file),
                       let bridge = (json["bridgeSessionIds"] as? [String])?.last,
-                      bridge.range(of: #"^session_[A-Za-z0-9]{1,128}$"#, options: .regularExpression) != nil
+                      bridge.range(of: #"\Asession_[A-Za-z0-9]{1,128}\z"#, options: .regularExpression) != nil
                 else { continue }
                 let modified = (try? fm.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? .distantPast
                 if best == nil || modified > best!.date { best = (modified, bridge) }
@@ -94,8 +128,10 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     // MARK: Sign-in state
 
     func refreshSignIn() {
+        guard !signingOut else { return }
+        let generation = signInGeneration
         store.httpCookieStore.getAllCookies { [weak self] cookies in
-            guard let self, !self.signingOut else { return }
+            guard let self, !self.signingOut, self.signInGeneration == generation else { return }
             self.signedIn = cookies.contains {
                 let domain = $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
                 return $0.name == "sessionKey" && (domain == "claude.ai" || domain.hasSuffix(".claude.ai"))
@@ -107,61 +143,77 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     /// Clears only this panel's store; Slack's sign-in is untouched.
     func signOut() {
+        guard !signingOut else { return }
         signingOut = true
-        webView.stopLoading()
-        for sheet in Array(signInSheets.values) { sheet.sheetParent?.endSheet(sheet) }
+        signInGeneration += 1
+        signedIn = false
+        hasFinishedInitialLoad = false
+        needsReconnect = false
+        for child in Array(signInSheets.values) {
+            stopAndDetach(child.webView)
+            child.window.contentView = nil
+            child.window.sheetParent?.endSheet(child.window)
+            child.window.orderOut(nil)
+        }
         signInSheets.removeAll()
+        blankPopupBootstraps.removeAll()
+        if let webView { stopAndDetach(webView) }
+        webView = nil
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
             guard let self else { return }
             self.signedIn = false
             self.signingOut = false
-            self.goHome()
+            self.createMainWebView()
         }
+    }
+
+    private func stopAndDetach(_ webView: WKWebView) {
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.removeFromSuperview()
     }
 
     // MARK: Navigation policy
 
     static func isClaude(_ url: URL) -> Bool {
         guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
-        return ["claude.ai", "claude.com", "anthropic.com"].contains {
-            host == $0 || host.hasSuffix("." + $0)
-        }
+        return host == "claude.ai"
     }
 
     private static func isSignInHost(_ url: URL) -> Bool {
         guard url.scheme == "https", let h = url.host?.lowercased() else { return false }
-        return ["accounts.google.com", "appleid.apple.com", "login.microsoftonline.com",
-                "sso.jumpcloud.com", "login.live.com"].contains(h)
-            || h.hasSuffix(".okta.com") || h.hasSuffix(".onelogin.com")
-            || h.hasSuffix(".jumpcloud.com") || h.hasSuffix(".auth0.com") || h.hasSuffix(".duosecurity.com")
+        // Google OAuth is the only additional sign-in destination. Email/code
+        // sign-in and magic-link callbacks stay on the exact claude.ai host.
+        return h == "accounts.google.com"
     }
 
-    private static func isSignInPage(_ url: URL) -> Bool {
-        let path = url.path.lowercased()
-        return isSignInHost(url) || path.hasPrefix("/login") || path.contains("/magic-link") || path.contains("/sso")
+    private static func isAllowedDestination(_ url: URL) -> Bool {
+        isClaude(url) || isSignInHost(url)
     }
 
-    /// Non-web links leave the panel only on a user click (mailto/tel); everything else is dropped.
-    private static func openExternalIfClicked(_ url: URL, clicked: Bool) {
-        let scheme = url.scheme?.lowercased() ?? "none"
-        if clicked, scheme == "mailto" || scheme == "tel" { NSWorkspace.shared.open(url) }
+    private static func isBlankPopupBootstrap(_ action: WKNavigationAction) -> Bool {
+        guard action.request.url?.absoluteString == "about:blank",
+              action.targetFrame == nil,
+              let opener = action.sourceFrame.request.url else { return false }
+        return isAllowedDestination(opener)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        guard let url = action.request.url else { return decisionHandler(.cancel) }
-        guard ["https", "about", "blob"].contains(url.scheme ?? "") else {
-            // Never launch arbitrary apps (claude://, slack:// and the like).
-            Self.openExternalIfClicked(url, clicked: action.navigationType == .linkActivated)
+        guard !signingOut, let url = action.request.url else { return decisionHandler(.cancel) }
+        let childID = ObjectIdentifier(webView)
+        if url.absoluteString == "about:blank" {
+            let initialChildLoad = blankPopupBootstraps.remove(childID) != nil
+                && action.targetFrame?.isMainFrame == true
+            if Self.isBlankPopupBootstrap(action) || initialChildLoad {
+                return decisionHandler(.allow)
+            }
             return decisionHandler(.cancel)
         }
-        let clicked = action.navigationType == .linkActivated
-        let signInRedirect = !clicked
-            && webView.url.map { (Self.isClaude($0) && Self.isSignInPage($0)) || Self.isSignInHost($0) } == true
-        if action.targetFrame?.isMainFrame != false && url.scheme == "https"
-            && !Self.isClaude(url) && !Self.isSignInHost(url) && !signInRedirect {
-            // Other sites open in the default browser, and only when the user clicked.
-            if clicked { NSWorkspace.shared.open(url) }
+        blankPopupBootstraps.remove(childID)
+        guard Self.isAllowedDestination(url) else {
+            if url.scheme == "https", action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
             return decisionHandler(.cancel)
         }
         decisionHandler(.allow)
@@ -213,14 +265,10 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     /// view in a sheet, exactly as the Slack panel does.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard let url = action.request.url else { return nil }
-        guard ["https", "about", "blob"].contains(url.scheme ?? "") else {
-            Self.openExternalIfClicked(url, clicked: action.navigationType == .linkActivated)
-            return nil
-        }
-        let blankPopup = url.scheme == "about" || url.scheme == "blob"
-        guard blankPopup || Self.isClaude(url) || Self.isSignInHost(url) else {
-            if action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
+        guard !signingOut, let url = action.request.url else { return nil }
+        let blankPopup = Self.isBlankPopupBootstrap(action)
+        guard blankPopup || Self.isAllowedDestination(url) else {
+            if url.scheme == "https", action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
             return nil
         }
         guard let parent = webView.window else { return nil }
@@ -241,18 +289,29 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             }.padding(8)
             SlackWebView(webView: child)
         })
-        signInSheets[ObjectIdentifier(child)] = sheet
+        let childID = ObjectIdentifier(child)
+        signInSheets[childID] = (sheet, child)
+        if blankPopup { blankPopupBootstraps.insert(childID) }
         parent.beginSheet(sheet) { [weak self, weak child] _ in
             sheet.orderOut(nil)
-            if let child { self?.signInSheets.removeValue(forKey: ObjectIdentifier(child)) }
+            sheet.contentView = nil
+            if let child {
+                self?.stopAndDetach(child)
+                self?.signInSheets.removeValue(forKey: ObjectIdentifier(child))
+                self?.blankPopupBootstraps.remove(ObjectIdentifier(child))
+            }
         }
         return child
     }
 
     func webViewDidClose(_ webView: WKWebView) {
-        guard let sheet = signInSheets.removeValue(forKey: ObjectIdentifier(webView)) else { return }
-        webView.stopLoading()
-        sheet.sheetParent?.endSheet(sheet)
+        let childID = ObjectIdentifier(webView)
+        guard let child = signInSheets.removeValue(forKey: childID) else { return }
+        blankPopupBootstraps.remove(childID)
+        stopAndDetach(webView)
+        child.window.contentView = nil
+        child.window.sheetParent?.endSheet(child.window)
+        child.window.orderOut(nil)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -310,10 +369,15 @@ struct ChiefOfStaffPanel: View {
                     .padding(.vertical, 5)
                     .background(.regularMaterial)
             }
-            SlackWebView(webView: model.webView)
-                .overlay {
-                    if !model.hasFinishedInitialLoad && !model.needsReconnect { ProgressView().controlSize(.small) }
-                }
+            if let webView = model.webView {
+                SlackWebView(webView: webView)
+                    .id(ObjectIdentifier(webView))
+                    .overlay {
+                        if !model.hasFinishedInitialLoad && !model.needsReconnect { ProgressView().controlSize(.small) }
+                    }
+            } else {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
     }
 }
