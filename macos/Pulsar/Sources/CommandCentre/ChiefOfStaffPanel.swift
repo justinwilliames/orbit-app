@@ -183,9 +183,22 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     private static func isSignInHost(_ url: URL) -> Bool {
         guard url.scheme == "https", let h = url.host?.lowercased() else { return false }
-        // Google OAuth is the only additional sign-in destination. Email/code
+        // Google and Apple are the additional sign-in destinations. Email/code
         // sign-in and magic-link callbacks stay on the exact claude.ai host.
-        return h == "accounts.google.com"
+        return h == "accounts.google.com" || h == "appleid.apple.com"
+    }
+
+    private static func isArtifactOrPreviewHost(_ url: URL) -> Bool {
+        guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        // Exact production sandbox hosts from claude.ai's frame-src CSP and
+        // renderer configuration; these must never become top-level destinations.
+        switch host {
+        case "www.claudeusercontent.com", "gdrive.claudeusercontent.com",
+             "repl.claudeusercontent.com", "pages.claudeusercontent.com":
+            return true
+        default:
+            return false
+        }
     }
 
     private static func isAllowedDestination(_ url: URL) -> Bool {
@@ -212,7 +225,11 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             return decisionHandler(.cancel)
         }
         blankPopupBootstraps.remove(childID)
-        guard Self.isAllowedDestination(url) else {
+        let isSubframe = action.targetFrame?.isMainFrame == false
+        let allowed = isSubframe
+            ? Self.isClaude(url) || Self.isArtifactOrPreviewHost(url)
+            : Self.isAllowedDestination(url)
+        guard allowed else {
             if url.scheme == "https", action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
             return decisionHandler(.cancel)
         }
