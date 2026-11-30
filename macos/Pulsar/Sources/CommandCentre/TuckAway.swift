@@ -25,6 +25,8 @@ enum TuckAway {
         var by: String
         var activityAtClear: Double
         var keep: Bool
+        /// A user removal of a routine applies to future runs too.
+        var scheduledTaskId: String? = nil
 
         var tucked: Bool { clearedAt > 0 && !keep }
     }
@@ -49,7 +51,10 @@ enum TuckAway {
     }
 
     static func comesBack(_ session: Session, record: Record) -> Bool {
-        session.activity > record.activityAtClear || session.openPR || needsUser(session)
+        if record.rule == "removed" {
+            return record.scheduledTaskId == nil && session.activity > record.activityAtClear
+        }
+        return session.activity > record.activityAtClear || session.openPR || needsUser(session)
             || session.pendingProposal || session.container || session.autoArchiveExempt
     }
 
@@ -58,8 +63,23 @@ enum TuckAway {
     }
 
     static func load(from url: URL = url) throws -> [String: Record] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
-        return try JSONDecoder().decode([String: Record].self, from: Data(contentsOf: url))
+        var records = FileManager.default.fileExists(atPath: url.path)
+            ? try JSONDecoder().decode([String: Record].self, from: Data(contentsOf: url)) : [:]
+        let legacy = url.deletingLastPathComponent().appendingPathComponent("removed.json")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            struct Legacy: Decodable { let removedAt: Double; let activityAtRemove: Double }
+            let removed = try JSONDecoder().decode([String: Legacy].self, from: Data(contentsOf: legacy))
+            for (id, old) in removed where id.hasPrefix("local_") {
+                // The old removal store took precedence over an automatic/manual tuck.
+                // Preserve any already-migrated record, including its routine identity.
+                if records[id]?.rule == "removed" { continue }
+                records[id] = Record(clearedAt: old.removedAt, rule: "removed", by: "user",
+                                     activityAtClear: old.activityAtRemove, keep: false)
+            }
+            try save(records, to: url)
+            try FileManager.default.removeItem(at: legacy)
+        }
+        return records
     }
 
     static func save(_ records: [String: Record], to url: URL = url) throws {

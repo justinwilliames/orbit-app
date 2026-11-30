@@ -230,7 +230,9 @@ actor RoutingFlowReader {
             sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
                                               sectionEmoji: group.emoji, sectionColor: group.color, isRetired: retired.contains(record.id),
                                               isRunning: record.isRunning || !RecentTranscripts.activeCliIDs().isDisjoint(with: record.cliIDs), isArchived: record.isArchived,
-                                              isTucked: cleared[record.id]?.tucked == true,
+                                              isTucked: cleared[record.id]?.tucked == true || cleared.values.contains {
+                                                  $0.tucked && $0.scheduledTaskId != nil && $0.scheduledTaskId == record.routine
+                                              },
                                               isSuperseded: record.routine.map { record.createdAt < (newestRuns[$0] ?? 0) } ?? false)
         }
         func source(_ raw: String) -> SessionSource {

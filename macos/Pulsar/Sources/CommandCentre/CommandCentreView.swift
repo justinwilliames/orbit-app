@@ -111,6 +111,7 @@ struct CommandCentreView: View {
                 .onAppear { windowWidth = geometry.size.width }
                 .onChange(of: geometry.size.width) { _, width in windowWidth = width }
             }
+            RemovalStatusBanner(store: store)
         }
         .background {
             Button("Reload panel") { reloadPanel()

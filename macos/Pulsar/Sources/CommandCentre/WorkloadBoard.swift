@@ -9,7 +9,7 @@ struct WorkloadCardItem: Identifiable, Hashable {
     var requests: [NeedsItem] = []
     var id: String { requests.isEmpty ? (need?.id ?? node.id) : node.id }
     var allRequests: [NeedsItem] { requests.isEmpty ? need.map { [$0] } ?? [] : requests }
-    var requestItems: [WorkloadCardItem] { allRequests.map { WorkloadCardItem(node: node, need: $0, section: section) } }
+    var requestItems: [WorkloadCardItem] { allRequests.map { WorkloadCardItem(node: $0.session, need: $0, section: section) } }
     static func runLabel(_ count: Int) -> String { count > 99 ? "99+" : "×\(count)" }
     var summary: String { need?.text ?? (node.statusDetail.isEmpty ? node.detail : node.statusDetail) }
     var since: Double { need?.since ?? node.lastActivityAt }
@@ -99,29 +99,28 @@ struct ProgramsBoard: View {
     @FocusState private var focusedCard: String?
     static func columns(snapshot: AgentMapSnapshot, tucked: (String) -> Bool, activeOnly: Bool = false, removed: (String) -> Bool = { _ in false }) -> [[WorkloadCardItem]] {
         let requests = snapshot.requests.filter { !removed($0.session.id) }
-        let requestedIDs = Set(requests.map { $0.session.id })
-        var groups: [WorkloadColumn: [WorkloadCardItem]] = [:]
-        let cutoff = Date().timeIntervalSince1970 * 1000 - TuckAway.quietPeriod
-        let bySession = Dictionary(grouping: requests, by: { $0.session.id })
-        for sessionRequests in bySession.values {
-            let ordered = sessionRequests.sorted { $0.since == $1.since ? $0.id < $1.id : $0.since > $1.since }
-            guard let newest = ordered.first else { continue }
-            let column: WorkloadColumn = newest.since < cutoff ? .quiet : .waiting
-            groups[column, default: []].append(WorkloadCardItem(node: newest.session, need: newest,
-                section: snapshot.source(for: newest.session.id)?.section, requests: ordered))
-        }
         let activeIDs = Set(snapshot.activeScope(tucked: tucked).map(\.id))
-        let background = snapshot.requestNodes.filter { !removed($0.id) && !requestedIDs.contains($0.id) && (!activeOnly || activeIDs.contains($0.id)) }
-        // Routine folding is presentation only: unresolved requests above always survive it.
-        let routines = Dictionary(grouping: background) {
-            ($0.scheduledTaskId ?? $0.id) + ($0.state == .archived ? ":archived" : tucked($0.id) ? ":tucked" : ":active")
+        let cutoff = Date().timeIntervalSince1970 * 1000 - TuckAway.quietPeriod
+        let requestsBySession = Dictionary(grouping: requests, by: { $0.session.id })
+        var groups: [WorkloadColumn: [WorkloadCardItem]] = [:]
+        let routines = Dictionary(grouping: snapshot.requestNodes) {
+            ($0.scheduledTaskId ?? $0.id) + (tucked($0.id) ? ":tucked" : $0.state == .archived ? ":archived" : ":active")
         }
-        for runs in routines.values {
-            guard var node = runs.max(by: { $0.lastActivityAt < $1.lastActivityAt }) else { continue }
-            node.runCount = runs.filter { activeIDs.contains($0.id) }.count
+        for allRuns in routines.values {
+            let runs = allRuns.filter { !activeOnly || activeIDs.contains($0.id) || requestsBySession[$0.id] != nil }
+            let runRequests: [NeedsItem] = runs.flatMap { requestsBySession[$0.id] ?? [] }
+            let ordered = runRequests.sorted { lhs, rhs in
+                if lhs.since == rhs.since { return lhs.id < rhs.id }
+                return lhs.since > rhs.since
+            }
+            guard var node = ordered.first?.session ?? runs.max(by: { $0.lastActivityAt < $1.lastActivityAt }) else { continue }
+            node.runCount = tucked(node.id) ? runs.count : runs.filter { activeIDs.contains($0.id) }.count
             node.olderRuns = runs.filter { $0.id != node.id }
-            let column = WorkloadColumn.classify(node, needsIDs: [], tucked: tucked(node.id))
-            groups[column, default: []].append(WorkloadCardItem(node: node, section: snapshot.source(for: node.id)?.section))
+            let column: WorkloadColumn
+            if let newest = ordered.first { column = newest.since < cutoff ? .quiet : .waiting }
+            else { column = WorkloadColumn.classify(node, needsIDs: [], tucked: tucked(node.id)) }
+            groups[column, default: []].append(WorkloadCardItem(node: node, need: ordered.first,
+                section: snapshot.source(for: node.id)?.section, requests: ordered))
         }
         return WorkloadColumn.allCases.map { column in
             return (groups[column] ?? []).sorted { $0.since == $1.since ? $0.id < $1.id : $0.since > $1.since }
@@ -379,9 +378,9 @@ struct WorkloadRemoveButton: View {
                 Label { Text("Remove") } icon: { Icon(.circleCheck) }
             }
                 .buttonStyle(SecondaryButtonStyle())
-                .disabled(store.isRemoved(id) || store.removalError != nil)
+                .disabled(store.isRemoved(id) || store.tuckError != nil)
                 .accessibilityLabel("Remove " + title + " from Workload")
-                .help("Remove from Workload and ask the Orchestrator to mark done after five seconds")
+                .help("Remove from Workload immediately; Undo is available for five seconds")
         }
     }
 }
@@ -462,5 +461,23 @@ private struct CardFocus: ViewModifier {
     let id: String
     @ViewBuilder func body(content: Content) -> some View {
         if let binding { content.focused(binding, equals: id) } else { content }
+    }
+}
+
+/// Occupies layout space below the content, away from the header and speaking strip.
+struct RemovalStatusBanner: View {
+    @ObservedObject var store: AgentMapStore
+    var body: some View {
+        if store.removalCount > 0 {
+            HStack(spacing: 4) {
+                Text("\(store.removalCount) removed ·")
+                Button("Undo") { store.undoRemovals() }.buttonStyle(.plain).underline()
+            }
+            .pulsarText(.label)
+            .padding(12)
+            .frame(maxWidth: .infinity)
+            .background(DesignTokens.raised)
+            .accessibilityElement(children: .contain)
+        }
     }
 }

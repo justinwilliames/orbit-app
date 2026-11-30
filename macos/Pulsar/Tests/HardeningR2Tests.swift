@@ -201,9 +201,10 @@ final class HardeningR2Tests: XCTestCase {
         let waiting = columns[WorkloadColumn.allCases.firstIndex(of: .waiting)!]
         let quiet = columns[WorkloadColumn.allCases.firstIndex(of: .quiet)!]
         XCTAssertEqual(Set((waiting + quiet).flatMap(\.allRequests).map(\.id)), Set(snapshot.requests.map(\.id)))
-        XCTAssertEqual(waiting.count, snapshot.needsSessionCount)
-        XCTAssertEqual(quiet.flatMap(\.allRequests).count, snapshot.quietNeeds.count)
-        XCTAssertEqual((waiting + quiet).count, 36)
+        XCTAssertEqual(waiting.count, 1)
+        XCTAssertTrue(quiet.isEmpty)
+        XCTAssertEqual(waiting.first?.node.runCount, 36)
+        XCTAssertEqual(waiting.first?.node.olderRuns.count, 35)
         for card in (waiting + quiet).flatMap(\.requestItems) {
             if card.need?.kind == .proposal { XCTAssertNotNil(card.action) }
             else { XCTAssertNil(card.action) }
@@ -311,19 +312,6 @@ extension HardeningR2Tests {
         XCTAssertEqual(intents, 1)
         XCTAssertEqual(page.evaluateScript("window.sends")?.toInt32(), 1)
         XCTAssertEqual(page.evaluateScript("messages[0].innerText")?.toString(), OrchestratorSender.acceptedText(context, nonce: "fixture"))
-    }
-    func testActualJavaScriptRemoveSendsExactPayloadOnceAndConfirmsNonce() async throws {
-        let page = try pageFixture()
-        let context = SessionContext(id: "local_work", title: "Work", ask: "Not included")
-        var intents = 0
-        let result = await OrchestratorSender.performSubmission(context, nonce: "remove-fixture", kind: .remove,
-            evaluate: { try self.evaluate($0, in: page) }, beforeDispatch: { intents += 1 })
-        XCTAssertEqual(result, .confirmed)
-        XCTAssertEqual(intents, 1)
-        XCTAssertEqual(page.evaluateScript("window.sends")?.toInt32(), 1)
-        XCTAssertEqual(page.evaluateScript("messages[0].innerText")?.toString(), OrchestratorSender.removedText(context, nonce: "remove-fixture"))
-        page.evaluateScript("messages = [{ innerText: '(via: one-click remove) [pulsar:wrong]', isContentEditable: false, closest: () => null }]")
-        XCTAssertEqual(try evaluate(OrchestratorComposer.confirmation(OrchestratorSender.removedText(context, nonce: "remove-fixture")), in: page) as? Bool, false)
     }
     func testActualJavaScriptRejectsUserEditsEditorReplacementAndReload() async throws {
         for mutation in ["editor.value += ' my private draft'", "editor = makeEditor()", "window.__pulsarEditor = undefined"] {
