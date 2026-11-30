@@ -1150,6 +1150,12 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.json(ErrorResponse("Text too long (max \(maxLen) chars)"), status: .badRequest)
         }
 
+        let sessionRef = Self.sanitizedSessionRef(body["session_ref"])
+        if let sessionRef, DaemonAuth.isCommandCentreSeat(sessionRef) {
+            DaemonAuth.appendMutedSpeechRecord(sessionRef: sessionRef)
+            return try Self.json(["status": "muted", "reason": "command-centre-seat"])
+        }
+
         // Hard mute — return 200 with muted flag; caller won't retry. Also tell
         // connected UIs the mute state so the menu-bar glyph doesn't go stale —
         // but only as a tiny `icon-state` event, and only when the state changed
@@ -1195,7 +1201,6 @@ final class PulsarHTTPServer: @unchecked Sendable {
         // claim): the human-readable name shown under the speaker, and the ref
         // that reopens that session when the speaker is clicked.
         let sessionName = Self.sanitizedSessionName(body["session"])
-        let sessionRef  = Self.sanitizedSessionRef(body["session_ref"])
         // Claim-on-speak: a sub-agent reveals its true character only by speaking
         // with `--agent X`, because the SubagentStart hook carries no task text and
         // registers every generic worker as an atlas. So when a tagged line comes

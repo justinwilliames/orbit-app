@@ -210,12 +210,54 @@ enum DaemonAuth {
 
     // MARK: - Speech record
 
+    private static let commandCentreLock = NSLock()
+    private static var commandCentreCheckedAt: TimeInterval = -.infinity
+    private static var commandCentreSessionId: String?
+
+    static func isCommandCentreSeat(_ sessionRef: String?) -> Bool {
+        guard let sessionRef else { return false }
+        commandCentreLock.lock()
+        defer { commandCentreLock.unlock() }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - commandCentreCheckedAt >= 30 {
+            commandCentreCheckedAt = now
+            commandCentreSessionId = nil
+            let file = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".claude/command-centre.json")
+            if let data = try? Data(contentsOf: file),
+               let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let id = body["commandCentreSessionId"] as? String {
+                commandCentreSessionId = normalizedSeatRef(id)
+            }
+        }
+        guard let seat = commandCentreSessionId else { return false }
+        return normalizedSeatRef(sessionRef) == seat
+    }
+
+    private static func normalizedSeatRef(_ raw: String) -> String? {
+        let ref = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ref.count <= 80,
+              ref.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+        let id = ref.hasPrefix("local_") ? String(ref.dropFirst(6)) : ref
+        return id.isEmpty ? nil : id
+    }
+
     private static let speechLogLock = NSLock()
+
+    static func appendMutedSpeechRecord(sessionRef: String) {
+        appendSpeechRecord([
+            "ts": ISO8601DateFormatter().string(from: Date()),
+            "status": "muted",
+            "muted": true,
+            "reason": "command-centre-seat",
+            "session_ref": sessionRef,
+        ])
+    }
 
     /// Append one JSON line for an accepted `/speak`.
     ///
     /// Recorded AFTER the line is enqueued, so the file means "this was spoken",
-    /// matching `/history` semantics — muted calls, over-length rejects, and
+    /// matching `/history` semantics — global mute calls, over-length rejects, and
     /// queue-full drops are deliberately absent.
     ///
     /// `rawCategory` is exactly what the caller sent (nil when untagged);
@@ -245,6 +287,10 @@ enum DaemonAuth {
             "voice": voice,
         ]
 
+        appendSpeechRecord(record)
+    }
+
+    private static func appendSpeechRecord(_ record: [String: Any]) {
         guard let data = try? JSONSerialization.data(
             withJSONObject: record,
             options: [.sortedKeys]
