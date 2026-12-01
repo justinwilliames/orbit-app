@@ -18,7 +18,7 @@ private actor RecoveryRunner: ClaudeCLIRunning {
     }
 }
 private actor RecoveryTable {
-    var rows: [RecoveryProcess] = []
+    var rows = [RecoveryProcess(pid: 100, parent: 1, identity: "fixture-cli", cpu: 0)]
     var killed: [Int] = []
     var snapshots = 0
     var replacement: [RecoveryProcess]?
@@ -51,13 +51,20 @@ final class StallRecoveryTests: XCTestCase {
     }
     private func row(_ evidence: SessionRecoveryEvidence, running: Bool = false) -> LiveSession {
         var row = LiveSession(id: id, cliSessionId: id, title: "Orchestrator", startedAt: now.addingTimeInterval(-2000), lastActivityAt: now.addingTimeInterval(-1000))
-        row.recoveryEvidence = evidence; row.isRunning = running; row.cliPID = running ? 100 : nil
+        row.state = .thinking
+        row.recoveryEvidence = evidence; row.recoveryEvidence?.cwd = evidence.cwd ?? FileManager.default.temporaryDirectory.path; row.recoveryEvidence?.lastGrowthAt = evidence.lastGrowthAt ?? now.addingTimeInterval(-1000)
+        row.isRunning = running; row.cliPID = 100
         return row
     }
     private func plan() -> SessionRecoveryEvidence {
-        var e = SessionRecoveryEvidence(); e.unfinishedPlan = true; e.turnEnded = true; return e
+        var e = SessionRecoveryEvidence(); e.unfinishedPlan = true; e.turnEnded = true; e.openTools = ["pending"]; return e
     }
     private func tick(_ engine: StallRecovery, rows: [LiveSession], at: Date, manual: String? = nil) async {
+        if rows.allSatisfy({ !$0.isRunning }) {
+            // Establish a stable process CPU sample before the idle interval.
+            await engine.tick(sessions: rows, launched: [id], now: at.addingTimeInterval(-3))
+            await engine.waitForRecoveries()
+        }
         await engine.tick(sessions: rows, launched: [id], now: at, manualID: manual)
         await engine.waitForRecoveries()
     }
@@ -127,22 +134,79 @@ final class StallRecoveryTests: XCTestCase {
         let date = Calendar(identifier: .gregorian).dateComponents(in: TimeZone(secondsFromGMT: 0)!, from: parsed!)
         XCTAssertEqual(date.hour, 12); XCTAssertEqual(date.minute, 30)
     }
-    func testCrashNonzeroResumesOnceThenFlags() async throws {
-        let runner = RecoveryRunner(), engine = try engine(home(), runner: runner)
-        await runner.configure(status: 1)
-        var e = SessionRecoveryEvidence(); e.exitStatus = 139; e.exited = true
-        await tick(engine, rows: [row(e)], at: now)
-        await tick(engine, rows: [row(e)], at: now.addingTimeInterval(901))
-        await assertOnlyResumes(runner, count: 1)
-        let card = await engine.cards.first
-        XCTAssertEqual(card?.cause, .crash); XCTAssertEqual(card?.stuck, true)
+    func testEndedSessionNeverResumesAutomaticallyOrViaRecoveryClick() async throws {
+        for enabled in [false, true] {
+            let runner = RecoveryRunner(), table = RecoveryTable()
+            await table.set([])
+            let engine = try engine(home(), runner: runner, table: table, enabled: enabled)
+            var e = plan(); e.exited = true; e.exitStatus = 139; e.exitAt = now.addingTimeInterval(-60)
+            var session = row(e); session.cliPID = nil; session.state = .ended
+            await tick(engine, rows: [session], at: now)
+            await tick(engine, rows: [session], at: now, manual: id)
+            await assertOnlyResumes(runner, count: 0)
+            let cards = await engine.cards
+            XCTAssertEqual(cards.count, 1); XCTAssertEqual(cards.first?.cause, .endedSession)
+            XCTAssertEqual(cards.first?.detail, "Session ended; Resume?")
+            XCTAssertEqual(cards.first?.canResume, false)
+        }
     }
-    func testExitedWithOpenToolIsCrashEvenWithZeroExit() async throws {
+    func testFortyThousandMinuteIdleSessionIsNeverCandidateEvenIfMarkedRunning() async throws {
+        let runner = RecoveryRunner(), table = RecoveryTable()
+        await table.set([])
+        let engine = try engine(home(), runner: runner, table: table)
+        var session = row(plan(), running: true)
+        session.lastActivityAt = now.addingTimeInterval(-40_000 * 60)
+        session.recoveryEvidence?.lastGrowthAt = session.lastActivityAt
+        session.recoveryEvidence?.observeOutput("Usage limit reached", at: session.lastActivityAt)
+        await tick(engine, rows: [session], at: now, manual: id)
+        await assertOnlyResumes(runner, count: 0)
+        let cards = await engine.cards, labels = await engine.labels
+        XCTAssertTrue(cards.isEmpty); XCTAssertTrue(labels.isEmpty)
+    }
+    func testLimitMustBeRecentAndClosedLimitIsOnlyACard() async throws {
         let runner = RecoveryRunner(), engine = try engine(home(), runner: runner)
-        var e = SessionRecoveryEvidence(); e.openTools = ["call"]; e.exited = true; e.exitStatus = 0
-        await tick(engine, rows: [row(e)], at: now)
-        await assertOnlyResumes(runner, count: 1)
-        let card = await engine.cards.first; XCTAssertEqual(card?.cause, .crash)
+        var e = SessionRecoveryEvidence()
+        e.observeOutput("Usage limit reached", at: now.addingTimeInterval(-3601))
+        await tick(engine, rows: [row(e)], at: now, manual: id)
+        await assertOnlyResumes(runner, count: 0)
+        var closed = row(e); closed.cliPID = nil; closed.state = .ended
+        closed.recoveryEvidence?.observeOutput("Usage limit reached", at: now.addingTimeInterval(-60))
+        await tick(engine, rows: [closed], at: now, manual: id)
+        await assertOnlyResumes(runner, count: 0)
+        let card = await engine.cards.first
+        XCTAssertEqual(card?.cause, .endedSession)
+    }
+    func testFinishedTurnWithLeftoverPlanIsNeverCandidateEvenWithLivePID() async throws {
+        let runner = RecoveryRunner(), engine = try engine(home(), runner: runner)
+        var e = plan(); e.openTools = []
+        await tick(engine, rows: [row(e)], at: now, manual: id)
+        await assertOnlyResumes(runner, count: 0)
+        let cards = await engine.cards
+        XCTAssertTrue(cards.isEmpty)
+    }
+    func testIdleSessionWithLivePIDIsNotCandidate() async throws {
+        let runner = RecoveryRunner(), engine = try engine(home(), runner: runner)
+        var session = row(plan()); session.state = .idle
+        await tick(engine, rows: [session], at: now, manual: id)
+        await assertOnlyResumes(runner, count: 0)
+        let cards = await engine.cards
+        XCTAssertTrue(cards.isEmpty)
+    }
+    func testRecoveryNeverInheritsAnUnrelatedWorkingDirectory() async throws {
+        let runner = RecoveryRunner(), engine = try engine(home(), runner: runner)
+        var session = row(plan()); session.recoveryEvidence?.cwd = nil; session.cwd = nil
+        await tick(engine, rows: [session], at: now, manual: id)
+        await assertOnlyResumes(runner, count: 0)
+        let error = await engine.error
+        XCTAssertTrue(error?.contains("working directory") == true)
+    }
+    func testEligibilityWindowIsConfigurableAndCappedAtSixtyMinutes() {
+        var e = SessionRecoveryEvidence(); e.lastGrowthAt = now.addingTimeInterval(-1801)
+        XCTAssertFalse(e.eligible(now: now, window: 1800, liveProcess: false))
+        XCTAssertTrue(e.eligible(now: now, window: 3600, liveProcess: false))
+        e.lastGrowthAt = now.addingTimeInterval(-3601)
+        XCTAssertFalse(e.eligible(now: now, window: 100_000, liveProcess: false))
+        XCTAssertTrue(e.eligible(now: now, window: 1800, liveProcess: true))
     }
     func testHungToolOnlyTerminatesDescendantsAndNeverOwningCLI() async throws {
         let table = RecoveryTable(), runner = RecoveryRunner(), engine = try engine(home(), runner: runner, table: table)
@@ -194,7 +258,7 @@ final class StallRecoveryTests: XCTestCase {
         await assertOnlyResumes(runner, count: 1)
         let card = await engine.cards.first; XCTAssertEqual(card?.cause, .backgroundJob)
     }
-    func testUnfinishedPlanAndOvernightPlanResume() async throws {
+    func testActiveUnfinishedPlanWithPendingToolCanRecover() async throws {
         for overnight in [false, true] {
             let runner = RecoveryRunner(), engine = try engine(home(), runner: runner)
             var e = plan(); e.unfinishedPlan = !overnight; e.overnightPlan = overnight
@@ -308,7 +372,7 @@ final class StallRecoveryTests: XCTestCase {
             waiting.recoveryEvidence?.intentionallyStopped = stopped
             let latest = [waiting]
             let engine = StallRecovery(home: home, cli: try cli(home, runner: runner), timeout: 2,
-                latestSessions: { latest }, enabled: { true }, table: { [] })
+                latestSessions: { latest }, enabled: { true }, table: { [RecoveryProcess(pid: 100, parent: 1, identity: "fixture-cli", cpu: 0)] })
             await tick(engine, rows: [row(plan())], at: now)
             await assertOnlyResumes(runner, count: 0)
             let log = try String(contentsOf: home.appendingPathComponent(".claude/pulsar/actions.log"), encoding: .utf8)
@@ -345,7 +409,9 @@ final class StallRecoveryTests: XCTestCase {
         XCTAssertFalse(e.permissionPending)
     }
     func testMissingProcessTelemetryCannotProveAHungTool() async throws {
-        let runner = RecoveryRunner(), engine = try engine(home(), runner: runner)
+        let runner = RecoveryRunner(), table = RecoveryTable()
+        await table.set([])
+        let engine = try engine(home(), runner: runner, table: table)
         var e = SessionRecoveryEvidence(); e.openTools = ["call"]
         await tick(engine, rows: [row(e, running: true)], at: now)
         await tick(engine, rows: [row(e, running: true)], at: now.addingTimeInterval(100))
@@ -357,27 +423,16 @@ final class StallRecoveryTests: XCTestCase {
         await tick(engine, rows: [row(e)], at: now)
         await assertOnlyResumes(runner, count: 0)
     }
-    func testRealCLIRecoveryOptIn() async throws {
-        guard ProcessInfo.processInfo.environment["PULSAR_RECOVERY_TEST"] == "1" else { throw XCTSkip("Set PULSAR_RECOVERY_TEST=1 to send real Claude turns") }
-        let home = try home(), cli = ClaudeCLI(), sessionID = UUID().uuidString.lowercased()
-        let binary = try XCTUnwrap(cli.resolver.resolveBundled() ?? cli.resolver.resolve())
-        let seed = await cli.runner.run(executable: binary, arguments: ["--session-id", sessionID, "-p", "Reply READY. This is an opt-in Pulsar recovery integration test.", "--output-format", "json", "--permission-mode", "default"], cwd: home, timeout: 120)
-        XCTAssertEqual(seed.status, 0)
-        let runner = RecordingRealRecoveryRunner()
-        let engine = StallRecovery(home: home, cli: ClaudeCLI(resolver: cli.resolver, runner: runner), timeout: 0.001, enabled: { true }, table: { [] })
-        var session = row(plan()); session.id = sessionID; session.cliSessionId = sessionID
-        session.recoveryEvidence?.cwd = home.path; session.recoveryEvidence?.permissionMode = "default"
-        await engine.tick(sessions: [session], launched: [sessionID], now: now)
-        await engine.waitForRecoveries()
-        let calls = await runner.calls
-        XCTAssertEqual(calls.count, 1); XCTAssertEqual(Array(calls[0].prefix(2)), ["--resume", sessionID])
+    func testRecoveryDefaultsOffInFreshPreferences() throws {
+        let suite = "recovery-default-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(defaults.bool(forKey: StallRecovery.setting))
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        // Setup/install code may never opt the user into model turns.
+        for path in ["scripts/install-hooks.sh", "scripts/install-pulsar-app.sh", "macos/Pulsar/Sources/Engine/ClaudeIntegrationInstaller.swift"] {
+            let text = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+            XCTAssertFalse(text.contains(StallRecovery.setting))
+        }
     }
-}
-private actor RecordingRealRecoveryRunner: ClaudeCLIRunning {
-    var calls: [[String]] = []
-    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
-        calls.append(arguments)
-        return await ClaudeProcessRunner().run(executable: executable, arguments: arguments, cwd: cwd, timeout: 120, environment: environment)
-    }
-    func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput { ClaudeCLIOutput(status: 127, output: "Unexpected non-resume launch") }
 }

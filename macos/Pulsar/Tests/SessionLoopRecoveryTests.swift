@@ -93,7 +93,9 @@ final class SessionLoopRecoveryTests: XCTestCase {
     }
     private func row(_ evidence: SessionRecoveryEvidence, running: Bool = true) -> LiveSession {
         var row = LiveSession(id: id, cliSessionId: id, title: "Orchestrator", startedAt: now.addingTimeInterval(-2000), lastActivityAt: now.addingTimeInterval(-1000))
+        row.state = .thinking
         row.isHeadless = true; row.isRunning = running; row.cliPID = running ? 100 : nil; row.recoveryEvidence = evidence
+        row.recoveryEvidence?.cwd = evidence.cwd ?? FileManager.default.temporaryDirectory.path
         return row
     }
     private func tick(_ engine: StallRecovery, _ e: SessionRecoveryEvidence, at: Date? = nil) async {
@@ -101,6 +103,96 @@ final class SessionLoopRecoveryTests: XCTestCase {
         await engine.waitForRecoveries()
     }
 
+    func testNoProgressAloneNeverJudgesOrNudges() async throws {
+        let runner = LoopRunner(), engine = try engine(home(), runner: runner)
+        var e = SessionRecoveryEvidence()
+        for i in 0..<5 {
+            call(&e, i, name: "Read", input: ["file_path": "Sources/Example.swift"], output: "small file", failed: false,
+                 at: now.addingTimeInterval(Double(i * 180 - 900)), tokens: 8000)
+        }
+        await tick(engine, e)
+        let cards = await engine.cards, calls = await runner.calls
+        XCTAssertTrue(cards.isEmpty); XCTAssertTrue(calls.isEmpty)
+    }
+    func testHistoricalLoopCountersCannotBeRefreshedByOneNewRead() async throws {
+        let runner = LoopRunner(), engine = try engine(home(), runner: runner)
+        var e = SessionRecoveryEvidence()
+        for i in 0..<5 { call(&e, i, at: now.addingTimeInterval(Double(i - 40_000 * 60))) }
+        call(&e, 99, name: "Read", input: ["file_path": "Sources/Example.swift"], output: "small", failed: false, at: now.addingTimeInterval(-1))
+        XCTAssertFalse(e.loop!.signals(now: now).contains(where: \.isPositive))
+        await tick(engine, e)
+        let cards = await engine.cards, calls = await runner.calls
+        XCTAssertTrue(cards.isEmpty); XCTAssertTrue(calls.isEmpty)
+    }
+    func testNoProgressBeyondWindowNeverQualifiesEvenWithLiveCLI() {
+        var e = SessionRecoveryEvidence()
+        e.observe(["type": "user", "message": ["content": "Repair Sources/Example.swift"]], at: now.addingTimeInterval(-40_000 * 60))
+        for i in 0..<3 { call(&e, i) }
+        let signals = e.loop!.signals(now: now)
+        XCTAssertTrue(signals.contains(where: \.isPositive))
+        XCTAssertFalse(signals.contains { $0.kind == .noProgress })
+        XCTAssertTrue(e.loop!.signals(now: now.addingTimeInterval(3601)).isEmpty)
+    }
+    func testCachedLoopExpiresPartiallyWhileLatestRecordRemainsRecent() {
+        var e = SessionRecoveryEvidence()
+        for i in 0..<3 { call(&e, i, at: now.addingTimeInterval(Double(i * 100 - 3500))) }
+        XCTAssertTrue(e.loop!.signals(now: now).contains(where: \.isPositive))
+        // Only the oldest failure expires; lastObservedAt is still within an hour.
+        XCTAssertFalse(e.loop!.signals(now: now.addingTimeInterval(101)).contains(where: \.isPositive))
+        XCTAssertFalse(e.loop!.signals(now: now, window: 3400).contains(where: \.isPositive))
+        XCTAssertTrue(e.loop!.signals(now: now, window: .infinity).contains(where: \.isPositive))
+        XCTAssertTrue(e.loop!.signals(now: now, window: 7200).contains(where: \.isPositive))
+        XCTAssertFalse(e.loop!.signals(now: now.addingTimeInterval(3601), window: 7200).contains(where: \.isPositive))
+    }
+    func testAppendDropsExpiredObservationsCountersAndTokens() {
+        var e = repeated(5)
+        call(&e, 99, name: "Read", input: ["file_path": "Sources/Example.swift"], output: "small", failed: false,
+             at: now.addingTimeInterval(3601), tokens: 1)
+        let loop = e.loop!
+        XCTAssertEqual(loop.observations?.count, 1)
+        XCTAssertTrue(loop.failures.isEmpty); XCTAssertTrue(loop.tests.isEmpty)
+        XCTAssertEqual(loop.events.count, 2)
+        XCTAssertFalse(loop.needsMonitoring)
+        XCTAssertTrue(loop.signals(now: now.addingTimeInterval(3602)).isEmpty)
+    }
+    func testCachedTokensAndEventCountRespectShorterWindow() {
+        var e = SessionRecoveryEvidence()
+        for i in 0..<3 { call(&e, i, name: "Read", output: "small", failed: false,
+                              at: now.addingTimeInterval(Double(i - 300)), tokens: 10_000) }
+        for i in 3..<6 { call(&e, i, at: now.addingTimeInterval(Double(i - 10)), tokens: 1) }
+        e.loop?.lastProgressAt = now.addingTimeInterval(-30)
+        XCTAssertTrue(e.loop!.signals(now: now, minutes: 100).contains { $0.kind == .noProgress })
+        let recent = e.loop!.signals(now: now, minutes: 100, window: 60)
+        XCTAssertTrue(recent.contains(where: \.isPositive))
+        XCTAssertFalse(recent.contains { $0.kind == .noProgress })
+    }
+    func testLegacyPersistedStructuralCacheCannotReviveUntimedCounters() throws {
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(repeated().loop!)) as? [String: Any])
+        object.removeValue(forKey: "observations")
+        object.removeValue(forKey: "cachedAt")
+        let loop = try decoder.decode(SessionLoopEvidence.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertTrue(loop.signals(now: now).isEmpty)
+        XCTAssertFalse(loop.needsMonitoring)
+    }
+    func testPositiveEvidenceAllowsNoProgressOnlyWhileProgressMarkerIsRecent() {
+        var e = SessionRecoveryEvidence()
+        for i in 0..<3 { call(&e, i, at: now.addingTimeInterval(Double(i - 700))) }
+        XCTAssertTrue(e.loop!.signals(now: now).contains { $0.kind == .noProgress })
+        // Fresh loop evidence does not refresh the original progress marker.
+        for i in 3..<6 { call(&e, i, at: now.addingTimeInterval(Double(i + 3000))) }
+        let signals = e.loop!.signals(now: now.addingTimeInterval(3010))
+        XCTAssertTrue(signals.contains(where: \.isPositive))
+        XCTAssertFalse(signals.contains { $0.kind == .noProgress })
+    }
+    func testClosedSpinningSessionNeverJudgesOrResumes() async throws {
+        let runner = LoopRunner(), engine = try engine(home(), runner: runner)
+        var session = row(repeated(), running: false); session.state = .ended
+        await engine.tick(sessions: [session], launched: [id], now: now, manualID: id)
+        await engine.waitForRecoveries()
+        let calls = await runner.calls, cards = await engine.cards
+        XCTAssertTrue(calls.isEmpty); XCTAssertEqual(cards.first?.cause, .endedSession)
+    }
     func testRepeatedCommandAndTestFailureCarryCountsAndExactError() {
         let e = repeated(5), signals = e.loop!.signals(now: now)
         XCTAssertTrue(signals.contains { $0.kind == .repeatedFailure && $0.evidence.contains("swift test") && $0.evidence.contains("5x") })
@@ -136,8 +228,8 @@ final class SessionLoopRecoveryTests: XCTestCase {
     func testMinutesAndTokensWithoutProgress() {
         var e = SessionRecoveryEvidence()
         for i in 0..<4 { call(&e, i, name: "Read", input: ["file_path": "Sources/Example.swift"], output: "small file", failed: false, at: now.addingTimeInterval(Double(i * 240 - 720)), tokens: 6000) }
-        XCTAssertTrue(e.loop!.signals(now: now).contains { $0.kind == .noProgress && $0.evidence.contains("12 minutes") })
-        XCTAssertTrue(e.loop!.signals(now: now, minutes: 100).contains { $0.kind == .noProgress })
+        XCTAssertFalse(e.loop!.signals(now: now).contains { $0.kind == .noProgress })
+        XCTAssertFalse(e.loop!.signals(now: now, minutes: 100).contains { $0.kind == .noProgress })
     }
     func testScopeDriftFromFirstPromptAndExplicitToolArea() {
         var e = SessionRecoveryEvidence()
@@ -385,7 +477,7 @@ final class SessionLoopRecoveryTests: XCTestCase {
             for i in 0..<3 { call(&e, i, name: "Read", input: ["file_path": "Marketing/copy.md"], output: "small", failed: false) }
             await tick(engine, e)
             let cards = await engine.cards
-            XCTAssertTrue(cards.first?.detail.contains("Outside brief area") == true)
+            XCTAssertTrue(cards.isEmpty, "Scope drift without a positive loop must not be Spinning")
         }
     }
     func testBuildSuccessDoesNotEraseRepeatedFailingTest() {
@@ -413,7 +505,38 @@ final class SessionLoopRecoveryTests: XCTestCase {
         await tick(engine, e, at: now.addingTimeInterval(3600))
         await tick(engine, e, at: now.addingTimeInterval(3700))
         let kills = await processes.kills, resumes = await runner.resumes(), cards = await engine.cards
-        XCTAssertTrue(kills.isEmpty); XCTAssertEqual(resumes.count, 1); XCTAssertEqual(cards.first?.cause, .spinning)
+        XCTAssertTrue(kills.isEmpty); XCTAssertEqual(resumes.count, 1); XCTAssertTrue(cards.isEmpty)
+    }
+    func testUntimedHistoricalRecordsNeverRefreshRecoveryEligibility() async throws {
+        let home = try home(), live = LiveSessions(home: home), runner = LoopRunner(), feedNow = Date()
+        let engine = try engine(home, runner: runner)
+        let file = home.appendingPathComponent(".claude/projects/fixture/" + id + ".jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let old = feedNow.addingTimeInterval(-40_000 * 60)
+        // A retained desktop seat ensures the reader inspects this old file;
+        // unreferenced old transcripts are correctly omitted before parsing.
+        let record = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/account/scope/local_historical.json")
+        try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["sessionId": "local_historical", "cliSessionId": id,
+            "title": "Historical session", "lastActivityAt": old.timeIntervalSince1970 * 1000]).write(to: record)
+        let records: [[String: Any]] = [
+            ["type": "assistant", "timestamp": ISO8601DateFormatter().string(from: old), "message": ["content": "An unfinished task"]],
+            ["type": "summary", "summary": "Untimed historical metadata"],
+            ["type": "assistant", "message": ["content": [["type": "tool_use", "id": "old", "name": "Bash", "input": ["command": "echo old"]]]]]
+        ]
+        var data = Data()
+        for record in records { data.append(try JSONSerialization.data(withJSONObject: record)); data.append(10) }
+        try data.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        await live.refresh(now: feedNow)
+        let sessions = await live.snapshot(now: feedNow).sessions
+        let evidence = try XCTUnwrap(sessions.first { $0.cliSessionId == id }?.recoveryEvidence)
+        XCTAssertFalse(evidence.eligible(now: feedNow, window: 3600, liveProcess: false))
+        await engine.tick(sessions: sessions, launched: [id], now: feedNow, manualID: id)
+        await engine.waitForRecoveries()
+        let calls = await runner.calls, cards = await engine.cards
+        XCTAssertTrue(calls.isEmpty); XCTAssertTrue(cards.isEmpty)
+        await live.stop()
     }
     func testLiveTranscriptFeedCountsOnceAcrossRefreshAndCacheRelease() async throws {
         let home = try home(), live = LiveSessions(home: home), feedNow = Date()
