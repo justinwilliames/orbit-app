@@ -206,7 +206,7 @@ struct CommandCentreView: View {
             if status.requiredDone { onboardingComplete = true }
             onboardingChecked = true
             while !onboardingComplete && !onboardingSkipped && !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                do { try await SafeSleep.sleep(.seconds(3)) } catch { return }
                 let status = await setup.recheck(slack: slack)
                 if status.requiredDone { onboardingComplete = true }
             }

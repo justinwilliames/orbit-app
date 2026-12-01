@@ -236,7 +236,7 @@ struct ProgramsBoard: View {
                     let token = UUID()
                     retiringColumns[column] = token
                     Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 150 : 300))
+                        try? await SafeSleep.sleep(.milliseconds(reduceMotion ? 150 : 300))
                         guard retiringColumns[column] == token else { return }
                         withAnimation(DesignTokens.Motion.animation(reduceMotion: reduceMotion)) {
                             retiringColumns[column] = nil

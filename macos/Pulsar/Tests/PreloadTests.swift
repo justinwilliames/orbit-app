@@ -166,3 +166,25 @@ final class PreloadTests: XCTestCase {
         XCTAssertEqual(config.commandCentreSessionId, "centre")
     }
 }
+
+final class SafeSleepLintTests: XCTestCase {
+    /// `Task.sleep(for:)` crashed the app twice on 1 Dec 2026; every sleep goes through SafeSleep.
+    func testNoDurationTaskSleepInSources() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)!
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" && $0.lastPathComponent != "SafeSleep.swift" }
+        for file in files {
+            let code = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            XCTAssertFalse(code.contains("Task.sleep(for:"), file.lastPathComponent)
+            XCTAssertFalse(code.contains(".sleep(for:"), file.lastPathComponent)
+        }
+    }
+
+    func testSafeSleepWaitsRoughlyTheDuration() async throws {
+        let start = Date()
+        try await SafeSleep.sleep(.milliseconds(120))
+        XCTAssertGreaterThan(Date().timeIntervalSince(start), 0.1)
+    }
+}

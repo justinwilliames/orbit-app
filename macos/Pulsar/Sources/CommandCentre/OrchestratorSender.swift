@@ -233,7 +233,7 @@ final class ComposerCoordinator {
     static let shared = ComposerCoordinator()
     private(set) var busy = false
     func acquire() async throws {
-        while busy { try await Task.sleep(for: .milliseconds(50)) }
+        while busy { try await SafeSleep.sleep(.milliseconds(50)) }
         try Task.checkCancellation()
         busy = true
     }
@@ -269,7 +269,7 @@ final class OrchestratorSender: ObservableObject {
     private let deliver: ((SessionContext, String) async -> Bool)?
 
     init(journal: AcceptJournal = .application,
-         delay: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         delay: @escaping (Duration) async throws -> Void = { try await SafeSleep.sleep($0) },
          deliver: ((SessionContext, String) async -> Bool)? = nil, activity: ActionActivity? = nil) {
         self.journal = journal; self.delay = delay; self.deliver = deliver
         self.activity = activity ?? (journal.url == AcceptJournal.application.url ? .shared : ActionActivity(url: journal.url.appendingPathExtension("activity.json")))
@@ -425,7 +425,7 @@ final class OrchestratorSender: ObservableObject {
 
     private func finishPresentation(_ id: String) {
         Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1200))
+            try? await SafeSleep.sleep(.milliseconds(1200))
             self?.dismissedRequests.insert(id)
         }
     }
@@ -482,14 +482,14 @@ final class OrchestratorSender: ObservableObject {
 
     static func submitOnce(_ context: SessionContext, nonce: String,
                            evaluate: (String) async throws -> Any,
-                           pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) },
+                           pause: () async throws -> Void = { try await SafeSleep.sleep(.milliseconds(250)) },
                            now: () -> Date = Date.init) async -> Bool {
         await performSubmission(context, nonce: nonce, evaluate: evaluate, beforeDispatch: {}, pause: pause, now: now) == .confirmed
     }
     static func performSubmission(_ context: SessionContext, nonce: String,
                            evaluate: (String) async throws -> Any,
                            beforeDispatch: () throws -> Void,
-                           pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) },
+                           pause: () async throws -> Void = { try await SafeSleep.sleep(.milliseconds(250)) },
                            now: () -> Date = Date.init) async -> Delivery {
         await performSubmission(text: acceptedText(context, nonce: nonce), kind: "accept", evaluate: evaluate,
                                 beforeDispatch: beforeDispatch, pause: pause, now: now)
@@ -502,7 +502,7 @@ final class OrchestratorSender: ObservableObject {
     static func performSubmission(text: String, kind: String,
                            evaluate: (String) async throws -> Any,
                            beforeDispatch: () throws -> Void,
-                           pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(100)) },
+                           pause: () async throws -> Void = { try await SafeSleep.sleep(.milliseconds(100)) },
                            now: () -> Date = Date.init) async -> Delivery {
         var possibleDispatch = false
         var ownsInsertion = false

@@ -189,7 +189,7 @@ struct OnboardingView: View {
                 await model.refresh()
                 let finished = complete
                 if finished { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                do { try await SafeSleep.sleep(.seconds(3)) } catch { return }
             }
         }
     }

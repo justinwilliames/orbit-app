@@ -179,7 +179,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
                     """) as? Bool
                 if ready == true { return webView }
             }
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+            do { try await SafeSleep.sleep(.milliseconds(100)) } catch { return nil }
         }
         return nil
     }
@@ -191,7 +191,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if let webView, webView.url == url, !webView.isLoading { return webView }
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+            do { try await SafeSleep.sleep(.milliseconds(100)) } catch { return nil }
         }
         return nil
     }

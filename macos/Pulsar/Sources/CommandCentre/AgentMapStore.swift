@@ -718,7 +718,7 @@ final class AgentMapStore: ObservableObject {
     private var removalGroup: [Removal] = []
 
     init(clearedURL: URL = TuckAway.url, markDoneURL: URL = MarkDoneQueue.url,
-         removalDelay: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         removalDelay: @escaping (Duration) async throws -> Void = { try await SafeSleep.sleep($0) },
          removalDeliver: @escaping ([MarkDoneQueue.Request]) async -> OrchestratorSender.Delivery = { await OrchestratorSender.sendRemoved($0) },
          activity: ActionActivity? = nil) {
         self.clearedURL = clearedURL
