@@ -83,6 +83,7 @@ final class ClaudeIntegrationInstaller {
     // Files that make up the payload. Kept in lockstep with
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
+        "pulsar-spawn",
         "say.sh", "session-start-voice.sh", "stop-hook.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
         "subagent-start.sh", "subagent-stop.sh",
@@ -136,7 +137,7 @@ final class ClaudeIntegrationInstaller {
 
     /// Symmetric inverse of `install()`. Reuses the same timestamped-backup +
     /// validate + atomic-write machinery. Removes ONLY Pulsar-owned entries:
-    ///   • the six managed hooks (matched by the installed
+    ///   • the managed hooks (matched by the installed
     ///     `skills/pulsar/scripts/<name>` path suffix — same ownership check the
     ///     installer uses), leaving every other user hook intact;
     ///   • the `statusLine` IF it points at Pulsar's installed statusline.sh;
@@ -174,15 +175,10 @@ final class ClaudeIntegrationInstaller {
         // The sibling pulsar-team skill, same ownership discipline as install:
         // only remove a dir whose SKILL.md is ours. A user's hand-authored skill
         // of that name survives an uninstall untouched.
-        let teamDir = claudeDir
-            .appendingPathComponent("skills", isDirectory: true)
-            .appendingPathComponent("pulsar-team", isDirectory: true)
-        if fm.fileExists(atPath: teamDir.path) {
-            let marker = teamDir.appendingPathComponent("SKILL.md")
-            let body = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
-            if body.contains("name: pulsar-team") {
-                try? fm.removeItem(at: teamDir)
-            }
+        for name in ["pulsar-team", "pulsar-spawn"] {
+            let directory = claudeDir.appendingPathComponent("skills/" + name)
+            let body = (try? String(contentsOf: directory.appendingPathComponent("SKILL.md"), encoding: .utf8)) ?? ""
+            if body.contains("name: " + name) { try? fm.removeItem(at: directory) }
         }
 
         // settings.json didn't exist before Pulsar and is empty again: remove it,
@@ -241,45 +237,30 @@ final class ClaudeIntegrationInstaller {
                 try fm.setAttributes(execPerms, ofItemAtPath: dest.path)
             }
 
-            // The pulsar-team skill (the 9-drone review team). build-pulsar-app.sh
-            // has staged it into the payload since 2026-07-20, but this installer
-            // never copied it — so every DMG-only user who clicked Setup got voice
-            // and drones while `/pulsar-team` silently did not exist, permanently
-            // (found by adversarial review 2026-07-30). It installs as a SIBLING
-            // skill dir, not under skills/pulsar, because Claude Code discovers
-            // skills one level down from ~/.claude/skills.
-            let teamSrc = payloadDir
-                .appendingPathComponent("skills", isDirectory: true)
-                .appendingPathComponent("pulsar-team", isDirectory: true)
-            if fm.fileExists(atPath: teamSrc.path) {
-                let teamDest = skillDir.deletingLastPathComponent()
-                    .appendingPathComponent("pulsar-team", isDirectory: true)
-                // OWNERSHIP CHECK, matching the hook-wiring path's discipline:
-                // only overwrite a pulsar-team dir WE installed. A user who has
-                // hand-authored their own skill of that name would otherwise have
-                // it silently deleted by copyReplacing on Setup — the one thing an
-                // installer must never do to a file it did not create. The marker
-                // is the skill's own frontmatter `name: pulsar-team`, which our
-                // shipped SKILL.md always carries; anything else is foreign and
-                // left strictly alone.
-                let destSkill = teamDest.appendingPathComponent("SKILL.md")
-                var foreign = false
-                if fm.fileExists(atPath: teamDest.path) {
-                    let existing = (try? String(contentsOf: destSkill, encoding: .utf8)) ?? ""
-                    foreign = !existing.contains("name: pulsar-team")
+            // Retire the old advisory script as well as its hook registration.
+            let retired = scriptsDir.appendingPathComponent("spawn-routing-hint.sh")
+            if fm.fileExists(atPath: retired.path) { try fm.removeItem(at: retired) }
+
+            // Sibling skills are discovered one level below ~/.claude/skills.
+            // Preserve any directory whose SKILL.md is not Pulsar-owned.
+            for name in ["pulsar-team", "pulsar-spawn"] {
+                let source = payloadDir.appendingPathComponent("skills/" + name)
+                guard fm.fileExists(atPath: source.path) else { continue }
+                let dest = skillDir.deletingLastPathComponent().appendingPathComponent(name)
+                let marker = dest.appendingPathComponent("SKILL.md")
+                if fm.fileExists(atPath: dest.path) {
+                    let existing = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
+                    guard existing.contains("name: " + name) else { continue }
                 }
-                if !foreign {
-                    let teamScripts = teamDest.appendingPathComponent("scripts", isDirectory: true)
-                    try fm.createDirectory(at: teamScripts, withIntermediateDirectories: true)
-                    try copyReplacing(teamSrc.appendingPathComponent("SKILL.md"), to: destSkill)
-                    let srcScripts = teamSrc.appendingPathComponent("scripts", isDirectory: true)
-                    if let names = try? fm.contentsOfDirectory(atPath: srcScripts.path) {
-                        for name in names where name.hasSuffix(".sh") {
-                            let dest = teamScripts.appendingPathComponent(name)
-                            try copyReplacing(srcScripts.appendingPathComponent(name), to: dest)
-                            try fm.setAttributes(execPerms, ofItemAtPath: dest.path)
-                        }
-                    }
+                try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+                try copyReplacing(source.appendingPathComponent("SKILL.md"), to: marker)
+                let sourceScripts = source.appendingPathComponent("scripts")
+                for file in (try? fm.contentsOfDirectory(atPath: sourceScripts.path)) ?? [] where file.hasSuffix(".sh") {
+                    let scripts = dest.appendingPathComponent("scripts")
+                    try fm.createDirectory(at: scripts, withIntermediateDirectories: true)
+                    let target = scripts.appendingPathComponent(file)
+                    try copyReplacing(sourceScripts.appendingPathComponent(file), to: target)
+                    try fm.setAttributes(execPerms, ofItemAtPath: target.path)
                 }
             }
         } catch let e as InstallError {
@@ -370,6 +351,7 @@ final class ClaudeIntegrationInstaller {
         var outcomes: [String] = []
         var previousStatusLine: [String: Any]? = nil
 
+        _ = removeHook(from: &hooks, event: "PreToolUse", scriptName: "spawn-routing-hint.sh")
         for managed in managedHooks where options.groups.contains(managed.group) {
             let command = scriptsDir.appendingPathComponent(managed.scriptName).path
             let outcome = upsertHook(into: &hooks, event: managed.event, command: command,
@@ -545,6 +527,7 @@ final class ClaudeIntegrationInstaller {
         var hooks = (root["hooks"] as? [String: Any]) ?? [:]
         var outcomes: [String] = []
 
+        _ = removeHook(from: &hooks, event: "PreToolUse", scriptName: "spawn-routing-hint.sh")
         for managed in managedHooks {
             let outcome = removeHook(from: &hooks,
                                      event: managed.event,
@@ -872,6 +855,14 @@ extension ClaudeIntegrationInstaller {
         var pairs = Self.rootFiles.map { (payloadDir.appendingPathComponent($0), skillDir.appendingPathComponent($0)) }
         pairs += Self.scriptNames.map { (payloadDir.appendingPathComponent("scripts/\($0)"), scriptsDir.appendingPathComponent($0)) }
         pairs.append((PulsarResources.url(forResource: "cast", withExtension: "json")!, skillDir.appendingPathComponent("cast.json")))
+        for name in ["pulsar-team", "pulsar-spawn"] {
+            let source = payloadDir.appendingPathComponent("skills/" + name + "/SKILL.md")
+            let dest = skillDir.deletingLastPathComponent().appendingPathComponent(name + "/SKILL.md")
+            let existing = (try? String(contentsOf: dest, encoding: .utf8)) ?? ""
+            if fm.fileExists(atPath: source.path), !fm.fileExists(atPath: dest.path) || existing.contains("name: " + name) {
+                pairs.append((source, dest))
+            }
+        }
         return pairs.filter { !fm.contentsEqual(atPath: $0.0.path, andPath: $0.1.path) }.count
     }
 

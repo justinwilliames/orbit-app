@@ -14,7 +14,22 @@ struct ProgramsBoard: View {
     @ObservedObject var store: AgentMapStore
     @ObservedObject var presentation: WorkloadPresentation
     var waitingRequest = 0
-    var body: some View { ClaudeConnectionGate(connection: connection, feature: .missions) { AnswerInboxView(waitingRequest: waitingRequest) } }
+    @ObservedObject private var launcher = SessionLauncherService.shared
+    var body: some View {
+        ClaudeConnectionGate(connection: connection, feature: .missions) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Sessions waiting for one click because automatic starts are off.
+                ForEach(launcher.queued, id: \.id) { request in
+                    HStack {
+                        Text(SessionTitle.plain(request.title)).pulsarText(.body)
+                        Spacer()
+                        Button("Start session") { Task { await launcher.approve(request.id) } }
+                    }.padding(.horizontal, 20).padding(.vertical, 6)
+                }
+                AnswerInboxView(waitingRequest: waitingRequest)
+            }
+        }
+    }
 }
 
 struct MissionInspector: View {

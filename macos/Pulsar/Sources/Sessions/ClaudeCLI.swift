@@ -12,6 +12,11 @@ struct ClaudeCLIResolver: Sendable {
             let candidate = URL(fileURLWithPath: String(directory)).appendingPathComponent("claude")
             if fm.isExecutableFile(atPath: candidate.path) { return candidate }
         }
+        return resolveBundled()
+    }
+
+    func resolveBundled() -> URL? {
+        let fm = FileManager.default
         let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code")
         func newest(_ directory: URL) -> [URL] {
             ((try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])
@@ -34,10 +39,38 @@ struct ClaudeCLIOutput: Sendable {
 }
 
 protocol ClaudeCLIRunning: Sendable {
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput
     func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput
 }
 
 struct ClaudeProcessRunner: ClaudeCLIRunning {
+    /// Start the real brief without tying its lifetime to a queue scan or a pipe.
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput {
+        await Task.detached(priority: .utility) {
+            let process = Process()
+            do {
+                let fd = Darwin.open(log.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { return ClaudeCLIOutput(status: 126, output: "Cannot open CLI log") }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? handle.close() }
+                var info = stat()
+                guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG,
+                      fchmod(fd, 0o600) == 0 else { return ClaudeCLIOutput(status: 126, output: "Invalid CLI log") }
+                process.executableURL = executable; process.arguments = arguments
+                process.currentDirectoryURL = cwd
+                process.standardInput = FileHandle.nullDevice
+                process.standardOutput = handle; process.standardError = handle
+                var environment = ProcessInfo.processInfo.environment
+                environment.removeValue(forKey: "CLAUDECODE")
+                process.environment = environment
+                try process.run()
+                try await SafeSleep.sleep(.milliseconds(100))
+                return ClaudeCLIOutput(status: process.isRunning ? 0 : process.terminationStatus,
+                    output: "", pid: process.processIdentifier)
+            } catch { return ClaudeCLIOutput(status: 126, output: error.localizedDescription) }
+        }.value
+    }
+
     func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
@@ -45,6 +78,7 @@ struct ClaudeProcessRunner: ClaudeCLIRunning {
                 process.executableURL = executable
                 process.arguments = arguments
                 process.currentDirectoryURL = cwd
+                process.standardInput = FileHandle.nullDevice
                 process.standardOutput = pipe
                 process.standardError = pipe
                 // An app started by Claude must not accidentally inherit its nested-session marker.

@@ -116,11 +116,11 @@ When Claude Code spawns sub-agents, each in-flight agent renders as a colour-cod
 - `SubagentStart` → `scripts/subagent-start.sh` (POST `/subagent/start`)
 - `SubagentStop` → `scripts/subagent-stop.sh` (fades the drone out)
 
-Install all hooks (7 total) with `scripts/install-hooks.sh`.
+Install all hooks (8 total) with `scripts/install-hooks.sh`.
 
 ## Hooks
 
-`scripts/install-hooks.sh` wires seven Claude Code hooks:
+`scripts/install-hooks.sh` wires eight Claude Code hooks:
 
 | Hook             | Script                    | Purpose                          |
 |------------------|---------------------------|----------------------------------|
@@ -156,7 +156,7 @@ The Orchestrator writes a request atomically to
 `~/.claude/pulsar/session-requests/<id>.json` (directory 0700, files at most 0644):
 
 ```json
-{"id":"unique-request-id","title":"Repair launcher","brief":"Concrete task and success criteria","cwd":"/absolute/path/inside/your/home","worktree":true,"requested_by":"Orchestrator"}
+{"id":"unique-request-id","title":"Repair launcher","brief":"Concrete task and success criteria","cwd":"/absolute/path/inside/your/home","worktree":true,"requested_by":"Orchestrator","mission":"ask-id-or-new","parent":"spawning-session-id"}
 ```
 
 Use a fresh safe filename id for each request. Write a temporary file and rename
@@ -165,14 +165,42 @@ UTF-8 file in the user's home; the brief is limited to 20 KB. Titles are at most
 80 characters and display without emoji. Optional `model` accepts the allowlist
 in `SessionLauncher.allowedModels`; omitting it uses the CLI default.
 
-Read `<id>.result.json` for `started`, `queued_cap`, `needs_login`, `rejected`, or
+Use the installed `~/.claude/skills/pulsar/scripts/pulsar-spawn` (see the
+`pulsar-spawn` sibling skill) for every session-worthy task. It accepts `--name`,
+`--mission`, `--cwd`, `--worktree yes|no`, `--brief-file`, `--parent`, and optional
+`--model`. It prints `{session_id, route, name, mission, transcript}` after a
+transcript appears within 30 seconds; `route: queued` returns immediately.
+Mission `new` becomes the request id. Parent is the spawning session, never a
+shell parent. Mission and parent persist in launches.json and actions.log.
+Both consumers seed via `-p "Reply with exactly: READY" --name <title>
+--output-format json`, parse `session_id`, then start the real brief with
+`-p --resume <id> --permission-mode acceptEdits -- <brief>` without waiting for
+the task to finish. The response reports `route: headless` and a `reason`:
+Desktop import is deferred to preserve focus. Claude Desktop 6.28899.6
+(bundled CLI 2.1.330) registers `claude`
+in Info.plist and supports `claude://resume?session=<uuid>` for CLI import, but
+its `open-url` handler explicitly calls `show()` and `focus()` even with `open -g`.
+The existing `/epitaxy/local_<id>` link navigates an already imported session.
+Neither automatic Desktop handoff nor reactivating the previous app is used.
+Never use `--bg`. Both consumers share one lock and the same rolling-hour history. Offline
+approval and cap come from Pulsar's saved preferences (off by default).
+
+Read `<id>.result.json` for `launching`, `started`, `queued`, `queued_cap`, `needs_login`, `rejected`, or
 `failed`. `queued_cap` retries automatically; `needs_login` retries after the
-connection is restored. Turning approval off rejects pending requests. Every
+connection is restored. With approval off, requests wait for one-click Start session in Missions. Every
 request and outcome is recorded in `log.jsonl` with requester, title, brief hash,
 first 200 characters and timestamp. `launches.json` retains names and rolling-hour
 history; do not overwrite these acknowledgement/history files. An interrupted
 launch reports its allocated session id and is never automatically launched again.
-Started results include `claude attach <id>` and `claude --desktop --resume <id>`.
+Started results include `claude attach <id>` and a manual
+`open -g "claude://resume?session=<id>"` command. The manual command can activate
+Desktop; spawn never executes it. Do not resume headlessly once Desktop owns a
+live session.
+
+Run `PULSAR_SPAWN_FOCUS_TEST=1 scripts/test-spawn-focus.sh` in a logged-in macOS
+GUI session for the opt-in real-CLI acceptance test. It uses only READY, records
+`lsappinfo front` before/during/after the spawn, and requires identical non-null
+front app ids. It does not change approval preferences or submit a real task.
 Stop in the live row asks inline, then invokes the CLI stop command.
 
 Command Centre visibility and frame are written on show, close, move and resize.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # install-hooks.sh — wire Pulsar's Claude Code hooks into the user's
 # ~/.claude/settings.json. Idempotent and non-destructive: it only ADDS the
-# two Pulsar hooks if absent and leaves every other hook untouched.
+# Pulsar hooks if absent and leaves every other hook untouched.
 #
 #   • Stop            → stop-hook.sh           (silent compatibility hook)
 #   • Stop            → chime.sh               (free turn-end sound, no voice)
@@ -68,6 +68,18 @@ except (OSError, ValueError) as exc:
 original = copy.deepcopy(data)
 
 hooks = data.setdefault("hooks", {})
+
+# Retire the lane 0.5 suggestion hook, preserving foreign PreToolUse entries.
+groups = hooks.get("PreToolUse", [])
+for group in groups:
+    group["hooks"] = [h for h in group.get("hooks", []) if not
+        str(h.get("command", "")).endswith("skills/pulsar/scripts/spawn-routing-hint.sh")]
+groups = [g for g in groups if g.get("hooks")]
+if groups:
+    hooks["PreToolUse"] = groups
+else:
+    hooks.pop("PreToolUse", None)
+
 
 def _canon(cmd):
     # Compare RESOLVED paths, not raw strings. ~/.claude/skills/pulsar is a

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # uninstall-hooks.sh — the revert path for the Pulsar hooks.
-# Removes all SIX hooks install-hooks.sh wires — matching the in-app
+# Removes all managed hooks install-hooks.sh wires — matching the in-app
 # "Remove Pulsar from Claude Code" button, which this is the manual equivalent of:
 #
 #   • SubagentStart    → subagent-start.sh
@@ -14,7 +14,7 @@
 #
 # If install-hooks.sh left a backup (settings.json.pulsar-bak.*), we mention
 # the most recent one so the user can hand-restore if they want a full revert;
-# but the default action is a surgical removal of just the six hooks Pulsar
+# but the default action is a surgical removal of just the hooks Pulsar
 # manages, not a blanket rollback (which would also nuke unrelated later
 # changes). Third-party hooks and custom status lines are left untouched.
 
@@ -96,6 +96,7 @@ def strip_event(event, target_abs):
 # 2026-07-30).
 script_dir = os.path.dirname(substart_cmd)
 MANAGED = [
+    ("PreToolUse",      "spawn-routing-hint.sh"),
     ("SubagentStart",    "subagent-start.sh"),
     ("SubagentStop",     "subagent-stop.sh"),
     ("Stop",             "stop-hook.sh"),

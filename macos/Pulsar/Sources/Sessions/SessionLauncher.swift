@@ -12,13 +12,16 @@ struct SessionLaunchRequest: Codable, Sendable {
     var worktree: Bool
     var model: String?
     var requested_by: String
+    var mission: String? = nil
+    var parent: String? = nil
 }
 
 struct SessionLaunchResult: Codable, Equatable, Sendable {
-    enum Status: String, Codable { case started, queued_cap, needs_login, rejected, failed }
+    enum Status: String, Codable { case launching, started, queued, queued_cap, needs_login, rejected, failed }
     struct Open: Codable, Equatable, Sendable { var attach: String; var desktop: String }
     var status: Status
     var sessionId: String?
+    var route: String? = nil
     var pid: Int32?
     var reason: String?
     var open: Open?
@@ -31,6 +34,8 @@ struct LaunchedSession: Codable, Sendable {
     var startedAt: Date
     var ended = false
     var confirmed = true
+    var mission: String? = nil
+    var parent: String? = nil
 }
 
 /// Serial, durable request consumption. The result is the acknowledgement; requests are never deleted.
@@ -112,13 +117,14 @@ actor SessionLauncher {
     }
 
     private struct Audit: Encodable {
+        var mission: String?; var parent: String?
         var event: String; var id: String; var who: String; var title: String
         var briefHash: String; var briefPreview: String; var time: Date
         var outcome: SessionLaunchResult?
     }
     private func log(event: String, id: String, request: SessionLaunchRequest?, brief: String, result: SessionLaunchResult?, now: Date) throws {
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
-        var data = try encoder.encode(Audit(event: event, id: id, who: request?.requested_by ?? "unknown",
+        var data = try encoder.encode(Audit(mission: request?.mission, parent: request?.parent, event: event, id: id, who: request?.requested_by ?? "unknown",
             title: request.map { SessionTitle.plain($0.title) } ?? "Invalid request",
             briefHash: SHA256.hash(data: Data(brief.utf8)).map { String(format: "%02x", $0) }.joined(),
             briefPreview: String(brief.prefix(200)), time: now, outcome: result))
@@ -131,6 +137,16 @@ actor SessionLauncher {
         guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG else { throw Invalid("Invalid audit log owner or type.") }
         guard fchmod(fd, 0o600) == 0 else { throw Invalid("Cannot secure audit log.") }
         try handle.write(contentsOf: data); try handle.synchronize()
+        let actions = home.appendingPathComponent(".claude/pulsar/actions.log")
+        let actionFD = Darwin.open(actions.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard actionFD >= 0 else { throw Invalid("Cannot open actions.log.") }
+        let actionHandle = FileHandle(fileDescriptor: actionFD, closeOnDealloc: true)
+        defer { try? actionHandle.close() }
+        var actionInfo = stat()
+        guard fstat(actionFD, &actionInfo) == 0, actionInfo.st_uid == getuid(), actionInfo.st_mode & S_IFMT == S_IFREG,
+              fchmod(actionFD, 0o600) == 0 else { throw Invalid("Invalid actions.log owner or type.") }
+        try actionHandle.write(contentsOf: data)
+        try actionHandle.synchronize()
     }
     static func safeID(_ id: String) -> Bool {
         id.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"#, options: .regularExpression) != nil
@@ -139,6 +155,9 @@ actor SessionLauncher {
         guard Self.safeID(request.id), request.id == filename else { throw Invalid("Request id must match its filename.") }
         guard request.title.count <= 80, SessionTitle.isMeaningful(request.title) else { throw Invalid("Use a plain descriptive title of at most 80 characters.") }
         guard !request.requested_by.isEmpty, request.requested_by.count <= 200 else { throw Invalid("requested_by is required (at most 200 characters).") }
+        for link in [request.mission, request.parent].compactMap({ $0 }) {
+            guard Self.safeID(link) else { throw Invalid("Mission and parent must be safe identifiers.") }
+        }
         let cwd = URL(fileURLWithPath: request.cwd).resolvingSymlinksInPath()
         var isDirectory: ObjCBool = false
         guard request.cwd.hasPrefix("/"), insideHome(cwd), FileManager.default.fileExists(atPath: cwd.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -157,27 +176,40 @@ actor SessionLauncher {
         guard !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, brief.utf8.count <= 20_480 else { throw Invalid("Brief must be nonempty and at most 20 KB.") }
         return brief
     }
-    static func arguments(request: SessionLaunchRequest, sessionID: String, brief: String) -> [String] {
-        var args = ["--bg", "--name", SessionTitle.plain(request.title), "--permission-mode", "acceptEdits", "--session-id", sessionID]
+    static func arguments(request: SessionLaunchRequest, sessionID: String) -> [String] {
+        var args = ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", SessionTitle.plain(request.title), "--permission-mode", "acceptEdits", "--session-id", sessionID]
         if request.worktree {
             let slug = SessionTitle.plain(request.title).lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
             args += ["-w", String(slug.prefix(48)) + "-" + sessionID.prefix(8)]
         }
         if let model = request.model { args += ["--model", model] }
-        // -- ends options even when a brief begins with a dash.
-        return args + ["--", brief]
+        return args
     }
     static func printedID(_ output: String) -> String? {
-        let pattern = #"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"#
-        return output.range(of: pattern, options: .regularExpression).map { String(output[$0]).lowercased() }
+        guard let json = (try? JSONSerialization.jsonObject(with: Data(output.utf8))) as? [String: Any],
+              let id = json["session_id"] as? String, UUID(uuidString: id) != nil else { return nil }
+        return id.lowercased()
+    }
+    static let headlessReason = "Desktop handoff disabled: Claude deep links activate the app; resumed headlessly to preserve focus."
+    static func desktopCommand(_ id: String) -> String { "open -g \"claude://resume?session=\(id)\"" }
+    private func transcriptURL(_ id: String) -> URL? {
+        let root = home.appendingPathComponent(".claude/projects")
+        let projects = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return projects.map { $0.appendingPathComponent(id + ".jsonl") }.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    /// Disablement is terminal for existing requests: enabling later never silently approves an old rejected brief.
-    func processPending(enabled: Bool, hourlyCap: Int = 5, retryLogin: Bool = false, now: Date? = nil) async {
+    /// A queued request can be approved once in Missions without enabling automatic starts.
+    func processPending(enabled: Bool, hourlyCap: Int = 5, retryLogin: Bool = false, now: Date? = nil, approvedRequestID: String? = nil) async {
         guard !processing else { return }; processing = true
         defer { processing = false }
         do {
             try prepare()
+            // Shared with pulsar-spawn's offline consumer. Never start the same request twice.
+            let lockFD = Darwin.open(directory.appendingPathComponent(".consumer.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard lockFD >= 0 else { throw Invalid("Cannot open queue lock.") }
+            defer { Darwin.close(lockFD) }
+            guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { return }
+            defer { flock(lockFD, LOCK_UN) }
             var launches: [LaunchedSession] = []
             if FileManager.default.fileExists(atPath: registryURL.path) {
                 guard let saved = read([LaunchedSession].self, at: registryURL) else { throw Invalid("Cannot read launch history. Repair launches.json before starting sessions.") }
@@ -196,16 +228,16 @@ actor SessionLauncher {
                     throw Invalid("Cannot read acknowledgement for \(id). Repair its result file before starting sessions.")
                 }
                 if let record = launches.first(where: { $0.requestId == id }) {
-                    if previous == nil {
+                    if previous == nil || previous?.status == .launching {
                         let recovered = record.confirmed
-                            ? SessionLaunchResult(status: .started, sessionId: record.sessionId,
-                                open: .init(attach: "claude attach \(record.sessionId)", desktop: "claude --desktop --resume \(record.sessionId)"))
+                            ? SessionLaunchResult(status: .started, sessionId: record.sessionId, route: "headless", reason: Self.headlessReason,
+                                open: .init(attach: "claude attach \(record.sessionId)", desktop: Self.desktopCommand(record.sessionId)))
                             : SessionLaunchResult(status: .failed, sessionId: record.sessionId, reason: "Launch interrupted. Check Claude before submitting a new request.")
                         try write(recovered, to: resultURL)
                     }
                     continue
                 }
-                if let previous, previous.status != .queued_cap && !(previous.status == .needs_login && retryLogin) { continue }
+                if let previous, previous.status != .queued && previous.status != .queued_cap && !(previous.status == .needs_login && retryLogin) { continue }
                 var request: SessionLaunchRequest?, brief = ""
                 var attemptedLaunch = false
                 do {
@@ -214,12 +246,15 @@ actor SessionLauncher {
                     request = validated
                     brief = validated.brief ?? ""
                     brief = try validate(validated, filename: id)
+                    if validated.mission == "new" { validated.mission = id }
+                    request = validated
                     validated.cwd = URL(fileURLWithPath: validated.cwd).resolvingSymlinksInPath().path
                     if previous == nil { try log(event: "request", id: id, request: request, brief: brief, result: nil, now: now) }
                     let result: SessionLaunchResult
-                    let stillApproved = await standingApproval?() ?? enabled
-                    if !enabled || !stillApproved {
-                        result = SessionLaunchResult(status: .rejected, reason: "Automatic session starts are off. Enable standing approval in Settings.")
+                    let automatic = await standingApproval?() ?? enabled
+                    let stillApproved = id == approvedRequestID || automatic
+                    if !stillApproved {
+                        result = SessionLaunchResult(status: .queued, reason: "Waiting for one-click approval in Missions.")
                     } else {
                         let atCap = launches.filter { now.timeIntervalSince($0.startedAt) < 3600 }.count >= max(1, hourlyCap)
                         var auth: ClaudeCLIStatus?
@@ -227,16 +262,17 @@ actor SessionLauncher {
                             let checked = await cli.status(now: now)
                             auth = checked; await connectionChanged(checked)
                         }
-                        let approvedAfterCheck = await standingApproval?() ?? enabled
+                        let automaticApproval = await standingApproval?() ?? enabled
+                        let approvedAfterCheck = id == approvedRequestID || automaticApproval
                         if !approvedAfterCheck {
-                            result = SessionLaunchResult(status: .rejected, reason: "Automatic session starts were turned off.")
+                            result = SessionLaunchResult(status: .queued, reason: "Waiting for one-click approval in Missions.")
                         } else if atCap {
                             result = SessionLaunchResult(status: .queued_cap, reason: "Rolling-hour cap reached. Pulsar will retry automatically.")
                         } else if auth?.loggedIn != true || auth?.path == nil {
                             result = SessionLaunchResult(status: .needs_login, reason: auth?.reason ?? "Connect Claude Code in Settings.")
 
                         } else {
-                            guard let executable = auth?.path else { throw Invalid("Connect Claude Code before starting sessions.") }
+                            guard let executable = cli.resolver.resolveBundled() ?? auth?.path else { throw Invalid("Connect Claude Code before starting sessions.") }
                             let workingDirectory = URL(fileURLWithPath: validated.cwd).resolvingSymlinksInPath()
                             var isDirectory: ObjCBool = false
                             guard insideHome(workingDirectory), FileManager.default.fileExists(atPath: workingDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -244,28 +280,66 @@ actor SessionLauncher {
                             }
                             let sessionID = UUID().uuidString.lowercased()
                             // Persist an intent BEFORE spawning. A crash cannot cause the same request to start twice.
-                            let intent = SessionLaunchResult(status: .failed, sessionId: sessionID,
+                            let intent = SessionLaunchResult(status: .launching, sessionId: sessionID,
                                 reason: "Launch interrupted. Check Claude before submitting a new request.")
                             try write(intent, to: resultURL)
                             try log(event: "launch_intent", id: id, request: request, brief: brief, result: intent, now: now)
-                            let record = LaunchedSession(requestId: id, sessionId: sessionID, title: SessionTitle.plain(validated.title), startedAt: fixedTime ?? Date(), confirmed: false)
+                            let record = LaunchedSession(requestId: id, sessionId: sessionID, title: SessionTitle.plain(validated.title), startedAt: fixedTime ?? Date(), confirmed: false,
+                                mission: validated.mission == "new" ? id : validated.mission, parent: validated.parent)
                             launches.append(record); launches = try persistLaunches(launches)
                             attemptedLaunch = true
-                            let output = await cli.runner.run(executable: executable, arguments: Self.arguments(request: validated, sessionID: sessionID, brief: brief),
+                            let output = await cli.runner.run(executable: executable, arguments: Self.arguments(request: validated, sessionID: sessionID),
                                 cwd: workingDirectory, timeout: 60)
-                            if output.status == 0 {
-                                let captured = Self.printedID(output.output) ?? sessionID
-                                launches[launches.count - 1].sessionId = captured
-                                launches[launches.count - 1].confirmed = true
-                                launches = try persistLaunches(launches)
-                                result = SessionLaunchResult(status: .started, sessionId: captured,
-                                    open: .init(attach: "claude attach \(captured)", desktop: "claude --desktop --resume \(captured)"))
-                                await started(launches.last!)
-                            } else {
-                                launches.removeLast(); launches = try persistLaunches(launches)
-                                result = SessionLaunchResult(status: .failed, sessionId: sessionID,
-                                    reason: "Claude could not start the session (exit \(output.status)). Check Claude Code in Settings.")
+                            guard output.status == 0, let captured = Self.printedID(output.output) else {
+                                throw Invalid("READY seed failed or did not return a JSON session_id. Check Claude before retrying.")
                             }
+                            launches[launches.count - 1].sessionId = captured
+                            launches = try persistLaunches(launches)
+                            let deadline = Date().addingTimeInterval(5)
+                            while transcriptURL(captured) == nil, Date() < deadline {
+                                try await SafeSleep.sleep(.milliseconds(100))
+                            }
+                            guard let transcript = transcriptURL(captured) else { throw Invalid("No transcript after READY seed. Check Claude before retrying.") }
+                            // Claude's installed open-url handler calls show()/focus() even
+                            // for open -g claude://resume?session=<id>. Neither it nor a
+                            // PTY --desktop handoff meets the no-focus-change contract.
+                            let desktopRoot = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+                            let desktopFiles = FileManager.default.enumerator(at: desktopRoot, includingPropertiesForKeys: nil)
+                            while let file = desktopFiles?.nextObject() as? URL {
+                                guard file.lastPathComponent != "local_" + captured + ".json" else {
+                                    throw Invalid("Desktop already owns this session. Deliver the brief there; headless resume was skipped.")
+                                }
+                            }
+                            // Worktree creation happens in the seed. Resume in its recorded cwd.
+                            var resumeDirectory = workingDirectory
+                            let source = try FileHandle(forReadingFrom: transcript)
+                            let prefix = try source.read(upToCount: 262_144) ?? Data()
+                            try source.close()
+                            for line in String(decoding: prefix, as: UTF8.self).split(separator: "\n") {
+                                if let row = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+                                   let cwd = row["cwd"] as? String {
+                                    let recorded = URL(fileURLWithPath: cwd).resolvingSymlinksInPath()
+                                    var directory: ObjCBool = false
+                                    guard cwd.hasPrefix("/"), insideHome(recorded),
+                                          FileManager.default.fileExists(atPath: recorded.path, isDirectory: &directory), directory.boolValue else {
+                                        throw Invalid("Seed transcript cwd must be an existing directory inside your home.")
+                                    }
+                                    resumeDirectory = recorded
+                                    break
+                                }
+                            }
+                            var resume = ["-p", "--resume", captured, "--permission-mode", "acceptEdits"]
+                            if let model = validated.model { resume += ["--model", model] }
+                            let delivery = await cli.runner.start(executable: executable,
+                                arguments: resume + ["--", brief], cwd: resumeDirectory,
+                                log: directory.appendingPathComponent(id + ".cli.log"))
+                            guard delivery.status == 0 else { throw Invalid("Headless resume failed (exit \(delivery.status)). Check Claude before retrying.") }
+                            launches[launches.count - 1].confirmed = true
+                            launches = try persistLaunches(launches)
+                            result = SessionLaunchResult(status: .started, sessionId: captured, route: "headless", pid: delivery.pid,
+                                reason: Self.headlessReason,
+                                open: .init(attach: "claude attach \(captured)", desktop: Self.desktopCommand(captured)))
+                            await started(launches.last!)
                         }
                     }
                     if previous != result {
@@ -273,7 +347,8 @@ actor SessionLauncher {
                         try write(result, to: resultURL)
                     }
                 } catch {
-                    let result = SessionLaunchResult(status: attemptedLaunch ? .failed : .rejected, reason: error.localizedDescription)
+                    let result = SessionLaunchResult(status: attemptedLaunch ? .failed : .rejected,
+                        sessionId: launches.first { $0.requestId == id }?.sessionId, reason: error.localizedDescription)
                     if previous == nil { try log(event: "request", id: id, request: request, brief: brief, result: nil, now: now) }
                     try log(event: "outcome", id: id, request: request, brief: brief, result: result, now: now)
                     try write(result, to: resultURL)
@@ -281,6 +356,19 @@ actor SessionLauncher {
             }
             lastError = nil
         } catch { lastError = error.localizedDescription }
+    }
+
+    func queuedRequests() -> [SessionLaunchRequest] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && $0.lastPathComponent != "launches.json" }
+            .compactMap { file in
+                let id = file.deletingPathExtension().lastPathComponent
+                guard let result = read(SessionLaunchResult.self, at: directory.appendingPathComponent(id + ".result.json")),
+                      (result.status == .queued || result.status == .queued_cap),
+                      let request = read(SessionLaunchRequest.self, at: file),
+                      (try? validate(request, filename: id)) != nil else { return nil }
+                return request
+            }.sorted { $0.id < $1.id }
     }
 
     func stop(sessionID: String) async -> String? {
@@ -299,6 +387,7 @@ actor SessionLauncher {
 final class SessionLauncherService: ObservableObject {
     static let shared = SessionLauncherService()
     @Published private(set) var error: String?
+    @Published private(set) var queued: [SessionLaunchRequest] = []
     let launcher: SessionLauncher
     private var task: Task<Void, Never>?
     init() {
@@ -317,9 +406,17 @@ final class SessionLauncherService: ObservableObject {
                     hourlyCap: defaults.object(forKey: "sessionLauncher.hourlyCap") as? Int ?? 5,
                     retryLogin: ClaudeConnection.shared.connected)
                 error = await launcher.lastError
+                queued = await launcher.queuedRequests()
                 do { try await SafeSleep.sleep(nanoseconds: 2_000_000_000) } catch { return }
             }
         }
+    }
+    func approve(_ id: String) async {
+        await launcher.processPending(enabled: UserDefaults.standard.bool(forKey: "sessionLauncher.enabled"),
+            hourlyCap: UserDefaults.standard.object(forKey: "sessionLauncher.hourlyCap") as? Int ?? 5,
+            retryLogin: true, approvedRequestID: id)
+        queued = await launcher.queuedRequests()
+        error = await launcher.lastError
     }
     func stop(_ row: LiveSession) async -> String? {
         guard ClaudeConnection.shared.connected else { return "Connect Claude Code to stop this session." }

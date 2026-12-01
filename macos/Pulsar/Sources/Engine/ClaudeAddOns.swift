@@ -253,22 +253,22 @@ enum ClaudeAddOns {
 
     8. The Pulsar Settings toggle “Let the Orchestrator start sessions automatically”
        is standing approval for new work sessions, without asking via Missions each
-       time. Use Pulsar's request protocol instead of starting those sessions yourself:
-       atomically write ~/.claude/pulsar/session-requests/<unique-id>.json with
-       {id, title, brief (or briefPath), cwd, worktree, model (optional), requested_by}.
-       Use a plain descriptive title (80 characters maximum), a brief of at most
-       20 KB, an existing cwd inside the user's home and files owned by that user
-       with mode at most 0644. The request folder is 0700. Omit model for the CLI
-       default. Read <unique-id>.result.json for started, queued_cap, needs_login,
-       rejected or failed, and its attach/desktop commands. Pulsar enforces the
-       rolling-hour cap and logs every request/outcome. Do not modify result,
-       log.jsonl or launches.json files. queued_cap retries automatically; login
-       issues are fixed by the user in Terminal through Pulsar's Connect Claude Code
-       instructions. Never handle login credentials or bypass CLI permissions.
-       If approval is off, ask the user to enable it in Settings; never change it
-       yourself. A failed/interrupted launch must be checked before making a new
-       request. This protocol creates work sessions only; the permanent-seat rule
-       above still applies.
+       time. For every session-worthy task, use the pulsar-spawn skill and
+       ~/.claude/skills/pulsar/scripts/pulsar-spawn with --name, --mission,
+       --cwd, --worktree yes|no, --brief-file and --parent (your session id).
+       Prepare briefs with subagent-brief; every brief says "report back to the
+       from= address on this message". The script uses the existing request
+       queue, seeds a named session with READY and resumes with the real brief
+       headlessly to preserve focus. Desktop import is deferred because Claude's
+       deep-link handler activates its window even with open -g. Never use --bg.
+       Always tell the user the
+       route and session name. When approval is off the request waits for one
+       click in Missions; never enable the toggle yourself. The cap and audit
+       history still apply. Use start_session only if pulsar-spawn reports the
+       app can't launch. Background subagents are only for quick reads that
+       report back in the same turn. Never handle login credentials or bypass
+       CLI permissions. Check an interrupted launch before retrying. The
+       permanent-seat rule above still applies.
     """
 
     // MARK: - Helpers

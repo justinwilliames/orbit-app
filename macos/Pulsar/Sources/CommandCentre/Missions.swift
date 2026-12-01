@@ -269,7 +269,16 @@ enum MissionEngine {
         let excludedTitles = Set(live.sessions.filter(\.isExcluded).map { MissionParser.clean($0.title).lowercased() }.filter { !$0.isEmpty })
         var result = source
         result.now = now
-        result.missions = source.missions.compactMap { value in
+        var linkedSource = source.missions
+        for row in live.sessions where row.mission != nil && row.isLive(at: now) {
+            let missionID = row.mission!
+            if !linkedSource.contains(where: { $0.id == missionID || $0.history.contains { $0.id == missionID } }) {
+                let ask = MissionAsk(id: missionID, title: row.title, createdAt: row.startedAt,
+                    updatedAt: row.lastActivityAt, status: "Active", sessions: [row.id])
+                linkedSource.append(Mission(id: missionID, title: row.title, history: [ask], column: .active))
+            }
+        }
+        result.missions = linkedSource.compactMap { value in
             var mission = value
             // Re-filter individual rows before regrouping on the next source refresh.
             // Rows owned by a seat (the Orchestrator, a retired seat) are the user's work and stay.
@@ -293,7 +302,7 @@ enum MissionEngine {
             // and non-seat owners do. Cards show agents that are live now, never earlier ones.
             let seatIDs = seats
             let owners = live.sessions.filter { !$0.isExcluded && !([$0.id, $0.cliSessionId].compactMap { $0 }.map(alias).contains { seatIDs.contains($0) }) }.filter { row in
-                ids.contains(alias(row.id)) || row.cliSessionId.map { ids.contains(alias($0)) } == true
+                (row.mission == mission.id || mission.history.contains { $0.id == row.mission }) || ids.contains(alias(row.id)) || row.cliSessionId.map { ids.contains(alias($0)) } == true
                     || titles.contains(MissionParser.clean(row.title).lowercased())
             }
             var linkedIDs = Set(owners.map(\.id))
