@@ -101,7 +101,15 @@ struct MissionBoard: Equatable, Sendable {
 }
 
 enum MissionParser {
+    /// Regex cleaning runs for every live title on every poll; cache results (titles repeat).
+    private static let cleanCache: NSCache<NSString, NSString> = { let c = NSCache<NSString, NSString>(); c.countLimit = 4096; return c }()
     static func clean(_ text: String) -> String {
+        if let hit = cleanCache.object(forKey: text as NSString) { return hit as String }
+        let value = cleanUncached(text)
+        cleanCache.setObject(value as NSString, forKey: text as NSString)
+        return value
+    }
+    private static func cleanUncached(_ text: String) -> String {
         text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"[*`_~]"#, with: "", options: .regularExpression)
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -283,16 +291,25 @@ enum MissionEngine {
                 linkedSource.append(Mission(id: missionID, title: row.title, history: [ask], column: .active))
             }
         }
+        // Loop invariants, computed once per reconcile rather than once per mission.
+        // Rows owned by a seat (the Orchestrator, a retired seat) are the user's work and stay.
+        // Rows owned by a scheduled run (an excluded session that is not a seat) are routine
+        // output and leave.
+        let seats = Set(excludedIDs.map(alias))
+        let routine = live.sessions.filter { $0.isExcluded && !([$0.id, $0.cliSessionId].compactMap { $0 }.map(alias).contains { seats.contains($0) }) }
+        let routineIDs = Set(routine.flatMap { [$0.id, $0.cliSessionId].compactMap { $0 }.map(alias) })
+        let routineTitles = Set(routine.map { MissionParser.clean($0.title).lowercased() }.filter { !$0.isEmpty })
+        var cleanTitles: [String: String] = [:]
+        for row in live.sessions { cleanTitles[row.id] = MissionParser.clean(row.title).lowercased() }
+        let candidateOwners = live.sessions.filter { !$0.isExcluded && !([$0.id, $0.cliSessionId].compactMap { $0 }.map(alias).contains { seats.contains($0) }) }
+        // Non-seat children by parent, built once: the descendant walk below was O(n²) per mission.
+        var childrenByParent: [String: [String]] = [:]
+        for child in live.sessions where !([child.id, child.cliSessionId].compactMap { $0 }.map(alias).contains { seats.contains($0) }) {
+            if let parent = child.parentId { childrenByParent[parent, default: []].append(child.id) }
+        }
         result.missions = linkedSource.compactMap { value in
             var mission = value
             // Re-filter individual rows before regrouping on the next source refresh.
-            // Rows owned by a seat (the Orchestrator, a retired seat) are the user's work and stay.
-            // Rows owned by a scheduled run (an excluded session that is not a seat) are routine
-            // output and leave.
-            let seats = Set(excludedIDs.map(alias))
-            let routine = live.sessions.filter { $0.isExcluded && !([$0.id, $0.cliSessionId].compactMap { $0 }.map(alias).contains { seats.contains($0) }) }
-            let routineIDs = Set(routine.flatMap { [$0.id, $0.cliSessionId].compactMap { $0 }.map(alias) })
-            let routineTitles = Set(routine.map { MissionParser.clean($0.title).lowercased() }.filter { !$0.isEmpty })
             _ = excluded; _ = excludedTitles
             mission.history = mission.history.filter { row in
                 let refs = [row.ownerID].compactMap { $0 } + row.sessions
@@ -305,21 +322,15 @@ enum MissionEngine {
             // A seat (the Orchestrator) owns many asks as their router, not as the worker, so it and
             // its sub-agents never become a mission's faces by ownership; only explicit session links
             // and non-seat owners do. Cards show agents that are live now, never earlier ones.
-            let seatIDs = seats
-            let owners = live.sessions.filter { !$0.isExcluded && !([$0.id, $0.cliSessionId].compactMap { $0 }.map(alias).contains { seatIDs.contains($0) }) }.filter { row in
+            let owners = candidateOwners.filter { row in
                 (row.mission == mission.id || mission.history.contains { $0.id == row.mission }) || ids.contains(alias(row.id)) || row.cliSessionId.map { ids.contains(alias($0)) } == true
-                    || titles.contains(MissionParser.clean(row.title).lowercased())
+                    || titles.contains(cleanTitles[row.id] ?? MissionParser.clean(row.title).lowercased())
             }
             var linkedIDs = Set(owners.map(\.id))
             // Follow descendants as well as the owner, including nested sub-agents.
-            for _ in 0..<live.sessions.count {
-                let children = live.sessions.filter { child in
-                    child.parentId.map { linkedIDs.contains($0) } == true
-                        && !([child.id, child.cliSessionId].compactMap { $0 }.map(alias).contains { seatIDs.contains($0) })
-                }
-                let previous = linkedIDs.count
-                linkedIDs.formUnion(children.map(\.id))
-                if previous == linkedIDs.count { break }
+            var frontier = Array(linkedIDs)
+            while let parent = frontier.popLast() {
+                for child in childrenByParent[parent] ?? [] where linkedIDs.insert(child).inserted { frontier.append(child) }
             }
             mission.liveSessions = live.sessions.filter { linkedIDs.contains($0.id) && $0.isLive(at: now) }.sorted { $0.id < $1.id }
             mission.accountNames = Set(live.sessions.filter { linkedIDs.contains($0.id) }.map(\.accountLabel)).sorted()

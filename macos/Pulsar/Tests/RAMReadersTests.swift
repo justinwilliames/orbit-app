@@ -179,8 +179,10 @@ final class RAMReadersTests: XCTestCase {
         let asset = DroneRegistry.speaker(for: "pulsar").mouthFramePrefix + "0"
         let first = try XCTUnwrap(cache.image(named: asset)), second = try XCTUnwrap(cache.image(named: asset))
         XCTAssertTrue(first === second)
-        let rep = try XCTUnwrap(first.representations.first)
-        XCTAssertLessThanOrEqual(rep.pixelsWide, 240); XCTAssertLessThanOrEqual(rep.pixelsHigh, 240)
+        // The decode is capped at 240 px; the image's size carries the decoded pixel size.
+        // (A representation's pixelsWide follows the current display scale, so it isn't a stable check.)
+        XCTAssertLessThanOrEqual(first.size.width, 240); XCTAssertLessThanOrEqual(first.size.height, 240)
+        XCTAssertGreaterThan(first.size.width, 0)
         cache.clear(); XCTAssertEqual(cache.count, 0)
     }
 
