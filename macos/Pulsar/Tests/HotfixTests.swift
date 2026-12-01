@@ -203,7 +203,9 @@ final class HotfixTests: XCTestCase {
         for (parent, agent) in [("build", "one"), ("retired", "two"), ("seat", "three")] {
             let file = home.appendingPathComponent(".claude/projects/fixture/cli-\(parent)/subagents/agent-\(agent).jsonl")
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data("{}\n".utf8).write(to: file)
+            var data = try JSONSerialization.data(withJSONObject: ["type": "assistant", "timestamp": ISO8601DateFormatter().string(from: now),
+                "message": ["content": [["type": "tool_use", "id": "fixture-call", "name": "Read", "input": ["file_path": "Sources/Example.swift"]]]]])
+            data.append(10); try data.write(to: file)
         }
         let engine = LiveSessions(home: home)
         await engine.refresh(now: now)

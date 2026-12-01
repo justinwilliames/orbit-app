@@ -4,6 +4,12 @@ import Foundation
 
 /// Only a live Notification following this session's PreToolUse proves a prompt.
 enum PermissionHookPrompt {
+    /// UI waiting state and notification text alone cannot prove a stalled permission.
+    static func awaitingPermission(_ evidence: SessionRecoveryEvidence) -> Bool {
+        evidence.permissionPending && !evidence.turnEnded
+            && !(evidence.transcriptTools ?? []).isDisjoint(with: evidence.openTools)
+    }
+
     static func matches(_ body: [String: Any], call: LiveSession.ToolCall?) -> Bool {
         guard let call, !call.tool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let command = call.command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }

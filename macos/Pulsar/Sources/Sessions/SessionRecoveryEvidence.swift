@@ -3,6 +3,7 @@ import Foundation
 /// Evidence belongs to one CLI transcript. Idle alone is never an unfinished task.
 struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     var openTools = Set<String>()
+    var transcriptTools: Set<String>?
     var backgroundJobs = Set<String>()
     var toolNames: [String: String] = [:]
     var unfinishedPlan = false
@@ -18,6 +19,9 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     var exitAt: Date?
     var intentionallyStopped = false
     var lastGrowthAt: Date?
+    var lastUserTurnAt: Date?
+    var turnStartedAt: Date?
+    var processDiedAt: Date?
     var cwd: String?
     var permissionMode: String?
     var loop: SessionLoopEvidence?
@@ -46,10 +50,17 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
         !openTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true || loop?.needsMonitoring == true
     }
 
+    var cleanlyEnded: Bool { turnEnded && openTools.isEmpty }
+    var midTurn: Bool { !turnEnded && (turnStartedAt != nil || !openTools.isEmpty) }
+    var realPermissionPrompt: Bool { PermissionHookPrompt.awaitingPermission(self) }
+    static func isConversation(_ raw: [String: Any]) -> Bool {
+        ["assistant", "user", "result", "session_end"].contains(raw["type"] as? String ?? "")
+    }
+
     mutating func tool(_ name: String, id: String, input: [String: Any]) {
         if id != name { openTools.remove(name); backgroundJobs.remove(name); toolNames[name] = nil }
         openTools.insert(id); toolNames[id] = name; turnEnded = false
-        if name == "AskUserQuestion" { permissionPending = true }
+
         if input["run_in_background"] as? Bool == true { backgroundJobs.insert(id) }
         if name == "update_plan" || name.hasSuffix("__update_plan") || name == "TodoWrite" {
             let items = input["plan"] as? [[String: Any]] ?? input["todos"] as? [[String: Any]] ?? []
@@ -59,11 +70,15 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     }
 
     mutating func observe(_ raw: [String: Any], at: Date, includeLoop: Bool = true) {
-        lastGrowthAt = max(lastGrowthAt ?? .distantPast, at)
+        guard Self.isConversation(raw) else { return }
         if includeLoop {
             var evidence = loop ?? SessionLoopEvidence()
             evidence.observe(raw, at: at); loop = evidence
         }
+        // Prefix scans retain final state; replaying the bounded tail may still build loop
+        // evidence, but it must not rewind a newer conversation or recent user turn.
+        guard at >= (lastGrowthAt ?? .distantPast) else { return }
+        lastGrowthAt = max(lastGrowthAt ?? .distantPast, at)
         cwd = raw["cwd"] as? String ?? cwd
         let mode = raw["permissionMode"] as? String ?? raw["permission_mode"] as? String
         if let mode { permissionMode = mode }
@@ -80,17 +95,20 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
             if let limitAt, at > limitAt { limitMessage = nil; resetAt = nil }
             observeOutput(text + " " + (raw["result"] as? String ?? "") + " " + (raw["error"] as? String ?? ""), at: at)
         }
-        if role == "user", !text.isEmpty, !text.contains("<task-notification>") {
+        if role == "user", !text.isEmpty, !text.contains("<task-notification>"),
+           !blocks.contains(where: { $0["type"] as? String == "tool_result" }), raw["isMeta"] as? Bool != true {
+            lastUserTurnAt = at; turnStartedAt = at; turnEnded = false; processDiedAt = nil
             if at >= (permissionAt ?? .distantPast) { permissionPending = false }
             limitMessage = nil; resetAt = nil; exited = false; exitStatus = nil
             if text.lowercased().contains("overnight plan") { overnightPlan = true }
         }
         for block in blocks {
             if block["type"] as? String == "tool_use", let name = block["name"] as? String {
+                transcriptTools = (transcriptTools ?? []).union([block["id"] as? String ?? name])
                 tool(name, id: block["id"] as? String ?? name, input: block["input"] as? [String: Any] ?? [:])
             }
             if block["type"] as? String == "tool_result", let id = block["tool_use_id"] as? String {
-                openTools.remove(id); toolNames[id] = nil
+                openTools.remove(id); transcriptTools?.remove(id); toolNames[id] = nil
                 if at >= (permissionAt ?? .distantPast) { permissionPending = false }
                 let result = raw["toolUseResult"] as? [String: Any] ?? [:]
                 if backgroundJobs.contains(id) {
@@ -109,7 +127,14 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
            text.contains("<status>completed</status>") || text.contains("<status>failed</status>") {
             backgroundJobs.remove(String(text[start.upperBound..<end.lowerBound]))
         }
-        if message["stop_reason"] as? String == "end_turn" || type == "result" || type == "session_end" { turnEnded = true }
+        if message["stop_reason"] as? String == "end_turn" || message["stop_reason"] as? String == "stop"
+            || raw["isFinal"] as? Bool == true || raw["subtype"] as? String == "turn_complete"
+            || type == "result" { turnEnded = true }
+        if role == "assistant", !blocks.contains(where: { $0["type"] as? String == "tool_use" }),
+           message["stop_reason"] == nil, !text.isEmpty, raw["isApiErrorMessage"] as? Bool != true {
+            // Persisted text-only assistant messages are final responses; streamed tool calls carry tool_use.
+            turnEnded = true
+        }
         if type == "session_end" { exited = true; exitAt = at }
         if let code = raw["exit_code"] as? Int32 { exitStatus = code; exited = true; exitAt = at }
     }
@@ -130,12 +155,16 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
             let result = body["tool_response"] as? [String: Any] ?? [:]
             if let task = result["task_id"] as? String ?? result["backgroundTaskId"] as? String,
                backgroundJobs.contains(id) { backgroundJobs.remove(id); backgroundJobs.insert(task) }
-        case "PermissionRequest": permissionPending = true; permissionAt = at
+        case "PermissionRequest":
+            if openTools.contains(id) { permissionPending = true; permissionAt = at }
         case "Notification":
-            if body["notification_type"] as? String == "permission_prompt" { permissionPending = true; permissionAt = at }
-        case "UserPromptSubmit", "SessionStart": intentionallyStopped = false; permissionPending = false; turnEnded = false; limitMessage = nil; resetAt = nil
+            if body["notification_type"] as? String == "permission_prompt", !openTools.isEmpty { permissionPending = true; permissionAt = at }
+        case "UserPromptSubmit":
+            lastUserTurnAt = at; turnStartedAt = at; processDiedAt = nil
+            intentionallyStopped = false; permissionPending = false; turnEnded = false; limitMessage = nil; resetAt = nil
+        case "SessionStart": intentionallyStopped = false; permissionPending = false; turnEnded = false; limitMessage = nil; resetAt = nil
         case "Stop": turnEnded = true
-        case "SessionEnd": turnEnded = true; exited = true; exitAt = at
+        case "SessionEnd": exited = true; exitAt = at
         default: break
         }
     }

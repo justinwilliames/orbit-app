@@ -52,6 +52,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var elapsed: Double = 0
     var live = false
     var cliPID: Int? = nil
+    var recoverySeat: String? = nil
+    var remoteControl = false
     var recoveryEvidence: SessionRecoveryEvidence? = nil
     var account: String? = nil
     var cwd: String? = nil
@@ -342,10 +344,12 @@ actor LiveSessions {
                 ? (raw["summary"] as? String ?? raw["title"] as? String ?? raw["name"] as? String) : nil)
         if let name, SessionTitle.isMeaningful(name) { transcriptTitles[id] = SessionTitle.plain(name) }
         let message = raw["message"] as? [String: Any] ?? [:]
-        if promptSummaries[id] == nil, type == "user" || message["role"] as? String == "user" {
+        if promptSummaries[id] == nil, SessionRecoveryEvidence.isConversation(raw),
+           type == "user" || message["role"] as? String == "user" {
             let blocks = message["content"] as? [[String: Any]] ?? []
             let text = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
-            if !text.isEmpty {
+            if !text.isEmpty, !text.contains("<task-notification>"), raw["isMeta"] as? Bool != true,
+               !blocks.contains(where: { $0["type"] as? String == "tool_result" }) {
                 promptSummaries[id] = SessionTitle.promptSummary(text)
                 firstBriefs[id] = SessionLoopEvidence.clip(text, bytes: 20_480)
                 if sessions[id]?.recoveryEvidence == nil { sessions[id]?.recoveryEvidence = SessionRecoveryEvidence() }
@@ -359,6 +363,7 @@ actor LiveSessions {
     /// Index names once using bounded chunks, then the normal append cursor handles renames.
     /// Status still tails only 64 KB; a first prompt/title may be much earlier in a long transcript.
     private static let recoveryMarkers = ["update_plan", "TodoWrite", "run_in_background", "tool_result", "task-notification", "overnight plan", "Overnight plan", "overnight_plan"].map { Data($0.utf8) }
+    private static let conversationMarkers = ["assistant", "user", "result", "session_end"].map { Data(("\"" + $0 + "\"").utf8) }
     private static let titleMarkers: [Data] = ["aiTitle", "agentName", "customTitle", "\"summary\"", "\"title\"", "\"name\"", "ai-title", "agent-name", "custom-title", "agentId", "agent_id"].map { Data($0.utf8) }
     private func indexTitle(_ url: URL, id: String) {
         guard let file = try? FileHandle(forReadingFrom: url) else { return }
@@ -369,15 +374,16 @@ actor LiveSessions {
             while let newline = partial.firstIndex(of: 10) {
                 let line = Data(partial[..<newline]); partial.removeSubrange(...newline)
                 if skipping { skipping = false; continue }
-                // Parsing every line of a long transcript is the cost; only lines that can name the
-                // session (or the first user prompt) are worth decoding.
+                // Cold scans retain genuine conversation state even if ledger records have
+                // pushed the last turn out of the bounded tail. Loop analysis still uses the tail.
                 let recoveryLine = Self.recoveryMarkers.contains(where: { line.range(of: $0) != nil })
-                guard promptSummaries[id] == nil || recoveryLine || Self.titleMarkers.contains(where: { line.range(of: $0) != nil }) else { continue }
+                let conversationLine = Self.conversationMarkers.contains { line.range(of: $0) != nil }
+                guard promptSummaries[id] == nil || recoveryLine || conversationLine || Self.titleMarkers.contains(where: { line.range(of: $0) != nil }) else { continue }
                 if let raw = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] {
                     readTitle(raw, id: id); readAgentOwnership(raw, id: id)
-                    if recoveryLine, sessions[id] != nil {
+                    if recoveryLine || conversationLine, sessions[id] != nil, let stamped = date(raw["timestamp"]) {
                         var evidence = sessions[id]?.recoveryEvidence ?? SessionRecoveryEvidence()
-                        evidence.observe(raw, at: date(raw["timestamp"]) ?? .distantPast, includeLoop: false)
+                        evidence.observe(raw, at: stamped, includeLoop: false)
                         sessions[id]?.recoveryEvidence = evidence
                     }
                 }
@@ -732,6 +738,7 @@ actor LiveSessions {
                 row.parentId = launchParent.map { aliases[$0] ?? $0 } ?? record.parent
                 row.mission = record.cliIDs.compactMap { launchMissions[$0] }.first
                 row.isHeadless = false
+                row.remoteControl = record.remoteControl == true
                 row.desktopNeedsUser = false
                 row.cliSessionId = record.cliIDs.first
                 let orchestrator = config.chiefOfStaffSessionId.map { seat in
@@ -778,12 +785,17 @@ actor LiveSessions {
                 row.title = knownTitle(for: id) ?? (process.kind == .codex ? "Codex exec" : "Claude CLI")
                 row.isRunning = true
                 row.cliPID = process.pid
+                row.recoverySeat = process.seat ?? row.recoverySeat
+                row.remoteControl = row.remoteControl || process.remoteControl
                 row.isHeadless = desktopTitles[id] == nil && process.headless
                 if row.state == .ended { row.state = .idle }
                 sessions[id] = row
             }
-            for id in previousProcesses.subtracting(managedProcessIDs) {
+            let telemetryError = await SessionProcessProbe.shared.readError
+            let telemetryOK = home != FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath() || telemetryError == nil
+            for id in previousProcesses.subtracting(managedProcessIDs) where telemetryOK {
                 if var evidence = sessions[id]?.recoveryEvidence {
+                    if evidence.midTurn { evidence.processDiedAt = now }
                     evidence.exited = true; evidence.exitAt = now
                     sessions[id]?.recoveryEvidence = evidence
                 }
@@ -882,7 +894,6 @@ actor LiveSessions {
                     try? handle.seek(toOffset: size > 65536 ? size - 65536 : 0)
                     let data = (try? handle.readToEnd()) ?? Data(); try? handle.close()
                     evidence.observeOutput(String(decoding: data, as: UTF8.self), at: modified)
-                    evidence.lastGrowthAt = max(evidence.lastGrowthAt ?? .distantPast, modified)
                     outputStamps[log.path] = modified
                 }
                 let exit = log.appendingPathExtension("exit.json")
@@ -978,14 +989,14 @@ actor LiveSessions {
                 }
                 if let name = knownTitle(for: owner) {
                     sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: name,
-                        startedAt: modified, lastActivityAt: modified, isHeadless: desktopTitles[owner] == nil)
+                        startedAt: .distantPast, lastActivityAt: .distantPast, isHeadless: desktopTitles[owner] == nil)
                 }
             }
             if isSubagent, sessions[owner] == nil, ActiveSessionRule.isActive(lastActivity: modified, now: now) {
                 let parentURL = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathExtension("jsonl")
                 indexTitle(parentURL, id: owner)
                 sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: title(for: owner),
-                    startedAt: modified, lastActivityAt: modified, isHeadless: desktopTitles[owner] == nil)
+                    startedAt: .distantPast, lastActivityAt: .distantPast, isHeadless: desktopTitles[owner] == nil)
             }
             sessions[owner]?.account = folderAccount ?? launchAccounts[cli] ?? "default"
             guard let parent = sessions[owner], !parent.isArchived, !parent.isExcluded else { continue }
@@ -1023,10 +1034,12 @@ actor LiveSessions {
             changedIDs.insert(id); changedIDs.insert(owner)
             if var row = sessions[id] {
                 row.account = folderAccount ?? launchAccounts[cli] ?? "default"
+                if row.state != .ended, row.recoveryEvidence?.cleanlyEnded == true {
+                    row.state = .idle; row.tool = nil; row.pendingToolCall = nil
+                }
                 if !isSubagent { row.isHeadless = desktopTitles[id] == nil && (processHeadless[id] ?? true) }
                 // Transcript/process names take precedence over session-record titles.
                 if !isSubagent, let name = knownTitle(for: id, cli: cli) { row.title = name }
-                row.lastActivityAt = max(row.lastActivityAt, min(modified, now))
                 // Subagent descriptions are optional; never retain metadata dictionaries.
                 if isSubagent {
                     let metaURL = url.deletingPathExtension().appendingPathExtension("meta.json")
@@ -1076,7 +1089,6 @@ actor LiveSessions {
         }
         if sessions[id] != nil {
             var recovery = sessions[id]?.recoveryEvidence ?? SessionRecoveryEvidence()
-            recovery.lastGrowthAt = min(attrs[.modificationDate] as? Date ?? now, now)
             if let brief = firstBriefs.removeValue(forKey: id) {
                 if recovery.loop == nil { recovery.loop = SessionLoopEvidence() }
                 if recovery.loop?.brief == nil { recovery.loop?.setBrief(brief) }
@@ -1180,16 +1192,10 @@ actor LiveSessions {
         readAgentOwnership(raw, id: id)
         guard var row = sessions[id] else { return }
         if let cwd = raw["cwd"] as? String, cwd.hasPrefix("/") { row.cwd = cwd; sessions[id]?.cwd = cwd }
-        // A permission notification is authoritative until a lifecycle hook clears it.
-        guard row.permissionRequested != true else { return }
-        // A line without its own timestamp (summaries, metadata) says nothing about WHEN the
-        // session was active. Treating it as "now" made every recent transcript look live at
-        // launch (1 Dec 2026: 558 historical sessions flooded the bar and pinned the CPU).
-        // The file's modification time already covers liveness.
-        let stamped = date(raw["timestamp"])
-        // Untimed historical records inherit the actual transcript write time,
-        // never app startup time. They must not refresh recovery/loop eligibility.
-        let timestamp = min(stamped ?? row.recoveryEvidence?.lastGrowthAt ?? .distantPast, now)
+        // Only timestamped conversation records establish liveness. Ledger/metadata writes
+        // and file mtime never advance the recovery clock or reopen a completed turn.
+        guard SessionRecoveryEvidence.isConversation(raw), let stamped = date(raw["timestamp"]) else { return }
+        let timestamp = min(stamped, now)
         var recovery = row.recoveryEvidence ?? SessionRecoveryEvidence()
         recovery.observe(raw, at: timestamp)
         row.recoveryEvidence = recovery
@@ -1200,13 +1206,9 @@ actor LiveSessions {
         let type = raw["type"] as? String ?? ""
         let role = message["role"] as? String ?? type
         guard ["assistant", "user", "session_end", "result"].contains(role) || type == "session_end" else { return }
-        // Only a line carrying its own time counts as activity; untimed lines still change state
-        // (an end record ends the session) but never make an old session look live.
-        if stamped != nil {
-            signalAt[id] = timestamp
-            if row.lastActivityAt == .distantPast { row.startedAt = timestamp }
-            row.lastActivityAt = max(row.lastActivityAt, timestamp)
-        }
+        signalAt[id] = timestamp
+        if row.lastActivityAt == .distantPast { row.startedAt = timestamp }
+        row.lastActivityAt = max(row.lastActivityAt, timestamp)
         if let category = raw["agent"] as? String, DroneRegistry.drones.contains(where: { $0.category == category }) { row.droneCategory = category }
         let blocks = message["content"] as? [[String: Any]] ?? []
         if type == "session_end" || type == "result" {
@@ -1221,7 +1223,7 @@ actor LiveSessions {
                 row.status = SessionStatusSentence.make(tool: row.tool, input: tool["input"] as? [String: Any] ?? [:], assistant: assistantSentences[id] ?? "")
             } else {
                 row.tool = nil; row.pendingToolCall = nil
-                row.state = message["stop_reason"] as? String == "end_turn" ? .waiting_on_user : .thinking
+                row.state = recovery.cleanlyEnded ? .idle : .thinking
                 if !text.isEmpty { row.status = SessionStatusSentence.make(tool: nil, assistant: text) }
             }
         } else {

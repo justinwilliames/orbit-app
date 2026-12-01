@@ -12,6 +12,8 @@ struct SessionProcess: Equatable, Sendable {
     var workerID: String?
     var transcriptPaths: [String] = []
     var hasExplicitIdentity = false
+    var seat: String? = nil
+    var remoteControl = false
     var sessionTitle: String?
     var fallbackID: String { "cli-\(kind.rawValue)-\(pid)" }
 
@@ -42,7 +44,8 @@ struct SessionProcess: Equatable, Sendable {
         let ref = explicit ?? (kind == .claude && !newChild ? inherited : nil)
         let name = flag(["--name"]) ?? environment["PULSAR_CODEX_NAME"]?.replacingOccurrences(of: "_", with: " ")
         return SessionProcess(pid: pid, kind: kind, sessionID: ref, name: name,
-            headless: !arguments.contains("--desktop"), workerID: environment["PULSAR_CODEX_WORKER_ID"], hasExplicitIdentity: explicit != nil)
+            headless: !arguments.contains("--desktop"), workerID: environment["PULSAR_CODEX_WORKER_ID"], hasExplicitIdentity: explicit != nil, seat: environment["PULSAR_SEAT"],
+            remoteControl: arguments.contains(where: { $0 == "--remote-control" || $0.hasPrefix("--remote-control=") || $0 == "--rc" || $0 == "remote-control" || $0 == "rc" }))
     }
     /// Claude's per-PID registry ties generated IDs to their real process. Match
     /// the process start as well as PID so a leftover record cannot survive PID reuse.
@@ -89,7 +92,7 @@ actor SessionProcessProbe {
         while cursor < size && bytes[cursor] == 0 { cursor += 1 }
         var argv: [String] = []
         for _ in 0..<argc where cursor < size { argv.append(next()) }
-        let allowed: Set<String> = ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "PULSAR_CODEX_WORKER_ID", "PULSAR_CODEX_NAME"]
+        let allowed: Set<String> = ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "PULSAR_CODEX_WORKER_ID", "PULSAR_CODEX_NAME", "PULSAR_SEAT"]
         var environment: [String: String] = [:]
         while cursor < size {
             let pair = next().split(separator: "=", maxSplits: 1).map(String.init)
@@ -102,6 +105,7 @@ actor SessionProcessProbe {
         let parts = text.split(separator: ":").compactMap { Double($0) }
         return parts.reduce(0) { $0 * 60 + $1 }
     }
+    func recoveryOwners() -> [SessionProcess]? { lastScan = .distantPast; let rows = processes(); return readError == nil ? rows : nil }
     func recoveryProcesses(fresh: Bool = false) -> [RecoveryProcess] { if fresh { lastScan = .distantPast }; _ = processes(); return readError == nil ? recoveryTable : [] }
     func interruptRecoveryProcess(_ process: RecoveryProcess) -> Bool {
         let identity = ProcessTable.read(pid: Int32(process.pid))?.identity

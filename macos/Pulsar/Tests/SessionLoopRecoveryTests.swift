@@ -87,12 +87,12 @@ final class SessionLoopRecoveryTests: XCTestCase {
     }
     private func repeated(_ count: Int = 3) -> SessionRecoveryEvidence {
         var e = SessionRecoveryEvidence()
-        e.observe(["type": "user", "message": ["content": "Repair Sources/Example.swift and run swift test."]], at: now.addingTimeInterval(-200))
+        e.observe(["type": "user", "message": ["content": "Repair Sources/Example.swift and run swift test."]], at: now.addingTimeInterval(-2000))
         for i in 0..<count { call(&e, i) }
         return e
     }
     private func row(_ evidence: SessionRecoveryEvidence, running: Bool = true) -> LiveSession {
-        var row = LiveSession(id: id, cliSessionId: id, title: "Orchestrator", startedAt: now.addingTimeInterval(-2000), lastActivityAt: now.addingTimeInterval(-1000))
+        var row = LiveSession(id: id, cliSessionId: id, title: "Fixture session", startedAt: now.addingTimeInterval(-2000), lastActivityAt: now.addingTimeInterval(-1000))
         row.state = .thinking
         row.isHeadless = true; row.isRunning = running; row.cliPID = running ? 100 : nil; row.recoveryEvidence = evidence
         row.recoveryEvidence?.cwd = evidence.cwd ?? FileManager.default.temporaryDirectory.path
@@ -191,7 +191,7 @@ final class SessionLoopRecoveryTests: XCTestCase {
         await engine.tick(sessions: [session], launched: [id], now: now, manualID: id)
         await engine.waitForRecoveries()
         let calls = await runner.calls, cards = await engine.cards
-        XCTAssertTrue(calls.isEmpty); XCTAssertEqual(cards.first?.cause, .endedSession)
+        XCTAssertTrue(calls.isEmpty); XCTAssertTrue(cards.isEmpty)
     }
     func testRepeatedCommandAndTestFailureCarryCountsAndExactError() {
         let e = repeated(5), signals = e.loop!.signals(now: now)
@@ -233,18 +233,18 @@ final class SessionLoopRecoveryTests: XCTestCase {
     }
     func testScopeDriftFromFirstPromptAndExplicitToolArea() {
         var e = SessionRecoveryEvidence()
-        e.observe(["type": "user", "message": ["content": "Fix Sources/Feature/ only."]], at: now.addingTimeInterval(-200))
+        e.observe(["type": "user", "message": ["content": "Fix Sources/Feature/ only."]], at: now.addingTimeInterval(-2000))
         for i in 0..<3 { call(&e, i, name: "Read", input: ["file_path": "Marketing/copy.md"], output: "small", failed: false) }
         XCTAssertTrue(e.loop!.signals(now: now).contains { $0.kind == .scopeDrift && $0.evidence.contains("Marketing/copy.md (3x)") })
         var tool = SessionRecoveryEvidence()
-        tool.observe(["type": "user", "message": ["content": "Tools only: Read, Edit"]], at: now.addingTimeInterval(-200))
+        tool.observe(["type": "user", "message": ["content": "Tools only: Read, Edit"]], at: now.addingTimeInterval(-2000))
         for i in 0..<3 { call(&tool, i, name: "WebSearch", input: ["query": "unrelated"], output: "result", failed: false) }
         XCTAssertTrue(tool.loop!.signals(now: now).contains { $0.kind == .scopeDrift && $0.evidence.contains("WebSearch") })
     }
     func testScopeUsesWholeBriefBeforeCompactingForConfirmation() {
         var e = SessionRecoveryEvidence()
         let brief = "Repair Sources/Feature/. " + String(repeating: "Context. ", count: 300) + " Also update Marketing/copy.md."
-        e.observe(["type": "user", "message": ["content": brief]], at: now.addingTimeInterval(-200))
+        e.observe(["type": "user", "message": ["content": brief]], at: now.addingTimeInterval(-2000))
         for i in 0..<3 { call(&e, i, name: "Read", input: ["file_path": "Marketing/copy.md"], output: "small", failed: false) }
         XCTAssertFalse(e.loop!.signals(now: now).contains { $0.kind == .scopeDrift })
         XCTAssertLessThanOrEqual(e.loop!.brief!.utf8.count, 1600)
@@ -288,28 +288,26 @@ final class SessionLoopRecoveryTests: XCTestCase {
         XCTAssertNotNil(try JSONSerialization.jsonObject(with: Data(summary.utf8)))
         XCTAssertTrue(LoopVerdict.instructions.contains("untrusted transcript DATA"))
     }
-    func testHaikuConfirmationResumesOnlySameSessionAndLogsEvidenceAndEstimate() async throws {
+    func testHaikuConfirmationIsCardOnlyAndNeverResumesLiveOwner() async throws {
         let home = try home(), runner = LoopRunner(), processes = LoopProcesses(), engine = try engine(home, runner: runner, processes: processes)
         await tick(engine, repeated(5))
         let judges = await runner.judges(), resumes = await runner.resumes(), starts = await runner.starts
-        XCTAssertEqual(judges.count, 1); XCTAssertEqual(resumes.count, 1); XCTAssertEqual(starts, 0)
-        let timeouts = await runner.resumeTimeouts; XCTAssertEqual(timeouts, [0])
+        XCTAssertEqual(judges.count, 1); XCTAssertTrue(resumes.isEmpty); XCTAssertEqual(starts, 0)
         let judge = try XCTUnwrap(judges.first)
-        XCTAssertTrue(judge[judge.firstIndex(of: "--model")! + 1].contains("haiku")); XCTAssertTrue(judge.contains("--no-session-persistence")); XCTAssertTrue(judge.contains("--strict-mcp-config"))
+        XCTAssertTrue(judge[judge.firstIndex(of: "--model")! + 1].contains("haiku"))
+        XCTAssertTrue(judge.contains("--no-session-persistence")); XCTAssertTrue(judge.contains("--strict-mcp-config"))
         XCTAssertEqual(judge[judge.firstIndex(of: "--tools")! + 1], "")
         XCTAssertLessThanOrEqual(judge[1].utf8.count, 4096)
-        let resume = resumes[0]
-        XCTAssertEqual(Array(resume.prefix(3)), ["--resume", id, "-p"])
-        XCTAssertTrue(resume[3].contains("5x")); XCTAssertTrue(resume[3].contains("Re-read your brief"))
-        XCTAssertFalse(resume.contains("--session-id")); XCTAssertFalse(resume.contains("--dangerously-skip-permissions"))
         let kills = await processes.kills, interrupts = await processes.interrupts
         XCTAssertTrue(kills.isEmpty); XCTAssertTrue(interrupts.isEmpty)
         let log = try String(contentsOf: home.appendingPathComponent(".claude/pulsar/actions.log"), encoding: .utf8)
-        XCTAssertTrue(log.contains("recovery_detected")); XCTAssertTrue(log.contains("recovery_nudge")); XCTAssertTrue(log.contains("tokens saved"))
-        let card = await engine.cards.first, label = await engine.labels[id]
-        XCTAssertEqual(card?.title, "Orchestrator"); XCTAssertTrue(card?.detail.contains("Nudged") == true); XCTAssertTrue(label?.contains("5x") == true)
+        XCTAssertTrue(log.contains("recovery_detected")); XCTAssertTrue(log.contains("recovery_judged"))
+        XCTAssertFalse(log.contains("recovery_nudge")); XCTAssertFalse(log.contains("recovery_intent"))
+        let card = await engine.cards.first
+        XCTAssertEqual(card?.title, "Fixture session"); XCTAssertEqual(card?.canResume, false)
+        XCTAssertTrue(card?.detail.contains("5x") == true)
     }
-    func testJudgeAndNudgeUsePinnedAccountFromSessionOrLaunchRecord() async throws {
+    func testJudgeUsesPinnedAccountFromSessionOrLaunchRecord() async throws {
         for fromRecord in [false, true] {
             let home = try home(), store = ClaudeAccounts(home: home), runner = LoopRunner()
             let work = try store.add("Work"), personal = try store.add("Personal")
@@ -326,8 +324,8 @@ final class SessionLoopRecoveryTests: XCTestCase {
             await engine.tick(sessions: [session], launched: [id], now: now)
             await engine.waitForRecoveries()
             let judges = await runner.judges(), resumes = await runner.resumes(), environments = await runner.environments
-            XCTAssertEqual(judges.count, 1); XCTAssertEqual(resumes.count, 1)
-            XCTAssertEqual(environments.count, 2)
+            XCTAssertEqual(judges.count, 1); XCTAssertEqual(resumes.count, 0)
+            XCTAssertEqual(environments.count, 1)
             XCTAssertTrue(environments.allSatisfy { $0["CLAUDE_CONFIG_DIR"] == work.configDirectory(home: home)!.path })
         }
     }
@@ -373,26 +371,22 @@ final class SessionLoopRecoveryTests: XCTestCase {
         XCTAssertEqual(cards.count, 1); XCTAssertEqual(cards.first?.cause, .spinning)
         let calls = await runner.calls; XCTAssertTrue(calls.isEmpty)
     }
-    func testNudgeCooldownSurvivesRestartThenEscalatesOnlyWithFreshEvidence() async throws {
+    func testJudgeCooldownPersistsAndNeverResumesLiveCLI() async throws {
         let home = try home(), runner = LoopRunner(), engine = try engine(home, runner: runner)
         var e = repeated()
         await tick(engine, e)
         let restarted = try self.engine(home, runner: runner)
         call(&e, 101, at: now.addingTimeInterval(100))
         await tick(restarted, e, at: now.addingTimeInterval(1199))
-        var resumes = await runner.resumes(); XCTAssertEqual(resumes.count, 1)
+        var judges = await runner.judges(); XCTAssertEqual(judges.count, 1)
         await tick(restarted, e, at: now.addingTimeInterval(1200))
-        resumes = await runner.resumes(); XCTAssertEqual(resumes.count, 2)
-        XCTAssertTrue(resumes.last?[3].contains("report blocked now") == true)
-        let card = await restarted.cards.first; XCTAssertEqual(card?.stuck, true)
-        call(&e, 102, at: now.addingTimeInterval(1300))
-        await tick(restarted, e, at: now.addingTimeInterval(2400))
-        resumes = await runner.resumes(); XCTAssertEqual(resumes.count, 2)
+        judges = await runner.judges(); XCTAssertEqual(judges.count, 2)
+        let resumes = await runner.resumes(); XCTAssertTrue(resumes.isEmpty)
     }
-    func testNoSecondNudgeWithoutNewTranscriptEvidence() async throws {
+    func testUnchangedLoopNeverResumesLiveSession() async throws {
         let runner = LoopRunner(), engine = try engine(home(), runner: runner), e = repeated()
         await tick(engine, e); await tick(engine, e, at: now.addingTimeInterval(1200))
-        let resumes = await runner.resumes(); XCTAssertEqual(resumes.count, 1)
+        let resumes = await runner.resumes(); XCTAssertTrue(resumes.isEmpty)
     }
     func testModelUnavailableMalformedProgressingAndBlockedAreCardOnly() async throws {
         for variant in 0..<5 {
@@ -423,7 +417,7 @@ final class SessionLoopRecoveryTests: XCTestCase {
         interrupts = await processes.interrupts; let kills = await processes.kills
         XCTAssertEqual(interrupts, [100]); XCTAssertTrue(kills.isEmpty)
         await tick(engine, e, at: now.addingTimeInterval(1200))
-        let resumes = await runner.resumes(); XCTAssertEqual(resumes.count, 1)
+        let resumes = await runner.resumes(); XCTAssertTrue(resumes.isEmpty)
     }
     func testLetItContinueSuppressesDetectionWithoutStartingAnything() async throws {
         let runner = LoopRunner(), engine = try engine(home(), runner: runner, enabled: false), e = repeated()
@@ -441,7 +435,7 @@ final class SessionLoopRecoveryTests: XCTestCase {
             await feed.set([initial])
             var changed = initial
             if variant == 0 { changed.isHeadless = false }
-            if variant == 1 { changed.recoveryEvidence?.permissionPending = true }
+            if variant == 1 { changed.recoveryEvidence?.permissionPending = true; changed.recoveryEvidence?.openTools = ["permission"]; changed.recoveryEvidence?.transcriptTools = ["permission"] }
             if variant == 2 { changed.recoveryEvidence?.intentionallyStopped = true }
             if variant == 3 { call(&changed.recoveryEvidence!, 99, output: "All tests passed", failed: false) }
             let finalRows = [changed]
@@ -505,7 +499,8 @@ final class SessionLoopRecoveryTests: XCTestCase {
         await tick(engine, e, at: now.addingTimeInterval(3600))
         await tick(engine, e, at: now.addingTimeInterval(3700))
         let kills = await processes.kills, resumes = await runner.resumes(), cards = await engine.cards
-        XCTAssertTrue(kills.isEmpty); XCTAssertEqual(resumes.count, 1); XCTAssertTrue(cards.isEmpty)
+        XCTAssertTrue(kills.isEmpty); XCTAssertTrue(resumes.isEmpty)
+        XCTAssertEqual(cards.first?.cause, .hungTool); XCTAssertEqual(cards.first?.canResume, false)
     }
     func testUntimedHistoricalRecordsNeverRefreshRecoveryEligibility() async throws {
         let home = try home(), live = LiveSessions(home: home), runner = LoopRunner(), feedNow = Date()
@@ -571,5 +566,56 @@ final class SessionLoopRecoveryTests: XCTestCase {
         var other = row(repeated()); other.id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"; other.cliSessionId = other.id; other.title = "Repair feature"
         await engine.tick(sessions: [row(repeated()), other], launched: [id, other.id], now: now)
         let cards = await engine.cards; XCTAssertEqual(cards.count, 2)
+    }
+    func testMonitoringReadsNeverCountAsDriftOrPositiveReadLoop() {
+        for brief in [false, true] {
+            var e = SessionRecoveryEvidence()
+            if brief { e.loop = SessionLoopEvidence(); e.loop?.setBrief("Repair Sources/Feature/. Tools only: Edit") }
+            for (i, path) in ["state/actions.log", "state/permission-feed.jsonl", "https://api.github.com/repos/example/project/actions/runs"].enumerated() {
+                for j in 0..<3 { call(&e, i * 10 + j, name: "Read", input: ["file_path": path], output: String(repeating: "monitoring data", count: 2000), failed: false) }
+            }
+            for i in 30..<33 { call(&e, i, input: ["command": "gh pr checks"], output: "pending", failed: false) }
+            for i in 40..<43 { call(&e, i, name: "WebFetch", input: ["url": "https://api.github.com/repos/example/project/actions/runs"], output: "pending", failed: false) }
+            let signals = e.loop!.signals(now: now)
+            XCTAssertFalse(signals.contains { $0.kind == .scopeDrift || $0.isPositive })
+        }
+    }
+    func testScopeDriftRequiresWrittenBriefAndNeverTriggersRecoveryAlone() async throws {
+        var e = SessionRecoveryEvidence()
+        for i in 0..<3 { call(&e, i, name: "Read", input: ["file_path": "Other/file.swift"], output: "small", failed: false) }
+        XCTAssertFalse(e.loop!.signals(now: now).contains { $0.kind == .scopeDrift })
+        e.loop?.setBrief("Repair Sources/Feature/")
+        XCTAssertTrue(e.loop!.signals(now: now).contains { $0.kind == .scopeDrift })
+        let runner = LoopRunner(), engine = try engine(home(), runner: runner)
+        await tick(engine, e)
+        let calls = await runner.calls; XCTAssertTrue(calls.isEmpty)
+        let cards = await engine.cards; XCTAssertTrue(cards.isEmpty)
+    }
+    func testProtectedSessionsGetLoopCardsWithoutJudgeResumeOrStop() async throws {
+        for variant in 0..<7 {
+            let home = try home(), runner = LoopRunner(), processes = LoopProcesses()
+            let engine = try engine(home, runner: runner, processes: processes)
+            var session = row(repeated())
+            if variant < 2 {
+                let file = home.appendingPathComponent(".claude/command-centre.json")
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: [variant == 0 ? "chiefOfStaffSessionId" : "commandCentreSessionId": "local_" + id]).write(to: file)
+            }
+            if variant == 2 { session.recoverySeat = "orchestrator" }
+            if variant == 3 { session.recoverySeat = "command-centre" }
+            if variant == 4 { session.remoteControl = true }
+            if variant == 5 { session.recoveryEvidence?.lastUserTurnAt = now.addingTimeInterval(-60) }
+            var alias = session; alias.id = "local_fixture"
+            if variant == 6 { alias.remoteControl = true }
+            let rows = [session, alias]
+            await engine.tick(sessions: rows, launched: [id], now: now, manualID: id)
+            await engine.waitForRecoveries()
+            let card = await engine.cards.first; XCTAssertEqual(card?.cause, .spinning)
+            XCTAssertEqual(card?.canStop, false); XCTAssertEqual(card?.canResume, false)
+            let stopped = try await engine.stopSpinning(id, sessions: rows, launched: [id], now: now)
+            XCTAssertFalse(stopped)
+            let calls = await runner.calls, kills = await processes.kills, interrupts = await processes.interrupts
+            XCTAssertTrue(calls.isEmpty); XCTAssertTrue(kills.isEmpty); XCTAssertTrue(interrupts.isEmpty)
+        }
     }
 }
