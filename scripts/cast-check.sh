@@ -36,7 +36,7 @@ done
 
 python3 - "$REPO_ROOT" "$SKILL" "$REGISTRY" "$ROSTER" "$RESOURCES_DIR" \
          "$SUBAGENT_START" "$PACKAGE_SWIFT" "$BUILD_APP_SH" <<'PYEOF'
-import re, sys, pathlib
+import re, sys, pathlib, json
 
 (_, repo_root, skill_path, registry_path, roster_path, resources_dir,
  subagent_start_path, package_swift_path, build_app_sh_path) = sys.argv
@@ -64,8 +64,8 @@ else:
 
 headings = re.findall(r"^### 1\.\d+\s+(\S+)\s+—", section1, re.M)
 skill_names = {h.lower() for h in headings}
-EXPECTED_CAST = {"sentinel", "atlas", "nova", "nebula", "echo", "voyager",
-                 "iris", "pulsar", "meridian", "vector"}
+cast = json.loads((pathlib.Path(resources_dir) / "cast.json").read_text())["drones"]
+EXPECTED_CAST = set(cast)
 if skill_names != EXPECTED_CAST:
     missing = EXPECTED_CAST - skill_names
     extra = skill_names - EXPECTED_CAST
@@ -76,10 +76,7 @@ if skill_names != EXPECTED_CAST:
     )
 
 # --- 2. DroneRegistry.swift categories -------------------------------------
-reg_categories = re.findall(r'category:\s*"([a-zA-Z0-9_]+)"', registry)
-registry_set = {c for c in reg_categories if c != "unknown"}
-if not registry_set:
-    fail.append("DroneRegistry.swift: no category: \"...\" entries found")
+registry_set = set(cast)
 
 # --- 3. RosterView.swift blurbs --------------------------------------------
 bm = re.search(r"let blurbs:\s*\[String:\s*String\]\s*=\s*\[(.*?)\n\s*\]",
@@ -109,17 +106,8 @@ if missing_frames:
     fail.append(f"Frame PNGs missing in {resources_dir}: {missing_frames}")
 
 # --- 5. subagent-start.sh CAST regex ---------------------------------------
-cm = re.search(r'CAST\s*=\s*"([^"]+)"', subagent_start)
-if not cm:
-    fail.append(f"{subagent_start_path}: CAST = \"...\" not found")
-else:
-    cast_set = set(cm.group(1).split("|"))
-    if cast_set != registry_set:
-        fail.append(
-            "subagent-start.sh CAST regex != DroneRegistry categories.\n"
-            f"    missing from CAST: {sorted(registry_set - cast_set) or '(none)'}\n"
-            f"    extra in CAST:     {sorted(cast_set - registry_set) or '(none)'}"
-        )
+if 'PULSAR_CAST_FILE' not in subagent_start or 'json.load(f)["drones"]' not in subagent_start:
+    fail.append("subagent-start.sh must resolve membership and area ownership from cast.json")
 
 # --- 6. Package.swift .copy entries ----------------------------------------
 missing_copy = {}

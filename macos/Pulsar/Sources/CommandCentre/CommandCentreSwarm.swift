@@ -7,7 +7,7 @@ struct Drone: Identifiable, Equatable, Sendable {
     let id: String
     let category: String?
     let sessionID: String?
-    var name: String { category?.capitalized ?? "Codex" }
+    var name: String { category.map { DroneRegistry.speaker(for: $0).name } ?? "Codex" }
 }
 
 /// One clock and one set of transitions for the canvas. No per-sprite timers.
@@ -220,7 +220,12 @@ enum CommandCentreActivityRenderer {
             portrait.clip(to: outline)
             let image = sprite.flight.drone.category.flatMap { CommandCentreDronePortraits.images[$0] } ?? Image(systemName: "terminal.fill")
             portrait.draw(image, in: frame)
-            portrait.stroke(outline, with: .color(color), lineWidth: 2)
+            var rim = context
+            rim.opacity = opacity
+            var glow = rim
+            glow.addFilter(.blur(radius: 4))
+            glow.stroke(outline, with: .color(color.opacity(0.22)), lineWidth: 7)
+            rim.stroke(Path(roundedRect: frame.insetBy(dx: 2.5, dy: 2.5), cornerRadius: max(0, diameter * DesignTokens.Layout.faceRadiusRatio - 2.5)), with: .color(color), lineWidth: 5)
         }
         for badge in swarm.badges {
             context.draw(Text("+\(badge.count)").font(.system(size: 11, weight: .semibold)).foregroundColor(DesignTokens.textPrimary), at: badge.point)

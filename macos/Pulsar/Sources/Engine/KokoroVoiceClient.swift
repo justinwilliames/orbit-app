@@ -3,16 +3,7 @@ import Kokoro
 import MLX
 
 /// On-device neural TTS via Kokoro-82M (Apache-2.0), running through MLX on the
-/// Apple Silicon GPU. The OPT-IN second engine — `say` (NativeVoiceClient) stays
-/// the default and the fallback, so a stock install never depends on this.
-///
-/// Why a second engine rather than a replacement (2026-08-13, the user):
-///   • the 9-drone cast is built from macOS voices that ship on every Mac
-///     (DroneRegistry), including novelty voices Kokoro has no analogue for.
-///     Replacing `say` would collapse the cast; running alongside keeps it.
-///   • Kokoro needs ~350MB of weights the user must consciously download.
-///     A voice assistant that can't speak until it finishes a download is a
-///     broken voice assistant, so `say` carries every line until Kokoro is ready.
+/// Apple Silicon GPU. One shared model serves the whole cast.
 ///
 /// Threading — READ THIS BEFORE EDITING. `KPipeline.synthesize` is SYNCHRONOUS
 /// and CPU/GPU-heavy (hundreds of ms). Calling it from a `Task.detached` parks a
@@ -30,68 +21,25 @@ enum KokoroVoiceClient {
     /// the model's natural pace and reads close to NativeVoiceClient's 168 wpm.
     static let defaultSpeed: Float = 1.0
 
-    /// Kokoro voice per drone category — the cast re-mapped from macOS voices.
-    ///
-    /// Chosen to preserve each character's gender + register rather than to
-    /// match the old timbre (Kokoro is all natural-human, so novelty voices like
-    /// Fred/Junior/Ralph have no equivalent and are re-cast on persona instead):
-    ///
-    ///   pulsar   Daniel   (en-GB male)   → bm_daniel  — same name, same accent
-    ///   voyager  Fred     (dry veteran)  → am_onyx    — deep, weathered
-    ///   sentinel Karen    (smug analyst) → bf_alice   — crisp, clipped
-    ///   nova     Samantha (deadpan)      → af_sarah   — flat, even
-    ///   nebula   Moira    (eccentric)    → bf_emma    — warm, lilting
-    ///   echo     Junior   (quick, young) → am_puck    — bright, playful
-    ///   atlas    Rishi    (blunt)        → am_fenrir  — gruff, direct
-    ///   iris     Tessa    (bright)       → af_heart   — the model's A-grade voice
-    ///   meridian Ralph    (dry counsel)  → bm_george  — formal, measured
-    ///
-    /// Every id here MUST exist in `VoiceDownloader.availableVoices` or the
-    /// download will 404 — `requiredVoices` is what the installer fetches.
-    /// Every drone must appear here. A category missing from this map falls through
-    /// to `pulsarVoice`, which does not fail — it just makes that drone sound
-    /// exactly like Pulsar, which is worse than an error because nothing reports it.
-    /// `vector` was missing and did precisely that.
-    ///
-    /// Casting notes, applying the user's calls where Kokoro can:
-    ///   • sentinel → af_sarah: he asked for "the californian". American female.
-    ///   • nova     → bf_emma:  he asked for Irish. KOKORO HAS NO IRISH VOICE — the
-    ///     voice ids encode accent as American (a) or British (b) only. bf_emma is
-    ///     the nearest warm non-American female. Flagged rather than silently
-    ///     substituted.
-    ///   • nebula   → bf_alice: freed by sentinel's move.
-    ///   • atlas    → am_fenrir: the gruffest male in the installed set.
-    ///   • vector   → af_kore: her own voice, so she stops sounding like Pulsar.
-    static let droneVoices: [String: String] = [
-        "voyager":  "am_onyx",
-        "sentinel": "af_sarah",
-        "nova":     "bf_emma",
-        "nebula":   "bf_alice",
-        "echo":     "am_puck",
-        "atlas":    "am_fenrir",
-        "iris":     "af_heart",
-        "meridian": "bm_george",
-        "vector":   "af_kore",
-    ]
-
-    /// Pulsar's own voice — British male, keeps the Daniel continuity.
-    static let pulsarVoice = "bm_daniel"
-
-    /// The voices the installer downloads. Pulsar + every drone, nothing else:
-    /// all 54 would be ~14MB of dead weight for languages Pulsar never speaks.
-    static var requiredVoices: [String] {
-        ([pulsarVoice] + droneVoices.values).sorted()
+    static var droneVoices: [String: String] {
+        Dictionary(uniqueKeysWithValues: DroneRegistry.drones.filter { $0.category != "pulsar" }.map { ($0.category, $0.kokoroVoice) })
     }
-
-    /// The Kokoro voice for a line tagged with drone `category`.
-    /// nil / "pulsar" / unknown → Pulsar's own voice, mirroring
-    /// `NativeVoiceClient.voice(forAgent:)` so routing is identical on both engines.
+    static var pulsarVoice: String { DroneRegistry.speaker(for: "pulsar").kokoroVoice }
+    static var requiredVoices: [String] { DroneRegistry.drones.map(\.kokoroVoice).sorted() }
+    static var englishVoices: [String] { VoiceDownloader.availableVoices.filter { $0.hasPrefix("af_") || $0.hasPrefix("am_") || $0.hasPrefix("bf_") || $0.hasPrefix("bm_") } }
     static func voice(forAgent category: String?) -> String {
-        guard let c = category?.lowercased().trimmingCharacters(in: .whitespaces),
-              !c.isEmpty, let v = droneVoices[c] else {
-            return pulsarVoice
-        }
-        return v
+        let speaker = DroneRegistry.speaker(for: category)
+        let override = PulsarConfig.shared.voiceOverride(for: speaker.category)
+        return resolvedVoice(forAgent: category, override: override)
+    }
+    static func resolvedVoice(forAgent category: String?, override: String?) -> String {
+        let speaker = DroneRegistry.speaker(for: category)
+        guard let override, englishVoices.contains(override) else { return speaker.kokoroVoice }
+        return override
+    }
+    static func isVoiceInstalled(_ voice: String) -> Bool {
+        let url = ConvertedWeightsManifest(directory: modelDirectory).voicesDirectoryURL.appendingPathComponent("\(voice).npy")
+        return ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0
     }
 
     /// Can this machine run Kokoro at all? MLX is Apple-Silicon-only, so on an
@@ -294,7 +242,10 @@ enum KokoroVoiceClient {
                         // would otherwise accumulate across every sentence of every
                         // queued line.
                         try autoreleasepool {
-                            let r = try pipe.synthesize(text: part, voice: voice, speed: speed)
+                            let g2p = try SpeechG2P.processor(for: voice)
+                            let entries = try PronunciationLexicon.load()
+                            let normalized = SpeechNormalizer(entries: entries, g2p: g2p).normalize(part)
+                            let r = try pipe.synthesize(phonemes: g2p(normalized).phonemes, voice: voice, speed: speed)
                             samples += parts.count > 1 ? trimSilence(r.audio) : r.audio
                         }
                         if i < parts.count - 1 { samples += gap }

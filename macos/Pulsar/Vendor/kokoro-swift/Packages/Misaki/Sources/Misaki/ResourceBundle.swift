@@ -35,6 +35,12 @@ enum MisakiResources {
         if let executableDir {
             candidates.append(executableDir.appendingPathComponent(bundleName, isDirectory: true))
         }
+        // XCTest's main executable belongs to Xcode, not the test product.
+        // Its loaded test bundle is beside SwiftPM's resource bundles.
+        for bundle in Bundle.allBundles where bundle.bundleURL.pathExtension == "xctest" {
+            candidates.append(bundle.bundleURL.deletingLastPathComponent()
+                .appendingPathComponent(bundleName, isDirectory: true))
+        }
         for url in candidates where FileManager.default.fileExists(atPath: url.path) {
             if let bundle = Bundle(url: url) { return bundle }
         }

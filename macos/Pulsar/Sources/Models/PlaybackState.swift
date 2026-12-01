@@ -9,6 +9,8 @@ final class PlaybackState {
         let text: String
     }
 
+    static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
+
     var recentLines: [SpokenLine] = []
     var isPlaying = false
     var currentVoice: String?
@@ -72,7 +74,7 @@ final class PlaybackState {
         } else {
             if let text = data.text, !text.isEmpty,
                !isPlaying || data.id != currentId || text != currentText || data.agent != currentAgentCategory {
-                let category = DroneRegistry.drone(for: data.agent ?? "pulsar")?.category ?? "pulsar"
+                let category = Self.resolvedCategory(data.agent)
                 recentLines.insert(SpokenLine(category: category, text: text), at: 0)
                 recentLines = Array(recentLines.prefix(5))
             }
@@ -93,7 +95,7 @@ final class PlaybackState {
             envelope = data.envelope ?? []
             chunkMs = data.chunkMs ?? 50
             channel = data.channel
-            currentAgentCategory = data.agent
+            currentAgentCategory = Self.resolvedCategory(data.agent)
             sessionName = data.session
             sessionRef = data.sessionRef
             startTimer()

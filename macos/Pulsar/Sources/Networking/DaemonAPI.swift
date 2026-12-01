@@ -90,6 +90,14 @@ struct DaemonAPI: Sendable {
         try await post("cache/play", body: ["key": key])
     }
 
+    func previewVoice(agent: String) async throws {
+        let data = try await post("speak", body: ["text": "The build is ready. Here is a quick voice preview.", "agent": agent, "source": "settings-preview"])
+        if let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let error = body["error"] as? String {
+            throw NSError(domain: "VoicePreview", code: 1, userInfo: [NSLocalizedDescriptionKey: error])
+        }
+    }
+
     // MARK: - Voices
 
     func fetchVoices() async throws -> [Voice] {

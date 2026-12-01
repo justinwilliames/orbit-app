@@ -23,6 +23,7 @@ struct SettingsView: View {
                 if KokoroVoiceClient.isSupported {
                     Divider()
                     kokoroSection
+                    voicesSection
                 }
                 Divider()
                 agentIntegrationsSection
@@ -71,6 +72,16 @@ struct SettingsView: View {
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            HStack {
+                Button("Check for voice updates") { kokoro.checkForUpdates() }
+                    .disabled(kokoro.isBusy || kokoro.checkingUpdates)
+                if !kokoro.pendingUpdates.isEmpty {
+                    Button("Update") { kokoro.download(files: kokoro.pendingUpdates) }
+                        .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled())
+                }
+            }
+            if let result = kokoro.updateStatus { Text(result).font(.caption2).foregroundStyle(.secondary) }
 
             switch kokoro.phase {
             case .notInstalled:
@@ -140,6 +151,74 @@ struct SettingsView: View {
         // Re-derive from disk each time Settings opens: a download may have finished
         // in a previous launch, or the folder may have been deleted by hand.
         .onAppear { kokoro.refresh() }
+    }
+
+    @State private var voiceSelections: [String: String] = [:]
+    @State private var pendingVoice: String?
+    @State private var pendingSpeaker: String?
+    @State private var confirmVoiceDownload = false
+    @State private var downloadingSpeaker: String?
+    @State private var downloadingVoice: String?
+    @State private var voiceError: String?
+
+    private var voicesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Voices").font(.headline)
+            ForEach(DroneRegistry.drones, id: \.category) { speaker in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(speaker.name).foregroundStyle(speaker.color)
+                        Spacer()
+                        Button("Preview") {
+                            Task {
+                                do { try await DaemonAPI().previewVoice(agent: speaker.category) }
+                                catch { voiceError = error.localizedDescription }
+                            }
+                        }
+                        .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled() || !KokoroVoiceClient.isVoiceInstalled(KokoroVoiceClient.voice(forAgent: speaker.category)))
+                    }
+                    Picker("Voice for " + speaker.name, selection: Binding(
+                        get: { voiceSelections[speaker.category] ?? KokoroVoiceClient.voice(forAgent: speaker.category) },
+                        set: { voice in
+                            if KokoroVoiceClient.isVoiceInstalled(voice) {
+                                saveVoice(voice, speaker: speaker.category)
+                            } else {
+                                pendingVoice = voice
+                                pendingSpeaker = speaker.category
+                                confirmVoiceDownload = true
+                            }
+                        })) {
+                        ForEach(KokoroVoiceClient.englishVoices, id: \.self) { voice in
+                            Text(voice + (KokoroVoiceClient.isVoiceInstalled(voice) ? " · Downloaded" : " · Download")).tag(voice)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled())
+                }
+            }
+            if let voiceError { Text(voiceError).font(.caption).foregroundStyle(.red) }
+        }
+        .confirmationDialog("Download this voice?", isPresented: $confirmVoiceDownload, titleVisibility: .visible) {
+            Button("Download voice (about 510 KB)") {
+                guard let pendingVoice, let pendingSpeaker else { return }
+                downloadingSpeaker = pendingSpeaker
+                downloadingVoice = pendingVoice
+                kokoro.downloadVoice(pendingVoice)
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { Text("Downloads from the Kokoro repository. Progress and cancellation appear above.") }
+        .onChange(of: kokoro.phase) { _, phase in
+            guard !kokoro.isBusy, let speaker = downloadingSpeaker, let voice = downloadingVoice else { return }
+            defer { downloadingSpeaker = nil; downloadingVoice = nil }
+            if phase == .installed, KokoroVoiceClient.isVoiceInstalled(voice) { saveVoice(voice, speaker: speaker) }
+        }
+    }
+
+    private func saveVoice(_ voice: String, speaker: String) {
+        do {
+            try PulsarConfig.shared.setVoiceOverride(voice, for: speaker)
+            voiceSelections[speaker] = voice
+        } catch { voiceError = error.localizedDescription }
     }
 
     /// Engine switch. Writes the config directly rather than going through the

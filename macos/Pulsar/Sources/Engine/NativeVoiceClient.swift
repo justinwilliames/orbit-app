@@ -151,7 +151,9 @@ enum NativeVoiceClient {
            !override.trimmingCharacters(in: .whitespaces).isEmpty {
             return override
         }
-        return englishResolved(base: DroneRegistry.voice(for: category))
+        // Cast native voices are curated English voices. Preserve the identity
+        // even when AVFoundation omits a legacy voice; say knows those names.
+        return resolved(base: DroneRegistry.voice(for: category))
     }
 
     /// Resolve a base voice but GUARANTEE it speaks English. The floating heads

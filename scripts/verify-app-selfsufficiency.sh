@@ -54,18 +54,22 @@ fi
 
 # 3. Faces. Every drone in the registry needs five mouth frames and a blink,
 #    loaded by name from the bundle.
-REG="$(dirname "$0")/../macos/Pulsar/Sources/Models/DroneRegistry.swift"
+REG="$RES/cast.json"
 if [ -f "$REG" ]; then
   missing=""
-  for d in $(grep -oE 'Drone\(category: "[a-z]+"' "$REG" | sed 's/.*"\(.*\)"/\1/' | grep -v unknown); do
+  for d in $(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["drones"]))' "$REG"); do
     for f in mouth-0 mouth-1 mouth-2 mouth-3 mouth-4 blink; do
       [ -f "$RES/$d-$f.png" ] || missing="$missing $d-$f"
     done
   done
   [ -z "$missing" ] && say_pass "drone face frames" || say_fail "face frames absent:$missing"
 else
-  echo "  skip  face frames (registry not readable from here)"
+  say_fail "cast.json absent — speaker identities cannot be resolved"
 fi
+
+[ -f "$RES/pronunciations.default.json" ] \
+  && say_pass "default pronunciations" \
+  || say_fail "pronunciations.default.json absent"
 
 # 4. The Claude integration payload the in-app installer copies into ~/.claude.
 [ -f "$RES/claude-integration/scripts/say.sh" ] \

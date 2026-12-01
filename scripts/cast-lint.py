@@ -122,18 +122,9 @@ def contradictions(text):
 
 
 def roles():
-    src = open(REG).read()
-    found = dict(re.findall(r'category:\s*"(\w+)",\s*role:\s*"([^"]+)"', src))
-    # Pulsar carries no DroneRegistry entry — he is the seat, not a spawn target —
-    # so his title lives in RosterView. Scanning only the registry checked nine
-    # drones while the banner claimed all ten, which is how a Project Manager and
-    # a Product Manager came to sit side by side unreported.
-    roster = os.path.join(ROOT, "macos/Pulsar/Sources/Views/Popover/RosterView.swift")
-    if os.path.exists(roster):
-        for cat, role in re.findall(r'CastMember\(id:\s*"(\w+)",[^)]*?role:\s*"([^"]+)"',
-                                    open(roster).read()):
-            found.setdefault(cat, role)
-    return found
+    import json
+    with open(os.path.join(ROOT, "macos/Pulsar/Sources/Resources/cast.json")) as f:
+        return {name: d["role"] for name, d in json.load(f)["drones"].items()}
 
 
 B, R = briefs(), roles()

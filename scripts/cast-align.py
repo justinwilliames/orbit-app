@@ -42,8 +42,8 @@ CROWN_Y = 0.055   # crown sits this far down the frame
 def _load_locked_colours():
     import json as _json
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(root, "drone-forge", "current-assignment.json")) as f:
-        asg = _json.load(f)
+    with open(os.path.join(root, "macos/Pulsar/Sources/Resources/cast.json")) as f:
+        asg = {name: d["colour"] for name, d in _json.load(f)["drones"].items()}
     return {n: tuple(int(h.lstrip("#")[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
             for n, h in asg.items()}
 

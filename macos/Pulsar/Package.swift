@@ -29,6 +29,7 @@ let package = Package(
         // and places it beside the binary. Without it MLX fails at RUNTIME while
         // the build still exits 0.
         .package(path: "Vendor/kokoro-swift"),
+        .package(path: "Vendor/kokoro-swift/Packages/Misaki"),
         // Direct (not just transitive-via-Kokoro) so KokoroVoiceClient can import
         // MLX and BOUND ITS MEMORY. MLX's memoryLimit defaults to 1.5x the device's
         // max recommended working set — multiple GB on a unified-memory Mac — which
@@ -47,9 +48,12 @@ let package = Package(
                 // ("kokoro-swift"), not the `Package(name:)` inside it ("Kokoro").
                 .product(name: "Kokoro", package: "kokoro-swift"),
                 .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "Misaki", package: "Misaki"),
             ],
             path: "Sources",
             resources: [
+                .copy("Resources/cast.json"),
+                .copy("Resources/pronunciations.default.json"),
                 .copy("Resources/Icons"),
                 .copy("Resources/Brand"),
                 .copy("Resources/Fonts"),
@@ -164,7 +168,7 @@ let package = Package(
             dependencies: ["Pulsar"],
             path: "Tests",
             exclude: ["DroneLifecycleTests.swift"],
-            sources: ["CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "SpeechSurfaceTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift"],
+            sources: ["CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "SpeechSurfaceTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

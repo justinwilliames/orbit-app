@@ -206,3 +206,50 @@ The Claude contract is [SKILL.md](SKILL.md). The Codex contract is [skills/pulsa
 ## Licence and credits
 
 Pulsar is MIT-licensed. Kokoro-82M is Apache-2.0; Swift-Kokoro and MLX Swift are MIT. Full attribution is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+### Voices and pronunciations
+
+Settings → Voices lists Pulsar and the nine drones in the current cast. Choose
+from all 28 Kokoro v1.0 English voices; downloaded voices are marked. Preview
+queues a fixed sample with that speaker's identity and live lip sync. Selecting
+an extra voice asks to download about 510 KB and shows the existing progress and
+Cancel controls. Each choice is saved per speaker in Pulsar's settings store.
+Atlas defaults to `am_michael`. British voices use British G2P; American voices
+use American G2P, with one shared synthesis model.
+
+On first speech, Pulsar creates
+`~/Library/Application Support/Pulsar/pronunciations.json` from the bundled
+`pronunciations.default.json`. Edit this file to add your own words, such as your
+company's name. It is an array of entries:
+
+```json
+[
+  {"word": "ExampleWord", "replacement": "example word", "caseSensitive": false},
+  {"word": "Pulsar", "replacement": "[Pulsar](/pˈʌlsɑɹ/)", "caseSensitive": false}
+]
+```
+
+A replacement can be plain respelling (including syllable hyphens) or Misaki's
+`[word](/phonemes/)` syntax. Use dictionary words for respellings; unknown
+syllables fall back to spelling. Entries take precedence over acronym spelling.
+Numbers, times, percentages, versions, ordinals and common symbols are expanded;
+long hexadecimal identifiers become “a commit”. Unknown words try lowercase,
+then letter spelling so they cannot silently disappear. Changes apply to the
+next synthesis. Invalid JSON produces a speech error and leaves the file intact.
+App updates ship the default lexicon; voice updates never overwrite user edits.
+
+Settings → Kokoro → **Check for voice updates** makes explicit HEAD requests to
+the installer's Hugging Face repository for the model, config and installed
+voices (plus missing cast voices). It compares SHA256 ETags when available and
+file sizes otherwise. **Update** downloads only the changed or missing files,
+with progress and cancellation. No update network requests run in the background.
+
+The cast's source of truth is
+[`cast.json`](macos/Pulsar/Sources/Resources/cast.json): names, roles, Kokoro and
+native voices, portrait/mouth/blink assets, colour variants, area ownership and
+personalities. `DroneRegistry` is the typed view; README art and cast gates read
+the same file. Drone prompts include its preamble and that drone's complete
+bio/talk/humour/examples, via `scripts/cast-data.py`. Pulsar keeps its own persona.
+Speaking portraits are 140 pt, with a 5 pt colour ring and glow. The left panel
+slides away 2.5 seconds after speech ends. Mouth motion follows the playback
+amplitude envelope; only passive blinks use time-based scheduling.

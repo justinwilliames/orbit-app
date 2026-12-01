@@ -1,6 +1,7 @@
 import Foundation
 import Kokoro
 import Observation
+import CryptoKit
 
 /// Downloads, verifies and removes the Kokoro model — the thing behind the
 /// "Download Kokoro" button in Settings.
@@ -35,10 +36,11 @@ final class KokoroModelManager {
     /// total only has to be close enough for the bar to look honest.
     private static let expectedTotalBytes =
         KokoroVoiceClient.expectedWeightsBytes           // model
-        + 522_368 * 9                                    // 9 cast voices @ 510 KiB
+        + 522_368 * KokoroVoiceClient.requiredVoices.count                                    // 9 cast voices @ 510 KiB
         + 2_351                                          // config.json
 
     private var task: Task<Void, Never>?
+    private var transferBytes = expectedTotalBytes
 
     private init() {
         phase = KokoroVoiceClient.isInstalled() ? .installed : .notInstalled
@@ -56,18 +58,25 @@ final class KokoroModelManager {
 
     // MARK: - Download
 
-    func download() {
+    func download(files: [String]? = nil) {
         guard task == nil else { return }
         phase = .downloading(fraction: 0)
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.runDownload()
+                try await self.runDownload(files: files)
                 self.task = nil
                 // Trust the same strict check the speak path uses, not "the
                 // transfer returned without throwing".
                 if KokoroVoiceClient.isInstalled() {
                     self.phase = .installed
+                    KokoroVoiceClient.unload()
+                    if let files, !self.pendingUpdates.isEmpty {
+                        self.pendingUpdates.removeAll { files.contains($0) }
+                        self.updateStatus = self.pendingUpdates.isEmpty
+                            ? "Up to date (Kokoro v1.0, \(self.installedVoices.count) voices installed)"
+                            : "\(self.pendingUpdates.count) updates available"
+                    }
                     KokoroVoiceClient.warm()
                 } else {
                     self.phase = .failed("Download finished but the model is incomplete.")
@@ -87,31 +96,97 @@ final class KokoroModelManager {
         task = nil
     }
 
-    private func runDownload() async throws {
-        let dir = KokoroVoiceClient.modelDirectory
-        let voicesDir = dir.appendingPathComponent(
-            ConvertedWeightsLayout.voicesDirectoryName, isDirectory: true)
-        try FileManager.default.createDirectory(at: voicesDir, withIntermediateDirectories: true)
+    private(set) var updateStatus: String?
+    private(set) var checkingUpdates = false
+    private(set) var pendingUpdates: [String] = []
 
-        let base = VoiceDownloader.defaultBaseURL
-        var moved = 0
+    nonisolated static var requiredFiles: [String] {
+        ["config.json", ConvertedWeightsLayout.modelFileName] + KokoroVoiceClient.requiredVoices.map { "voices/\($0).npy" }
+    }
+    var installedVoices: [String] { VoiceDownloader.availableVoices.filter { KokoroVoiceClient.isVoiceInstalled($0) } }
 
-        // Small files first: if the network or the repo is broken, fail in a second
-        // rather than 310MB later.
-        try await fetch("\(base)/MLX_GPU/config.json",
-                        to: KokoroVoiceClient.configURL, movedSoFar: &moved)
-
-        for voice in KokoroVoiceClient.requiredVoices {
-            try Task.checkCancellation()
-            try await fetch("\(base)/MLX_GPU/voices/\(voice).npy",
-                            to: voicesDir.appendingPathComponent("\(voice).npy", isDirectory: false),
-                            movedSoFar: &moved)
+    /// Called only by the explicit Settings button. HEAD follows the same repo
+    /// URLs as installation. LFS's SHA256 ETag catches same-size replacements;
+    /// Content-Length is the fallback for servers without a content hash.
+    func checkForUpdates() {
+        guard !checkingUpdates, !isBusy else { return }
+        checkingUpdates = true
+        updateStatus = "Checking…"
+        Task {
+            do {
+                var changed: [String] = []
+                let files = Set(Self.requiredFiles + installedVoices.map { "voices/\($0).npy" })
+                for file in files.sorted() {
+                    var request = URLRequest(url: URL(string: "\(VoiceDownloader.defaultBaseURL)/MLX_GPU/\(file)")!)
+                    request.httpMethod = "HEAD"
+                    request.cachePolicy = .reloadIgnoringLocalCacheData
+                    request.timeoutInterval = 30
+                    let (_, response) = try await URLSession.shared.data(for: request)
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                        throw DownloadError.http((response as? HTTPURLResponse)?.statusCode ?? -1, file)
+                    }
+                    let rawTag = http.value(forHTTPHeaderField: "x-linked-etag") ?? http.value(forHTTPHeaderField: "etag") ?? ""
+                    let hash = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                    let size = Int(http.value(forHTTPHeaderField: "x-linked-size") ?? http.value(forHTTPHeaderField: "content-length") ?? "")
+                    let local = KokoroVoiceClient.modelDirectory.appendingPathComponent(file)
+                    let differs = try await Task.detached(priority: .utility) {
+                        try Self.fileChanged(local, remoteSize: size, sha256: hash)
+                    }.value
+                    if differs { changed.append(file) }
+                }
+                pendingUpdates = changed
+                updateStatus = changed.isEmpty
+                    ? "Up to date (Kokoro v1.0, \(installedVoices.count) voices installed)"
+                    : "\(changed.count) updates available"
+            } catch { updateStatus = "Check failed: " + error.localizedDescription }
+            checkingUpdates = false
         }
+    }
 
-        try Task.checkCancellation()
-        try await fetch("\(base)/MLX_GPU/\(ConvertedWeightsLayout.modelFileName)",
-                        to: ConvertedWeightsManifest(directory: dir).modelURL,
-                        movedSoFar: &moved)
+    nonisolated static func fileChanged(_ url: URL, remoteSize: Int?, sha256: String) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        if let remoteSize, size != remoteSize { return true }
+        if sha256.count == 64, sha256.allSatisfy(\.isHexDigit) {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var hash = SHA256()
+            while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty { hash.update(data: data) }
+            return hash.finalize().map { String(format: "%02x", $0) }.joined() != sha256.lowercased()
+        }
+        guard remoteSize != nil else { throw DownloadError.badURL("Missing remote file size/hash") }
+        return false
+    }
+
+    func downloadVoice(_ voice: String) {
+        guard KokoroVoiceClient.englishVoices.contains(voice) else { return }
+        download(files: ["voices/\(voice).npy"])
+    }
+
+    nonisolated static func filesForDownload(requested: [String]?, directory: URL) -> [String] {
+        if let requested { return requested }
+        return requiredFiles.filter { file in
+            let url = directory.appendingPathComponent(file)
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return size < (file == ConvertedWeightsLayout.modelFileName ? KokoroVoiceClient.expectedWeightsBytes : 1)
+        }
+    }
+
+    private func runDownload(files: [String]?) async throws {
+        let dir = KokoroVoiceClient.modelDirectory
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("voices"), withIntermediateDirectories: true)
+        var moved = 0
+        // Initial installation/retry fetches only missing/truncated files. An
+        // update fetches exactly the HEAD comparison's changed file list.
+        let selected = Self.filesForDownload(requested: files, directory: dir)
+        transferBytes = max(1, selected.reduce(0) { total, file in
+            total + (file == ConvertedWeightsLayout.modelFileName ? KokoroVoiceClient.expectedWeightsBytes : file.hasSuffix(".npy") ? 522_368 : 2_351)
+        })
+        for file in selected {
+            try Task.checkCancellation()
+            try await fetch("\(VoiceDownloader.defaultBaseURL)/MLX_GPU/\(file)",
+                            to: dir.appendingPathComponent(file), movedSoFar: &moved)
+        }
     }
 
     /// Download one file to `destination`, updating `phase` as bytes land.
@@ -134,7 +209,7 @@ final class KokoroModelManager {
             Task { @MainActor in
                 guard let self else { return }
                 self.phase = .downloading(
-                    fraction: min(1, Double(already + written) / Double(Self.expectedTotalBytes)))
+                    fraction: min(1, Double(already + written) / Double(self.transferBytes)))
             }
         }
 
@@ -150,11 +225,14 @@ final class KokoroModelManager {
 
         let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path)
         let size = (attrs?[.size] as? Int) ?? 0
-        try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.moveItem(at: tempURL, to: destination)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: tempURL)
+        } else {
+            try FileManager.default.moveItem(at: tempURL, to: destination)
+        }
         movedSoFar += size
         phase = .downloading(
-            fraction: min(1, Double(movedSoFar) / Double(Self.expectedTotalBytes)))
+            fraction: min(1, Double(movedSoFar) / Double(transferBytes)))
     }
 
     /// Bridges `URLSessionDownloadTask`'s byte-progress callback to a closure.

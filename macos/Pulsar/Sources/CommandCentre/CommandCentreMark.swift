@@ -12,7 +12,7 @@ enum SeatMarkIdentity: Equatable {
         switch key {
         case "commandcentre": self = .commandCentre
         case "orchestrator": self = .portrait("pulsar")
-        default: self = .portrait(category)
+        default: self = .portrait(DroneRegistry.resolvedCategory(category))
         }
     }
 

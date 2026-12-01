@@ -167,10 +167,11 @@ final class SetupStatusTests: XCTestCase {
             try Data(name.utf8).write(to: installed.appendingPathComponent(name))
         }
         for name in ["say.sh", "session-start-voice.sh", "stop-hook.sh", "chime.sh", "turn-start.sh", "statusline.sh",
-                     "subagent-start.sh", "subagent-stop.sh", "runtime-python.sh", "session-ref.sh", "uninstall-hooks.sh"] {
+                     "subagent-start.sh", "subagent-stop.sh", "runtime-python.sh", "session-ref.sh", "cast-data.py", "uninstall-hooks.sh"] {
             try Data(name.utf8).write(to: payload.appendingPathComponent("scripts/\(name)"))
             try Data(name.utf8).write(to: installed.appendingPathComponent("scripts/\(name)"))
         }
+        try Data(contentsOf: PulsarResources.url(forResource: "cast", withExtension: "json")!).write(to: installed.appendingPathComponent("cast.json"))
         XCTAssertEqual(installer.staleSkillFileCount(), 0)
         try Data("old say.sh".utf8).write(to: installed.appendingPathComponent("scripts/say.sh"))
         XCTAssertEqual(installer.staleSkillFileCount(), 1)

@@ -382,8 +382,7 @@ struct DroneFace: View {
     let size: CGFloat
     static func portraitResourceName(for category: String) -> String? {
         guard let category = SeatMarkIdentity(category: category).portraitCategory else { return nil }
-        let resolved = DroneRegistry.drone(for: category)?.category ?? "pulsar"
-        return "\(PortraitView.frameSet(for: resolved))-mouth-0"
+        return DroneRegistry.speaker(for: category).portraitAsset
     }
     private var faceImage: NSImage? {
         guard let name = Self.portraitResourceName(for: category) else { return nil }
@@ -413,8 +412,9 @@ struct DroneFace: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(droneColor(for: category), lineWidth: max(DesignTokens.Layout.border, size / DesignTokens.Layout.faceBorderRatio)))
-        .help("\(category.capitalized) · \(droneRole(for: category))")
+            .strokeBorder(droneColor(for: category), lineWidth: 5)
+            .shadow(color: droneColor(for: category).opacity(0.22), radius: 6))
+        .help("\(DroneRegistry.speaker(for: category).name) · \(droneRole(for: category))")
     }
 }
 
@@ -450,14 +450,14 @@ struct AgentChips: View {
             } else {
                 DroneFace(category: SeatMarkIdentity(category: c).portraitCategory ?? c, size: DesignTokens.Layout.inlineIcon)
             }
-            Text(SeatMarkIdentity(category: c) == .commandCentre ? "Command Centre" : c.capitalized).pulsarText(.label)
+            Text(SeatMarkIdentity(category: c) == .commandCentre ? "Command Centre" : DroneRegistry.speaker(for: c).name).pulsarText(.label).foregroundStyle(droneColor(for: c))
             if speaking { Icon(.audioLines) }
         }
         .padding(.leading, DesignTokens.Space.xxs).padding(.trailing, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
         .background(droneColor(for: c).opacity(speaking ? DesignTokens.Opacity.droneSpeaking : DesignTokens.Opacity.droneFill), in: Capsule())
         .overlay(Capsule().strokeBorder(droneColor(for: c).opacity(speaking ? 1 : 0), lineWidth: DesignTokens.Layout.iconStroke))
         .lineLimit(1).fixedSize()
-        .help("\(c.capitalized) is working in this session")
+        .help("\(DroneRegistry.speaker(for: c).name) is working in this session")
     }
 }
 

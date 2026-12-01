@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 VER = sys.argv[1] if len(sys.argv) > 1 else "v8"
 G = "generated-images"
 
-# Locked brand colours, mirroring DroneRegistry.swift
+# Locked brand colours, from Resources/cast.json
 # ONE SOURCE OF TRUTH FOR COLOUR.
 #
 # This table used to be a hardcoded copy of the palette, and cast-align.py held a
@@ -36,9 +36,9 @@ G = "generated-images"
 def _load_locked_colours():
     import json as _json
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(root, "drone-forge", "current-assignment.json")
+    path = os.path.join(root, "macos/Pulsar/Sources/Resources/cast.json")
     with open(path) as f:
-        asg = _json.load(f)
+        asg = {name: d["colour"] for name, d in _json.load(f)["drones"].items()}
     out = {}
     for name, hexv in asg.items():
         h = hexv.lstrip("#")

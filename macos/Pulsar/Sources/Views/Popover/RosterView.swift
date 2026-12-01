@@ -20,8 +20,8 @@ struct RosterView: View {
     /// registry in canonical order. Blurbs describe each character's job.
     private var cast: [CastMember] {
         var out: [CastMember] = [
-            CastMember(id: "pulsar", name: "Pulsar", role: "Orchestrator",
-                       color: .pulsarGlowLight,
+            CastMember(id: "pulsar", name: DroneRegistry.speaker(for: "pulsar").name, role: DroneRegistry.role(for: "pulsar"),
+                       color: droneColor(for: "pulsar"),
                        blurb: "Runs the show — plans the work, delegates and narrates the session.")
         ]
         let blurbs: [String: String] = [
@@ -57,7 +57,7 @@ struct RosterView: View {
         for drone in ranked {
             out.append(CastMember(
                 id: drone.category,
-                name: drone.category.capitalized,
+                name: drone.name,
                 // `role` is now a real job title, already correctly cased —
                 // `.capitalized` here would render "IT Support" as "It Support".
                 role: drone.role,
@@ -151,7 +151,7 @@ struct RosterView: View {
         let size: CGFloat = 46
         let squircle = RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
         Group {
-            if let img = NSImage(named: "\(member.id)-mouth-0") {
+            if let img = NSImage(named: DroneRegistry.speaker(for: member.id).portraitAsset) {
                 Image(nsImage: img)
                     .resizable()
                     .interpolation(.high)

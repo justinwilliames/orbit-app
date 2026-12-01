@@ -45,7 +45,7 @@ struct PortraitView: View {
         self.portraitManager = portraitManager
         self.droneName = droneName
         _frames = State(initialValue: PortraitView.loadFrames(droneName: droneName))
-        _blinkFrame = State(initialValue: NSImage(named: "\(PortraitView.frameSet(for: droneName))-blink"))
+        _blinkFrame = State(initialValue: Self.image(named: DroneRegistry.speaker(for: droneName).blinkAsset))
     }
 
     /// Exponentially-smoothed amplitude in 0…1, used to position across frames.
@@ -110,21 +110,9 @@ struct PortraitView: View {
             .frame(width: size, height: size)
             .clipShape(squircle)
             .overlay {
-                if !reduceMotion && amplitude > 0 {
-                    // strokeBorder, not stroke: `stroke` centres the line on the
-                    // path, so 1pt of a 2pt line falls OUTSIDE the clipShape. While
-                    // a passive head bobs by fractional points that outer half lands
-                    // on a different pixel each frame and flickers as a 1px sliver
-                    // down one edge. strokeBorder insets the line fully inside the
-                    // shape, so it is clipped identically every frame.
-                    // lineWidth 1, not 2. `stroke` used to centre a 2pt line on the
-                    // path and the clipShape hid the outer half, so only ~1pt ever
-                    // showed. Switching to strokeBorder put the full 2pt inside the
-                    // shape and the speaking border suddenly read twice as heavy.
-                    // 1pt restores the weight that was actually on screen before.
-                    squircle
-                        .strokeBorder(voiceColor.legible(on: .windowBackgroundColor), lineWidth: 1)
-                        .shadow(color: voiceColor.opacity(0.4), radius: 6)
+                if amplitude > 0 {
+                    squircle.strokeBorder(droneColor(for: droneName), lineWidth: 5)
+                        .shadow(color: droneColor(for: droneName).opacity(0.4), radius: 6)
                 }
             }
             .onChange(of: timeline.date) { _, _ in
@@ -136,7 +124,7 @@ struct PortraitView: View {
             // face. Reload on any droneName change so the head always matches.
             .onChange(of: droneName) { _, newName in
                 frames = PortraitView.loadFrames(droneName: newName)
-                blinkFrame = NSImage(named: "\(PortraitView.frameSet(for: newName))-blink")
+                blinkFrame = Self.image(named: DroneRegistry.speaker(for: newName).blinkAsset)
                 // Reset blink state so an in-flight blink from the previous face
                 // doesn't fire over the incoming portrait. Defer the next blink
                 // past the swap window (~0.5s) so the eye-open frame settles first.
@@ -254,16 +242,22 @@ struct PortraitView: View {
     /// Keep this mapping only so a stale store or an older hook can't render a
     /// broken monogram; do NOT add new categories to it.
     static func frameSet(for droneName: String) -> String {
-        droneName == "unknown" ? "atlas" : droneName
+        DroneRegistry.resolvedCategory(droneName)
     }
 
     /// Loads `<droneName>-mouth-0…4` from the bundle. Returns an empty array if
     /// any frame is missing, which triggers the fallback monogram.
+    private static func image(named name: String) -> NSImage? {
+        if let url = PulsarResources.url(forResource: name, withExtension: "png"),
+           let image = NSImage(contentsOf: url) { return image }
+        return NSImage(named: name)
+    }
+
     private static func loadFrames(droneName: String = "pulsar") -> [NSImage] {
-        let name = frameSet(for: droneName)
+        let prefix = DroneRegistry.speaker(for: droneName).mouthFramePrefix
         var out: [NSImage] = []
         for i in 0..<5 {
-            guard let img = NSImage(named: "\(name)-mouth-\(i)") else { return [] }
+            guard let img = image(named: "\(prefix)\(i)") else { return [] }
             out.append(img)
         }
         return out

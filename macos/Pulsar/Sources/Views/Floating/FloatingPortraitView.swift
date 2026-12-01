@@ -29,7 +29,7 @@ struct FloatingPortraitView: View {
     /// central occupant is unmistakably that character.
     var glowColor: Color = .pulsarGlowLight
 
-    private let portraitSize: CGFloat = 120
+    private let portraitSize: CGFloat = 140
 
     /// Pulsar beat period, seconds. One "pulse" per beat. Sourced from the shared
     /// `PulsarPulse` so the caption bubble breathes on the exact same beat.
@@ -48,9 +48,9 @@ struct FloatingPortraitView: View {
     // centre tints all three glow layers to its own colour so the central
     // occupant reads unmistakably as that character.
     private var isPulsar: Bool { droneName == "pulsar" }
-    private var core: Color { isPulsar ? .pulsarGlow : glowColor }        // #6366F1 for Pulsar
-    private var light: Color { isPulsar ? .pulsarGlowLight : glowColor }  // #818CF8 for Pulsar
-    private var muted: Color { isPulsar ? .pulsarGlowMuted : glowColor }  // #A5B4FC for Pulsar
+    private var core: Color { droneColor(for: droneName) }        // #6366F1 for Pulsar
+    private var light: Color { droneColor(for: droneName) }  // #818CF8 for Pulsar
+    private var muted: Color { droneColor(for: droneName) }  // #A5B4FC for Pulsar
 
     var body: some View {
         TimelineView(.animation) { timeline in

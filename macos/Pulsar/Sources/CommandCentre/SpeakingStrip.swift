@@ -20,7 +20,7 @@ struct SpeakingStrip: View {
     private var category: String {
         let raw = viewModel.playback.currentAgentCategory ?? "pulsar"
         if SeatMarkIdentity(category: raw) == .commandCentre { return "command-centre" }
-        return DroneRegistry.drone(for: SeatMarkIdentity(category: raw).portraitCategory ?? raw)?.category ?? "pulsar"
+        return DroneRegistry.resolvedCategory(raw)
     }
 
     var body: some View {
@@ -29,10 +29,10 @@ struct SpeakingStrip: View {
                 if SeatMarkIdentity(category: category) == .commandCentre {
                     CommandCentreMark(size: 20)
                 } else {
-                    PortraitView(voiceName: category.capitalized,
+                    PortraitView(voiceName: DroneRegistry.speaker(for: category).name,
                              amplitude: reduceMotion ? 0 : viewModel.lipSync.amplitude,
                              size: 20,
-                             voiceColor: DesignTokens.accent,
+                             voiceColor: droneColor(for: category),
                              portraitManager: viewModel.portraitManager,
                              droneName: category)
                         .clipShape(RoundedRectangle(cornerRadius: category == "pulsar" ? DesignTokens.Radius.large : 20 * 0.22,
@@ -41,8 +41,8 @@ struct SpeakingStrip: View {
                 }
                 VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
                     HStack(spacing: DesignTokens.Space.sm) {
-                        Text(SpeakingStripStatus.label(activeCount: activeCount, speakingDrone: category == "command-centre" ? "Command Centre" : category.capitalized)).fontWeight(.semibold)
-                        Text(category == "command-centre" ? "" : DroneRegistry.role(for: category)).foregroundStyle(DesignTokens.textSecondary)
+                        Text(SpeakingStripStatus.label(activeCount: activeCount, speakingDrone: category == "command-centre" ? "Command Centre" : DroneRegistry.speaker(for: category).name)).fontWeight(.semibold).foregroundStyle(droneColor(for: category))
+                        Text(category == "command-centre" ? "" : DroneRegistry.role(for: category)).foregroundStyle(droneColor(for: category))
                     }
                     .pulsarText(.label)
                     Text(viewModel.playback.currentText ?? "")
@@ -72,7 +72,7 @@ struct SpeakingStrip: View {
                         }
                         ForEach(viewModel.playback.recentLines) { line in
                             VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
-                                Text("\(line.category.capitalized) · \(DroneRegistry.role(for: line.category))")
+                                Text("\(DroneRegistry.speaker(for: line.category).name) · \(DroneRegistry.role(for: line.category))")
                                     .pulsarText(.label)
                                     .foregroundStyle(DesignTokens.textSecondary)
                                 Text(line.text).textSelection(.enabled)

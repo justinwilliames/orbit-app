@@ -86,7 +86,7 @@ final class ClaudeIntegrationInstaller {
         "say.sh", "session-start-voice.sh", "stop-hook.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
         "subagent-start.sh", "subagent-stop.sh",
-        "runtime-python.sh", "session-ref.sh",
+        "runtime-python.sh", "session-ref.sh", "cast-data.py",
         // Shipped so a user who wants to reverse the wiring by hand has the
         // script locally (the in-app "Remove Pulsar" button is the primary path).
         "uninstall-hooks.sh",
@@ -226,6 +226,9 @@ final class ClaudeIntegrationInstaller {
                 try copyReplacing(payloadDir.appendingPathComponent(name),
                                   to: skillDir.appendingPathComponent(name))
             }
+
+            try copyReplacing(PulsarResources.url(forResource: "cast", withExtension: "json")!,
+                              to: skillDir.appendingPathComponent("cast.json"))
 
             // Scripts → skills/pulsar/scripts/, made executable. The hooks compute
             // SAY="$SCRIPT_DIR/say.sh", so co-locating all scripts keeps every
@@ -868,6 +871,7 @@ extension ClaudeIntegrationInstaller {
         let fm = FileManager.default
         var pairs = Self.rootFiles.map { (payloadDir.appendingPathComponent($0), skillDir.appendingPathComponent($0)) }
         pairs += Self.scriptNames.map { (payloadDir.appendingPathComponent("scripts/\($0)"), scriptsDir.appendingPathComponent($0)) }
+        pairs.append((PulsarResources.url(forResource: "cast", withExtension: "json")!, skillDir.appendingPathComponent("cast.json")))
         return pairs.filter { !fm.contentsEqual(atPath: $0.0.path, andPath: $0.1.path) }.count
     }
 

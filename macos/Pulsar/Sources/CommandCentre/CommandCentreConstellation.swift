@@ -311,7 +311,7 @@ struct CommandCentreConstellation: View {
     }
     private func seat(_ title: String, drone: String) -> some View {
         DroneFace(category: drone, size: 56)
-            .overlay(alignment: .top) { Text(title).pulsarText(.label).fixedSize().offset(y: -22) }
+            .overlay(alignment: .top) { Text(title).pulsarText(.label).foregroundStyle(droneColor(for: drone)).fixedSize().offset(y: -22) }
     }
     private func routingList(_ targets: [SessionSource], details: [String: AgentNode]) -> some View {
         ScrollView {

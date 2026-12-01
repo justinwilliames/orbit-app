@@ -8,16 +8,8 @@ old master after the app has moved to a new cast. Run it after ANY cast change:
 
     python3 scripts/build-drone-swarm.py
 
-Colours and roles are PARSED OUT OF Sources/Models/DroneRegistry.swift, not
-copied into a table here. The previous version kept a hand-maintained CAST list
-and it drifted exactly as you would expect: it had eight entries with no
-Meridian, and a single-row layout that emitted a 1868px-wide strip while the
-shipped asset was the 1256x1548 grid — so running it would have silently
-regressed the README to an eight-drone lineup. Parsing the registry means a
-recolour or a tenth drone cannot desync the art from the code.
-
-Names, roles, colours, and membership come from DroneRegistry.swift. The only
-hand-authored value is reading order.
+Names, roles, colours, assets and membership come from Resources/cast.json.
+The only hand-authored value is reading order.
 """
 
 import re
@@ -25,7 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 REPO = Path(__file__).resolve().parent.parent
-REGISTRY = REPO / "macos/Pulsar/Sources/Models/DroneRegistry.swift"
+REGISTRY = REPO / "macos/Pulsar/Sources/Models/Resources/cast.json"
 RESOURCES = REPO / "macos/Pulsar/Sources/Resources"
 
 # Wide two-row layout: readable at GitHub's 640px README width while showing
@@ -53,18 +45,10 @@ OUT = REPO / "assets/readme/drone-swarm.png"
 
 
 def parse_registry():
-    """{category: (role, (r,g,b))} straight out of the Swift literals."""
-    src = REGISTRY.read_text()
-    out = {}
-    for cat, role, r, g, b in re.findall(
-        r'Drone\(category:\s*"([a-zA-Z0-9_]+)",\s*role:\s*"([^"]*)",\s*'
-        r'color:\s*Color\(red:\s*([0-9.]+),\s*green:\s*([0-9.]+),\s*blue:\s*([0-9.]+)\)',
-            src):
-        out[cat] = (role, tuple(round(float(v) * 255) for v in (r, g, b)))
-    out.pop("unknown", None)        # catch-all, not a cast member
-    if not out:
-        raise SystemExit(f"no Drone(...) entries parsed from {REGISTRY}")
-    return out
+    import json
+    cast = json.loads((RESOURCES / "cast.json").read_text())["drones"]
+    return {name: (d["role"], tuple(int(d["colour"][i:i+2], 16) for i in (1,3,5)))
+            for name, d in cast.items()}
 
 
 def build_cast():
@@ -72,9 +56,11 @@ def build_cast():
     cast = []
     for cat in ORDER:
         if cat not in reg:
-            raise SystemExit(f"{cat} is in ORDER but not in DroneRegistry.swift")
+            raise SystemExit(f"{cat} is in ORDER but not in Resources/cast.json")
         role, colour = reg[cat]
-        master = RESOURCES / f"{cat}-mouth-0.png"
+        import json
+        record = json.loads((RESOURCES / "cast.json").read_text())["drones"][cat]
+        master = RESOURCES / (record["portraitAsset"] + ".png")
         if not master.is_file():
             raise SystemExit(f"missing master portrait: {master}")
         cast.append((cat.capitalize(), role, colour, master))

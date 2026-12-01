@@ -42,22 +42,23 @@ Every spoken line is freshly written by the agent about its current work, with n
 
 ## Drone Characters
 
-Ten characters with fixed roles and voices. `DroneRegistry.swift` is the source of truth —
-if a doc disagrees with it, the doc is stale. The **role** is printed in the app's subtitle
-bubble beside the name on every spoken line, so `--agent` must match the work.
+Ten speakers: Pulsar and nine drones. `macos/Pulsar/Sources/Resources/cast.json`
+is the single source of truth for identity, assets, colour variants, voices,
+area ownership and personalities. `DroneRegistry.swift` is its typed Swift view.
+This table is a documentation snapshot of that file; update it when the cast changes.
 
-| Category  | Role                      | Voice    | Owns |
-|-----------|---------------------------|----------|------|
-| pulsar    | Orchestrator              | Daniel   | orchestration / synthesis |
-| vector    | Product Manager           | Kore     | scope, PRD/spec, roadmap, ranking, prioritisation |
-| voyager   | Data & Analytics          | Fred     | explore / search / data pulls |
-| sentinel  | QA & Security             | Karen    | review / QA / audit / security |
-| nova      | Software Engineer         | Samantha | build / implement / refactor |
-| nebula    | Product Designer          | Moira    | design, visual, image — and all creative incl. docs |
-| echo      | Product Marketing & Docs  | Junior   | defined character; retired as an auto-category |
-| iris      | Growth & Lifecycle        | Tessa    | marketing — brand, paid, SEO, content, lifecycle/CRM |
-| meridian  | General Counsel           | Ralph    | legal / compliance / licensing |
-| atlas     | Platform & SRE            | Rishi    | platform, infra, ops — and the fallback of last resort |
+| Category | Role | Kokoro | Native fallback | Areas |
+|---|---|---|---|---|
+| pulsar | Orchestrator | bm_daniel | Daniel | orchestration, synthesis |
+| voyager | Data & Analytics | am_onyx | Fred | data, analytics, research, search |
+| sentinel | QA & Security | af_sarah | Karen | qa, security, review, audit |
+| nova | Software Engineer | bf_emma | Samantha | engineering, build, implement, refactor |
+| nebula | Product Designer | bf_alice | Moira | design, creative, visual, image |
+| echo | Product Marketing & Docs | am_puck | Junior | docs, documentation, copy, release notes |
+| atlas | Platform & SRE | am_michael | Rishi | platform, infrastructure, infra, ops, sre |
+| iris | Growth & Lifecycle | af_heart | Tessa | growth, marketing, lifecycle, crm, seo |
+| meridian | General Counsel | bm_george | Ralph | legal, compliance, licensing |
+| vector | Product Manager | af_kore | Victoria | product, roadmap, prioritisation, scope, spec |
 
 ## Session Attribution
 

@@ -908,7 +908,11 @@ final class PulsarHTTPServer: @unchecked Sendable {
         }
 
         let sessionRef = Self.sanitizedSessionRef(body["session_ref"])
-        if let source = DaemonAuth.speechDropSource(sessionRef: sessionRef, source: body["source"] as? String) {
+        // An authenticated Settings audition is an explicit user action. Keep it
+        // on the regular queue while allowing the fixed preview outside a seat.
+        let settingsPreview = body["source"] as? String == "settings-preview" &&
+            text == "The build is ready. Here is a quick voice preview."
+        if !settingsPreview, let source = DaemonAuth.speechDropSource(sessionRef: sessionRef, source: body["source"] as? String) {
             DaemonAuth.appendMutedSpeechRecord(sessionRef: sessionRef, source: source)
             return try Self.json(["status": "muted", "reason": "not-pulsar-team", "source": source])
         }

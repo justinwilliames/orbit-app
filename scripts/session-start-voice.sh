@@ -66,14 +66,17 @@ MUTED=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .muted then "true" else "fa
 EXPLETIVES=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .expletives_enabled then "true" else "false" end' 2>/dev/null || echo "false")
 
 if [ "$EXPLETIVES" = "true" ]; then
-  REGISTER_NOTE="POTTY MOUTH: warm, encouraging and lightly funny, with uncensored vocabulary."
+  REGISTER_NOTE="POTTY MOUTH: uncensored vocabulary; keep the speaker's cast personality."
 else
-  REGISTER_NOTE="POLITE: warm, encouraging and lightly funny, without profanity."
+  REGISTER_NOTE="POLITE: no profanity; keep the speaker's cast personality."
 fi
+
+CAST_PERSONALITIES=$(python3 "$SCRIPT_DIR/cast-data.py" --all) || exit 0
 
 DIRECTIVE="Voice is ACTIVE this session — the Pulsar app is running. At the end of each eligible assistant turn, compose a line about what actually happened and call:
   ${SAY} \"<fresh line about current work>\"
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny; Voyager dry and veteran, Sentinel smug and precise, Nova deadpan, Nebula eccentric and delighted, Echo quick and playful, Iris bright and articulate, Atlas blunt and gruff, Meridian dry and lawyerly, Vector brisk and decisive. No drone borrows another's register. Make a reference only when this work earns it; most lines make none. Never reuse a joke from earlier in the session. ${REGISTER_NOTE} Do not talk over a playing line. Respect mute, and stay silent if say.sh fails."
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny. Each drone uses the cast personality below: preamble, bio, talk, humour and examples. Include the matching block verbatim in every drone seat/spawn prompt.
+${CAST_PERSONALITIES} No drone borrows another's register. Make a reference only when this work earns it; most lines make none. Never reuse a joke from earlier in the session. ${REGISTER_NOTE} Do not talk over a playing line. Respect mute, and stay silent if say.sh fails."
 
 # Emit as SessionStart additionalContext (JSON on stdout). Pass the directive
 # via stdin so multi-line text with quotes can't be mangled by the shell.

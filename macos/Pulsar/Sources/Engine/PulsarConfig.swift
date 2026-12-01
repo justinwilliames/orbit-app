@@ -15,6 +15,7 @@ final class PulsarConfig: @unchecked Sendable {
     // MARK: - Init
 
     private init() {
+        UserDefaults.standard.removeObject(forKey: "commandCentre.speakingPanelPinned")
         reload()
     }
 
@@ -83,6 +84,13 @@ final class PulsarConfig: @unchecked Sendable {
     /// evicted when an item drops off history) — see AudioQueueActor.
     var historyAudioDir: URL {
         cacheDir.appendingPathComponent("history")
+    }
+
+    func voiceOverride(for category: String) -> String {
+        lock.withLock { _config["PULSAR_VOICE_" + category.uppercased()] } ?? ""
+    }
+    func setVoiceOverride(_ voice: String, for category: String) throws {
+        try set("PULSAR_VOICE_" + category.uppercased(), value: voice)
     }
 
     // MARK: - Config values

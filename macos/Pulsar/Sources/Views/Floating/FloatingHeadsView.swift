@@ -22,7 +22,7 @@ struct FloatingHeadsView: View {
     var onFaceRects: (([CGRect]) -> Void)?
 
     /// Full centre portrait size (matches FloatingPortraitView.portraitSize).
-    static let centrePortraitSize: CGFloat = 120
+    static let centrePortraitSize: CGFloat = 140
 
     private let orbitRadius: CGFloat = 80
 
@@ -517,7 +517,7 @@ struct FloatingHeadsView: View {
                                    // captionCategory, not the live speaker: the
                                    // name must keep matching its own words while
                                    // the caption lingers after speech ends.
-                                   speakerName: (captionCategory ?? "pulsar").capitalized,
+                                   speakerName: DroneRegistry.speaker(for: captionCategory).name,
                                    speakerRole: DroneRegistry.role(for: captionCategory ?? "pulsar"))
                     .id(caption)
                     .offset(x: layout.captionXOffset)
@@ -813,7 +813,7 @@ private struct ParticipantSlotView: View {
 
     /// The scale the ORBIT representation must be drawn at so, together with the
     /// centre-scale animation, the thumbnail reads at `thumbnailSize`. The centre
-    /// portrait is 120pt; when orbiting we scale the whole element down to the
+    /// portrait is 140pt; when orbiting we scale the whole element down to the
     /// thumbnail's fraction of that.
     private var orbitScale: CGFloat { thumbnailSize / centrePortraitSize }
 
@@ -821,7 +821,7 @@ private struct ParticipantSlotView: View {
         ZStack {
             // CENTRE representation — full portrait + glow + lip-sync. Faded in
             // only while this participant holds the centre. Rendered at native
-            // 120pt; the element scale stays 1 when centre.
+            // 140pt; the element scale stays 1 when centre.
             // [FIX 1 — perf] Only run the expensive 60Hz FloatingPortraitView
             // (aura/glow/bob TimelineView) for the centre participant. Orbiting
             // participants are opacity-0 here anyway, so there is no visual change
@@ -834,7 +834,7 @@ private struct ParticipantSlotView: View {
             // crossfade).
             if isCentre {
                 let portrait = FloatingPortraitView(
-                    voiceName: speaker?.voiceLabel ?? (participant.category?.capitalized ?? "Pulsar"),
+                    voiceName: speaker?.voiceLabel ?? DroneRegistry.speaker(for: participant.category).name,
                     amplitude: speaker?.amplitude ?? 0,
                     voiceColor: participant.color,
                     portraitManager: portraitManager,

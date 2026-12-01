@@ -1,12 +1,11 @@
 import SwiftUI
 
 /// A panel that slides in from the window's leading edge while someone speaks and slides
-/// back after the line ends, unless pinned. It overlays the content, so the header never
+/// back 2.5 seconds after the line ends. It overlays the content, so the header never
 /// changes height (the owner: "a dedicated window that expands from left to right when he
 /// or one of the other agents have something to say").
 struct SpeakingPanel: View {
     let viewModel: DashboardViewModel
-    @AppStorage("commandCentre.speakingPanelPinned") private var pinned = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lingering = false
     @State private var lastText = ""
@@ -18,7 +17,9 @@ struct SpeakingPanel: View {
     static let linger: Duration = .seconds(2.5)
 
     private var isSpeaking: Bool { viewModel.playback.isPlaying }
-    private var visible: Bool { isSpeaking || lingering || pinned }
+    private var visible: Bool { isSpeaking || lingering }
+
+    static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
 
     /// The speaker of the line on screen. While a line plays it comes only from that line's
     /// own agent field, defaulting to Pulsar, so an untagged line never inherits the previous
@@ -26,7 +27,7 @@ struct SpeakingPanel: View {
     static func speakerCategory(isSpeaking: Bool, agent: String?, last: String) -> String {
         let raw = isSpeaking ? (agent?.isEmpty == false ? agent! : "pulsar") : last
         if SeatMarkIdentity(category: raw) == .commandCentre { return "command-centre" }
-        return DroneRegistry.drone(for: SeatMarkIdentity(category: raw).portraitCategory ?? raw)?.category ?? "pulsar"
+        return Self.resolvedCategory(raw)
     }
 
     private var category: String {
@@ -66,29 +67,24 @@ struct SpeakingPanel: View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
             HStack(alignment: .center, spacing: DesignTokens.Space.md) {
                 if SeatMarkIdentity(category: category) == .commandCentre {
-                    CommandCentreMark(size: 56)
+                    CommandCentreMark(size: 140)
                 } else {
-                    PortraitView(voiceName: category.capitalized,
+                    PortraitView(voiceName: DroneRegistry.speaker(for: category).name,
                                  amplitude: reduceMotion || !isSpeaking ? 0 : viewModel.lipSync.amplitude,
-                                 size: 56,
-                                 voiceColor: DesignTokens.accent,
+                                 size: 140,
+                                 voiceColor: droneColor(for: category),
                                  portraitManager: viewModel.portraitManager,
                                  droneName: category)
                         .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
-                    Text(category == "command-centre" ? "Command Centre" : category.capitalized).pulsarText(.title)
+                    Text(category == "command-centre" ? "Command Centre" : DroneRegistry.speaker(for: category).name).pulsarText(.title).foregroundStyle(droneColor(for: category))
                     if category != "command-centre" {
-                        Text(DroneRegistry.role(for: category)).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+                        Text(DroneRegistry.role(for: category)).pulsarText(.label).foregroundStyle(droneColor(for: category))
                     }
                 }
                 Spacer(minLength: 0)
-                Button { pinned.toggle() } label: {
-                    Image(systemName: pinned ? "pin.fill" : "pin").accessibilityHidden(true)
-                }
-                .buttonStyle(GhostButtonStyle())
-                .help(pinned ? "Unpin: slide away after each line" : "Pin: keep this panel open")
-                .accessibilityLabel(pinned ? "Unpin speaking panel" : "Pin speaking panel")
+
             }
             ScrollView {
                 Text(text.isEmpty ? "Quiet" : text)
@@ -101,7 +97,7 @@ struct SpeakingPanel: View {
         }
         .padding(DesignTokens.Space.twenty)
         .frame(width: Self.width)
-        .frame(maxHeight: 320, alignment: .top)
+        .frame(maxHeight: 400, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.xl, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.xl, style: .continuous).strokeBorder(DesignTokens.border))
@@ -109,6 +105,6 @@ struct SpeakingPanel: View {
         .padding(.leading, DesignTokens.Space.lg)
         .padding(.top, DesignTokens.Space.md)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Speaking: " + (category == "command-centre" ? "Command Centre" : category.capitalized))
+        .accessibilityLabel("Speaking: " + (category == "command-centre" ? "Command Centre" : DroneRegistry.speaker(for: category).name))
     }
 }

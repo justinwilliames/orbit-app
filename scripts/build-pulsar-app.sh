@@ -48,6 +48,7 @@ mkdir -p "$CLAUDE_STAGE/skills/pulsar-team/scripts"
 cp "$REPO_ROOT/pulsar-team/SKILL.md" "$CLAUDE_STAGE/skills/pulsar-team/SKILL.md"
 cp "$REPO_ROOT/pulsar-team/scripts/"*.sh "$CLAUDE_STAGE/skills/pulsar-team/scripts/" 2>/dev/null || true
 chmod +x "$CLAUDE_STAGE/skills/pulsar-team/scripts/"*.sh 2>/dev/null || true
+cp "$REPO_ROOT/scripts/cast-data.py" "$CLAUDE_STAGE/scripts/cast-data.py"
 for f in say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
   cp "$REPO_ROOT/scripts/$f" "$CLAUDE_STAGE/scripts/$f"
 done
@@ -122,11 +123,11 @@ cp "$REPO_ROOT/THIRD-PARTY-NOTICES.md" "$APP_BUNDLE/Contents/Resources/THIRD-PAR
 # pipeline picked it up while that list did not. The app built clean, installed clean,
 # reported success, and shipped one drone that could not open its mouth. Fail loudly
 # here instead.
-REG="$REPO_ROOT/macos/Pulsar/Sources/Models/DroneRegistry.swift"
+REG="$REPO_ROOT/macos/Pulsar/Sources/Resources/cast.json"
 PKG="$REPO_ROOT/macos/Pulsar/Package.swift"
 if [ -f "$REG" ] && [ -f "$PKG" ]; then
   missing=""
-  for d in $(grep -oE 'Drone\(category: "[a-z]+"' "$REG" | sed 's/.*"\(.*\)"/\1/' | grep -v unknown); do
+  for d in $(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["drones"]))' "$REG"); do
     for f in mouth-0 mouth-1 mouth-2 mouth-3 mouth-4 blink; do
       grep -q "Resources/$d-$f.png" "$PKG" || missing="$missing $d-$f"
     done
@@ -144,6 +145,8 @@ fi
 RESOURCE_BUNDLE="$PRODUCTS_DIR/Pulsar_Pulsar.bundle"
 if [ -d "$RESOURCE_BUNDLE" ]; then
   RESOURCE_BUNDLE="$(bundle_resources "$RESOURCE_BUNDLE")"
+  cp "$RESOURCE_BUNDLE/cast.json" "$APP_BUNDLE/Contents/Resources/cast.json"
+  cp "$RESOURCE_BUNDLE/pronunciations.default.json" "$APP_BUNDLE/Contents/Resources/pronunciations.default.json"
   cp -R "$RESOURCE_BUNDLE/Brand" "$APP_BUNDLE/Contents/Resources/Brand"
   cp -R "$RESOURCE_BUNDLE/Icons" "$APP_BUNDLE/Contents/Resources/Icons"
   cp -R "$RESOURCE_BUNDLE/Fonts" "$APP_BUNDLE/Contents/Resources/Fonts"

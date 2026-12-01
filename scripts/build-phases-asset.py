@@ -14,6 +14,7 @@ Text is composited here with PIL, never baked into an AI render.
 """
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import os
+import json
 
 SP = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.expanduser("~/code/pulsar")
@@ -30,27 +31,12 @@ INK = (245, 245, 247)
 MUTE = (150, 150, 162)
 INDIGO = (129, 140, 248)     # #818CF8  Orbit ink accent
 
-COLOURS = {
-    "voyager": (242, 168, 59), "sentinel": (107, 184, 235), "nova": (92, 209, 107),
-    "nebula": (232, 92, 209), "echo": (46, 191, 184), "atlas": (128, 64, 191),
-    "iris": (242, 97, 120), "meridian": (60, 96, 150), "pulsar": (129, 140, 248),
-    "caldwell": (176, 156, 122),
-}
-
-# Job titles, not task descriptions. Sourced from pulsar-team/SKILL.md §1.x
-# persona headings, reconciled with the DroneRegistry `role` field.
-TITLES = {
-    "caldwell": "Assistant",
-    "pulsar": "Chief of Staff",
-    "voyager": "Data Engineer",
-    "sentinel": "Data Analyst & QA",
-    "nova": "Software Engineer",
-    "nebula": "Creative Director",
-    "echo": "Technical Writer",
-    "atlas": "Generalist",
-    "iris": "Head of Marketing",
-    "meridian": "General Counsel",
-}
+with open(os.path.join(SP, "../macos/Pulsar/Sources/Resources/cast.json")) as f:
+    CURRENT_CAST = json.load(f)["drones"]
+COLOURS = {name: tuple(int(d["colour"][i:i+2], 16) for i in (1,3,5)) for name, d in CURRENT_CAST.items()}
+COLOURS["caldwell"] = (176, 156, 122)  # historical character
+TITLES = {name: d["role"] for name, d in CURRENT_CAST.items()}
+TITLES["caldwell"] = "Assistant"
 
 DISPLAY = f"{FONTS}/Bricolage.ttf"
 BODY = f"{FONTS}/Inter.ttf"

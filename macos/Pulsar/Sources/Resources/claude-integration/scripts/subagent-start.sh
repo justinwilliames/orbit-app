@@ -27,6 +27,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PULSAR_CAST_FILE="$SCRIPT_DIR/../cast.json"
+if [ ! -f "$PULSAR_CAST_FILE" ]; then
+  PULSAR_CAST_FILE="$SCRIPT_DIR/../macos/Pulsar/Sources/Resources/cast.json"
+fi
+export PULSAR_CAST_FILE
 . "$SCRIPT_DIR/runtime-python.sh"
 . "$SCRIPT_DIR/session-ref.sh"
 
@@ -59,20 +64,14 @@ DAEMON="http://127.0.0.1:$SPEAK_PORT"
 # that is how --upgrade mode reuses this single categorisation path.
 categorise() {
   if ! pulsar_has_python; then
-    printf '%s' "$1" | /usr/bin/jq -c --arg fallback "$(uuidgen 2>/dev/null || true)" '
-      . as $d
+    printf '%s' "$1" | /usr/bin/jq -c --slurpfile table "$PULSAR_CAST_FILE" --arg fallback "$(uuidgen 2>/dev/null || true)" '
+      . as $d | $table[0].drones as $cast
       | ([.description, .prompt, .task, .message] | map(select(type == "string")) | join(" ") | ascii_downcase) as $text
       | ((.agent_type // .agentType // .subagent_type // "general-purpose") | ascii_downcase) as $type
-      | (if $text | test("(^|[^a-z])(pulsar|voyager|sentinel|nova|nebula|echo|iris|atlas|meridian|vector)([^a-z]|$)")
-         then ($text | capture("(^|.*[^a-z])(?<drone>pulsar|voyager|sentinel|nova|nebula|echo|iris|atlas|meridian|vector)([^a-z].*|$)").drone)
-         elif $type | test("review|security|analyst|analysis") then "sentinel"
-         elif $type | test("explore|research") then "voyager"
-         elif $type | test("build|builder") then "nova"
-         elif $type | test("design|artist|writer") then "nebula"
-         elif $type | test("marketing|marketer") then "iris"
-         elif $type | test("legal|counsel|compliance") then "meridian"
-         elif $type | test("product|pm|spec|prd") then "vector"
-         else "atlas" end) as $category
+      | ($cast | keys | join("|")) as $names
+      | (if $text | test("(^|[^a-z])(" + $names + ")([^a-z]|$)")
+         then ($text | capture("(^|.*[^a-z])(?<drone>" + $names + ")([^a-z].*|$)").drone)
+         else ([$cast | to_entries[] | select((.value.agentTypes + .value.areas) | index($type)) | .key][0] // "atlas") end) as $category
       | {agent_id: (.agent_id // .agentId // $fallback), category: $category}
         + (if (.session_id // .sessionId // "") == "" then {}
            else {session_id: (.session_id // .sessionId)} end)' 2>/dev/null || true
@@ -142,59 +141,15 @@ prompt = task_text.lower()
 # became a spawnable category with a real DroneRegistry entry). A spawn whose
 # category does not match here falls through uncategorised — no drone head, no
 # voice, and nothing reports it.
-CAST = "pulsar|voyager|sentinel|nova|nebula|echo|iris|atlas|meridian|vector"
 
 # Static agent_type -> drone map. Keys cover the named agent types plus their
 # canonical roles, so "Explore"/"explorer", "review"/"reviewer", etc. all land.
-TYPE_MAP = {
-    "product": "vector", "pm": "vector", "spec": "vector", "prd": "vector",
-    "scope": "vector", "roadmap": "vector", "prioritisation": "vector",
-    "explore": "voyager", "explorer": "voyager",
-    "review": "sentinel", "reviewer": "sentinel", "security-review": "sentinel",
-    "analyst": "sentinel", "analysis": "sentinel", "analytics": "sentinel",
-    "build": "nova", "builder": "nova", "general-purpose": "atlas",
-    "artist": "nebula", "design": "nebula", "designer": "nebula",
-    "write": "nebula", "writer": "nebula", "scribe": "nebula",
-    "marketer": "iris", "marketing": "iris",
-    "legal": "meridian", "counsel": "meridian", "compliance": "meridian",
-    "general": "atlas", "generalist": "atlas",
-    "claude": "atlas", "plan": "atlas", "task": "atlas",
-}
+with open(os.environ["PULSAR_CAST_FILE"]) as f:
+    cast = json.load(f)["drones"]
+CAST = "|".join(map(re.escape, cast))
+TYPE_MAP = {key: name for name, d in cast.items() for key in d["agentTypes"] + d["areas"]}
+KEYWORDS = [(d["keywords"], name) for name, d in sorted(cast.items(), key=lambda pair: pair[1]["routingPriority"])]
 
-# Keyword fallback. Ordered: first hit wins.
-# NOTE: this whole python block sits inside shell single-quotes — NO
-# apostrophes in comments or strings here, or the script fails to parse.
-# The iris tuple runs FIRST: its terms are unambiguous marketing signals, and
-# several would otherwise be swallowed upstream ("paid search" hits the
-# voyager "search" keyword; "deliverability review" hits the sentinel
-# "review"). Drafting/copy terms stay with nebula (nebula owns creative
-# EXECUTION; iris owns marketing strategy, channels, and measurement).
-KEYWORDS = [
-    # meridian runs FIRST: "legal review" would otherwise hit the sentinel
-    # "review" keyword and "compliance audit" its "audit". Terms are multi-word
-    # or homograph-free because matching is bare substring — Voyager measured
-    # the earlier bare-term tuple ("legal"/"regulat"/"liabilit") at 10/10 false
-    # positives on engineering prose (illegal utf-8, self-regulating backoff,
-    # the MIT LIABILITY clause); this tuple scores 0/10 with 10/10 genuine
-    # legal prompts still routing. Bare "legal" is gone, so --with-legal and
-    # the explicit "--agent meridian" marker carry invocation.
-    (("legal review", "legal risk", "legal exposure", "legal advice",
-      "is this legal", "compliance review", "compliance risk", "regulatory",
-      "gdpr", "ccpa", "privacy polic", "terms of service", "terms of use",
-      "general counsel", "counsel review", "legal liability", "trademark",
-      "trade mark", "copyright infring", "licence oblig", "license oblig",
-      "third-party notice", "indemnif", "spam act", "consumer law"), "meridian"),
-    (("lifecycle", "braze", "deliverab", "paid media", "paid search", "seo",
-      "sem ", "marketing", "retention", "winback", "win-back", "activation",
-      "segment", "utm", "cac", "ltv", "attribution", "crm", "hubspot"), "iris"),
-    (("explore", "search", "find", "investigat", "locate", "research"), "voyager"),
-    (("review", "audit", "critique", "security", "vulnerab", "lint",
-      "analys", "analytic", "metric", "cohort", "funnel", "significance",
-      "denominator", "sample size", "reconcile the number"), "sentinel"),
-    (("build", "implement", "refactor", "compile", "code", "fix"), "nova"),
-    (("design", "art", "image", "icon", "visual", "illustrat", "logo"), "nebula"),
-    (("write", "draft", "copy", "doc", "changelog", "prose", "blog", "content"), "nebula"),
-]
 
 GENERALIST_TYPES = {"general-purpose", "general", "generalist", "claude", "plan", "task", ""}
 

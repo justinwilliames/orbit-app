@@ -254,6 +254,9 @@ enum ClaudeAddOns {
     6. Report the two seats, Remote Control outcome, and any fix needed. Ask the
        user to return to Pulsar and choose Check again. Re-running repairs or
        adds only what is missing; never duplicate the seats.
+    Drone speech prompt data (insert the matching full block in every drone seat or spawn prompt):
+    \(DroneRegistry.drones.filter { $0.category != "pulsar" }.map { $0.name + "\n" + DroneRegistry.personalityPrompt(for: $0.category) }.joined(separator: "\n\n"))
+
     7. Give both seats this standing rule (state it in each seat once, so it
        stays in their context): your seat is permanent. Never rotate or create
        a replacement seat. When context fills, compact in place (auto-summary or
