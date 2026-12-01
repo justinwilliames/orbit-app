@@ -224,7 +224,13 @@ struct AgentMapSnapshot: Equatable, Sendable {
         func fill(_ value: AgentNode) -> AgentNode {
             var node = value
             if let row = active[node.id] {
-                node.state = row.state == .waiting_on_user ? .waiting : .running
+                switch row.state {
+                case .waiting_on_user: node.state = .waiting
+                case .thinking, .tool: node.state = .running
+                case .idle:
+                    if node.state == .running || node.state == .stalled { node.state = .idle }
+                case .ended: node.state = .done
+                }
             } else if node.state == .running { node.state = .idle }
             node.children = node.children.map(fill)
             node.olderRuns = node.olderRuns.map(fill)
@@ -339,20 +345,32 @@ final class AgentMapReader: @unchecked Sendable {
 
     private let appDir: URL
     private let configURL: URL
+    private let recordIndex: SessionFileIndex
+    private let transcriptIndex: SessionFileIndex
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, recordCacheCapacity: Int = 4096) {
+        cache = BoundedCache(capacity: recordCacheCapacity)
         appDir = home.appendingPathComponent("Library/Application Support/Claude")
         configURL = home.appendingPathComponent(".claude/command-centre.json")
+        let standard = home.resolvingSymlinksInPath() == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+        recordIndex = standard ? .desktop : SessionFileIndex(root: appDir.appendingPathComponent("claude-code-sessions"), kind: .desktop)
+        transcriptIndex = standard ? .projects : SessionFileIndex(root: home.appendingPathComponent(".claude/projects"), kind: .transcripts)
     }
     private let lock = NSLock()
-    private var cache: [String: (mtime: Date, size: Int, slim: Slim)] = [:]
+    private var cache: BoundedCache<String, (mtime: Date, size: Int, slim: Slim?)>
+    func releaseCaches() { lock.lock(); defer { lock.unlock() }; cache.removeAll() }
+    var cachedRecordCount: Int { lock.lock(); defer { lock.unlock() }; return cache.count }
 
     private func json(_ url: URL) -> [String: Any]? {
-        guard let d = try? Data(contentsOf: url) else { return nil }
-        return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+        autoreleasepool {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
     }
 
-    func build() -> AgentMapSnapshot {
+    func build() -> AgentMapSnapshot { autoreleasepool { buildOnPool() } }
+
+    private func buildOnPool() -> AgentMapSnapshot {
         lock.lock()
         defer { lock.unlock() }
         let (config, _) = CommandCentreConfig.load(from: configURL)
@@ -382,23 +400,33 @@ final class AgentMapReader: @unchecked Sendable {
         // Load (mtime-cached: the raw records total hundreds of MB).
         let dir = sessionsDir.appendingPathComponent(key)
         var S: [String: Slim] = [:]
-        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else {
+        guard fm.fileExists(atPath: dir.path) else {
             return AgentMapSnapshot(error: "Session source unavailable. Check Claude access and retry.")
         }
+        let urls = recordIndex.files().filter { $0.deletingLastPathComponent() == dir && $0.lastPathComponent.hasPrefix("local_") }
+        cache.retain(keys: Set(urls.map(\.path)))
         var partial = false
-        for n in names where n.hasPrefix("local_") && n.hasSuffix(".json") {
-            let url = dir.appendingPathComponent(n)
+        var expiredPaths = Set<String>()
+        for url in urls {
             guard let attrs = try? fm.attributesOfItem(atPath: url.path),
                   let mtime = attrs[.modificationDate] as? Date,
                   let size = (attrs[.size] as? NSNumber)?.intValue else { partial = true; continue }
             if let hit = cache[url.path], hit.mtime == mtime, hit.size == size {
-                S[hit.slim.id] = hit.slim
+                if let slim = hit.slim {
+                    if slim.isArchived && Date().timeIntervalSince1970 * 1000 - (slim.lastActivityAt > 0 ? slim.lastActivityAt : mtime.timeIntervalSince1970 * 1000) > 7 * 86400_000 { cache[url.path] = nil; expiredPaths.insert(url.path) }
+                    else { S[slim.id] = slim }
+                }
                 continue
             }
-            guard let d = json(url), let slim = Self.slim(d) else { partial = true; continue }
-            cache[url.path] = (mtime, size, slim)
-            S[slim.id] = slim
+            guard let d = json(url), let slim = Self.slim(d) else {
+                cache[url.path] = (mtime, size, nil); partial = true; continue
+            }
+            let expired = slim.isArchived && Date().timeIntervalSince1970 * 1000 - (slim.lastActivityAt > 0 ? slim.lastActivityAt : mtime.timeIntervalSince1970 * 1000) > 7 * 86400_000
+            if expired { expiredPaths.insert(url.path); cache[url.path] = nil }
+            else { cache[url.path] = (mtime, size, slim); S[slim.id] = slim }
         }
+
+        recordIndex.forget(expiredPaths)
 
         // Container references include archived and detached records, before seat exclusion.
         let containerIds = Set(S.values.flatMap(\.containerReferences)
@@ -426,6 +454,8 @@ final class AgentMapReader: @unchecked Sendable {
             pattern: "\\b(" + config.regions.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + ")\\b")
         let now = Date().timeIntervalSince1970 * 1000
 
+        let activeCLI = RecentTranscripts.activeCliIDs(candidates: Set(S.values.filter { !$0.isArchived }.flatMap(\.cliIds)), index: transcriptIndex)
+
         func state(_ s: Slim) -> AgentNode.State {
             if s.isArchived { return .archived }
             if s.category == "blocked" { return .blocked }
@@ -433,7 +463,7 @@ final class AgentMapReader: @unchecked Sendable {
             if s.awaitingPerson || !s.needsAction.isEmpty { return .waiting }
             if s.category == "completed" { return .done }
             if now - s.lastActivityAt < Self.runningWindowMs { return .running }
-            if let cli = s.cliSessionId, RecentTranscripts.activeCliIDs().contains(cli) { return .running }
+            if let cli = s.cliSessionId, activeCLI.contains(cli) { return .running }
             // Heuristic from files alone: a turn is open but nothing has been
             // written for a while. Can misfire on sessions the app left mid-edge.
             if s.turnOpen && now - s.lastActivityAt > config.stalledAfterMinutes * 60_000 { return .stalled }
@@ -581,11 +611,11 @@ final class AgentMapReader: @unchecked Sendable {
     private static func slim(_ d: [String: Any]) -> Slim? {
         guard let id = d["sessionId"] as? String else { return nil }
         let pts = d["postTurnSummary"] as? [String: Any] ?? [:]
-        let needs = pts["needs_action"] as? String ?? ""
+        let needs = String((pts["needs_action"] as? String ?? "").prefix(8192))
         let sf = d["spawnedFrom"] as? [String: Any]
         let detached = d["lineageDetached"] as? Bool ?? false
         let wrap = (d["turnWrapUp"] as? [String: Any])?["description"] as? String
-        let detail = [needs, pts["status_detail"] as? String ?? "", wrap ?? ""].first { !$0.isEmpty } ?? ""
+        let detail = String(([needs, pts["status_detail"] as? String ?? "", wrap ?? ""].first { !$0.isEmpty } ?? "").prefix(8192))
         let sourceReport = [("Ask", needs), ("Status", pts["status_detail"] as? String ?? ""), ("Wrap-up", wrap ?? "")]
             .filter { !$0.1.isEmpty }.map { "\($0.0): \($0.1)" }.joined(separator: "\n\n")
         let prs = d["prs"] as? [[String: Any]] ?? []
@@ -601,7 +631,7 @@ final class AgentMapReader: @unchecked Sendable {
             category: pts["status_category"] as? String,
             remoteControl: d["remoteControlUserEnabled"] as? Bool,
             bridgeSessionId: (d["bridgeSessionIds"] as? [String])?.last,
-            needsAction: needs, detail: detail, sourceReport: sourceReport, statusDetail: pts["status_detail"] as? String ?? "",
+            needsAction: needs, detail: detail, sourceReport: String(sourceReport.prefix(24_576)), statusDetail: String((pts["status_detail"] as? String ?? "").prefix(8192)),
             openPRs: prs.filter { ($0["state"] as? String) == "OPEN" }.count,
             cliSessionId: d["cliSessionId"] as? String,
             cliIds: Array(Set([d["cliSessionId"], d["lastAssistantCliSessionId"]].compactMap { $0 as? String })),
@@ -646,7 +676,7 @@ actor CodexProbe {
     private var lastScan: Date?
     private var cached: [CodexProcess] = []
 
-    private static func output(_ executable: String, _ arguments: [String]) -> String {
+    static func output(_ executable: String, _ arguments: [String]) -> String {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -671,7 +701,7 @@ actor CodexProbe {
             guard let executable = rows[pid]?.tokens.first else { return false }
             return URL(fileURLWithPath: executable).lastPathComponent == "codex"
         }.sorted()
-        cached = ids.map { pid in
+        cached = ids.sorted().prefix(256).map { pid in
             var refs: [String] = [], directories: [String] = [], visited = Set<Int>()
             var current = pid
             while let row = rows[current], visited.insert(current).inserted, visited.count <= 16 {
@@ -826,6 +856,8 @@ final class AgentMapStore: ObservableObject {
     @Published private(set) var cleared: [String: TuckAway.Record] = [:]
     @Published private(set) var tuckError: String?
     private var windowOpen = false
+    private var windowVisible = false
+    func windowVisibilityChanged(_ visible: Bool) { windowVisible = visible }
     private var lastTuckRun: Double = 0
     private var tuckOnOpen = false
     private var scrollingUntil = Date.distantPast
@@ -925,12 +957,14 @@ final class AgentMapStore: ObservableObject {
 
     private let reader = AgentMapReader()
     private let codexProbe = CodexProbe()
+    private let claudeProbe = ClaudeProcessProbe()
     private var pollTask: Task<Void, Never>?
     /// Called after every refresh (menu-bar and Dock badges).
     var onChange: ((AgentMapSnapshot) -> Void)?
 
     func start() {
         guard pollTask == nil else { return }
+        MemoryPressureController.shared.register(reader)
         missionUpdates = Task { [weak self] in
             for await live in await LiveSessions.shared.updates() {
                 guard let self else { return }
@@ -943,7 +977,7 @@ final class AgentMapStore: ObservableObject {
                 // Non-generic sleep on purpose: two overlapping polls through the generic
                 // Task.sleep(for:) aborted with "freed pointer was not the last allocation"
                 // (30 Nov 2026). pollOnce() also never overlaps itself now.
-                try? await SafeSleep.sleep(nanoseconds: self?.windowOpen == true ? 5_000_000_000 : 20_000_000_000)
+                try? await SafeSleep.sleep(nanoseconds: self?.windowOpen == true && self?.windowVisible == true ? 5_000_000_000 : 20_000_000_000)
             }
         }
     }
@@ -971,9 +1005,10 @@ final class AgentMapStore: ObservableObject {
         let snap = await Task.detached(priority: priority) { reader.build() }.value
         let drones = await DaemonAPI().fetchDrones()
         let codexProcesses = await codexProbe.processes()
+        let claudeProcesses = await claudeProbe.processes()
         let live = await LiveSessions.shared.snapshot()
         applyMissionSource(source, live: live)
-        apply(Self.attach(drones, to: snap.applyingLive(live), codexProcesses: codexProcesses))
+        apply(Self.attach(drones, to: snap.applyingLive(live), codexProcesses: codexProcesses, claudeProcesses: claudeProcesses))
     }
 
     func stop() {
@@ -988,7 +1023,7 @@ final class AgentMapStore: ObservableObject {
     }
 
     /// Put each in-flight sub-agent drone on the session that spawned it.
-    nonisolated static func attach(_ drones: [DaemonAPI.InFlightDrone], to snap: AgentMapSnapshot, codexSessions: Set<String> = [], codexProcesses: [CodexProcess] = []) -> AgentMapSnapshot {
+    nonisolated static func attach(_ drones: [DaemonAPI.InFlightDrone], to snap: AgentMapSnapshot, codexSessions: Set<String> = [], codexProcesses: [CodexProcess] = [], claudeProcesses: [ClaudeProcess] = []) -> AgentMapSnapshot {
         var bySession: [String: [String]] = [:]
         for d in drones {
             for ref in [d.session_ref, d.session_id].compactMap({ $0 }) { bySession[ref, default: []].append(d.category) }
@@ -997,7 +1032,7 @@ final class AgentMapStore: ObservableObject {
             var n = n
             n.children = n.children.map(fill)
             n.olderRuns = n.olderRuns.map(fill)
-            n.hasClaude = n.state == .running || n.children.contains { $0.hasClaude } || n.olderRuns.contains { $0.hasClaude }
+            n.hasClaude = resolvedClaudeSessions.contains(n.id) || n.state == .running || n.children.contains { $0.hasClaude } || n.olderRuns.contains { $0.hasClaude }
             n.hasCodex = resolvedCodexSessions.contains(n.id) || n.children.contains { $0.hasCodex } || n.olderRuns.contains { $0.hasCodex }
             let refs = [n.id, String(n.id.dropFirst(n.id.hasPrefix("local_") ? 6 : 0))] + n.cliIds
             n.agents = Array(Set(refs.flatMap { bySession[$0] ?? [] }
@@ -1031,6 +1066,9 @@ final class AgentMapStore: ObservableObject {
             }
             return Drone(id: "codex:\(process.pid)", category: nil, sessionID: sessionID)
         }
+        // A helper may be resident for hours. Mapping it never changes node.state
+        // and an unmapped helper contributes neither a card nor an overflow chip.
+        let resolvedClaudeSessions = Set(claudeProcesses.compactMap { ClaudeProcessResolver.resolve($0, nodes: nodes)?.id })
         let resolvedCodexSessions = codexSessions.union(out.drones.filter { $0.category == nil }.compactMap(\.sessionID))
         out.workloadNodes = out.workloadNodes.map(fill)
         out.chiefOfStaff = out.chiefOfStaff.map(fill)

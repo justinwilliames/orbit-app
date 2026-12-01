@@ -174,14 +174,16 @@ actor RoutingFlowReader {
     private struct CachedRecord {
         let modified: Date
         let size: UInt64
-        let record: Record
+        let record: Record?
     }
 
     private let home: URL
     private let minimumPollInterval: TimeInterval
     private var lastRead: Date?
     private var lastSnapshot = RoutingFlowSnapshot()
-    private var records: [String: CachedRecord] = [:]
+    private var records: BoundedCache<String, CachedRecord>
+    private let transcriptIndex: SessionFileIndex
+    private let recordIndex: SessionFileIndex
     private struct Cursor {
         var transcript: URL?
         var fileIdentity: UInt64?
@@ -209,9 +211,13 @@ actor RoutingFlowReader {
         return formatter
     }()
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, minimumPollInterval: TimeInterval = 3) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, minimumPollInterval: TimeInterval = 3, recordCacheCapacity: Int = 8192) {
         self.home = home
+        self.records = BoundedCache(capacity: recordCacheCapacity)
         self.minimumPollInterval = minimumPollInterval
+        let standard = home.resolvingSymlinksInPath() == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+        transcriptIndex = standard ? .projects : SessionFileIndex(root: home.appendingPathComponent(".claude/projects"), kind: .transcripts)
+        recordIndex = standard ? .desktop : SessionFileIndex(root: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), kind: .desktop)
     }
 
     func containerSessionIDs(records supplied: [Record]? = nil) -> Set<String> {
@@ -249,7 +255,9 @@ actor RoutingFlowReader {
         return ids
     }
 
-    func read() -> RoutingFlowSnapshot {
+    func read() -> RoutingFlowSnapshot { autoreleasepool { readOnPool() } }
+
+    private func readOnPool() -> RoutingFlowSnapshot {
         guard !Task.isCancelled else { return lastSnapshot }
         // Shared across tab lifetimes: rapid tab/window changes cannot increase
         // the disk polling rate or throw away the incremental transcript cursor.
@@ -311,7 +319,7 @@ actor RoutingFlowReader {
             resolver.resolve([$0]) ?? $0
         })
         let cleared = (try? TuckAway.load(from: home.appendingPathComponent("Library/Application Support/Pulsar/cleared.json"))) ?? [:]
-        let transcriptFiles = transcriptFiles()
+        let transcriptFiles = transcriptFiles(cliIDs: Set(byID.values.filter { !$0.isArchived }.flatMap(\.cliIDs)))
         var sources: [String: SessionSource] = [:]
         for record in byID.values.sorted(by: { $0.id < $1.id }) {
             guard !record.title.isEmpty else { continue }
@@ -385,13 +393,18 @@ actor RoutingFlowReader {
         }.sorted {
             $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp
         }
+        let validCursors = Set(commandIDs.flatMap { id in (byID[id]?.cliIDs ?? []).map { id + ":" + $0 } })
+        cursors = cursors.filter { validCursors.contains($0.key) }
+        if cursors.count > 32 { cursors = Dictionary(uniqueKeysWithValues: cursors.sorted { $0.key < $1.key }.prefix(32).map { ($0.key, $0.value) }) }
         snapshot.activeOnly()
         return snapshot
     }
 
     private func json(_ url: URL) -> [String: Any]? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        autoreleasepool {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
     }
 
     /// Desktop records may live under nested scopes and worktrees. Index every
@@ -399,11 +412,9 @@ actor RoutingFlowReader {
     private func sessionRecords(in root: URL) -> [Record] {
         var result: [Record] = []
         var paths = Set<String>()
+        var expiredPaths = Set<String>()
         let fm = FileManager.default
-        let urls = (fm.enumerator(at: root, includingPropertiesForKeys: nil)?
-            .allObjects as? [URL] ?? []).filter {
-                $0.pathExtension == "json"
-            }.sorted { $0.path < $1.path }
+        let urls = recordIndex.files()
         for url in urls {
             guard !Task.isCancelled else { return result }
             paths.insert(url.path)
@@ -411,9 +422,17 @@ actor RoutingFlowReader {
                   let modified = attrs[.modificationDate] as? Date,
                   let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }
             if let hit = records[url.path], hit.modified == modified, hit.size == size {
-                result.append(hit.record); continue
+                if let record = hit.record {
+                    if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400 {
+                        records[url.path] = nil; expiredPaths.insert(url.path)
+                    } else { result.append(record) }
+                }
+                continue
             }
-            guard let raw = json(url), let id = raw["sessionId"] as? String, !id.isEmpty else { continue }
+            guard let raw = json(url), let id = raw["sessionId"] as? String, !id.isEmpty else {
+                records[url.path] = CachedRecord(modified: modified, size: size, record: nil)
+                continue
+            }
             let summary = raw["postTurnSummary"] as? [String: Any] ?? [:]
             let category = summary["status_category"] as? String
             let detail = (summary["status_detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -424,7 +443,7 @@ actor RoutingFlowReader {
                 ?? running.map { $0 ? "Running" : "Idle" }
             let scope = url.pathComponents.dropFirst(root.pathComponents.count).prefix(2).joined(separator: "/")
             let record = Record(id: id,
-                title: SessionTitle.plain(raw["title"] as? String ?? ""),
+                title: String(SessionTitle.plain(raw["title"] as? String ?? "").prefix(240)),
                 cliIDs: [raw["cliSessionId"], raw["lastAssistantCliSessionId"]]
                     .compactMap { $0 as? String }.filter { !$0.isEmpty },
                 names: [raw["title"], raw["name"], raw["shortName"]]
@@ -444,15 +463,19 @@ actor RoutingFlowReader {
                 containerReferences: [(raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
                     (raw["previousSpawnedFrom"] as? [String: Any])?["sessionId"] as? String,
                     (raw["startChain"] as? [String: Any])?["firstSessionId"] as? String].compactMap { $0 })
-            records[url.path] = CachedRecord(modified: modified, size: size, record: record)
-            result.append(record)
+            let expired = record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400
+            if expired { expiredPaths.insert(url.path); records[url.path] = nil }
+            else { records[url.path] = CachedRecord(modified: modified, size: size, record: record); result.append(record) }
         }
-        records = records.filter { paths.contains($0.key) }
+        recordIndex.forget(expiredPaths)
+        records.retain(keys: paths.subtracting(expiredPaths))
         return result
     }
 
     /// Shared cached desktop parser for the live session engine.
-    func desktopRecords() -> [Record] {
+    func desktopRecords() -> [Record] { autoreleasepool { desktopRecordsOnPool() } }
+
+    private func desktopRecordsOnPool() -> [Record] {
         var newest: [String: Record] = [:]
         for record in sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")) {
             if let kept = newest[record.id], (kept.lastActivityAt ?? .distantPast) >= (record.lastActivityAt ?? .distantPast) { continue }
@@ -461,20 +484,25 @@ actor RoutingFlowReader {
         return newest.values.sorted { $0.id < $1.id }
     }
 
-    /// Index once per poll, including worktree transcripts, rather than walking
-    /// the entire projects tree separately for every session's CLI id.
-    private func transcriptFiles() -> [String: URL] {
-        let root = home.appendingPathComponent(".claude/projects")
+    /// The shared event-driven index is queried only for candidate CLI ids.
+    func transcriptURLs(cliIDs: Set<String>) -> [URL] { transcriptIndex.files(cliIDs: cliIDs) }
+
+    func filesChanged(_ paths: [String]) {
+        transcriptIndex.changed(paths); recordIndex.changed(paths)
+    }
+
+    private func transcriptFiles(cliIDs: Set<String>) -> [String: URL] {
         var result: [String: URL] = [:]
-        if let files = FileManager.default.enumerator(at: root,
-            includingPropertiesForKeys: [.contentModificationDateKey]) {
-            for case let url as URL in files where url.pathExtension == "jsonl" {
-                guard !Task.isCancelled else { return result }
-                result[url.deletingPathExtension().lastPathComponent] = url
-            }
+        for url in transcriptIndex.files(cliIDs: cliIDs) where url.deletingLastPathComponent().lastPathComponent != "subagents" {
+            result[url.deletingPathExtension().lastPathComponent] = url
         }
         return result
     }
+
+    func releaseCaches() {
+        records.removeAll(); cursors.removeAll(); reset()
+    }
+    var cachedRecordCount: Int { records.count }
 
     private func cursor() -> Cursor {
         Cursor(transcript: transcript, fileIdentity: fileIdentity, offset: offset, anchorHash: anchorHash,
@@ -513,25 +541,35 @@ actor RoutingFlowReader {
             try handle.seek(toOffset: offset - UInt64(count))
             changed = fingerprint(try handle.read(upToCount: count) ?? Data()) != anchorHash
         }
-        if changed { reset() }
+        if changed {
+            reset()
+            // Routing history is a live display, not an archive reader.
+            offset = size > 65_536 ? size - 65_536 : 0
+        }
         transcript = url; fileIdentity = identity
         try handle.seek(toOffset: offset)
         // The incomplete last line is left on disk until its newline arrives.
         // Only a local parse buffer holds message text, never actor state.
         var buffer = Data()
         var lineOffset = offset
+        var skipFragment = changed && offset > 0
         while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
             try Task.checkCancellation()
             buffer.append(chunk)
             var consumed = buffer.startIndex
             while let newline = buffer[consumed...].firstIndex(of: 10) {
                 try Task.checkCancellation()
-                parse(Data(buffer[consumed..<newline]), at: lineOffset)
+                if skipFragment { skipFragment = false }
+                else { parse(Data(buffer[consumed..<newline]), at: lineOffset) }
                 let count = buffer.distance(from: consumed, to: newline) + 1
                 lineOffset += UInt64(count)
                 consumed = buffer.index(after: newline)
             }
             buffer = Data(buffer[consumed...])
+            if buffer.count >= 65_536 { lineOffset += UInt64(buffer.count); buffer.removeAll(keepingCapacity: false); skipFragment = true }
+            if hops.count > 512 { hops = Array(hops.suffix(256)); starts.removeAll(); seen = Set(hops.map(\.id)) }
+            if pendingSends.count > 512 { pendingSends.removeAll() }
+            if seen.count > 2048 { seen = Set(hops.map(\.id)); starts.removeAll() }
         }
         offset = lineOffset
         let anchorCount = Int(min(offset, 128))

@@ -122,13 +122,26 @@ enum KokoroVoiceClient {
     /// synth is still comfortably ahead of the speaker.
     nonisolated(unsafe) private static var lastSynthEnd: Date?
 
-    /// Wait out the cooldown. MUST be called on `synthQueue`; blocking here is safe
-    /// precisely because this queue is ours and off the cooperative pool.
-    private static func awaitCooldownOnQueue() {
+    nonisolated(unsafe) private static var pendingSyntheses: [() -> Void] = []
+    nonisolated(unsafe) private static var synthesisScheduled = false
+
+    /// Serialize cooldowns without blocking a thread or allowing concurrent callers
+    /// to wake at the same deadline and bypass pacing.
+    private static func enqueueSynthesisOnQueue(_ work: @escaping () -> Void) {
+        pendingSyntheses.append(work)
+        runNextSynthesisOnQueue()
+    }
+    private static func runNextSynthesisOnQueue() {
+        guard !synthesisScheduled, !pendingSyntheses.isEmpty else { return }
+        synthesisScheduled = true
         let cooldown = TimeInterval(PulsarConfig.shared.kokoroCooldownMs) / 1000
-        guard cooldown > 0, let last = lastSynthEnd else { return }
-        let remaining = cooldown - Date().timeIntervalSince(last)
-        if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
+        let delay = max(0, cooldown - (lastSynthEnd.map { Date().timeIntervalSince($0) } ?? cooldown))
+        synthQueue.asyncAfter(deadline: .now() + delay) {
+            let work = pendingSyntheses.removeFirst()
+            work()
+            synthesisScheduled = false
+            runNextSynthesisOnQueue()
+        }
     }
 
     /// Build (or return) the shared pipeline. MUST be called on `synthQueue`.
@@ -139,6 +152,7 @@ enum KokoroVoiceClient {
     /// the queue behind a silent network call.
     private static func pipelineOnQueue() throws -> KPipeline {
         if let p = pipeline { return p }
+        let started = ProcessInfo.processInfo.systemUptime
         configureMemoryLimits()
         let manifest = ConvertedWeightsManifest(directory: modelDirectory)
         let model = try KModel(configURL: configURL, weightsURL: manifest.modelURL)
@@ -146,7 +160,8 @@ enum KokoroVoiceClient {
                                  enableDownload: false)
         let p = KPipeline(model: model, voices: voices, langCode: "en-us")
         pipeline = p
-        NSLog("[Kokoro] pipeline warm — weights at \(modelDirectory.path)")
+        let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1000
+        NSLog("[Kokoro] lazy_reload_ms=%.1f budget_ms=1500 within_budget=%@", elapsed, elapsed < 1500 ? "yes" : "no")
         return p
     }
 
@@ -163,7 +178,9 @@ enum KokoroVoiceClient {
     /// are small, so 1.5GB is generous headroom, not a squeeze. The cache limit
     /// follows MLX's own iOS guidance, which notes that small caches (single-digit
     /// MB) usually perform as well as unconstrained ones.
+    nonisolated(unsafe) private static var mlxConfigured = false
     private static func configureMemoryLimits() {
+        mlxConfigured = true
         MLX.Memory.memoryLimit = 1_536 * 1024 * 1024   // 1.5 GB ceiling
         MLX.Memory.cacheLimit = 64 * 1024 * 1024       // 64 MB of buffer reuse
         NSLog("[Kokoro] memory bounded — limit 1536MB, cache 64MB")
@@ -173,29 +190,42 @@ enum KokoroVoiceClient {
     /// the download, or simply stops talking for a while — ~315MB of resident memory
     /// is not something a menu-bar app should hold indefinitely.
     static func unload() {
+        synthQueue.async { releasePipelineOnQueue(reason: "requested") }
+    }
+
+    static let idleUnloadSeconds: TimeInterval = 60
+    nonisolated(unsafe) private static var idleUnloadWork: DispatchWorkItem?
+    nonisolated(unsafe) private static var unloadGeneration: UInt64 = 0
+
+    /// Serial with synthesis: no buffers are released while a line uses them.
+    /// In mlx-swift 0.31 this is Memory.clearCache (the old GPU API is renamed).
+    private static func releasePipelineOnQueue(reason: String) {
+        idleUnloadWork?.cancel(); idleUnloadWork = nil; unloadGeneration &+= 1
+        guard mlxConfigured else { return }
+        let before = MLX.Memory.activeMemory
+        MLX.Stream.gpu.synchronize()
+        autoreleasepool { pipeline = nil }
+        MLX.Memory.clearCache()
+        NSLog("[Kokoro] unloaded reason=%@ active_before=%d active_after=%d cache_after=%d", reason,
+              before, MLX.Memory.activeMemory, MLX.Memory.cacheMemory)
+    }
+
+    static func unloadIfIdle() {
         synthQueue.async {
-            guard pipeline != nil else { return }
-            pipeline = nil
-            MLX.Memory.clearCache()
-            NSLog("[Kokoro] pipeline unloaded — memory released")
+            // The queue is quiescent here. A just-finished line keeps its normal
+            // timeout; an unused warm-up or a quiet model can release immediately.
+            guard !synthesisScheduled, pendingSyntheses.isEmpty, lastSynthEnd.map({ Date().timeIntervalSince($0) >= 1 }) ?? true else { return }
+            releasePipelineOnQueue(reason: "memory-pressure")
         }
     }
 
-    /// How long the model stays resident after the last line. Long enough that a
-    /// normal back-and-forth session never pays the reload, short enough that the
-    /// memory comes back after a coffee. Reload from a warm page cache is <1s.
-    private static let idleUnloadSeconds: TimeInterval = 180
-
-    nonisolated(unsafe) private static var idleUnloadWork: DispatchWorkItem?
-
-    /// (Re)arm the idle timer. MUST be called on `synthQueue`.
     private static func scheduleIdleUnloadOnQueue() {
         idleUnloadWork?.cancel()
+        unloadGeneration &+= 1
+        let generation = unloadGeneration
         let work = DispatchWorkItem {
-            guard pipeline != nil else { return }
-            pipeline = nil
-            MLX.Memory.clearCache()
-            NSLog("[Kokoro] idle \(Int(idleUnloadSeconds))s — pipeline unloaded")
+            guard generation == unloadGeneration else { return }
+            releasePipelineOnQueue(reason: "idle-60s")
         }
         idleUnloadWork = work
         synthQueue.asyncAfter(deadline: .now() + idleUnloadSeconds, execute: work)
@@ -207,6 +237,30 @@ enum KokoroVoiceClient {
     static func warm() {
         synthQueue.async {
             _ = try? pipelineOnQueue()
+            scheduleIdleUnloadOnQueue()
+        }
+    }
+
+    struct MemoryDiagnostic: Sendable {
+        let reloadMilliseconds: Double
+        let loadedBytes: Int
+        let releasedBytes: Int
+        let cacheBytes: Int
+    }
+    static func memoryDiagnostic() async throws -> MemoryDiagnostic {
+        try await withCheckedThrowingContinuation { continuation in
+            synthQueue.async {
+                do {
+                    releasePipelineOnQueue(reason: "diagnostic-before")
+                    let started = ProcessInfo.processInfo.systemUptime
+                    try autoreleasepool { _ = try pipelineOnQueue() }
+                    let milliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
+                    let loaded = MLX.Memory.activeMemory
+                    releasePipelineOnQueue(reason: "diagnostic-after")
+                    continuation.resume(returning: MemoryDiagnostic(reloadMilliseconds: milliseconds, loadedBytes: loaded,
+                        releasedBytes: MLX.Memory.activeMemory, cacheBytes: MLX.Memory.cacheMemory))
+                } catch { releasePipelineOnQueue(reason: "diagnostic-error"); continuation.resume(throwing: error) }
+            }
         }
     }
 
@@ -224,48 +278,51 @@ enum KokoroVoiceClient {
 
         return try await withCheckedThrowingContinuation { cont in
             synthQueue.async {
-                do {
-                    awaitCooldownOnQueue()
-                    let pipe = try pipelineOnQueue()
-                    // Lead-in silence, same 150ms as the `say` path. Kokoro has no
-                    // `[[slnc]]` speech command, so the pad is prepended to the
-                    // samples instead — without it afplay's device warm-up clips
-                    // the first phoneme, the bug NativeVoiceClient.synth documents.
-                    var samples = [Float](repeating: 0, count: sampleRate * 150 / 1000)
+                enqueueSynthesisOnQueue {
+                    do {
+                        idleUnloadWork?.cancel(); unloadGeneration &+= 1
+                        let pipe = try pipelineOnQueue()
+                        // Lead-in silence, same 150ms as the `say` path. Kokoro has no
+                        // `[[slnc]]` speech command, so the pad is prepended to the
+                        // samples instead — without it afplay's device warm-up clips
+                        // the first phoneme, the bug NativeVoiceClient.synth documents.
+                        var samples = [Float](repeating: 0, count: sampleRate * 150 / 1000)
 
-                    let parts = gapMs > 0 ? sentences(in: text) : [text]
-                    let gap = [Float](repeating: 0, count: sampleRate * gapMs / 1000)
-                    for (i, part) in parts.enumerated() {
-                        // One autoreleasepool per sentence. MLX allocates Metal
-                        // buffers through Objective-C; on a plain DispatchQueue
-                        // (no runloop draining a pool for us) those temporaries
-                        // would otherwise accumulate across every sentence of every
-                        // queued line.
-                        try autoreleasepool {
-                            let g2p = try SpeechG2P.processor(for: voice)
-                            let entries = try PronunciationLexicon.load()
-                            let normalized = SpeechNormalizer(entries: entries, g2p: g2p).normalize(part)
-                            let r = try pipe.synthesize(phonemes: g2p(normalized).phonemes, voice: voice, speed: speed)
-                            samples += parts.count > 1 ? trimSilence(r.audio) : r.audio
+                        let parts = gapMs > 0 ? sentences(in: text) : [text]
+                        let gap = [Float](repeating: 0, count: sampleRate * gapMs / 1000)
+                        for (i, part) in parts.enumerated() {
+                            // One autoreleasepool per sentence. MLX allocates Metal
+                            // buffers through Objective-C; on a plain DispatchQueue
+                            // (no runloop draining a pool for us) those temporaries
+                            // would otherwise accumulate across every sentence of every
+                            // queued line.
+                            try autoreleasepool {
+                                let g2p = try SpeechG2P.processor(for: voice)
+                                let entries = try PronunciationLexicon.load()
+                                let normalized = SpeechNormalizer(entries: entries, g2p: g2p).normalize(part)
+                                let r = try pipe.synthesize(phonemes: g2p(normalized).phonemes, voice: voice, speed: speed)
+                                samples += parts.count > 1 ? trimSilence(r.audio) : r.audio
+                            }
+                            if i < parts.count - 1 { samples += gap }
                         }
-                        if i < parts.count - 1 { samples += gap }
+
+                        try AudioWriter.writeWAV(samples: samples, to: out, sampleRate: sampleRate)
+
+                        // Hand the buffers back rather than holding them until the next
+                        // line. Pulsar speaks in bursts with long gaps, so a warm cache
+                        // buys little and costs resident memory the whole time.
+                        MLX.Memory.clearCache()
+                        lastSynthEnd = Date()
+                        scheduleIdleUnloadOnQueue()
+
+                        let peak = MLX.Memory.peakMemory / (1024 * 1024)
+                        NSLog("[Kokoro] ✓ \(voice) \(parts.count) sentence(s) @ \(gapMs)ms, peak \(peak)MB → '\(text.prefix(50))'")
+                        cont.resume(returning: out)
+                    } catch {
+                        scheduleIdleUnloadOnQueue()
+                        try? FileManager.default.removeItem(at: out)
+                        cont.resume(throwing: error)
                     }
-
-                    try AudioWriter.writeWAV(samples: samples, to: out, sampleRate: sampleRate)
-
-                    // Hand the buffers back rather than holding them until the next
-                    // line. Pulsar speaks in bursts with long gaps, so a warm cache
-                    // buys little and costs resident memory the whole time.
-                    MLX.Memory.clearCache()
-                    lastSynthEnd = Date()
-                    scheduleIdleUnloadOnQueue()
-
-                    let peak = MLX.Memory.peakMemory / (1024 * 1024)
-                    NSLog("[Kokoro] ✓ \(voice) \(parts.count) sentence(s) @ \(gapMs)ms, peak \(peak)MB → '\(text.prefix(50))'")
-                    cont.resume(returning: out)
-                } catch {
-                    try? FileManager.default.removeItem(at: out)
-                    cont.resume(throwing: error)
                 }
             }
         }

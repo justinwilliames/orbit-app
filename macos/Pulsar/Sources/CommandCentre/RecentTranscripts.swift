@@ -1,31 +1,15 @@
 import Foundation
 
-/// Claude's session record is rewritten at turn edges, not during a turn, so a
-/// session in the middle of a long turn looked idle. Its CLI transcript
-/// (~/.claude/projects/<project>/<cliSessionId>.jsonl) is appended on every
-/// tool call, so a recent write there means the session is working now.
+/// Check only a caller's candidate transcripts against the shared path index.
 enum RecentTranscripts {
     static let windowSeconds: TimeInterval = 180
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var cache: (at: Date, ids: Set<String>)?
-
-    static func activeCliIDs(now: Date = Date(),
-                             root: URL = FileManager.default.homeDirectoryForCurrentUser
-                                .appendingPathComponent(".claude/projects")) -> Set<String> {
-        lock.lock(); defer { lock.unlock() }
-        if let cache, now.timeIntervalSince(cache.at) < 15 { return cache.ids }
-        var ids = Set<String>()
-        let fm = FileManager.default
-        let keys: [URLResourceKey] = [.contentModificationDateKey]
-        for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
-            for file in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? []
-            where file.pathExtension == "jsonl" {
-                guard let modified = (try? file.resourceValues(forKeys: Set(keys)))?.contentModificationDate,
-                      now.timeIntervalSince(modified) < windowSeconds else { continue }
-                ids.insert(file.deletingPathExtension().lastPathComponent)
-            }
-        }
-        cache = (now, ids)
-        return ids
+    static func activeCliIDs(candidates: Set<String>, now: Date = Date(),
+                             index: SessionFileIndex = .projects) -> Set<String> {
+        Set(index.files(cliIDs: candidates).compactMap { file in
+            guard file.deletingLastPathComponent().lastPathComponent != "subagents",
+                  let modified = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date,
+                  now.timeIntervalSince(modified) >= 0, now.timeIntervalSince(modified) < windowSeconds else { return nil }
+            return file.deletingPathExtension().lastPathComponent
+        })
     }
 }

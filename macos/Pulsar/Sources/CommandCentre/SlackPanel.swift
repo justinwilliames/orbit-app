@@ -407,6 +407,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private(set) var navigationStartCount = 0
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard (webView as? PanelWebView)?.memoryPressureBlank != true else { return }
         navigationStartCount += 1
         NSLog("[Pulsar] Slack navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
@@ -433,6 +434,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard (webView as? PanelWebView)?.memoryPressureBlank != true else { return }
         guard webView === self.webView else { return }
         needsReconnect = false
         loading = false
@@ -469,10 +471,47 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 }
 
 final class PanelWebView: WKWebView {
+    private(set) var pressureSavedURL: URL?
+    var memoryPressureBlank: Bool { pressureSavedURL != nil }
+    override func load(_ request: URLRequest) -> WKNavigation? {
+        // Explicit navigation (including disconnect/reconnect) supersedes a saved
+        // pressure URL. Showing a pane must never undo a newer user action.
+        if request.url?.absoluteString != "about:blank" { pressureSavedURL = nil }
+        return super.load(request)
+    }
+    private var visibilityObserver: NSObjectProtocol?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        MemoryPressureController.shared.register(self)
+        if let visibilityObserver { NotificationCenter.default.removeObserver(visibilityObserver) }
+        visibilityObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restorePressureContentIfVisible() }
+        }
+        restorePressureContentIfVisible()
+    }
+    private var windowShown: Bool {
+        window.map { $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) && !NSApp.isHidden } ?? false
+    }
+    @discardableResult func releaseHiddenContent() -> Bool {
+        guard !panelVisible || !windowShown, pressureSavedURL == nil,
+              let current = url, current.scheme == "https" || current.isFileURL else { return false }
+        pressureSavedURL = current
+        stopLoading()
+        load(URLRequest(url: URL(string: "about:blank")!))
+        return true
+    }
+    func restorePressureContentIfVisible() {
+        guard panelVisible, windowShown, let saved = pressureSavedURL else { return }
+        pressureSavedURL = nil
+        load(URLRequest(url: saved))
+    }
+    deinit { if let visibilityObserver { NotificationCenter.default.removeObserver(visibilityObserver) } }
+
     var onReload: (() -> Void)?
     private(set) var panelVisible = true
     private weak var lastPanelResponder: NSView?
     func setPanelVisible(_ visible: Bool) {
+        defer { restorePressureContentIfVisible() }
         guard panelVisible != visible else { return }
         if !visible, let responder = window?.firstResponder as? NSView,
            responder === self || responder.isDescendant(of: self) {

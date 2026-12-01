@@ -45,6 +45,18 @@ enum PulsarPerformance {
     static let enabled = ProcessInfo.processInfo.environment["PULSAR_PERF_LOG"] == "1"
     private static var pending: [String: (id: UUID, start: TimeInterval)] = [:]
     private static var preloading = Set<String>()
+    private static var memoryTimer: DispatchSourceTimer?
+    static func startMemoryLogging() {
+        guard enabled, memoryTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now(), repeating: 60, leeway: .seconds(1))
+        timer.setEventHandler {
+            if let bytes = ProcessMemory.physicalFootprint() {
+                NSLog("[PulsarPerf] phys_footprint_bytes=%llu uptime_s=%.0f", bytes, ProcessInfo.processInfo.systemUptime)
+            }
+        }
+        memoryTimer = timer; timer.resume()
+    }
 
     static func beginSwitch(_ tab: String) {
         guard enabled else { return }

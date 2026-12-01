@@ -125,6 +125,7 @@ final class LiveSessionsTests: XCTestCase {
     func testIdleDeadlinePublishesRemovalWithoutPolling() async throws {
         let writer = Writer(); defer { writer.clean() }
         let activity = Date().addingTimeInterval(-599.7)
+        try writer.metadata(now: activity)
         try writer.append(tool: "Read", now: activity)
         try FileManager.default.setAttributes([.modificationDate: activity], ofItemAtPath: writer.transcript.path)
         let engine = LiveSessions(home: writer.home)
@@ -137,6 +138,7 @@ final class LiveSessionsTests: XCTestCase {
 
     func testInitialTailBoundPartialLineAndRotation() async throws {
         let writer = Writer(); defer { writer.clean() }
+        try writer.metadata()
         try FileManager.default.createDirectory(at: writer.transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data((String(repeating: " ", count: 100_000) + "\n").utf8).write(to: writer.transcript)
         try writer.append(tool: "Read")
@@ -188,7 +190,7 @@ final class LiveSessionsTests: XCTestCase {
         await engine.stop()
     }
 
-    func testLateDesktopMetadataAdoptsCLIAndSubagentWithoutRereading() async throws {
+    func testLateDesktopMetadataAdoptsNamedCLIAndSubagent() async throws {
         let writer = Writer(); defer { writer.clean() }
         try writer.append(tool: "Read")
         let engine = LiveSessions(home: writer.home)
@@ -197,6 +199,8 @@ final class LiveSessionsTests: XCTestCase {
         await engine.hook("SubagentStart", body: ["session_id": writer.cli, "agent_id": agent])
         let before = await engine.bytesRead
         try writer.metadata()
+        // Deliver the same creation event as FSEvents without a timing race.
+        await engine.indexFilesChanged([writer.record.path])
         await engine.refresh()
         let snapshot = await engine.snapshot()
         XCTAssertEqual(snapshot.live.count, 2)
@@ -205,7 +209,8 @@ final class LiveSessionsTests: XCTestCase {
         XCTAssertEqual(snapshot.rows.last?.openSessionId, writer.desktop)
         XCTAssertEqual(snapshot.rows.first?.status, "Reading main.swift")
         let after = await engine.bytesRead
-        XCTAssertEqual(before, after)
+        XCTAssertEqual(before, 0) // unnamed transcripts are not read
+        XCTAssertGreaterThan(after, before)
         await engine.stop()
     }
 
@@ -217,7 +222,7 @@ final class LiveSessionsTests: XCTestCase {
         await engine.start(broadcaster: broadcaster)
         let stream = await broadcaster.makeStream()
         let started = ContinuousClock.now
-        await engine.hook("SessionStart", body: ["session_id": writer.cli])
+        await engine.hook("SessionStart", body: ["session_id": writer.cli, "title": "Build project"])
         let latency = started.duration(to: .now)
         print("HOOK APPEARANCE LATENCY (hook accepted → published snapshot): \(latency)")
         XCTAssertLessThan(latency, .seconds(1))
@@ -244,6 +249,7 @@ final class LiveSessionsTests: XCTestCase {
 
     func testUnknownToolUsesLatestAssistantSentence() async throws {
         let writer = Writer(); defer { writer.clean() }
+        try writer.metadata()
         try writer.append()
         try writer.append(tool: "Other")
         let engine = LiveSessions(home: writer.home)

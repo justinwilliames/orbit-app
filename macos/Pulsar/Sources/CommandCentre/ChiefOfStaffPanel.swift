@@ -481,6 +481,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             return decisionHandler(.allow)
         }
         if url.absoluteString == "about:blank" {
+            if (webView as? PanelWebView)?.memoryPressureBlank == true { return decisionHandler(.allow) }
             let initialChildLoad = blankPopupBootstraps.remove(childID) != nil
                 && action.targetFrame?.isMainFrame == true
             if Self.isBlankPopupBootstrap(action) || initialChildLoad {
@@ -613,6 +614,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private(set) var navigationStartCount = 0
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard (webView as? PanelWebView)?.memoryPressureBlank != true else { return }
         navigationStartCount += 1
         NSLog("[Pulsar] Orchestrator navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
@@ -636,6 +638,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard (webView as? PanelWebView)?.memoryPressureBlank != true else { return }
         guard webView === self.webView else { return }
         needsReconnect = false
         loading = false

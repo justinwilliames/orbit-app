@@ -395,7 +395,8 @@ final class HotfixTests: XCTestCase {
             "assignments": ["code:local_work": "area", "code:local_container": "area"]]]]]],
             to: app.appendingPathComponent("claude_desktop_config.json"))
         for id in ["container", "flagged", "work", "orchestrator", "scheduled", "continued"] {
-            var record: [String: Any] = ["sessionId": "local_" + id, "title": "Same title", "isRunning": true]
+            var record: [String: Any] = ["sessionId": "local_" + id, "title": "Same title", "isRunning": true,
+                                               "lastActivityAt": Date().timeIntervalSince1970 * 1000]
             if id == "work" { record["spawnedFrom"] = ["sessionId": "local_container"]; record["startChain"] = ["firstSessionId": "local_container"] }
             if id == "flagged" { record["isAreaHost"] = true }
             if id == "scheduled" { record["scheduledTaskId"] = "routine" }
@@ -407,7 +408,7 @@ final class HotfixTests: XCTestCase {
         let snapshot = await engine.snapshot()
         XCTAssertEqual(Set(snapshot.rows.map(\.id)), ["local_work", "local_orchestrator"])
         XCTAssertEqual(snapshot.live.first { $0.id == "local_orchestrator" }?.droneCategory, "pulsar")
-        XCTAssertEqual(snapshot.depth(of: snapshot.rows.first { $0.id == "local_work" }!), 0)
+        XCTAssertEqual(snapshot.depth(of: try XCTUnwrap(snapshot.rows.first { $0.id == "local_work" })), 0)
         await engine.stop()
     }
 
