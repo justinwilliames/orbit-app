@@ -572,11 +572,11 @@ final class FourPolishTests: XCTestCase {
     }
 
     func testStripQuietActiveAndSpeakingStates() {
-        XCTAssertEqual(SpeakingStripStatus.label(activeCount: 0, speakingDrone: nil), "Quiet")
-        XCTAssertEqual(SpeakingStripStatus.label(activeCount: 1, speakingDrone: nil), "1 active")
-        XCTAssertEqual(SpeakingStripStatus.label(activeCount: 3, speakingDrone: nil), "3 active")
+        XCTAssertEqual(AgentBarStatus.label(activeCount: 0, speakingDrone: nil), "Quiet")
+        XCTAssertEqual(AgentBarStatus.label(activeCount: 1, speakingDrone: nil), "1 active")
+        XCTAssertEqual(AgentBarStatus.label(activeCount: 3, speakingDrone: nil), "3 active")
         for active in [0, 1, 3] {
-            XCTAssertEqual(SpeakingStripStatus.label(activeCount: active, speakingDrone: "Voyager"), "Voyager")
+            XCTAssertEqual(AgentBarStatus.label(activeCount: active, speakingDrone: "Voyager"), "Voyager")
         }
     }
 
@@ -588,7 +588,7 @@ final class FourPolishTests: XCTestCase {
         let moving = ProgramsBoard.columns(snapshot: fixture, tucked: tucked, activeOnly: true)[1]
         XCTAssertEqual(Set(running.map(\.id)), Set(moving.map(\.node.id)))
         XCTAssertEqual(running.count, fixture.activeScope(tucked: tucked).filter { $0.state == .running }.count)
-        XCTAssertEqual(SpeakingStripStatus.label(activeCount: running.count, speakingDrone: nil), "2 active")
+        XCTAssertEqual(AgentBarStatus.label(activeCount: running.count, speakingDrone: nil), "2 active")
         XCTAssertEqual(ProgramsBoard.countLabel([moving[0]]), "1 mission")
     }
 
@@ -696,14 +696,14 @@ final class CommandCentreMarkTests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent("Sources/CommandCentre")
         let map = try String(contentsOf: sources.appendingPathComponent("CommandCentreConstellation.swift"), encoding: .utf8)
         let shell = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
-        let strip = try String(contentsOf: sources.appendingPathComponent("SpeakingStrip.swift"), encoding: .utf8)
+        let strip = try String(contentsOf: sources.appendingPathComponent("AgentBar.swift"), encoding: .utf8)
         XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible && !reduceMotion)"))
         XCTAssertTrue(map.contains("seat(\"Orchestrator\", drone: \"pulsar\")"))
         XCTAssertFalse(map.contains("\"atlas\""))
         XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
-        XCTAssertTrue(strip.contains("CommandCentreMark(size: 20)"))
+        XCTAssertTrue(strip.contains("CommandCentreMark(size: 120)"))
         for source in [shell, strip] {
             XCTAssertTrue(source.contains("== .commandCentre"))
         }

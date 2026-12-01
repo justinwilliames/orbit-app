@@ -8,7 +8,7 @@ All four supplied JPEGs were opened and inspected as images: `workload-light.jpg
 
 The benchmark is Orbit's actual implementation: `~/code/get-orbit/app/page.tsx:439,573` uses white/light and white-2%/dark cards, while `app/globals.css:265` styles inline code. Its display face is reserved for editorial moments (`app/layout.tsx:55–77`). `design/navigation-research.md` supports labeled toolbar navigation and menu shortcuts, but explicitly does not verify Linear/Things visual polish. No measured claim of “10x better than 30 Nov” follows from these screenshots.
 
-R1 adjudication matters: `SPEC.md:84–91` explicitly retains illustrative Map motion and the speaking strip. Their existence is not a defect. The defects below concern correctness, cost, usefulness, and the adopted requirement that speech must not move content. Native toolbar installation, menu equivalents, separate persistent web stores, sibling card/action buttons, solid selection borders, font registration with logged fallback, and a text list beside the Map are real improvements.
+R1 adjudication matters: `SPEC.md:84–91` explicitly retains illustrative Map motion and the speech surface. The current speech surface is the permanent left agent bar. The defects below concern correctness, cost, usefulness, and the adopted requirement that speech must not move content. Native toolbar installation, menu equivalents, separate persistent web stores, sibling card/action buttons, solid selection borders, font registration with logged fallback, and a text list beside the Map are real improvements.
 
 ## Send-path answer
 
@@ -164,7 +164,7 @@ Detail is 360pt instead of the specified 420pt; the segmented accent underline a
 6. **R2-05:** make Undo independent of card visibility; keep queued sends cancellable and distinguish no-send from unknown outcomes.
 7. **R2-08:** finish native keyboard/VoiceOver semantics, hidden-webview focus transfer, and focused-panel reload behavior.
 8. **R2-09:** repair enabled accent/tertiary contrast and replace disabled-button status headings with readable text.
-9. **R2-11:** keep the 28pt speaking strip but expand through a bounded overlay without reflow.
+9. **R2-11 (superseded):** keep speech in the permanent left agent bar.
 10. **R2-10:** cut repeated suggestion/section/action furniture; use compact background rows and Orbit's actual card surfaces.
 11. **R2-14:** retain last-good work, expose stale/partial reads, and implement meaningful zero/filter/error states.
 12. **R2-12:** make the routing list actionable and truthful; remove duplicate statistics, then require the constellation to earn its space.

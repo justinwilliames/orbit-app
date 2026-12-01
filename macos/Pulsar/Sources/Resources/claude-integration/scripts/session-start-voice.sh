@@ -14,6 +14,7 @@
 # silent on failure so it can't slow session start.
 
 set -e
+input=$(cat 2>/dev/null)
 
 # --- Pulsar daemon auth ------------------------------------------------------
 # The app mints a random token into ~/.pulsar/daemon-token (0600) when it starts
@@ -57,6 +58,8 @@ for _ in $(seq 1 10); do
 done
 [ -z "$_up" ] && exit 0
 
+printf '%s' "$input" | pulsar_curl -sf --max-time 1 -H 'Content-Type: application/json' --data-binary @- "$DAEMON/session/start" >/dev/null 2>&1 || true
+
 # One settings fetch; parse everything from it.
 SETTINGS=$(pulsar_curl -sf --connect-timeout 1 "$DAEMON/settings" 2>/dev/null || echo "{}")
 
@@ -75,7 +78,7 @@ CAST_PERSONALITIES=$(python3 "$SCRIPT_DIR/cast-data.py" --all) || exit 0
 
 DIRECTIVE="Voice is ACTIVE this session — the Pulsar app is running. At the end of each eligible assistant turn, compose a line about what actually happened and call:
   ${SAY} \"<fresh line about current work>\"
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny. Each drone uses the cast personality below: preamble, bio, talk, humour and examples. Include the matching block verbatim in every drone seat/spawn prompt.
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny. Each drone uses the cast personality below: preamble, bio, talk, humour and examples. Include the matching block verbatim in every drone seat/spawn prompt.
 ${CAST_PERSONALITIES} No drone borrows another's register. Make a reference only when this work earns it; most lines make none. Never reuse a joke from earlier in the session. ${REGISTER_NOTE} Do not talk over a playing line. Respect mute, and stay silent if say.sh fails."
 
 # Emit as SessionStart additionalContext (JSON on stdout). Pass the directive

@@ -55,14 +55,7 @@ final class PlaybackState {
     func updateFromVoiceActive(_ data: VoiceActiveEvent) {
         stopTimer()
         if data.type == "idle" {
-            // Audio finished. Keep currentVoice + currentText AND
-            // currentAgentCategory set so the floating panel keeps rendering the
-            // SPEAKER — the exact participant who spoke — big + centred with its
-            // own caption through the linger/fade. Clearing the category here was
-            // the "flips back to Pulsar after a drone speaks" bug: currentVoice
-            // lingered but the drone identity was wiped, so the centre fell back
-            // to Pulsar (nil category = Pulsar). The category is replaced when the
-            // NEXT line arrives (else branch) or cleared when the panel hides.
+            // Retain the completed text for transcript history. The idle portrait returns to Pulsar.
             isPlaying = false
             currentId = nil
             currentType = "idle"
@@ -73,10 +66,10 @@ final class PlaybackState {
             envelope = []
         } else {
             if let text = data.text, !text.isEmpty,
-               !isPlaying || data.id != currentId || text != currentText || data.agent != currentAgentCategory {
+               !isPlaying || data.id != currentId || text != currentText || Self.resolvedCategory(data.agent) != currentAgentCategory {
                 let category = Self.resolvedCategory(data.agent)
                 recentLines.insert(SpokenLine(category: category, text: text), at: 0)
-                recentLines = Array(recentLines.prefix(5))
+                recentLines = Array(recentLines.prefix(50))
             }
             isPlaying = true
             currentVoice = data.voice

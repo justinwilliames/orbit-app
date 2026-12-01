@@ -15,6 +15,9 @@ final class PanelKeyEquivalentTests: XCTestCase {
     final class Fired { var one = 0 }
 
     func testUnownedKeyEquivalentsReachThePage() async throws {
+        guard ProcessInfo.processInfo.environment["PULSAR_WEBKIT_TESTS"] == "1" else {
+            throw XCTSkip("Opt in with PULSAR_WEBKIT_TESTS=1 outside the restricted build sandbox; WebKit helper processes need macOS service access.")
+        }
         let fired = Fired()
         let config = WKWebViewConfiguration(); config.websiteDataStore = .nonPersistent()
         let web = PanelWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: config)
@@ -34,7 +37,13 @@ final class PanelKeyEquivalentTests: XCTestCase {
         window.keys=[]; document.addEventListener('keydown', e => { window.keys.push((e.metaKey?'M':'')+(e.shiftKey?'S':'')+e.key.toLowerCase()); if (e.key !== '1') e.preventDefault(); }, true);
         </script>
         """, baseURL: URL(string: "https://app.slack.com/"))
-        for _ in 0..<50 where web.isLoading { try await Task.sleep(for: .milliseconds(100)) }
+        defer { window.orderOut(nil) }
+        var ready = false
+        for _ in 0..<50 {
+            if (try? await web.evaluateJavaScript("!!document.getElementById('t')")) as? Bool == true { ready = true; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(ready, "The keyboard fixture must be loaded before sending events")
         window.makeFirstResponder(web)
         _ = try await web.evaluateJavaScript("document.getElementById('t').focus(); true")
         for (c, f) in [("d", NSEvent.ModifierFlags([.command, .shift])), ("k", [.command]), ("[", [.command]), ("]", [.command]), ("k", [.command, .shift]), ("1", [.command])] {

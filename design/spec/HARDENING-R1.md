@@ -110,15 +110,9 @@ Empty can mean success, no setup, a filter with no matches, or a failed data sou
 
 > Define distinct initial, empty, filtered, refreshing, stale, offline, signed-out and failed states. Waiting on you at zero says “Nothing waiting on you” and keeps background work visible; it needs no filler action. A first-run empty Missions offers “Open Setup”; a filtered empty result offers “Clear filters”; an empty Map says “No routing activity in the last 10 minutes” with “Open Missions.” Show static native-layout skeletons only during the first native data load, preserving layout size and hiding skeleton shapes from accessibility. For web panels, show a named loading status or native progress indicator; do not invent a third-party layout. During refresh retain last good data with “Updated [time]”; on failure add the source, a useful reason and Retry or Sign in. Announce one loading/completion/error status without repeatedly announcing refreshes.
 
-### U5 — major — the speaking strip steals space and shifts the reading target
+### U5 — superseded by the permanent left agent bar
 
-**Spec L54:** “The speaking strip lives under the toolbar as a 28pt line, slim when quiet. When a drone speaks it expands to its portrait, name and role, and the line.”
-
-It is unclear whether “line” is a transcript, waveform or divider. Expansion shifts chat and inbox content just as the user is reading or clicking it. A permanently quiet 28pt row spends scarce vertical space on absence. Multiple speakers, truncation, replay and interruption are undefined.
-
-**Replace L54 with:**
-
-> Remove the persistent quiet speaking row. The toolbar Voice control reports Off, Ready or Speaking without changing toolbar width. On speech start, show a compact overlay at the bottom of the main content, outside its scroll layout: speaker name, one readable transcript preview, Stop, and Show transcript. A portrait is optional and decorative; omit the role unless it disambiguates speakers. Do not move existing content or focus. Queue utterances in order, replace the preview at utterance boundaries, and expose the full current transcript in a user-opened, scrollable view. Let the user disable spoken audio independently of transcripts. Clear the temporary overlay on completion; preserve the transcript until the next utterance. Do not animate overlay appearance under Reduce Motion.
+The left column owns the speaker portrait, transcript and live sessions.
 
 ### U6 — major — “Accept” is ambiguous and essential actions appear too late
 
@@ -330,7 +324,7 @@ The cuts are mostly good, but they do not establish faster decision-making, pred
 3. **Replace the card-detail sheet with responsive nonmodal detail (U2, E2, U3):** define width thresholds, mutually exclusive Slack/detail, a compact vertical Missions layout, responder-scoped commands, and focus restoration.
 4. **Cut dishonest and decorative Map motion (B1, E4, A3, A4):** actual-hop-only events, stable accessible nodes, an equivalent list, a stopped idle timeline, bounded rendering and a measured budget.
 5. **Specify a dependable native shell and typography path (E1, E3, E5):** real NSToolbar/native segments with overflow, verified licensed TTF/OTF registration, retained per-service web models, process recovery and reversible service theming.
-6. **Write task-specific states and speech behavior (U4, U5):** preserve last good data, distinguish zero work from failure, and replace the expanding speaking strip with a user-controllable transcript overlay.
+6. **Write task-specific states and speech behavior (U4, U5):** preserve last good data, distinguish zero work from failure, and replace the expanding agent bar with a user-controllable transcript overlay.
 7. **Restore Orbit fidelity without copying website furniture (B2–B4, A5):** use real card surfaces, native control glyphs, deliberate content typography, larger-text reflow, truthful provenance and immediate inbox updates.
 8. **Add the R1 acceptance gates and apply the cut list (B5):** compare real tasks against the current build before claiming the requested improvement.
 

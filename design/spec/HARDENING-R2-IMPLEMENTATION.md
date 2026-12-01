@@ -14,7 +14,7 @@ This amendment records the responsive and typography choices requested by R2-16;
 
 ## Owner decisions and conflicts
 
-The requested illustrative Map stream and always-on subtle core motion remain while visible. This overrides the conditional suggestion in R2-12 to cut the constellation and any interpretation of R2-13 that would pause ambient motion merely because routing is idle. Rendering pauses for app hide, window hide/close/minimize/occlusion, hidden Map and Reduce Motion. The speaking strip remains, with 28pt reserved height and a bounded overlay. Accept remains a background send five seconds after explicit activation; no second send click is required. Its Undo remains global until the durable dispatch boundary. Closing the window cancels unstarted work.
+The requested illustrative Map stream and always-on subtle core motion remain while visible. This overrides the conditional suggestion in R2-12 to cut the constellation and any interpretation of R2-13 that would pause ambient motion merely because routing is idle. Rendering pauses for app hide, window hide/close/minimize/occlusion, hidden Map and Reduce Motion. The permanent left agent bar owns speech and transcript history. Accept remains a background send five seconds after explicit activation; no second send click is required. Its Undo remains global until the durable dispatch boundary. Closing the window cancels unstarted work.
 
 ## Fix ledger
 

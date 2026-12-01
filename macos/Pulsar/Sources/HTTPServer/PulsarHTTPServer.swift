@@ -56,6 +56,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         if !restored.isEmpty {
             await Self.broadcastDrones(restored, sseBroadcaster: sseBroadcaster)
         }
+        await LiveSessions.shared.start(broadcaster: sseBroadcaster)
         startDroneSweeper()
     }
 
@@ -69,7 +70,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         let sseBroadcaster = self.sseBroadcaster
         droneSweepTask = Task.detached(priority: .utility) {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if let trimmed = await audioQueue.sweepStaleDrones() {
                     await Self.broadcastDrones(trimmed, sseBroadcaster: sseBroadcaster)
                 }
@@ -205,6 +206,23 @@ final class PulsarHTTPServer: @unchecked Sendable {
             ))
         }
 
+        router.get("/sessions") { _, _ -> Response in
+            let snapshot = await LiveSessions.shared.snapshot()
+            return Response(status: .ok, headers: [.contentType: "application/json"],
+                            body: .init(byteBuffer: ByteBuffer(string: try snapshot.json())))
+        }
+        for (path, event) in [("/session/start", "SessionStart"), ("/session/stop", "Stop"),
+                              ("/session/end", "SessionEnd"), ("/tool/pre", "PreToolUse"), ("/tool/post", "PostToolUse")] {
+            router.post(RouterPath(path)) { request, _ -> Response in
+                let buffer = try await request.body.collect(upTo: 64 * 1024)
+                guard let body = try JSONSerialization.jsonObject(with: Data(buffer: buffer)) as? [String: Any] else {
+                    return try Self.json(ErrorResponse("Invalid JSON"), status: .badRequest)
+                }
+                await LiveSessions.shared.hook(event, body: body)
+                return Response(status: .noContent)
+            }
+        }
+
         // POST /speak — agent-written TTS enqueue
         router.post("/speak") { request, _ -> Response in
             return try await Self.handleSpeak(
@@ -256,8 +274,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.handleSettingsGet()
         }
 
-        // POST /settings — update config (mute, expletives, canon, overlay
-        // toggles, native voice). No secrets pass through here: the app is
+        // POST /settings — update voice preferences. No secrets pass through here: the app is
         // 100% local macOS `say`, so there is no API key to store.
         router.post("/settings") { request, _ -> Response in
             return try await Self.handleSettingsPost(
@@ -336,6 +353,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         else {
             return try Self.json(ErrorResponse("Invalid JSON — need agent_id"), status: .badRequest)
         }
+        await LiveSessions.shared.hook("SubagentStart", body: body)
         let rawCategory = (body["category"] as? String).flatMap {
             $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0.lowercased()
         } ?? "atlas"
@@ -372,6 +390,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.json(ErrorResponse("Invalid JSON — need agent_id"), status: .badRequest)
         }
 
+        await LiveSessions.shared.hook("SubagentStop", body: body)
         // Removal is DEFERRED if this drone's line is still speaking (returns
         // false) — the worker broadcasts the trimmed set when the speech ends, so
         // the drone doesn't vanish mid-sentence. Either way the snapshot below is
@@ -487,6 +506,8 @@ final class PulsarHTTPServer: @unchecked Sendable {
         audioQueue: AudioQueueActor,
         sseBroadcaster: SSEBroadcaster
     ) async throws -> Response {
+        let clientStream = await sseBroadcaster.makeStream()
+        let sessionsJSON = try await LiveSessions.shared.snapshot().json()
         let state = await audioQueue.statusSnapshot(limit: 20)
         let stateJSON = try Self.jsonString(state)
         // Replay the current in-flight drones too, so a RECONNECTING UI rebuilds
@@ -494,12 +515,12 @@ final class PulsarHTTPServer: @unchecked Sendable {
         // when the stream dropped.
         let drones = await audioQueue.inFlightDronesSnapshot()
         let dronesJSON = (try? Self.jsonString(DronesInFlightPayload(drones: drones))) ?? "{\"drones\":{}}"
-        let clientStream = await sseBroadcaster.makeStream()
 
         let bodyStream = AsyncStream<ByteBuffer> { continuation in
             let task = Task {
                 continuation.yield(ByteBuffer(string: Self.ssePayload(event: "connected", json: "{}")))
                 continuation.yield(ByteBuffer(string: Self.ssePayload(event: "state", json: stateJSON)))
+                continuation.yield(ByteBuffer(string: Self.ssePayload(event: "sessions", json: sessionsJSON)))
                 continuation.yield(ByteBuffer(string: Self.ssePayload(event: "drones_in_flight", json: dronesJSON)))
 
                 for await payload in clientStream {
@@ -719,10 +740,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
 
         guard update.muted != nil ||
                 update.expletives_enabled != nil ||
-                update.canon_enabled != nil ||
-                update.floating_head_enabled != nil ||
-                update.subtitles_enabled != nil ||
-                update.show_active_agents != nil
+                update.canon_enabled != nil
         else {
             return try Self.json(ErrorResponse("No fields to update"), status: .badRequest)
         }
@@ -751,15 +769,6 @@ final class PulsarHTTPServer: @unchecked Sendable {
             }
             if let canon = update.canon_enabled {
                 try config.set("PULSAR_CANON_ENABLED", value: canon ? "1" : "0")
-            }
-            if let floatingHead = update.floating_head_enabled {
-                try config.set("PULSAR_FLOATING_HEAD", value: floatingHead ? "1" : "0")
-            }
-            if let subtitles = update.subtitles_enabled {
-                try config.set("PULSAR_SUBTITLES", value: subtitles ? "1" : "0")
-            }
-            if let showAgents = update.show_active_agents {
-                try config.set("PULSAR_SHOW_AGENTS", value: showAgents ? "1" : "0")
             }
             // No native_voice write path: Kokoro is the only engine, and per-drone
             // voices come from KokoroVoiceClient.droneVoices, not a user-set macOS
@@ -1082,9 +1091,6 @@ final class PulsarHTTPServer: @unchecked Sendable {
             muted: config.isMuted,
             expletives_enabled: config.expletivesEnabled,
             canon_enabled: config.canonEnabled,
-            floating_head_enabled: config.floatingHeadEnabled,
-            subtitles_enabled: config.subtitlesEnabled,
-            show_active_agents: config.showActiveAgents,
             voice_engine: VoiceEngine.active.rawValue,
             kokoro_supported: KokoroVoiceClient.isSupported,
             kokoro_installed: KokoroVoiceClient.isInstalled()
@@ -1093,7 +1099,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
 
     /// Display name of the speaking session, trimmed and length-capped. It is
     /// rendered as a pill under the speaker, so a runaway title can't grow the
-    /// floating panel — 80 chars is already far past what the pill shows.
+    /// agent bar — 80 chars is already far past what the pill shows.
     nonisolated private static func sanitizedSessionName(_ raw: Any?) -> String? {
         guard let s = (raw as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
@@ -1339,9 +1345,6 @@ private struct SettingsResponse: Encodable, Sendable {
     let muted: Bool
     let expletives_enabled: Bool
     let canon_enabled: Bool
-    let floating_head_enabled: Bool
-    let subtitles_enabled: Bool
-    let show_active_agents: Bool
     /// Which synthesiser is ACTUALLY live (`VoiceEngine.active`, i.e. already
     /// degraded to "native" if Kokoro is selected but not installed) — so a caller
     /// never has to infer it from the raw config.
@@ -1354,7 +1357,4 @@ private struct SettingsUpdateRequest: Decodable, Sendable {
     let muted: Bool?
     let expletives_enabled: Bool?
     let canon_enabled: Bool?
-    let floating_head_enabled: Bool?
-    let subtitles_enabled: Bool?
-    let show_active_agents: Bool?
 }

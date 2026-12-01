@@ -86,7 +86,7 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
 actor RoutingFlowReader {
     static let shared = RoutingFlowReader()
 
-    private struct Record {
+    struct Record: Sendable {
         let id: String
         let title: String
         let cliIDs: [String]
@@ -98,6 +98,8 @@ actor RoutingFlowReader {
         let status: String?
         let isArchived: Bool
         let routine: String?
+        let startedAt: Date?
+        let droneCategory: String?
     }
     /// IDs always win over names. A name is evidence only when it identifies
     /// exactly one desktop session; duplicate titles must never merge sessions.
@@ -383,12 +385,19 @@ actor RoutingFlowReader {
                 lastActivityAt: activity.map { Date(timeIntervalSince1970: $0 / 1000) },
                 status: readableStatus,
                 isArchived: raw["isArchived"] as? Bool ?? false,
-                routine: ScheduledRun.routine(in: raw))
+                routine: ScheduledRun.routine(in: raw),
+                startedAt: (raw["createdAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) },
+                droneCategory: raw["agent"] as? String)
             records[url.path] = CachedRecord(modified: modified, size: size, record: record)
             result.append(record)
         }
         records = records.filter { paths.contains($0.key) }
         return result
+    }
+
+    /// Shared cached desktop parser for the live session engine.
+    func desktopRecords() -> [Record] {
+        sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"))
     }
 
     /// Index once per poll, including worktree transcripts, rather than walking

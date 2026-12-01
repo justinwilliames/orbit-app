@@ -19,7 +19,7 @@ final class SpeechRevealTests: XCTestCase {
     }
 
     @MainActor
-    func testPlaybackRevealAndFullFiveLineHistory() throws {
+    func testPlaybackRevealAndFullFiftyLineHistory() throws {
         let playback = PlaybackState()
         func event(_ id: Int, type: String = "speak", offset: Double = 0) throws -> VoiceActiveEvent {
             let data = try JSONSerialization.data(withJSONObject: [
@@ -35,10 +35,10 @@ final class SpeechRevealTests: XCTestCase {
         XCTAssertEqual(playback.revealedText, playback.currentText)
         try playback.updateFromVoiceActive(event(1, offset: 1))
         XCTAssertEqual(playback.revealedText, "a  lengthier")
-        for id in 2...6 { try playback.updateFromVoiceActive(event(id)) }
-        XCTAssertEqual(playback.recentLines.count, 5)
+        for id in 2...56 { try playback.updateFromVoiceActive(event(id)) }
+        XCTAssertEqual(playback.recentLines.count, 50)
         XCTAssertTrue(playback.recentLines.allSatisfy { $0.text == "a  lengthier\nend!" })
-        try playback.updateFromVoiceActive(event(6, type: "idle"))
+        try playback.updateFromVoiceActive(event(56, type: "idle"))
         XCTAssertFalse(playback.isPlaying)
     }
 
@@ -73,13 +73,13 @@ final class SpeechRevealTests: XCTestCase {
 
     func testSpeakerComesOnlyFromTheLinesOwnAgent() {
         // A plain line right after a Sentinel line is Pulsar, not Sentinel.
-        XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: true, agent: nil, last: "sentinel"), "pulsar")
-        XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: true, agent: "", last: "sentinel"), "pulsar")
-        XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: true, agent: "atlas", last: "pulsar"), "atlas")
+        XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: true, agent: nil, last: "sentinel"), "pulsar")
+        XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: true, agent: "", last: "sentinel"), "pulsar")
+        XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: true, agent: "atlas", last: "pulsar"), "atlas")
         for drone in ["voyager", "sentinel", "nova", "nebula", "echo", "atlas", "iris", "meridian", "vector"] {
-            XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: true, agent: drone, last: "pulsar"), drone)
+            XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: true, agent: drone, last: "pulsar"), drone)
         }
         // After the line ends, the panel keeps the speaker it just showed.
-        XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: false, agent: nil, last: "nebula"), "nebula")
+        XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: false, agent: nil, last: "nebula"), "pulsar")
     }
 }

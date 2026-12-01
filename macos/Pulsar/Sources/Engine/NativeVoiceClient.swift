@@ -156,7 +156,7 @@ enum NativeVoiceClient {
         return resolved(base: DroneRegistry.voice(for: category))
     }
 
-    /// Resolve a base voice but GUARANTEE it speaks English. The floating heads
+    /// Resolve a base voice but GUARANTEE it speaks English. The agent portraits
     /// are English-only: if a base name resolves to a non-English voice — or can't
     /// be verified as English (e.g. an ambiguous name that `say` might bind to a
     /// non-English / Siri variant) — fall back to Pulsar's Daniel rather than let a

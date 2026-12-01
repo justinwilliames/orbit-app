@@ -32,7 +32,7 @@ No API key required. Optional shell overrides:
 
 ## Voice — on-device Kokoro, free, no key
 
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register.
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register.
 
 `VoiceEngine` has ONE case: `.kokoro`. TTS synthesises to WAV via the bundled Kokoro-82M weights and plays via `afplay`. Free, unlimited, no network. If the weights are absent the app says so and offers the download — it never substitutes a voice nobody cast.
 
@@ -73,14 +73,9 @@ caller involvement (override with `--session NAME` / `--session-ref ID`):
   `CLAUDE_CODE_SESSION_ID`.
 
 The daemon carries both through the queue into `voice_active`, `/queue` and
-`/history`. On the floating panel the name is a **hover reveal**: point at the
-speaking drone's face and a nameplate fades in on its lower edge. Clicking the
-face or the plate routes its session through `SessionLink` inside Pulsar. Sub-agents
-inherit the env, so a drone attributes to — and clicks through to — its parent session.
-
-Hover uses an explicit `.activeAlways` `NSTrackingArea` (`HoverTracker`), not
-SwiftUI's `.onHover`: Pulsar is a background app with a non-activating panel, so
-hover has to work while another app is frontmost.
+`/history`. The permanent left agent bar shows the speaker, the last 50 spoken
+lines, and live local sessions. Session rows route through `SessionLink` inside
+Pulsar; sub-agent rows open their parent session. Collapse or expand with ⌘⇧A.
 
 ## Command Centre
 

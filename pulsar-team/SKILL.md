@@ -43,7 +43,7 @@ Make these explicit at the top of your first response (including whether Meridia
 
 Nine drones, plus one optional specialist (Meridian, §1.9, summoned only by `--with-legal`). Each is a Pulsar character carrying a distinct review lens, scar, set of instruments, and taste. Each has a `model_preference` — a hint for the pre-spawn triage (§3), not a hard rule.
 
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register.
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register.
 
 Before composing a drone line or writing its seat/spawn prompt, run
 `python3 ~/.claude/skills/pulsar/scripts/cast-data.py <category>` (in a source

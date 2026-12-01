@@ -17,7 +17,6 @@ enum AppearanceOverride: String {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var floatingPanel: FloatingPanelController?
     private var httpServer: PulsarHTTPServer?
     private var terminationSignal: DispatchSourceSignal?
     private var aboutWindow: NSWindow?
@@ -46,29 +45,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Bundle.main.object(forInfoDictionaryKey: "PulsarPrivateDistribution") as? Bool ?? false
     }
 
-    // Tail after audio finishes — the head holds ~5s so there's a beat to read
-    // the caption, then fades out (a longer hover reads as the speaker
-    // overstaying). The caption linger in FloatingHeadsView is set LONGER than
-    // this + the 0.9s fade on purpose, so the subtitle stays visible through the
-    // fade and dissolves with the head rather than snapping out first.
-    private static let tailAfterIdle: TimeInterval = 5.0
-    // Absolute ceiling on visibility, measured from when the panel was
-    // first shown. Hard belt-and-braces against a dropped/missed idle SSE
-    // event leaving the portrait stuck on screen forever. Generous enough to
-    // cover a long line + the 10s read tail.
-    private static let maxVisibleDuration: TimeInterval = 45.0
-    private var hideWorkItem: DispatchWorkItem?
-    /// True while the panel is mid fade-out, so a new line can abort it.
-    private var isFadingOut = false
-    private var maxVisibleWorkItem: DispatchWorkItem?
-
     /// Fires BEFORE the SwiftUI scenes (the MenuBarExtra status item) are
     /// created, so this is the right place to bail on a duplicate launch — the
-    /// doomed process exits before it can install a second menu-bar glyph, draw
-    /// the floating overlay, or clash on the HTTP port. See SingleInstanceGuard.
+    /// doomed process exits before it can install a second menu-bar glyph or
+    /// clash on the HTTP port. See SingleInstanceGuard.
     func applicationWillFinishLaunching(_ notification: Notification) {
         guard SingleInstanceGuard.acquire() else {
-            NSLog("[Pulsar] duplicate launch — deferring to the instance that already holds the lock; exiting so only one overlay + one server remain")
+            NSLog("[Pulsar] duplicate launch — deferring to the instance that already holds the lock; exiting so only one menu item + one server remain")
             // exit(0), not NSApp.terminate: terminate runs the full AppKit
             // teardown cycle (and can still momentarily realise the status
             // item); exit(0) is immediate and clean. It's a *successful* exit,
@@ -131,12 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        floatingPanel = FloatingPanelController(viewModel: viewModel)
-
-        commandCentre.onSurfaceChanged = { [weak self] in self?.updateSpeechSurface() }
-        viewModel.onPlaybackChanged = { [weak self] isActive in
-            self?.updateFloatingPanel(isActive: isActive)
-        }
+        LiveSessionStore.shared.start()
 
         viewModel.onDronesChanged = { [weak self] in self?.agentStore.refresh() }
         viewModel.connect()
@@ -155,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        NSLog("[Pulsar] AppDelegate finished launching, floatingPanel=\(floatingPanel != nil), SSE connecting, httpServer on \(PulsarHTTPServer.migrationPort)")
+        NSLog("[Pulsar] AppDelegate finished launching, HTTP server on \(PulsarHTTPServer.migrationPort)")
 
         // Launching Pulsar opens the Command Centre, not just the menu-bar item. After a
         // crash (no clean-exit marker: the LaunchAgent restarted us) it opens without taking
@@ -222,140 +200,4 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         aboutWindow = window
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { updateSpeechSurface() }
-    func applicationDidResignActive(_ notification: Notification) { updateSpeechSurface() }
-
-    private func updateSpeechSurface() {
-        let next = commandCentre.speechSurface
-        let handoff = viewModel.speechSurface.handoff(to: next, isPlaying: viewModel.playback.isPlaying)
-        // Ordering out is immediate: a focus handoff must never fade over the strip.
-        if next == .strip { concealFloatingPanel() }
-        viewModel.speechSurface = next
-        if handoff == .floatingHead || (next == .floatingHead && viewModel.panelShouldBeVisible) {
-            updateFloatingPanel(isActive: true)
-        }
-    }
-
-    private func concealFloatingPanel() {
-        hideWorkItem?.cancel()
-        hideWorkItem = nil
-        maxVisibleWorkItem?.cancel()
-        maxVisibleWorkItem = nil
-        isFadingOut = false
-        floatingPanel?.orderOut(nil)
-        floatingPanel?.alphaValue = 1
-    }
-
-    private func updateFloatingPanel(isActive: Bool) {
-        guard let panel = floatingPanel else {
-            NSLog("[Pulsar] updateFloatingPanel called but panel is nil")
-            return
-        }
-
-        // The user's head toggle still wins; otherwise the strip owns lines while
-        // Command Centre is frontmost.
-        guard PulsarConfig.shared.floatingHeadEnabled else {
-            if panel.isVisible { hidePanel(reason: "floating-head-disabled") }
-            return
-        }
-        guard viewModel.speechSurface == .floatingHead else {
-            concealFloatingPanel()
-            return
-        }
-
-        NSLog("[Pulsar] updateFloatingPanel isActive=\(isActive) wasVisible=\(panel.isVisible)")
-        if isActive {
-            hideWorkItem?.cancel()
-            hideWorkItem = nil
-            if isFadingOut {
-                // A new line arrived mid fade-out — abort it and restore him.
-                isFadingOut = false
-                panel.alphaValue = 1
-            }
-            if !panel.isVisible {
-                panel.alphaValue = 1
-                panel.positionOnScreen()
-                // orderFrontRegardless bypasses macOS 26's stricter activation
-                // rules for non-activating panels — orderFront alone can be
-                // ignored when the app has LSUIElement=true and no key window.
-                panel.orderFrontRegardless()
-                NSLog("[Pulsar] Panel ordered front at \(panel.frame)")
-                scheduleMaxVisible()
-            }
-        } else {
-            scheduleHide()
-        }
-    }
-
-    private func scheduleHide() {
-        hideWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.hidePanel(reason: "tail-after-idle")
-            }
-        }
-        hideWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.tailAfterIdle, execute: item)
-    }
-
-    /// Hard ceiling — if anything goes wrong with SSE idle events, this
-    /// kicks the panel off screen after maxVisibleDuration regardless.
-    private func scheduleMaxVisible() {
-        maxVisibleWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                // The ceiling is a safety net for a STUCK panel (a dropped idle
-                // event leaving the overlay up forever) — NOT a cap on legitimate
-                // activity. If participants are genuinely still present (a running
-                // sub-agent drone, or Pulsar mid-line), don't yank the panel; just
-                // re-arm the ceiling. Yanking an active panel was the bug that left
-                // voices playing into a dark screen: the panel hid, the view model
-                // never learned, and with drones permanently present no show edge
-                // could re-fire. Only hide when nothing should be visible anymore.
-                if self.viewModel.panelShouldBeVisible {
-                    self.scheduleMaxVisible()
-                } else {
-                    self.hidePanel(reason: "max-visible-ceiling")
-                }
-            }
-        }
-        maxVisibleWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxVisibleDuration, execute: item)
-    }
-
-    private func hidePanel(reason: String) {
-        hideWorkItem?.cancel()
-        hideWorkItem = nil
-        maxVisibleWorkItem?.cancel()
-        maxVisibleWorkItem = nil
-        guard let panel = floatingPanel, panel.isVisible else {
-            floatingPanel?.orderOut(nil)
-            viewModel.playback.currentVoice = nil
-            viewModel.playback.currentText = nil
-            viewModel.playback.currentAgentCategory = nil
-            floatingPanel?.resetToBaseSize()
-            viewModel.panelWasHidden()
-            return
-        }
-        // Slow, gentle fade rather than a snap: animate the whole panel's alpha to
-        // 0, then order it out, clear state, and reset alpha + footprint — unless a
-        // new line revived him mid-fade (the isFadingOut guard). Tune `duration`.
-        isFadingOut = true
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.9
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            guard let self, self.isFadingOut else { return }
-            self.isFadingOut = false
-            panel.orderOut(nil)
-            panel.alphaValue = 1
-            self.viewModel.playback.currentVoice = nil
-            self.viewModel.playback.currentText = nil
-            panel.resetToBaseSize()
-            self.viewModel.panelWasHidden()
-        }
-        NSLog("[Pulsar] Panel hidden (\(reason))")
-    }
 }

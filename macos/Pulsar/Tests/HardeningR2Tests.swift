@@ -396,15 +396,52 @@ extension HardeningR2Tests {
 }
 
 extension HardeningR2Tests {
-    func testLongSpeechKeepsReservedHeight() throws {
+    func testLongSpeechKeepsAgentBarWidth() async throws {
         let model = DashboardViewModel()
-        model.speechSurface = .strip
-        for speaking in [false, true] {
-                model.playback.isPlaying = speaking
-                model.playback.currentText = String(repeating: "A long utterance that must never move a card. ", count: 50)
-                let view = SpeakingStrip(viewModel: model).frame(width: 600)
-                let renderer = ImageRenderer(content: view)
-                XCTAssertEqual(try XCTUnwrap(renderer.nsImage).size.height, 28)
+        let suite = "AgentBarTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let category = DroneRegistry.drones.first { $0.category != "pulsar" }!.category
+        for _ in 0..<4 {
+            let event = try JSONSerialization.data(withJSONObject: ["id": UUID().uuidString, "type": "speak",
+                "agent": category, "text": "Reviewing the changes and checking the project tests.", "duration": 5])
+            model.playback.updateFromVoiceActive(try JSONDecoder().decode(VoiceActiveEvent.self, from: event))
+        }
+        model.playback.elapsed = 5
+        let parent = UUID().uuidString
+        let rows = [LiveSession(id: parent, title: "🛠 Build project", state: .tool, tool: "Bash", status: "Checking project tests",
+                                startedAt: Date(), lastActivityAt: Date(), live: true),
+                    LiveSession(id: parent + "/agent-" + UUID().uuidString, parentId: parent, title: "Review changes", droneCategory: category,
+                                state: .waiting_on_user, status: "Ready for review", startedAt: Date(), lastActivityAt: Date(), live: true)]
+        let sessions = LiveSessionStore(snapshot: LiveSessionsSnapshot(sessions: rows))
+        for width in [260.0, 420.0] {
+            for expanded in [true, false] {
+                for speaking in [false, true] {
+                    defaults.set(width, forKey: "agentBar.width")
+                    defaults.set(expanded, forKey: "agentBar.expanded")
+                    model.playback.isPlaying = speaking
+                    let view = AgentBar(viewModel: model, sessions: sessions).frame(height: 720)
+                        .defaultAppStorage(defaults).environment(\.colorScheme, .dark)
+                    let renderer = ImageRenderer(content: view)
+                    let image = try XCTUnwrap(renderer.nsImage)
+                    XCTAssertEqual(image.size.width, expanded ? width + 4 : 44)
+                    if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
+                        // Native hosting captures platform scroll views omitted by ImageRenderer.
+                        let host = NSHostingView(rootView: view)
+                        let window = NSWindow(contentRect: NSRect(origin: .zero, size: image.size), styleMask: [.borderless], backing: .buffered, defer: false)
+                        window.contentView = host
+                        host.frame = NSRect(origin: .zero, size: image.size)
+                        host.layoutSubtreeIfNeeded()
+                        try await Task.sleep(nanoseconds: 50_000_000)
+                        host.layoutSubtreeIfNeeded()
+                        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                        host.cacheDisplay(in: host.bounds, to: bitmap)
+                        window.orderOut(nil)
+                        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory)
+                            .appendingPathComponent("agent-bar-\(Int(width))-\(expanded ? "expanded" : "rail")-\(speaking ? "speaking" : "idle").png"))
+                    }
+                }
+            }
         }
     }
     func testCommandCentreRendersCompactAndNormalWidthsInBothAppearances() throws {

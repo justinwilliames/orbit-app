@@ -51,7 +51,7 @@ Window minimum 640pt. Content inset 20pt. The Slack panel is a right column (def
 - A unified toolbar with the window's own title area. Leading: the Pulsar mark (22pt, monochrome, like Orbit's nav logo). Centre: a segmented control with text labels, **Orchestrator · Missions · Command Centre**, and the Waiting on you count as a badge on Missions. Trailing group: Voice, Slack (Slack's own app icon plus an unread badge), Settings (gear opens a sheet).
 - Cmd-1/2/3 switch areas; Cmd-\ toggles Slack; Cmd-, opens Settings; Cmd-R reloads the visible web panel.
 - The window title is the current area name. The Command Centre tab and window title both use **Command Centre**; the core has no visible text label.
-- The speaking strip lives under the toolbar as a 28pt line, slim when quiet. When a drone speaks it expands to its portrait, name and role, and the line.
+- The permanent left agent bar contains the speaker portrait, transcript and live sessions. Its persisted width is 260–420pt, with a 44pt collapsed rail and ⌘⇧A toggle.
 
 ## Components
 - **SegmentedNav:** 28pt tall, radius 8, fill track; selected segment raised (surface plus border plus a 1px accent underline in dark). 200ms curve.
@@ -88,6 +88,6 @@ The Home tab (behind a flag), the Needs you tab (merged into Missions), legend c
 - **U2/E2 (adopted):** card detail is a nonmodal inspector. Below 1100pt window width it replaces the Slack column while open, and Slack returns when it closes.
 - **E3 (adopted):** register the fonts at launch and verify each family name resolves. If WOFF2 registration fails, fall back to the system font and log it; no silent substitution.
 - **B1 (overruled, reason):** the owner explicitly asked for a constant, illustrative stream. It stays, honestly weighted: the packet count comes from real hops in the last 10 minutes, real hops are brighter, a subtle ambient core motion (slow orbit, gentle pulse) always runs while the Command Centre is visible, with packets layered on top only from real activity; the timeline pauses only when the tab is hidden or under Reduce Motion; and an accessible list of active sessions sits beside it.
-- **U5 (overruled):** the owner asked for the speaking strip. It stays slim (28pt) and expands in place without shifting content (an overlay, not a reflow).
+- **U5 (superseded):** speech and live sessions now occupy the permanent, resizable left agent bar.
 
 The command layer is Orchestrator → core only: no You node. The portrait is centred horizontally with one straight link down and its own keep-out circle. Core and toolbar use the transparent 1024px white Orbit mark in both modes (template-tinted textPrimary in light mode), without a plate or clip. The Orchestrator portrait keeps its rounded clip.

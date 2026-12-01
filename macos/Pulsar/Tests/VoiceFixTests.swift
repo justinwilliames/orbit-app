@@ -70,7 +70,7 @@ final class VoiceFixTests: XCTestCase {
         for speaker in DroneRegistry.drones {
             let c = speaker.category
             XCTAssertEqual(PlaybackState.resolvedCategory(c), c)
-            XCTAssertEqual(SpeakingPanel.resolvedCategory(c), c)
+            XCTAssertEqual(AgentBar.resolvedCategory(c), c)
             XCTAssertEqual(SeatMarkIdentity(category: c).portraitCategory, c)
             XCTAssertEqual(DroneFace.portraitResourceName(for: c), speaker.portraitAsset)
             XCTAssertEqual(PortraitView.frameSet(for: c), c)

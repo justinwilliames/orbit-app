@@ -143,7 +143,7 @@ struct RosterView: View {
         )
     }
 
-    /// The character's portrait, clipped to the same squircle the floating head
+    /// The character's portrait, clipped to the shared portrait squircle
     /// uses, with its signature colour glow. Falls back to a coloured monogram if
     /// the frame image is missing.
     @ViewBuilder

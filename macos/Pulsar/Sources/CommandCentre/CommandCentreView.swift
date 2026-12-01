@@ -4,6 +4,7 @@ import SwiftUI
 struct CommandCentreView: View {
     enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Missions", commandCentre = "Command Centre" }
 
+    @ObservedObject private var liveSessions = LiveSessionStore.shared
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var setup: SetupModel
@@ -22,6 +23,9 @@ struct CommandCentreView: View {
     @State private var waitingRequest = 0
     @StateObject private var workload = WorkloadPresentation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("agentBar.expanded") private var agentBarExpanded = true
+    @AppStorage("agentBar.width") private var agentBarWidth = 300.0
+    private var barWidth: CGFloat { agentBarExpanded ? AgentBar.clampedWidth(agentBarWidth) + 4 : 44 }
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
@@ -39,7 +43,7 @@ struct CommandCentreView: View {
     }
 
     private var panesWidth: CGFloat {
-        windowWidth - (sideInspector ? DesignTokens.Layout.inspector + DesignTokens.Space.sm : 0)
+        windowWidth - barWidth - (sideInspector ? DesignTokens.Layout.inspector + DesignTokens.Space.sm : 0)
             - (slackVisible && !onboarding ? DesignTokens.Layout.dividerHitArea : 0)
     }
 
@@ -83,6 +87,7 @@ struct CommandCentreView: View {
             Divider()
             GeometryReader { geometry in
                 HStack(spacing: 0) {
+                    AgentBar(viewModel: viewModel, sessions: liveSessions)
                     ZStack {
                         RetainedTabStack(selection: onboarding ? .chief : tab, orchestratorVisible: chiefVisible,
                             orchestrator: ChiefOfStaffPanel(model: .shared)
@@ -106,15 +111,14 @@ struct CommandCentreView: View {
                         .overlay(TabFrameProbe(tab: "Slack").allowsHitTesting(false))
                         .environment(\.webPanelVisible, slackVisible)
                         // Keep a usable WebKit viewport even when the outer slot collapses.
-                        .frame(width: onboarding || compactSlack ? geometry.size.width : currentSlackWidth)
-                        .frame(width: slackVisible ? (onboarding || compactSlack ? geometry.size.width : currentSlackWidth) : 0)
+                        .frame(width: slackVisible ? (onboarding || compactSlack ? max(0, geometry.size.width - barWidth) : currentSlackWidth) : 0)
                         .opacity(slackVisible ? 1 : 0)
                         .allowsHitTesting(slackVisible)
                         .accessibilityHidden(!slackVisible)
                         .clipped()
                     if let item = workload.selection {
                         WorkloadInspector(item: item, store: store, presentation: workload)
-                            .frame(width: sideInspector ? DesignTokens.Layout.inspector : geometry.size.width - 16)
+                            .frame(width: sideInspector ? DesignTokens.Layout.inspector : geometry.size.width - barWidth - 16)
                             .padding(.vertical, DesignTokens.Space.sm)
                             .padding(.trailing, DesignTokens.Space.sm)
                             .frame(width: inspectorVisible ? nil : 0)
@@ -129,8 +133,6 @@ struct CommandCentreView: View {
                 .onAppear { windowWidth = geometry.size.width }
                 .onChange(of: geometry.size.width) { _, width in windowWidth = width }
             }
-            // Speech overlays the content; action outcomes live in the activity log.
-            .overlay(alignment: .topLeading) { SpeakingPanel(viewModel: viewModel) }
         }
         .background {
             Button("Reload panel") { reloadPanel()
@@ -600,12 +602,6 @@ struct AgentRow: View {
 @MainActor
 final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuItemValidation {
     private var window: NSWindow?
-    var onSurfaceChanged: (() -> Void)?
-    var speechSurface: SpeechSurface {
-        SpeechSurface.current(windowIsKey: window?.isKeyWindow == true,
-                              appIsActive: NSApp.isActive,
-                              windowVisible: window?.isVisible == true && window?.isMiniaturized == false)
-    }
     private let store: AgentMapStore
     private let viewModel: DashboardViewModel
     private let slack = SlackWebModel.shared
@@ -706,14 +702,9 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         NotificationCenter.default.post(name: CommandCentreView.navigate, object: sender.title)
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { onSurfaceChanged?() }
-    func windowDidResignKey(_ notification: Notification) { onSurfaceChanged?() }
-    func windowDidMiniaturize(_ notification: Notification) { onSurfaceChanged?() }
-    func windowDidDeminiaturize(_ notification: Notification) { onSurfaceChanged?() }
 
     func windowWillClose(_ notification: Notification) {
         window?.orderOut(nil)
-        onSurfaceChanged?()
         store.windowClosed()
         if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
             AppLedger.panel(surface: "slack", visible: false)

@@ -626,62 +626,6 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .tracking(0.5)
 
-            HStack(alignment: .top, spacing: 10) {
-                Toggle("", isOn: floatingHeadEnabledBinding)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Floating head")
-                        .font(.caption.weight(.medium))
-                    Text("Show the animated Pulsar head on screen when it speaks.")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-
-            HStack(alignment: .top, spacing: 10) {
-                Toggle("", isOn: subtitlesEnabledBinding)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Show subtitles")
-                        .font(.caption.weight(.medium))
-                    Text(viewModel.settings?.floatingHeadEnabled == false
-                         ? "Requires Floating Head — enable above."
-                         : "Read along — show the line Pulsar is speaking in a caption below the head.")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            // Subtitles ride on the head — no head, nothing to caption.
-            .disabled(viewModel.settings?.floatingHeadEnabled == false)
-
-            HStack(alignment: .top, spacing: 10) {
-                Toggle("", isOn: showActiveAgentsBinding)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Show active agents")
-                        .font(.caption.weight(.medium))
-                    Text(viewModel.settings?.floatingHeadEnabled == false
-                         ? "Requires Floating Head — enable above."
-                         : "Show the sub-agent drones swarming around Pulsar while they run. Off shows only Pulsar.")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            // The swarm rides on the head — no head, nothing to orbit.
-            .disabled(viewModel.settings?.floatingHeadEnabled == false)
-
             Text("REGISTER")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -704,27 +648,6 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
         }
-    }
-
-    private var floatingHeadEnabledBinding: Binding<Bool> {
-        Binding(
-            get: { viewModel.settings?.floatingHeadEnabled ?? true },
-            set: { newValue in Task { await viewModel.setFloatingHeadEnabled(newValue) } }
-        )
-    }
-
-    private var subtitlesEnabledBinding: Binding<Bool> {
-        Binding(
-            get: { viewModel.settings?.subtitlesEnabled ?? true },
-            set: { newValue in Task { await viewModel.setSubtitlesEnabled(newValue) } }
-        )
-    }
-
-    private var showActiveAgentsBinding: Binding<Bool> {
-        Binding(
-            get: { viewModel.settings?.showActiveAgents ?? true },
-            set: { newValue in Task { await viewModel.setShowActiveAgents(newValue) } }
-        )
     }
 
     private var expletivesBinding: Binding<Bool> {

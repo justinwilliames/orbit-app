@@ -49,7 +49,7 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     var depth: Int
     let role: Role
     let region: String?
-    let state: State
+    var state: State
     let detail: String
     /// Complete supplied report fields, kept separately from the short board summary.
     var sourceReport: String = ""
@@ -217,6 +217,24 @@ struct AgentMapSnapshot: Equatable, Sendable {
 
     func runningSessions(tucked: (String) -> Bool) -> [AgentNode] {
         activeScope(tucked: tucked).filter { $0.state == .running }
+    }
+
+    func applyingLive(_ live: LiveSessionsSnapshot) -> AgentMapSnapshot {
+        let active = Dictionary(uniqueKeysWithValues: live.live.map { ($0.id, $0) })
+        func fill(_ value: AgentNode) -> AgentNode {
+            var node = value
+            if let row = active[node.id] {
+                node.state = row.state == .waiting_on_user ? .waiting : .running
+            } else if node.state == .running { node.state = .idle }
+            node.children = node.children.map(fill)
+            node.olderRuns = node.olderRuns.map(fill)
+            return node
+        }
+        var out = self
+        out.workloadNodes = workloadNodes.map(fill)
+        out.sections = sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill), color: $0.color) }
+        out.chiefOfStaff = chiefOfStaff.map(fill)
+        return out
     }
 
     var stalledCount: Int { requestNodes.filter { $0.state == .stalled }.count }
@@ -926,7 +944,8 @@ final class AgentMapStore: ObservableObject {
         let snap = await Task.detached(priority: priority) { reader.build() }.value
         let drones = await DaemonAPI().fetchDrones()
         let codexProcesses = await codexProbe.processes()
-        apply(Self.attach(drones, to: snap, codexProcesses: codexProcesses))
+        let live = await LiveSessions.shared.snapshot()
+        apply(Self.attach(drones, to: snap.applyingLive(live), codexProcesses: codexProcesses))
     }
 
     func stop() {

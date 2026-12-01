@@ -1,4 +1,4 @@
 {
-  "id": "2026-12-01-live-sessions-fix",
-  "summary": "Fixed: the Command Centre map now shows every session that's working, not just a few. It reads each session's live transcript, across all your accounts."
+  "id": "2026-12-01-agent-bar",
+  "summary": "New: a permanent agent bar left of the Orchestrator: who's speaking, what they said, and every live session with one line on what it's doing. Click a row to open it. ⌘⇧A collapses it. The floating heads are gone."
 }

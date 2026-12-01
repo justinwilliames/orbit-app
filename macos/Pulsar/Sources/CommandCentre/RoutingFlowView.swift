@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The routing reader owns membership; session metadata only enriches its cards.
 struct RoutingFlowView: View {
+    @ObservedObject private var liveSessions = LiveSessionStore.shared
     private let reader = RoutingFlowReader.shared
     @ObservedObject var store: AgentMapStore
     var open: (AgentNode) -> Void = { SessionLink.open($0) }
@@ -13,7 +14,7 @@ struct RoutingFlowView: View {
     private var visible: Bool { mounted && windowVisible }
 
     var body: some View {
-        CommandCentreConstellation(snapshot: snapshot.includingDrones(store.snapshot), metadata: store.snapshot, visible: visible, open: open)
+        CommandCentreConstellation(snapshot: liveSessions.snapshot.applying(to: snapshot.includingDrones(store.snapshot)), metadata: store.snapshot, visible: visible, open: open)
         .background(FlowWindowVisibility { windowVisible = $0 })
         .onAppear { mounted = true }
         .onDisappear { mounted = false }

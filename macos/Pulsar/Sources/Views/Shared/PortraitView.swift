@@ -17,7 +17,7 @@ import SwiftUI
 ///
 /// One robot for all voices (`voiceName` is ignored for the image, kept only for
 /// the fallback monogram + API stability). The external signature is unchanged so
-/// FloatingPortraitView keeps working.
+/// AgentBar uses the same frame source.
 struct PortraitView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -30,6 +30,7 @@ struct PortraitView: View {
     /// Defaults to "pulsar" so existing callers render Pulsar unchanged; a drone
     /// category (e.g. "voyager") swaps in that drone's frames.
     var droneName: String = "pulsar"
+    var animated = true
 
     /// The 5 rendered mouth frames, loaded once (closed → full open).
     @State private var frames: [NSImage]
@@ -37,13 +38,14 @@ struct PortraitView: View {
     @State private var blinkFrame: NSImage?
 
     init(voiceName: String, amplitude: Float, size: CGFloat, voiceColor: Color,
-         portraitManager: PortraitManager, droneName: String = "pulsar") {
+         portraitManager: PortraitManager, droneName: String = "pulsar", animated: Bool = true) {
         self.voiceName = voiceName
         self.amplitude = amplitude
         self.size = size
         self.voiceColor = voiceColor
         self.portraitManager = portraitManager
         self.droneName = droneName
+        self.animated = animated
         _frames = State(initialValue: PortraitView.loadFrames(droneName: droneName))
         _blinkFrame = State(initialValue: Self.image(named: DroneRegistry.speaker(for: droneName).blinkAsset))
     }
@@ -84,13 +86,13 @@ struct PortraitView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
+        TimelineView(.animation(paused: reduceMotion || !animated)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let blink = reduceMotion ? 0 : blinkAmount(now: t)            // 0…1 overlay opacity
+            let blink = reduceMotion || !animated ? 0 : blinkAmount(now: t)            // 0…1 overlay opacity
 
             ZStack {
                 if frames.count == 5 {
-                    frameStack(at: reduceMotion ? 0 : smoothedAmp)
+                    frameStack(at: reduceMotion || !animated ? 0 : smoothedAmp)
 
                     // Blink overlay — the eyes-closed frame faded in briefly over
                     // the (closed) mouth frame during a pause.

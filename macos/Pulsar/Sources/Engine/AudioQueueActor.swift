@@ -1336,7 +1336,7 @@ actor AudioQueueActor {
             "priority": entry.priority,
             "agent": entry.agentCategory as Any,
             // WHICH session this line is speaking from, and the ref that reopens
-            // it. The floating panel renders the name under the speaker and uses
+            // it. The agent bar renders the name under the speaker and uses
             // the ref for click-to-open.
             "session": entry.sessionName as Any,
             "session_ref": entry.sessionRef as Any,

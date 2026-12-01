@@ -23,7 +23,7 @@ When the session hook says voice is active, end the turn with one freshly writte
 {base}/../../scripts/say.sh "<fresh line about current work>"
 ```
 
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register. Do not merely read the written answer aloud. If the app is muted, already speaking, unavailable, or the helper exits non-zero, do not retry or mention the failure unless the user is troubleshooting Pulsar.
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register. Do not merely read the written answer aloud. If the app is muted, already speaking, unavailable, or the helper exits non-zero, do not retry or mention the failure unless the user is troubleshooting Pulsar.
 
 For a subagent voice, use the category supplied by the task when known:
 

@@ -15,7 +15,7 @@ extension Color {
     static let orbitHover = ink.opacity(0.8)
     static let orbitMuted = ink.opacity(0.15)
 
-    /// Pulsar's own drone glow (the floating head, its roster row, subtitles).
+    /// Pulsar's portrait and transcript colour.
     /// An agent colour, like every other drone's, so it keeps its hue.
     static let pulsarGlow = Color(red: 0x63 / 255, green: 0x66 / 255, blue: 0xF1 / 255)
     static let pulsarGlowLight = Color(red: 0x81 / 255, green: 0x8C / 255, blue: 0xF8 / 255)

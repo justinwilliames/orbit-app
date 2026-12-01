@@ -253,3 +253,12 @@ bio/talk/humour/examples, via `scripts/cast-data.py`. Pulsar keeps its own perso
 Speaking portraits are 140 pt, with a 5 pt colour ring and glow. The left panel
 slides away 2.5 seconds after speech ends. Mouth motion follows the playback
 amplitude envelope; only passive blinks use time-based scheduling.
+
+The permanent left agent bar contains the current speaker, the last 50 spoken
+lines and live local Claude sessions. Use ⌘⇧A to collapse it to a rail; drag the
+edge to resize it from 260–420 pt. Live rows use local transcript and hook events,
+expire after two minutes of inactivity, and open in Pulsar when clicked. Scheduled
+runs and router seats are excluded. `/sessions` and the `sessions` event on
+`/events` expose the same token-authenticated snapshot. Status sentences are
+computed locally with no API key. Session termination is unavailable because the
+existing local Stop endpoint controls speech only.
