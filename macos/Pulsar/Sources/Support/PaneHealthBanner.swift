@@ -42,7 +42,7 @@ struct LiveReaderBanner: View {
             }
             Spacer()
             Button("Retry", action: retry)
-        }.font(.caption).padding(8).background(Color.orange.opacity(0.15))
+        }.font(.caption).padding(8).background(DesignTokens.accentTint)
             .accessibilityElement(children: .contain)
     }
 }

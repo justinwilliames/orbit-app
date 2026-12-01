@@ -6,7 +6,7 @@ enum ConnectionStatus: Equatable {
     case connecting
     case connected
 
-    var color: Color { switch self { case .connected: .green; case .connecting: .yellow; case .disconnected: .red } }
+    var color: Color { switch self { case .connected: DesignTokens.done; case .connecting: DesignTokens.waiting; case .disconnected: DesignTokens.danger } }
     var label: String { switch self { case .connected: "Connected"; case .connecting: "Connecting"; case .disconnected: "Disconnected" } }
 }
 

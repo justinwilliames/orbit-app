@@ -76,7 +76,7 @@ struct ClaudeConnectionView: View {
             Text(blocking ? "Connect Claude Code to see your live agents" : "Claude Code").font(.headline)
             if connection.connected {
                 Label("Connected" + (connection.status.subscription.map { " · " + $0 } ?? connection.status.authMethod.map { " · " + $0 } ?? ""), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(DesignTokens.done)
                 if let time = connection.status.verifiedTime { Text("Verified \(time)").font(.caption) }
             } else {
                 Text("Not connected").font(.subheadline)

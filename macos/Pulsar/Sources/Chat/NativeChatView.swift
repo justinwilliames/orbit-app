@@ -103,11 +103,11 @@ struct NativeChatView: View {
                         Text("Defaults to Deny after 60 seconds").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     }
                 }
-            }.padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            }.padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
         case .artifact:
             Button { artifact = entry.url } label: {
                 Label(entry.text, systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading).padding(8)
-            }.buttonStyle(GhostButtonStyle()).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            }.buttonStyle(GhostButtonStyle()).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
         case .mission:
             HStack {
                 Image(systemName: "flag")
@@ -116,7 +116,7 @@ struct NativeChatView: View {
                     Text(entry.detail).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 }
                 Spacer()
-            }.padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            }.padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
         case .notice: Text(entry.text).foregroundStyle(DesignTokens.textSecondary)
         }
     }
@@ -139,7 +139,8 @@ struct ChatMarkdown: NSViewRepresentable {
     }
     func updateNSView(_ view: ChatGlyphTextView, context: Context) {
         view.didDraw = didDraw
-        if view.source != text {
+        if view.source != text || view.theme != ThemeStore.shared.selected {
+            view.theme = ThemeStore.shared.selected
             view.source = text
             view.textStorage?.setAttributedString(Self.markdown(text))
             view.needsDisplay = true
@@ -177,20 +178,21 @@ struct ChatMarkdown: NSViewRepresentable {
             if code { font = .monospacedSystemFont(ofSize: 12, weight: .regular) }
             if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
             if run.inlinePresentationIntent?.contains(.emphasized) == true { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: DesignTokens.nativeColour(.text)]
             if block != previousBlock && !prefix.isEmpty { output.append(NSAttributedString(string: prefix, attributes: attributes)) }
             let piece = NSMutableAttributedString(attributedString: NSAttributedString(AttributedString(parsed[run.range])))
             piece.addAttributes(attributes, range: NSRange(location: 0, length: piece.length))
             output.append(piece)
             previousBlock = block
         }
-        if output.length == 0 { output.append(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])) }
+        if output.length == 0 { output.append(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: DesignTokens.nativeColour(.text)])) }
         return output
     }
 }
 
 final class ChatGlyphTextView: NSTextView {
     var source = ""
+    var theme: ColourTheme?
     var didDraw: (() -> Void)?
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -222,6 +224,8 @@ struct ChatComposer: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let view = scroll.documentView as? ChatComposerTextView else { return }
+        view.textColor = DesignTokens.nativeColour(.text)
+        view.insertionPointColor = DesignTokens.nativeColour(.accentText)
         view.send = send; view.interrupt = interrupt
         if view.composerVisible != focused {
             view.composerVisible = focused

@@ -226,7 +226,7 @@ struct SetupView: View {
         .scrollContentBackground(.hidden)
         .background(DesignTokens.raised)
         .font(.system(size: 13))
-        .tint(DesignTokens.accent)
+        .tint(DesignTokens.accentText)
         .task { await model.recheck(slack: slack) }
         .alert("Replace \(seatToReplace?.title ?? "seat")?", isPresented: Binding(
             get: { seatToReplace != nil }, set: { if !$0 { seatToReplace = nil } }), presenting: seatToReplace) { seat in
@@ -409,6 +409,6 @@ struct SetupWebPanelSheet: View {
         }
         .padding(DesignTokens.Space.lg)
         .frame(width: DesignTokens.Layout.setupWidth, height: DesignTokens.Layout.minimumWindow)
-        .tint(DesignTokens.accent)
+        .tint(DesignTokens.accentText)
     }
 }

@@ -193,6 +193,9 @@ final class UISnapshotHarness: XCTestCase {
             defaults.removePersistentDomain(forName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")
             try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
         }
+        let previousTheme = ThemeStore.shared.selected
+        defer { ThemeStore.shared.selected = previousTheme }
+        ThemeStore.shared.selected = .dusk
         _ = NSApplication.shared
         defaults.set(true, forKey: "onboarding.complete")
         defaults.set(true, forKey: "orchestrator.sidebarHintDismissed")
@@ -232,6 +235,18 @@ final class UISnapshotHarness: XCTestCase {
             modules.toggleCollapse(.cast)
             try await settle(window)
             try await capture(window, surface: "modules-native-cast", size: size, fixture: "Cast + transcript opened in its existing column")
+            // Reuse the shipping window: this also proves live switching keeps native hosts mounted.
+            let workspaceBefore = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
+            let hostsBefore = workspaceBefore.modules.mapValues { ObjectIdentifier($0.content) }
+            for theme in ColourTheme.allCases {
+                ThemeStore.shared.selected = theme
+                try await settle(window)
+                try await capture(window, surface: "theme-\(theme.rawValue)", size: size,
+                    fixture: "\(theme.name); retained native workspace + cast; isolated sample inbox; web modules hidden")
+                XCTAssertEqual(workspaceBefore.modules.mapValues { ObjectIdentifier($0.content) }, hostsBefore)
+            }
+            ThemeStore.shared.selected = .dusk
+            try await settle(window)
             modules.expand(.map)
             try await settle(window)
             let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
@@ -245,7 +260,11 @@ final class UISnapshotHarness: XCTestCase {
             try await capture(settings, surface: "settings-native-general", size: settingsSize, fixture: "Single Settings content; generic connected fixture")
             dispose(settings)
         }
-        XCTAssertEqual(entries.count, 8)
+        XCTAssertEqual(entries.count, 8 + ColourTheme.allCases.count * 2)
+        let themeEntries = entries.filter { $0.surface.hasPrefix("theme-") }
+        XCTAssertEqual(Set(themeEntries.map(\.name)).count, 20)
+        try themeEntries.map { $0.name }.sorted().joined(separator: "\n").appending("\n")
+            .write(to: destination.appendingPathComponent("THEMES.txt"), atomically: true, encoding: .utf8)
         print("NATIVE_MODULE_SNAPSHOTS: \(entries.count) at \(destination.path)")
     }
 

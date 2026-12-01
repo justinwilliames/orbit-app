@@ -48,7 +48,7 @@ struct HomeView: View {
                     .accessibilityValue(showingSkipped ? "Expanded" : "Collapsed")
                     if showingSkipped {
                         LazyVStack(alignment: .leading, spacing: DesignTokens.Space.md) {
-                            ForEach(skipped) { row in card(row).opacity(DesignTokens.Opacity.subdued) }
+                            ForEach(skipped) { row in card(row) }
                         }
                         .padding(.top, DesignTokens.Space.sm)
                     }

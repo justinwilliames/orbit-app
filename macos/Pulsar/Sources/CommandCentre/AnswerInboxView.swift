@@ -52,8 +52,8 @@ struct AnswerInboxView: View {
                 Spacer()
                 Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }
-            if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(.red) }
-            if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Answer refused: " + error) }
+            if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
+            if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(DesignTokens.danger).accessibilityLabel("Answer refused: " + error) }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -191,7 +191,7 @@ struct AnswerInboxView: View {
                 if let preview = ask.preview {
                     if mode != .edit, let text = preview.text {
                         Text(text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                            .padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
                     }
                     if let link = preview.url, let url = URL(string: link), ["https", "http", "file"].contains(url.scheme ?? "") { Link("Open preview: " + link, destination: url) }
                     Text("SHA256: " + preview.sha256).font(.caption2.monospaced()).textSelection(.enabled)
@@ -213,7 +213,7 @@ struct AnswerInboxView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected == ask.id ? DesignTokens.warning.opacity(0.08) : DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
+        .background(selected == ask.id ? DesignTokens.accentTint : DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected == ask.id ? DesignTokens.warning : DesignTokens.border))
         .id(ask.id)
         .accessibilityElement(children: .contain)

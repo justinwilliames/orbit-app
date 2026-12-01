@@ -76,6 +76,8 @@ struct AgentBar: View {
             }
         }
         .frame(maxHeight: .infinity)
+        .foregroundStyle(DesignTokens.text)
+        .tint(DesignTokens.accentText)
         .background(FlowWindowVisibility { windowVisible = $0 })
         .animation(reduceMotion || !windowVisible ? nil : .easeInOut(duration: 0.2), value: expanded)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
@@ -252,11 +254,7 @@ struct AgentBar: View {
             .resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId))
     }
     private func stateColor(_ activity: LiveSession.Activity) -> Color {
-        switch activity {
-        case .waiting, .stale: return DesignTokens.warning
-        case .working: return DesignTokens.success
-        case .idle, .done: return DesignTokens.textSecondary
-        }
+        activity.colour
     }
     static func titleEmoji(_ title: String) -> String {
         title.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || ($0.properties.isEmoji && $0.value > 127) } }).map(String.init) ?? ""

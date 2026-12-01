@@ -96,6 +96,8 @@ struct PopoverRootView: View {
         .buttonStyle(SecondaryButtonStyle())
         .font(.system(size: 13)).padding(16)
         .frame(width: 360, height: 540)
-        .background(.regularMaterial)
+        .foregroundStyle(DesignTokens.text)
+        .tint(DesignTokens.accentText)
+        .background(DesignTokens.surface)
     }
 }

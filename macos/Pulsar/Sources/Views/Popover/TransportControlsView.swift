@@ -29,7 +29,7 @@ struct TransportControlsView: View {
                 ZStack(alignment: .leading) {
                     // Track
                     Capsule()
-                        .fill(Color.secondary.opacity(0.2))
+                        .fill(DesignTokens.fill)
                         .frame(height: 4)
 
                     // Fill
@@ -90,8 +90,8 @@ struct TransportControlsView: View {
                         .font(.title2)
                 }
                 .padding(8)
-                .background(.regularMaterial, in: Circle())
-                .shadow(color: .black.opacity(0.1), radius: 4)
+                .background(DesignTokens.raised, in: Circle())
+                .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4)
 
                 Button {
                     Task { await viewModel.skip() }
@@ -100,8 +100,8 @@ struct TransportControlsView: View {
                         .font(.title2)
                 }
                 .padding(8)
-                .background(.regularMaterial, in: Circle())
-                .shadow(color: .black.opacity(0.1), radius: 4)
+                .background(DesignTokens.raised, in: Circle())
+                .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4)
             }
         }
         .padding(.horizontal, 16)

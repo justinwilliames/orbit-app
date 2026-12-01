@@ -174,7 +174,7 @@ struct OnboardingView: View {
                 }
             }
         }
-        .tint(DesignTokens.accent)
+        .tint(DesignTokens.accentText)
         .onChange(of: setup.busy) {
             if !setup.busy {
                 Task {

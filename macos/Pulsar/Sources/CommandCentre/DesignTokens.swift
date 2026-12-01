@@ -2,44 +2,52 @@ import AppKit
 import SwiftUI
 
 enum DesignTokens {
-    // layout.tsx:200
-    static let surface = dynamic("surface", light: rgb(0xFFFFFF), dark: rgb(0x0A0A0B))
-    // page.tsx:332
-    static let surfaceAlt = dynamic("surfaceAlt", light: rgb(0xFAFAFA), dark: rgb(0x111113))
-    // orbit-demo.tsx:751
-    static let raised = dynamic("raised", light: rgb(0xFFFFFF), dark: rgb(0x14141A))
-    // globals.css:265-266
-    static let fill = dynamic("fill", light: .black.withAlphaComponent(0.05), dark: .white.withAlphaComponent(0.06))
-    // nav.tsx:220
-    static let border = dynamic("border", light: .black.withAlphaComponent(0.10), dark: .white.withAlphaComponent(0.10))
-    // page.tsx:450
-    static let borderStrong = dynamic("borderStrong", light: rgb(0x171717), dark: .white.withAlphaComponent(0.20))
-    // globals.css:248,253
-    static let text = dynamic("text", light: .black.withAlphaComponent(0.90), dark: .white.withAlphaComponent(0.93))
-    // globals.css:242,246
-    static let textSecondary = dynamic("textSecondary", light: .black.withAlphaComponent(0.70), dark: .white.withAlphaComponent(0.75))
-    // Hardening R1 A1: tertiary text contrast.
-    static let textTertiary = dynamic("textTertiary", light: .black.withAlphaComponent(0.58), dark: rgb(0xA1A1AA))
-    // globals.css:24,26
-    static let accent = dynamic("accent", light: rgb(0x6366F1), dark: rgb(0x818CF8))
-    // globals.css:25 (dark extension)
-    static let accentStrong = dynamic("accentStrong", light: rgb(0x4F46E5), dark: rgb(0x6366F1))
-    // page.tsx:247
-    static let accentTint = dynamic("accentTint", light: rgb(0x6366F1).withAlphaComponent(0.08), dark: rgb(0x818CF8).withAlphaComponent(0.10))
-    // globals.css:27,34
-    static let attention = dynamic("attention", light: rgb(0xB45309), dark: rgb(0xF59E0B))
-    // globals.css:35-36
-    static let done = dynamic("done", light: rgb(0x047857), dark: rgb(0x10B981))
-    // SPEC extension: Tailwind red-700/400
-    static let danger = dynamic("danger", light: rgb(0xB91C1C), dark: rgb(0xF87171))
-    // Hardening R1 A1: white button labels require this fill in both appearances.
-    static let primaryButtonFill = Color(nsColor: rgb(0x4F46E5))
-    static let accentText = dynamic("accentText", light: rgb(0x4F46E5), dark: rgb(0xA5B4FC))
-    static let cardSurface = dynamic("cardSurface", light: rgb(0xFFFFFF), dark: .white.withAlphaComponent(0.02))
-    static let controlFill = fill
-    static let textPrimary = text
-    static let warning = attention
-    static let success = done
+    static var surface: Color { colour(.surface) }
+    static var surfaceAlt: Color { colour(.surfaceAlt) }
+    static var raised: Color { colour(.raised) }
+    static var fill: Color { colour(.fill) }
+    static var border: Color { colour(.border) }
+    static var borderStrong: Color { colour(.borderStrong) }
+    static var text: Color { colour(.text) }
+    static var textSecondary: Color { colour(.textSecondary) }
+    static var textTertiary: Color { colour(.textTertiary) }
+    static var accent: Color { colour(.accent) }
+    static var accentStrong: Color { colour(.accentStrong) }
+    static var accentTint: Color { colour(.accentTint) }
+    static var done: Color { colour(.done) }
+    static var danger: Color { colour(.danger) }
+    static var primaryButtonFill: Color { colour(.primaryButtonFill) }
+    static var accentText: Color { colour(.accentText) }
+    static var cardSurface: Color { colour(.cardSurface) }
+    static var working: Color { colour(.working) }
+    static var waiting: Color { colour(.waiting) }
+    static var idle: Color { colour(.idle) }
+    static var stale: Color { colour(.stale) }
+    static var onPrimary: Color { colour(.onPrimary) }
+    static var shadow: Color { colour(.shadow) }
+    static var attention: Color { waiting }
+    static var controlFill: Color { fill }
+    static var textPrimary: Color { text }
+    static var warning: Color { waiting }
+    static var success: Color { done }
+
+    static func colour(_ token: ThemePalette.Token) -> Color { Color(nsColor: nativeColour(token)) }
+
+    static func nativeColour(_ token: ThemePalette.Token) -> NSColor {
+        let theme = ThemeStore.shared.selected
+        return NSColor(name: nil) { appearance in
+            theme.palette(dark: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)[token].nsColor
+        }
+    }
+
+    static let castCategories = ["pulsar", "voyager", "sentinel", "nova", "nebula", "echo", "atlas", "iris", "meridian", "vector"]
+    static func castRing(for category: String) -> Color {
+        let theme = ThemeStore.shared.selected
+        let index = castCategories.firstIndex(of: category) ?? 0
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            theme.palette(dark: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua).castRings[index].nsColor
+        })
+    }
 
     // page.tsx:332,573; legacy names remain on the 4pt grid.
     enum Space {
@@ -130,14 +138,4 @@ enum DesignTokens {
         static let droneSpeaking = 0.12
     }
 
-    private static func rgb(_ hex: UInt32) -> NSColor {
-        NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
-                green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
-    }
-
-    private static func dynamic(_ name: String, light: NSColor, dark: NSColor) -> Color {
-        Color(nsColor: NSColor(name: NSColor.Name("CommandCentre.\(name)")) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-        })
-    }
 }

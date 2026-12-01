@@ -9,7 +9,7 @@ struct AboutView: View {
     var body: some View {
         VStack(spacing: 18) {
             PulsarMark(size: 72)
-                .shadow(color: .black.opacity(0.12), radius: 10, y: 6)
+                .shadow(color: DesignTokens.shadow.opacity(0.12), radius: 10, y: 6)
 
             VStack(spacing: 6) {
                 Text("Pulsar")
@@ -65,6 +65,9 @@ struct AboutView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(24)
+        .foregroundStyle(DesignTokens.text)
+        .tint(DesignTokens.accentText)
+        .background(DesignTokens.surface)
         .frame(width: 360)
     }
 
