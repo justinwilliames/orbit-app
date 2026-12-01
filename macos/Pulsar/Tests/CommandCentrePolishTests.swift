@@ -153,7 +153,7 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertLessThan(width(128) + 260, DesignTokens.Layout.minimumWindow)
     }
 
-    func testNativeToolbarKeepsMarkLeadingAtMinimumWindowWidth() async throws {
+    func testNativeToolbarFitsWithoutAHeaderLogoAtMinimumWindowWidth() async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -163,7 +163,6 @@ final class RedesignFoundationTests: XCTestCase {
         window.contentView = NSHostingView(rootView: DesignTokens.surface.frame(minWidth: 640, minHeight: 520))
         let coordinator = UnifiedToolbar.Coordinator()
         coordinator.views = [
-            AnyView(PulsarMark(size: DesignTokens.Layout.mark)),
             AnyView(SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Command Centre", 0)])),
             AnyView(HStack(spacing: DesignTokens.Space.xs) {
                 Button {} label: { HStack { Icon(.volume2); Text("Voice") } }.buttonStyle(SecondaryButtonStyle())
@@ -176,16 +175,14 @@ final class RedesignFoundationTests: XCTestCase {
         window.orderFront(nil)
         try await Task.sleep(for: .milliseconds(100))
         let items = try XCTUnwrap(window.toolbar?.items)
-        let mark = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.mark" }?.view)
+        XCTAssertNil(items.first { $0.itemIdentifier.rawValue == "Pulsar.mark" }, "no logo item in the header")
         let navigation = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.areas" }?.view)
-        let markRect = mark.convert(mark.bounds, to: nil)
+        XCTAssertNotNil(items.first { $0.itemIdentifier.rawValue == "Pulsar.controls" }?.view)
         let navRect = navigation.convert(navigation.bounds, to: nil)
-        XCTAssertLessThan(markRect.maxX, navRect.minX)
-        XCTAssertLessThan(markRect.minX, 150)
         XCTAssertEqual(navigation.frame.width, navigation.fittingSize.width, accuracy: 0.5)
         XCTAssertLessThanOrEqual(navRect.maxX, 640)
         let previousWidth = navigation.frame.width
-        coordinator.views[1] = AnyView(SegmentedNav(selection: .constant(1), items: [
+        coordinator.views[0] = AnyView(SegmentedNav(selection: .constant(1), items: [
             (0, "Orchestrator", 0), (1, "Workload", 9999), (2, "Command Centre", 0)
         ]))
         coordinator.install(on: window)
@@ -703,7 +700,7 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible && !reduceMotion)"))
         XCTAssertTrue(map.contains("seat(\"Orchestrator\", drone: \"pulsar\")"))
         XCTAssertFalse(map.contains("\"atlas\""))
-        XCTAssertTrue(shell.contains("leading: AnyView(BrandMark(")) // plain mark in the toolbar; the glow is only on the Command Centre core
+        XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
         XCTAssertTrue(strip.contains("CommandCentreMark(size: 20)"))
