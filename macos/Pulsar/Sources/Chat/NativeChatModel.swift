@@ -13,13 +13,15 @@ struct ChatEntry: Identifiable, Equatable {
     var artifactTitleProvided = false
 }
 
-/// CLI chat is the normal module. The previous beta preference is intentionally ignored.
+/// The claude.ai web chat is the default Orchestrator chat; the CLI chat is opt-in.
+/// `fallbackKey` keeps its name for existing installs: true (or unset) means claude.ai.
+/// The previous beta preference is intentionally ignored.
 enum NativeChatSettings {
     static let key = "chat.useNativeBeta" // retained for preference migration/history only
     static let fallbackKey = "chat.claudeWebFallback"
-    static let defaultEnabled = true
+    static let defaultEnabled = false
     static func enabled(in defaults: UserDefaults = UISnapshotMode.defaults) -> Bool {
-        !defaults.bool(forKey: fallbackKey)
+        !((defaults.object(forKey: fallbackKey) as? Bool) ?? true)
     }
 }
 

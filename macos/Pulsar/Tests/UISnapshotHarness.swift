@@ -1533,7 +1533,7 @@ final class UISnapshotHarness: XCTestCase {
                 case "models": expected += ["model routing", "watch for new models", "claude code", "codex"]
                 case "panels": expected += ["workspace", "reset layout"]
                 case "setup": expected += ["welcome to pulsar", "connect claude code"]
-                case "advanced": expected += ["use the claude.ai chat instead"]
+                case "advanced": expected += ["use the cli chat instead of claude.ai"]
                 default: throw ContentError(message: "Unknown Settings section " + section)
                 }
             }

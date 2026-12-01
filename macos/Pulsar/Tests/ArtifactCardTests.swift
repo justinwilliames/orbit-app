@@ -83,9 +83,9 @@ final class ArtifactCardTests: XCTestCase {
         let suite = "ArtifactSettings." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertTrue(NativeChatSettings.enabled(in: defaults))
-        defaults.set(false, forKey: NativeChatSettings.key)
-        XCTAssertTrue(NativeChatSettings.enabled(in: defaults))
+        XCTAssertFalse(NativeChatSettings.enabled(in: defaults), "claude.ai is the default Orchestrator chat")
+        defaults.set(true, forKey: NativeChatSettings.key)
+        XCTAssertFalse(NativeChatSettings.enabled(in: defaults), "the retired beta key never turns the CLI chat on")
         defaults.set(true, forKey: NativeChatSettings.fallbackKey)
         XCTAssertFalse(NativeChatSettings.enabled(in: defaults))
         defaults.set(false, forKey: NativeChatSettings.fallbackKey)
@@ -105,7 +105,10 @@ final class ArtifactCardTests: XCTestCase {
         window.contentView = host; window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         try await settle(host)
-        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("start a conversation"))
+        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("legacy fallback fixture"), "claude.ai chat is the default")
+        defaults.set(false, forKey: NativeChatSettings.fallbackKey)
+        try await settle(host)
+        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("start a conversation"), "opting in mounts the CLI chat")
         defaults.set(true, forKey: NativeChatSettings.fallbackKey)
         try await settle(host)
         XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("legacy fallback fixture"))

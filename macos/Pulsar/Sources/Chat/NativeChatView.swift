@@ -488,12 +488,14 @@ struct ChatArtifactPane: NSViewRepresentable {
 }
 
 struct NativeChatSettingsView: View {
-    @AppStorage(NativeChatSettings.fallbackKey) private var fallback = false
-    var body: some View { Toggle("Use the claude.ai chat instead (temporary)", isOn: $fallback) }
+    @AppStorage(NativeChatSettings.fallbackKey) private var fallback = true
+    var body: some View {
+        Toggle("Use the CLI chat instead of claude.ai (beta)", isOn: Binding(get: { !fallback }, set: { fallback = !$0 }))
+    }
 }
 
 struct OrchestratorChatSlot: View {
-    @AppStorage(NativeChatSettings.fallbackKey) private var fallback = false
+    @AppStorage(NativeChatSettings.fallbackKey) private var fallback = true
     @ObservedObject var native: NativeChatModel = .shared
     @ObservedObject var connection: ClaudeConnection = .shared
     var legacyChat: () -> AnyView = { AnyView(ChiefOfStaffPanel(model: .shared)) }
