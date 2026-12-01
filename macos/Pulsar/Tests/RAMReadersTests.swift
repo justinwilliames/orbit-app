@@ -282,4 +282,28 @@ final class RAMReadersTests: XCTestCase {
         AgentNode(id: id, title: "Title \(id)", depth: 0, role: .program, region: nil, state: .idle, detail: "", openPRs: 0,
                   lastActivityAt: 0, cliIds: [cli], workingDirectories: ["/project"], children: [])
     }
+
+    /// Readers share one record index; each keeps its own cursor, so one reader's poll never
+    /// hides a change from another, and an unknowable change forces a full revalidation.
+    func testRecordIndexChangeLogPerReaderCursor() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appendingPathComponent("scope/inner")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let a = dir.appendingPathComponent("local_a.json"), b = dir.appendingPathComponent("local_b.json")
+        try Data("{}".utf8).write(to: a); try Data("{}".utf8).write(to: b)
+        let index = SessionFileIndex(root: root, kind: .desktop, watches: true)
+        XCTAssertEqual(index.files().count, 2)
+        let first = index.changes(since: 0)
+        XCTAssertNil(first.paths, "First read revalidates everything")
+        var readerOne = first.cursor, readerTwo = first.cursor
+        index.changed([a.path])
+        let one = index.changes(since: readerOne); readerOne = one.cursor
+        XCTAssertEqual(one.paths, [a.path])
+        let two = index.changes(since: readerTwo); readerTwo = two.cursor
+        XCTAssertEqual(two.paths, [a.path], "Another reader still sees the change")
+        XCTAssertEqual(index.changes(since: readerOne).paths, [])
+        index.changed([dir.path])
+        XCTAssertNil(index.changes(since: readerTwo).paths, "A directory event means revalidate")
+    }
 }

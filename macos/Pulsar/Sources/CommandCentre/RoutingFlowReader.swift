@@ -182,6 +182,8 @@ actor RoutingFlowReader {
     private var lastRead: Date?
     private var lastSnapshot = RoutingFlowSnapshot()
     private var records: BoundedCache<String, CachedRecord>
+    private var recordCursor: UInt64 = 0
+    private var lastFullRecordCheck = Date.distantPast
     private let transcriptIndex: SessionFileIndex
     private let recordIndex: SessionFileIndex
     private struct Cursor {
@@ -415,9 +417,26 @@ actor RoutingFlowReader {
         var expiredPaths = Set<String>()
         let fm = FileManager.default
         let urls = recordIndex.files()
+        // Unchanged records skip the stat: the index's file events say which paths changed.
+        // Without a live watcher, or once a minute, every record is revalidated.
+        let (touched, cursor) = recordIndex.changes(since: recordCursor)
+        recordCursor = cursor
+        let trustEvents = touched != nil && Date().timeIntervalSince(lastFullRecordCheck) < 60
+        if !trustEvents { lastFullRecordCheck = Date() }
         for url in urls {
             guard !Task.isCancelled else { return result }
             paths.insert(url.path)
+            // Only cold records (unchanged for 10+ minutes) skip: a record written a moment ago may
+            // not have its file event delivered yet, so recent ones are always re-checked.
+            if trustEvents, let touched, !touched.contains(url.path), let hit = records[url.path],
+               Date().timeIntervalSince(hit.modified) > 600 {
+                if let record = hit.record {
+                    if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? hit.modified) > 7 * 86400 {
+                        records[url.path] = nil; expiredPaths.insert(url.path)
+                    } else { result.append(record) }
+                }
+                continue
+            }
             guard let attrs = try? fm.attributesOfItem(atPath: url.path),
                   let modified = attrs[.modificationDate] as? Date,
                   let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }

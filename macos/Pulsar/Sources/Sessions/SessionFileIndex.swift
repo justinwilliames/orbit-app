@@ -54,6 +54,11 @@ final class SessionFileIndex: @unchecked Sendable {
     private let lock = NSLock()
     private var paths: BoundedCache<String, String>
     private var dirty = Set<String>()
+    /// Change log shared by every reader of this index; each reader keeps its own cursor.
+    private var generation: UInt64 = 1
+    private var changedAt: [String: UInt64] = [:]
+    /// Last generation at which changes became unknowable (overflow, directory-level event).
+    private var unknownAt: UInt64 = 1
     private var seeded = false
     private var byCLI: [String: [String]] = [:]
     private var watcher: SessionFileEvents?
@@ -69,14 +74,20 @@ final class SessionFileIndex: @unchecked Sendable {
     }
     func changed(_ changed: [String]) {
         lock.lock(); defer { lock.unlock() }
+        generation += 1
         for path in changed where path == root || path.hasPrefix(root + "/") || root.hasPrefix(path + "/") {
             let relative = path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : ""
             let parts = relative.split(separator: "/")
             guard parts.count <= maxDepth, !parts.contains("tool-results") else { continue }
             if let last = parts.last, last.contains("."), !(kind == .transcripts ? path.hasSuffix(".jsonl") : path.hasSuffix(".json")) { continue }
             // A burst is bounded; overflow is reconciled once, never once per poll.
-            if dirty.count >= 2048 { dirty = [root]; break }
+            if dirty.count >= 2048 { dirty = [root]; unknownAt = generation; break }
             dirty.insert(path)
+            if path == root || !path.hasPrefix(root + "/") || fs.isDirectory(path) { unknownAt = generation }
+            else {
+                changedAt[path] = generation
+                if changedAt.count > 16_384 { changedAt.removeAll(keepingCapacity: true); unknownAt = generation }
+            }
         }
     }
     private func accepted(_ path: String) -> Bool {
@@ -150,6 +161,14 @@ final class SessionFileIndex: @unchecked Sendable {
         if kind == .transcripts { byCLI = byCLI.mapValues { $0.filter { !removed.contains($0) } }.filter { !$0.value.isEmpty } }
     }
     var count: Int { lock.lock(); defer { lock.unlock() }; return paths.count }
+
+    /// Files changed after `since`, when a live watcher can vouch for that; otherwise nil and the
+    /// caller must revalidate every file. Returns the cursor to pass next time.
+    func changes(since: UInt64) -> (paths: Set<String>?, cursor: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        guard watches, watcher != nil, since >= unknownAt else { return (nil, generation) }
+        return (Set(changedAt.lazy.filter { $0.value > since }.map(\.key)), generation)
+    }
 }
 
 /// Recursive filesystem notifications, including files created after launch. No polling.
