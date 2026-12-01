@@ -136,6 +136,7 @@ struct AgentMapSnapshot: Equatable, Sendable {
     var workloadNodes: [AgentNode] = []
     var seatNodes: [AgentNode] = []
     var tuckSessions: [TuckAway.Session] = []
+    var liveAgentParents: [String: [String]] = [:]
     var sessionFileCount = 0
     var error: String?
 
@@ -238,6 +239,9 @@ struct AgentMapSnapshot: Equatable, Sendable {
             return node
         }
         var out = self
+        out.liveAgentParents = Dictionary(grouping: live.sessions.filter { $0.id.contains("/agent-") && $0.parentId != nil }, by: {
+            String($0.id.split(separator: "/").last!.dropFirst(6))
+        }).mapValues { Array(Set($0.compactMap(\.parentId))).sorted() }
         out.workloadNodes = workloadNodes.map(fill)
         out.sections = sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill), color: $0.color) }
         out.chiefOfStaff = chiefOfStaff.map(fill)
@@ -676,9 +680,6 @@ struct CodexProcess: Equatable, Sendable {
 }
 
 actor CodexProbe {
-    private var lastScan: Date?
-    private var cached: [CodexProcess] = []
-
     static func output(_ executable: String, _ arguments: [String]) -> String {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -691,49 +692,10 @@ actor CodexProbe {
         return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : ""
     }
 
-    func processes() -> [CodexProcess] {
-        if let lastScan, Date().timeIntervalSince(lastScan) < 1 { return cached }
-        let listing = Self.output("/bin/ps", ["-E", "-ww", "-A", "-o", "pid=,ppid=,command="])
-        var rows: [Int: (parent: Int, tokens: [String])] = [:]
-        for line in listing.split(separator: "\n") {
-            let fields = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            guard fields.count >= 3, let pid = Int(fields[0]), let parent = Int(fields[1]) else { continue }
-            rows[pid] = (parent, Array(fields.dropFirst(2)))
+    func processes() async -> [CodexProcess] {
+        await SessionProcessProbe.shared.processes().filter { $0.kind == .codex }.map {
+            CodexProcess(pid: $0.pid, refs: $0.sessionID.map { [$0] } ?? [], name: $0.name, workerID: $0.workerID)
         }
-        let ids = rows.keys.filter { pid in
-            guard let executable = rows[pid]?.tokens.first else { return false }
-            return URL(fileURLWithPath: executable).lastPathComponent == "codex"
-        }.sorted()
-        cached = ids.sorted().prefix(256).map { pid in
-            var refs: [String] = [], directories: [String] = [], visited = Set<Int>()
-            var name: String?
-            var workerID: String?
-            var current = pid
-            while let row = rows[current], visited.insert(current).inserted, visited.count <= 16 {
-                for key in ["CLAUDE_CODE_HOST_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CLAUDE_SESSION_ID="] {
-                    refs += row.tokens.filter { $0.hasPrefix(key) }.map { String($0.dropFirst(key.count)) }
-                }
-                if workerID == nil, let token = row.tokens.first(where: { $0.hasPrefix("PULSAR_CODEX_WORKER_ID=") }) {
-                    let value = String(token.dropFirst("PULSAR_CODEX_WORKER_ID=".count))
-                    if value.hasPrefix("worker-"), SessionLink.canOpen(value) { workerID = value }
-                }
-                if name == nil, let token = row.tokens.first(where: { $0.hasPrefix("PULSAR_CODEX_NAME=") }) {
-                    name = String(token.dropFirst("PULSAR_CODEX_NAME=".count)).replacingOccurrences(of: "_", with: " ")
-                }
-                for flag in ["--session-id", "--resume"] {
-                    if let index = row.tokens.firstIndex(of: flag), row.tokens.indices.contains(index + 1), SessionLink.canOpen(row.tokens[index + 1]) { refs.append(row.tokens[index + 1]) }
-                }
-                // cwd can contain spaces; lsof's field output preserves it verbatim.
-                if refs.isEmpty && (current == pid || ids.contains(current) == false && visited.count <= 3) {
-                    directories += Self.output("/usr/sbin/lsof", ["-a", "-p", String(current), "-d", "cwd", "-Fn"])
-                        .split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
-                }
-                current = row.parent
-            }
-            return CodexProcess(pid: pid, refs: refs, directories: directories, name: name, workerID: workerID)
-        }
-        lastScan = Date()
-        return cached
     }
 }
 
@@ -1039,9 +1001,26 @@ final class AgentMapStore: ObservableObject {
 
     /// Put each in-flight sub-agent drone on the session that spawned it.
     nonisolated static func attach(_ drones: [DaemonAPI.InFlightDrone], to snap: AgentMapSnapshot, codexSessions: Set<String> = [], codexProcesses: [CodexProcess] = [], claudeProcesses: [ClaudeProcess] = []) -> AgentMapSnapshot {
+        let nodes = snap.requestNodes + snap.seatNodes
+        func resolve(_ refs: [String]) -> String? {
+            for ref in refs {
+                let matches = Set(nodes.filter { $0.matches(sessionRef: ref) }.map(\.id))
+                if matches.count == 1 { return matches.first }
+            }
+            return nil
+        }
+        func ownerRefs(_ drone: DaemonAPI.InFlightDrone) -> [String] {
+            let raw = [drone.session_ref, drone.session_id].compactMap { $0 }
+            let agent = drone.agent_id.hasPrefix("agent-") ? String(drone.agent_id.dropFirst(6)) : drone.agent_id
+            guard let parents = snap.liveAgentParents[agent] else { return raw }
+            if parents.count == 1 { return parents }
+            let resolved = Set(raw + raw.compactMap { resolve([$0]) })
+            let matches = parents.filter { resolved.contains($0) }
+            return matches.count == 1 ? matches : []
+        }
         var bySession: [String: [String]] = [:]
         for d in drones {
-            for ref in [d.session_ref, d.session_id].compactMap({ $0 }) { bySession[ref, default: []].append(d.category) }
+            for ref in ownerRefs(d) { bySession[ref, default: []].append(d.category) }
         }
         func fill(_ n: AgentNode) -> AgentNode {
             var n = n
@@ -1055,17 +1034,11 @@ final class AgentMapStore: ObservableObject {
             return n
         }
         var out = snap
-        let nodes = snap.requestNodes + snap.seatNodes
-        func resolve(_ refs: [String]) -> String? {
-            for ref in refs {
-                let matches = Set(nodes.filter { $0.matches(sessionRef: ref) }.map(\.id))
-                if matches.count == 1 { return matches.first }
-            }
-            return nil
-        }
         out.drones = drones.map { drone in
             Drone(id: "subagent:" + drone.agent_id, category: drone.category,
-                  sessionID: resolve([drone.session_ref, drone.session_id].compactMap { $0 }))
+                  sessionID: ownerRefs(drone).first.flatMap { ref in
+                      snap.liveAgentParents.values.contains(where: { $0.contains(ref) }) ? ref : resolve([ref])
+                  })
         }
         out.drones += codexProcesses.map { process in
             var sessionID = resolve(process.refs)

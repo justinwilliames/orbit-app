@@ -173,6 +173,7 @@ struct AgentBar: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 6) {
                                                 Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
+                                                if row.isHeadless { HeadlessSessionTag() }
                                                 Spacer(minLength: 0)
                                                 Label(row.activity(now: clock.date, stale: sessions.readerError != nil).rawValue,
                                                       systemImage: row.activity(now: clock.date, stale: sessions.readerError != nil).symbol)

@@ -172,7 +172,7 @@ let package = Package(
             dependencies: ["Pulsar"],
             path: "Tests",
             exclude: ["DroneLifecycleTests.swift", "Fixtures", "HarnessStubs"],
-            sources: ["OffscreenTestWindow.swift", "LiveFeedLaneTests.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift", "RAMReadersTests.swift", "SessionLauncherTests.swift", "SessionNamingTests.swift"],
+            sources: ["SessionDiscoveryTests.swift", "OffscreenTestWindow.swift", "LiveFeedLaneTests.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift", "RAMReadersTests.swift", "SessionLauncherTests.swift", "SessionNamingTests.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

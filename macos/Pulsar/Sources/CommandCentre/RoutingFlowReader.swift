@@ -7,6 +7,7 @@ struct SessionSource: Hashable, Sendable {
     var sectionEmoji: String? = nil
     var sectionColor: String? = nil
     var isRetired = false
+    var isHeadless = false
     var isRunning = false
     var isArchived = false
     var isTucked = false

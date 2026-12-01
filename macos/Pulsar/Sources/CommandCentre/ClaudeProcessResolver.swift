@@ -32,32 +32,9 @@ enum ClaudeProcessResolver {
 }
 
 actor ClaudeProcessProbe {
-    private var lastScan = Date.distantPast
-    private var cached: [ClaudeProcess] = []
-    func processes() -> [ClaudeProcess] {
-        guard Date().timeIntervalSince(lastScan) >= 20 else { return cached }
-        lastScan = Date()
-        let rows = CodexProbe.output("/bin/ps", ["-axo", "pid=,args="])
-        cached = Array(rows.split(separator: "\n").lazy.compactMap { row -> ClaudeProcess? in
-            let parts = row.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            guard parts.count == 2, let pid = Int(parts[0]) else { return nil }
-            let args = parts[1].split(whereSeparator: \.isWhitespace).map(String.init)
-            let desktopHelper = parts[1].range(of: #"/claude-code/[^\n]*/claude(?:\s|$)"#, options: .regularExpression) != nil
-            guard let executable = args.first,
-                  executable == "claude" || executable.hasSuffix("/claude") || desktopHelper else { return nil }
-            var refs: [String] = []
-            for (index, arg) in args.enumerated() {
-                if ["--session-id", "--resume", "-r"].contains(arg), index + 1 < args.count { refs.append(args[index + 1]) }
-                for prefix in ["--session-id=", "--resume=", "CLAUDE_CODE_HOST_SESSION_ID=", "CLAUDE_CODE_SESSION_ID="] where arg.hasPrefix(prefix) {
-                    refs.append(String(arg.dropFirst(prefix.count)))
-                }
-            }
-            let openFiles = CodexProbe.output("/usr/sbin/lsof", ["-a", "-p", String(pid), "-Fn"])
-                .split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
-            let cwd = CodexProbe.output("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"])
-                .split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
-            return ClaudeProcess(pid: pid, refs: refs, transcripts: Array(openFiles.filter { $0.hasSuffix(".jsonl") }.prefix(32)), directories: Array(cwd.prefix(4)))
-        }.prefix(256))
-        return cached
+    func processes() async -> [ClaudeProcess] {
+        await SessionProcessProbe.shared.processes().filter { $0.kind == .claude }.map {
+            ClaudeProcess(pid: $0.pid, refs: $0.sessionID.map { [$0] } ?? [], transcripts: $0.transcriptPaths)
+        }
     }
 }

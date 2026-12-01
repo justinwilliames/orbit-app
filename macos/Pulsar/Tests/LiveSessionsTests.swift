@@ -228,7 +228,7 @@ final class LiveSessionsTests: XCTestCase {
         XCTAssertEqual(snapshot.rows.last?.openSessionId, writer.desktop)
         XCTAssertEqual(snapshot.rows.first?.status, "Reading main.swift")
         let after = await engine.bytesRead
-        XCTAssertEqual(before, 0) // unnamed transcripts are not read
+        XCTAssertEqual(before, 0) // an incomplete transcript with no name/prompt is only a candidate
         XCTAssertGreaterThan(after, before)
         await engine.stop()
     }
@@ -337,12 +337,14 @@ final class LiveLayerAudit: XCTestCase {
         guard ProcessInfo.processInfo.environment["PULSAR_LIVE_LAYER_AUDIT"] == "1" else { throw XCTSkip("Set PULSAR_LIVE_LAYER_AUDIT=1.") }
         let engine = LiveSessions()
         let start = Date()
-        await engine.refresh()
+        await engine.start(pollProcesses: false)
         let snapshot = await engine.snapshot()
         print("LAUDIT refresh_s", String(format: "%.2f", Date().timeIntervalSince(start)), "all", snapshot.sessions.count, "live", snapshot.live.count,
               "live_top", snapshot.live.filter { $0.parentId == nil }.count, "live_sub", snapshot.live.filter { $0.parentId != nil }.count)
+        try await SafeSleep.sleep(nanoseconds: 800_000_000)
+        await engine.refreshAndWait()
         let warmStart = Date()
-        for _ in 0..<5 { await engine.refresh() }
+        for _ in 0..<5 { await engine.refreshAndWait() }
         print("LAUDIT warm_refresh_ms", String(format: "%.1f", Date().timeIntervalSince(warmStart) * 1000 / 5))
         await engine.stop()
     }
