@@ -1,0 +1,134 @@
+import Foundation
+import Darwin
+
+/// The chat module owns an interactive foreground CLI, independent of the session launcher.
+enum ChatTransportEvent: Sendable {
+    case bytes(Data)
+    case exited(Int32)
+    case writeFailed
+}
+
+@MainActor
+protocol ChatTransport: AnyObject {
+    func start(executable: URL, arguments: [String], cwd: URL) throws -> AsyncStream<ChatTransportEvent>
+    func write(_ data: Data) throws
+    func interrupt() throws
+    func stop()
+}
+
+@MainActor
+final class ChatProcessTransport: ChatTransport {
+    private var process: Process?
+    private var input: FileHandle?
+    private let writes = DispatchQueue(label: "com.pulsar.chat.stdin", qos: .userInitiated)
+    private var events: AsyncStream<ChatTransportEvent>.Continuation?
+
+    func start(executable: URL, arguments: [String], cwd: URL) throws -> AsyncStream<ChatTransportEvent> {
+        stop()
+        let child = Process(), stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
+        child.executableURL = executable
+        child.arguments = arguments
+        child.currentDirectoryURL = cwd
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: "CLAUDECODE")
+        child.environment = environment
+        child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
+        let (stream, continuation) = AsyncStream<ChatTransportEvent>.makeStream()
+        try child.run()
+        process = child; input = stdin.fileHandleForWriting; events = continuation
+        // Read pipes off the main thread. Preserve byte order and drain stdout before exit.
+        DispatchQueue.global(qos: .userInitiated).async {
+            Self.readChunks(stdout.fileHandleForReading) { continuation.yield(.bytes($0)) }
+            child.waitUntilExit()
+            continuation.yield(.exited(child.terminationStatus)); continuation.finish()
+            try? stdout.fileHandleForReading.close()
+        }
+        DispatchQueue.global(qos: .utility).async {
+            // Never mix diagnostics (which can contain account details) into protocol or logs.
+            Self.readChunks(stderr.fileHandleForReading) { _ in }
+            try? stderr.fileHandleForReading.close()
+        }
+        return stream
+    }
+
+    /// Foundation's bounded FileHandle reads can fill the requested size before returning.
+    /// POSIX pipe reads return as soon as bytes arrive, even while stdin remains open.
+    nonisolated private static func readChunks(_ handle: FileHandle, receive: (Data) -> Void) {
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(handle.fileDescriptor, $0.baseAddress, $0.count) }
+            if count > 0 { receive(Data(buffer.prefix(count))) }
+            else if count < 0 && errno == EINTR { continue }
+            else { return }
+        }
+    }
+
+    func write(_ data: Data) throws {
+        guard let input, process?.isRunning == true else { throw CocoaError(.fileWriteUnknown) }
+        let events = events
+        // Large prompts and tool inputs must never block the main thread on a full pipe.
+        writes.async {
+            do { try input.write(contentsOf: data) }
+            catch { events?.yield(.writeFailed) }
+        }
+    }
+
+    func interrupt() throws {
+        try write(ChatWire.line(["type": "control_request", "request_id": UUID().uuidString,
+                                 "request": ["subtype": "interrupt"]]))
+    }
+
+    func stop() {
+        try? input?.close(); input = nil; events = nil
+        guard let child = process else { return }
+        process = nil
+        if child.isRunning {
+            child.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                if child.isRunning { Darwin.kill(child.processIdentifier, SIGKILL) }
+            }
+        }
+    }
+}
+
+enum ChatWire {
+    static func arguments(resume: String?) -> [String] {
+        var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                    "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", "default"]
+        if let resume { args += ["--resume", resume] }
+        return args
+    }
+    static func line(_ object: [String: Any]) throws -> Data {
+        var data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        data.append(10); return data
+    }
+    static func user(_ text: String) throws -> Data {
+        try line(["type": "user", "message": ["role": "user", "content": text], "parent_tool_use_id": NSNull()])
+    }
+    static func permission(id: String, allow: Bool, input: Data) throws -> Data {
+        var answer: [String: Any] = ["behavior": allow ? "allow" : "deny"]
+        if allow { answer["updatedInput"] = try JSONSerialization.jsonObject(with: input) }
+        else { answer["message"] = "Denied by the user or permission timeout." }
+        return try line(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": answer]])
+    }
+}
+
+/// Frame bytes before decoding UTF-8: a token or code point may span arbitrary pipe reads.
+struct ChatJSONLines {
+    private var buffer = Data()
+    mutating func append(_ data: Data) throws -> [[String: Any]] {
+        buffer.append(data)
+        guard buffer.count <= 4_194_304 else { throw CocoaError(.fileReadTooLarge) }
+        var result: [[String: Any]] = []
+        while let end = buffer.firstIndex(of: 10) {
+            let line = buffer[..<end]; buffer.removeSubrange(...end)
+            if line.allSatisfy({ $0 == 13 || $0 == 32 || $0 == 9 }) { continue }
+            guard let object = try JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            result.append(object)
+        }
+        return result
+    }
+    var hasRemainder: Bool { !buffer.isEmpty }
+}

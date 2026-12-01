@@ -62,7 +62,9 @@ enum SessionLink {
 
     @MainActor static func open(_ node: AgentNode) {
         present()
-        if let url = panelURL(remoteControl: node.remoteControl, bridge: node.bridgeSessionId, id: node.id) {
+        if NativeChatSettings.enabled() {
+            ChiefOfStaffWebModel.shared.accept(node.context.block(), sessionId: node.id, title: node.title)
+        } else if let url = panelURL(remoteControl: node.remoteControl, bridge: node.bridgeSessionId, id: node.id) {
             ChiefOfStaffWebModel.shared.openSession(url)
         } else {
             ChiefOfStaffWebModel.shared.accept(node.context.block(remoteControlRequest: true), sessionId: node.id)

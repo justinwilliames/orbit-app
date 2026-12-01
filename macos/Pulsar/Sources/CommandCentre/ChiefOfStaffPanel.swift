@@ -40,6 +40,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var seatDebounce: Task<Void, Never>?
     private let websiteDataStore = UISnapshotMode.enabled ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore(forIdentifier: ChiefOfStaffWebModel.storeID)
     var store: WKWebsiteDataStore { websiteDataStore }
+    let chatProcessPool = WKProcessPool()
 
     /// The Chief of Staff session, if ~/.claude/command-centre.json names one.
     @Published private(set) var chiefOfStaffSessionId: String?
@@ -98,6 +99,10 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var chatTitle = "Session"
 
     func accept(_ context: String, sessionId: String, title: String = "Session") {
+        if NativeChatSettings.enabled() {
+            NativeChatModel.shared.stage(context)
+            return
+        }
         chatActivityID = UUID().uuidString
         chatTitle = title
         ActionActivity.shared.record(id: chatActivityID, kind: "Chat", title: title, outcome: "Copied · opening Orchestrator")
@@ -278,6 +283,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         guard webView == nil else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
+        config.processPool = chatProcessPool
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         // Public macOS 14 API: keep hidden, window-attached panes running.
         config.preferences.inactiveSchedulingPolicy = .none
