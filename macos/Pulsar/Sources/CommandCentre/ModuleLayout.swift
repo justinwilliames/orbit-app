@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 
-/// Stable identifiers are also the on-disk schema and the private drag payload.
+/// Stable identifiers are also the on-disk schema.
 enum ModuleID: String, CaseIterable, Codable, Identifiable {
     case missions, chat, map, cast, slack, systemHealth
     var id: String { rawValue }
@@ -78,6 +78,9 @@ final class ModuleLayoutStore: ObservableObject {
     @Published private(set) var savedPresets: [String: ModuleLayout]
     @Published private(set) var expanded: ModuleID?
     @Published var focused: ModuleID = .missions
+    private(set) var moveOrigin: ModuleLayout?
+    private(set) var moving: ModuleID?
+    var moveRequested: ((ModuleID) -> Void)?
     private let defaults: UserDefaults
     var changed: (() -> Void)?
 
@@ -97,10 +100,12 @@ final class ModuleLayoutStore: ObservableObject {
         changed?()
     }
     func apply(_ preset: ModulePreset) {
+        cancelMove()
         expanded = nil
         update { $0 = .preset(preset) }
     }
     func applySaved(_ name: String) {
+        cancelMove()
         guard let saved = savedPresets[name] else { return }
         expanded = nil; update { $0 = saved }
     }
@@ -111,21 +116,61 @@ final class ModuleLayoutStore: ObservableObject {
         if let data = try? JSONEncoder().encode(savedPresets) { defaults.set(data, forKey: Self.storageKey + ".presets") }
         changed?()
     }
+    @discardableResult func beginMove(_ id: ModuleID) -> Bool {
+        guard expanded == nil, !layout.hidden.contains(id), moving == nil else { return false }
+        moveOrigin = layout; moving = id; focused = id
+        return true
+    }
+    func previewMove(to slot: ModuleSlot) {
+        guard let moving else { return }
+        let next = layout.inserting(moving, at: slot)
+        guard next != layout else { return }
+        update({ $0 = next }, persist: false)
+    }
+    func moveByKeyboard(_ direction: ModuleMoveDirection) {
+        guard let moving, let slot = layout.slot(for: moving, direction: direction) else { return }
+        previewMove(to: slot)
+    }
+    func cancelMove() {
+        guard let origin = moveOrigin else { return }
+        moving = nil; moveOrigin = nil
+        update({ $0 = origin }, persist: false)
+    }
+    func finishMove(undoManager: UndoManager?) {
+        guard let origin = moveOrigin else { return }
+        moving = nil; moveOrigin = nil
+        guard origin != layout else { return }
+        registerRestore(origin, undoManager: undoManager)
+        persist()
+    }
+    private func registerRestore(_ value: ModuleLayout, undoManager: UndoManager?) {
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] target in
+            target.cancelMove()
+            let previous = target.layout
+            target.update { $0.columns = value.columns }
+            target.registerRestore(previous, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Move module")
+    }
     func hide(_ id: ModuleID) {
+        cancelMove()
         if expanded == id { expanded = nil }
         update { $0.hidden.insert(id) }
     }
-    func restore(_ id: ModuleID) { update { $0.hidden.remove(id) } }
+    func restore(_ id: ModuleID) { cancelMove(); update { $0.hidden.remove(id) } }
     func toggleCollapse(_ id: ModuleID) {
+        cancelMove()
         if expanded == id { expanded = nil }
         update { if !$0.collapsed.insert(id).inserted { $0.collapsed.remove(id) } }
     }
     func expand(_ id: ModuleID?) {
+        cancelMove()
         if let id { focused = id }
         expanded = expanded == id ? nil : id
         changed?()
     }
     func reveal(_ id: ModuleID) {
+        cancelMove()
         expanded = nil; focused = id
         update { $0.hidden.remove(id); $0.collapsed.remove(id) }
     }
@@ -159,5 +204,84 @@ final class ModuleLayoutStore: ObservableObject {
         let total = (layout.weights[first] ?? 1) + (layout.weights[second] ?? 1)
         let fraction = max(1, firstHeight) / (max(1, firstHeight) + max(1, secondHeight))
         update({ $0.weights[first] = total * fraction; $0.weights[second] = total * (1 - fraction) }, persist: false)
+    }
+}
+
+/// Model geometry, independent of views, presentation frames and animation progress.
+enum ModuleGeometry {
+    static let gutter: CGFloat = 8
+    static let headerHeight: CGFloat = 32
+    static func frames(layout: ModuleLayout, size: CGSize) -> (columns: [CGRect], modules: [ModuleID: CGRect]) {
+        let inset: CGFloat = 8
+        let available = max(0, size.width - inset * 2 - Self.gutter * 2)
+        let height = max(0, size.height - inset * 2)
+        var x = inset
+        var columns: [CGRect] = []
+        var frames: [ModuleID: CGRect] = [:]
+        for column in 0..<3 {
+            let rect = CGRect(x: x, y: inset, width: available * layout.widths[column], height: height)
+            columns.append(rect); x = rect.maxX + Self.gutter
+            let ids = layout.columns[column].filter { !layout.hidden.contains($0) }
+            let open = ids.filter { !layout.collapsed.contains($0) }
+            let fixed = CGFloat(ids.count - open.count) * Self.headerHeight + CGFloat(max(0, ids.count - 1)) * Self.gutter
+            let budget = max(0, height - fixed)
+            let weight = open.reduce(0.0) { $0 + (layout.weights[$1] ?? 1) }
+            var y = inset
+            for id in ids {
+                let h = layout.collapsed.contains(id) ? Self.headerHeight : budget * (layout.weights[id] ?? 1) / max(Double.leastNonzeroMagnitude, weight)
+                frames[id] = CGRect(x: rect.minX, y: y, width: rect.width, height: h)
+                y += h + Self.gutter
+            }
+        }
+        return (columns, frames)
+    }
+}
+
+struct ModuleSlot: Equatable {
+    var column: Int
+    /// Index after removing the moving module; hidden modules keep their relative order.
+    var index: Int
+}
+
+enum ModuleMoveDirection { case up, down, left, right }
+
+extension ModuleLayout {
+    func inserting(_ id: ModuleID, at slot: ModuleSlot) -> Self {
+        guard let origin = location(id), columns.indices.contains(slot.column) else { return self }
+        var next = self
+        next.columns[origin.column].remove(at: origin.index)
+        next.columns[slot.column].insert(id, at: min(max(0, slot.index), next.columns[slot.column].count))
+        next.hidden.remove(id)
+        return next
+    }
+    /// Use current model rectangles, never animated view frames. Retain the current slot
+    /// while the pointer is inside it; this prevents oscillation as neighbours reflow.
+    func slot(for id: ModuleID, at point: CGPoint, size: CGSize) -> ModuleSlot? {
+        let geometry = ModuleGeometry.frames(layout: self, size: size)
+        guard let column = geometry.columns.firstIndex(where: { $0.insetBy(dx: 4, dy: 0).contains(point) }) else { return nil }
+        let remaining = columns[column].filter { $0 != id }
+        if let own = geometry.modules[id], own.contains(point), let origin = location(id), origin.column == column {
+            return ModuleSlot(column: column, index: origin.index)
+        }
+        for (index, other) in remaining.enumerated() where !hidden.contains(other) {
+            if let rect = geometry.modules[other], point.y < rect.midY { return ModuleSlot(column: column, index: index) }
+        }
+        return ModuleSlot(column: column, index: remaining.count)
+    }
+    func slot(for id: ModuleID, direction: ModuleMoveDirection) -> ModuleSlot? {
+        guard let origin = location(id) else { return nil }
+        switch direction {
+        case .up, .down:
+            let remaining = columns[origin.column].filter { $0 != id }
+            let visible = remaining.enumerated().filter { !hidden.contains($0.element) }
+            let index = direction == .up
+                ? visible.last(where: { $0.offset < origin.index })?.offset
+                : visible.first(where: { $0.offset >= origin.index }).map { $0.offset + 1 }
+            return index.map { ModuleSlot(column: origin.column, index: $0) }
+        case .left, .right:
+            let column = origin.column + (direction == .left ? -1 : 1)
+            guard columns.indices.contains(column) else { return nil }
+            return ModuleSlot(column: column, index: min(origin.index, columns[column].count))
+        }
     }
 }

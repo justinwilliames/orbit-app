@@ -160,7 +160,6 @@ struct ModuleWorkspace: NSViewRepresentable {
 final class ModuleWorkspaceView: NSView {
     static let headerHeight: CGFloat = 32
     static let gutter: CGFloat = 8
-    static let dragType = NSPasteboard.PasteboardType("team.yourorbit.pulsar.module.v1")
     let store: ModuleLayoutStore
     private(set) var modules: [ModuleID: ModuleFrameView] = [:]
     private(set) var columnFrames: [CGRect] = []
@@ -169,7 +168,20 @@ final class ModuleWorkspaceView: NSView {
     private let preview = ModuleDropPreview()
     private var lastExpanded: ModuleID?
     private var keyMonitor: Any?
-    private(set) var previewTarget: ModuleDrop?
+    private var closeObserver: NSObjectProtocol?
+    private var dragLink: CADisplayLink?
+    var trackingDisplayRefresh: Bool { dragLink != nil }
+    private var pendingPoint: CGPoint?
+    private var pendingResize: (() -> Void)?
+    private var pointerOffset = CGPoint.zero
+    private var liftSize = CGSize.zero
+    private let lift = ModuleLiftView()
+    private(set) var keyboardMoving = false
+    private var settling = false
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private(set) var previewTarget: ModuleSlot?
+    private var lastColumns: [[ModuleID]]?
+    private var cursorLifted = false
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
@@ -177,6 +189,7 @@ final class ModuleWorkspaceView: NSView {
         self.store = store
         super.init(frame: .zero)
         wantsLayer = true
+        setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel("Module workspace")
         for id in ModuleID.allCases {
             let visibility = ModuleVisibility()
             let module = ModuleFrameView(id: id, visibility: visibility, content: content(id, visibility), store: store)
@@ -188,10 +201,14 @@ final class ModuleWorkspaceView: NSView {
             emptyColumns.append(placeholder); addSubview(placeholder)
         }
         preview.isHidden = true; addSubview(preview)
-        registerForDraggedTypes([Self.dragType])
+        lift.isHidden = true; addSubview(lift)
+        store.moveRequested = { [weak self] id in self?.beginKeyboardMove(id) }
         store.changed = { [weak self] in self?.refresh() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
+            if event.type == .keyDown, self.store.moving != nil {
+                return self.handleMoveKey(event) ? nil : event
+            }
             if event.type == .keyDown, event.keyCode == 53, window.firstResponder is LiveMapInput.InputView { return event }
             if event.type == .keyDown, event.keyCode == 53, self.store.expanded != nil {
                 self.store.expand(nil); return nil
@@ -204,17 +221,29 @@ final class ModuleWorkspaceView: NSView {
         }
     }
     required init?(coder: NSCoder) { nil }
-    deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
+    deinit {
+        dragLink?.invalidate()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+    }
     override func layout() { super.layout(); arrange(animated: false) }
     func refresh() {
-        let animate = lastExpanded != store.expanded && window?.isVisible == true && window?.occlusionState.contains(.visible) == true && (window?.alphaValue ?? 0) > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        lastExpanded = store.expanded
+        if store.moving == nil && (!lift.isHidden || keyboardMoving) { resetMovePresentation() }
+        let animate = (store.moving != nil || settling || lastExpanded != store.expanded || (lastColumns != nil && lastColumns != store.layout.columns)) && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
+        lastExpanded = store.expanded; lastColumns = store.layout.columns
         arrange(animated: animate)
     }
     private var renderedTheme: ColourTheme?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { endMove(commit: false); resetMovePresentation() }
         window?.backgroundColor = DesignTokens.nativeColour(.surface)
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+        if let window {
+            closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.endMove(commit: false); self?.resetMovePresentation() }
+            }
+        }
     }
     func refreshColours() {
         guard renderedTheme != ThemeStore.shared.selected else { return }
@@ -234,29 +263,9 @@ final class ModuleWorkspaceView: NSView {
     }
     /// Pure geometry is shared by rendering, hit testing and regression tests.
     static func frames(layout: ModuleLayout, size: CGSize) -> (columns: [CGRect], modules: [ModuleID: CGRect]) {
-        let inset: CGFloat = 8
-        let available = max(0, size.width - inset * 2 - gutter * 2)
-        let height = max(0, size.height - inset * 2)
-        var x = inset
-        var columns: [CGRect] = []
-        var frames: [ModuleID: CGRect] = [:]
-        for column in 0..<3 {
-            let rect = CGRect(x: x, y: inset, width: available * layout.widths[column], height: height)
-            columns.append(rect); x = rect.maxX + gutter
-            let ids = layout.columns[column].filter { !layout.hidden.contains($0) }
-            let open = ids.filter { !layout.collapsed.contains($0) }
-            let fixed = CGFloat(ids.count - open.count) * headerHeight + CGFloat(max(0, ids.count - 1)) * gutter
-            let budget = max(0, height - fixed)
-            let weight = open.reduce(0.0) { $0 + (layout.weights[$1] ?? 1) }
-            var y = inset
-            for id in ids {
-                let h = layout.collapsed.contains(id) ? headerHeight : budget * (layout.weights[id] ?? 1) / max(Double.leastNonzeroMagnitude, weight)
-                frames[id] = CGRect(x: rect.minX, y: y, width: rect.width, height: h)
-                y += h + gutter
-            }
-        }
-        return (columns, frames)
+        ModuleGeometry.frames(layout: layout, size: size)
     }
+
     private func arrange(animated: Bool) {
         let geometry = Self.frames(layout: store.layout, size: bounds.size)
         columnFrames = geometry.columns
@@ -268,13 +277,26 @@ final class ModuleWorkspaceView: NSView {
             module.setContentVisible(shown && !collapsed)
             module.header.update(collapsed: collapsed, expanded: store.expanded == id)
             if let destination = store.expanded == id ? full : geometry.modules[id] {
-                if animated && shown {
-                    NSAnimationContext.runAnimationGroup { context in
-                        context.duration = 0.22
-                        context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                        module.animator().frame = destination
+                if module.frame != destination {
+                    let oldPosition = module.layer?.presentation()?.position ?? module.layer?.position
+                    let oldBounds = module.layer?.presentation()?.bounds ?? module.layer?.bounds
+                    module.frame = destination
+                    if animated && shown && !(store.moving == id && !keyboardMoving), let layer = module.layer {
+                        if reduceMotion {
+                            let fade = CABasicAnimation(keyPath: "opacity")
+                            fade.fromValue = 0.65; fade.toValue = 1; fade.duration = 0.12
+                            layer.add(fade, forKey: "reflowFade")
+                        } else {
+                            for (key, from, to) in [("position", oldPosition.map { NSValue(point: $0) }, NSValue(point: layer.position)),
+                                                     ("bounds", oldBounds.map { NSValue(rect: $0) }, NSValue(rect: layer.bounds))] {
+                                let spring = CASpringAnimation(keyPath: key)
+                                spring.mass = 1; spring.stiffness = 300; spring.damping = 32
+                                spring.fromValue = from; spring.toValue = to; spring.duration = spring.settlingDuration
+                                layer.add(spring, forKey: "reflow." + key)
+                            }
+                        }
                     }
-                } else if module.frame != destination { module.frame = destination }
+                }
             }
         }
         for (index, placeholder) in emptyColumns.enumerated() {
@@ -291,6 +313,7 @@ final class ModuleWorkspaceView: NSView {
             }
         }
         rebuildDividers(geometry.modules)
+        if !lift.isHidden { addSubview(lift, positioned: .above, relativeTo: nil) }
     }
     private func rebuildDividers(_ frames: [ModuleID: CGRect]) {
         // Reuse tracking views too: replacing a divider while mouseDragged is active
@@ -325,54 +348,145 @@ final class ModuleWorkspaceView: NSView {
         let available = max(1, bounds.width - 32)
         store.resizeColumns(boundary, delta: delta, initial: initial, minimumFraction: 180 / available)
     }
-    func dropTarget(at point: CGPoint) -> (ModuleDrop, CGRect)? {
-        guard store.expanded == nil, let column = columnFrames.firstIndex(where: { $0.insetBy(dx: -4, dy: 0).contains(point) }) else { return nil }
-        let ids = store.layout.columns[column].filter { !store.layout.hidden.contains($0) }
-        for (index, id) in ids.enumerated() {
-            guard let rect = modules[id]?.frame, rect.insetBy(dx: 0, dy: -4).contains(point) else { continue }
-            if point.y < rect.minY + min(40, rect.height * 0.25) {
-                return (.insert(column: column, before: id), CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 8))
-            }
-            if point.y > rect.maxY - min(40, rect.height * 0.25) {
-                return (.insert(column: column, before: ids.dropFirst(index + 1).first), CGRect(x: rect.minX, y: rect.maxY - 8, width: rect.width, height: 8))
-            }
-            // Side previews mean moving into this existing column, never free docking.
-            if point.x < rect.minX + 32 || point.x > rect.maxX - 32 {
-                return (.insert(column: column, before: id), columnFrames[column])
-            }
-            return (.swap(id), rect)
-        }
-        return (.insert(column: column, before: nil), columnFrames[column])
+    /// The only pointer hit test: pure model geometry, independent of presentation layers.
+    func dropTarget(at point: CGPoint) -> ModuleSlot? {
+        guard store.expanded == nil else { return nil }
+        return store.layout.slot(for: store.moving ?? store.focused, at: point, size: bounds.size)
     }
     var previewFrame: CGRect? { preview.isHidden ? nil : preview.frame }
-    @discardableResult func updatePreview(source: ModuleID?, at point: CGPoint) -> NSDragOperation {
-        guard source != nil, let (target, frame) = dropTarget(at: point) else { clearPreview(); return [] }
-        previewTarget = target; preview.frame = frame; preview.isHidden = false
-        addSubview(preview, positioned: .above, relativeTo: nil)
-        return .move
+
+    func beginPointerMove(_ id: ModuleID, at point: CGPoint) {
+        guard let module = modules[id], store.beginMove(id) else { return }
+        keyboardMoving = false
+        if window?.isVisible == true, (window?.alphaValue ?? 0) > 0 { NSCursor.closedHand.push(); cursorLifted = true }
+        module.layoutSubtreeIfNeeded()
+        if let bitmap = module.bitmapImageRepForCachingDisplay(in: module.bounds) {
+            module.cacheDisplay(in: module.bounds, to: bitmap)
+            let image = NSImage(size: module.bounds.size); image.addRepresentation(bitmap)
+            lift.image = image
+        }
+        liftSize = module.frame.size
+        pointerOffset = CGPoint(x: point.x - module.frame.minX, y: point.y - module.frame.minY)
+        lift.frame = module.frame.insetBy(dx: -module.frame.width * 0.015, dy: -module.frame.height * 0.015).insetBy(dx: -ModuleLiftView.padding, dy: -ModuleLiftView.padding)
+        lift.isHidden = false; module.alphaValue = 0
+        addSubview(lift, positioned: .above, relativeTo: nil)
+        updateLandingPreview()
+        window?.makeFirstResponder(self)
+        let link = displayLink(target: self, selector: #selector(dragFrame(_:)))
+        link.add(to: .main, forMode: .common); dragLink = link
     }
-    @discardableResult func performDrop(source: ModuleID?, at point: CGPoint) -> Bool {
-        defer { clearPreview() }
-        guard let source, let (target, _) = dropTarget(at: point) else { return false }
-        store.drop(source, at: target); return true
+    func queuePointerMove(to point: CGPoint) { guard store.moving != nil else { return }; pendingPoint = point }
+    @objc private func dragFrame(_ link: CADisplayLink) {
+        flushPointerMove()
+        let resize = pendingResize; pendingResize = nil; resize?()
     }
-    private func updateDrag(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let source = sender.draggingPasteboard.string(forType: Self.dragType).flatMap(ModuleID.init(rawValue:))
-        return updatePreview(source: source, at: convert(sender.draggingLocation, from: nil))
+    func queueResize(_ update: @escaping () -> Void) {
+        pendingResize = update
+        if dragLink == nil {
+            let link = displayLink(target: self, selector: #selector(dragFrame(_:)))
+            link.add(to: .main, forMode: .common); dragLink = link
+        }
     }
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { updateDrag(sender) }
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { updateDrag(sender) }
-    override func draggingExited(_ sender: NSDraggingInfo?) { clearPreview() }
-    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { previewTarget != nil }
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let source = sender.draggingPasteboard.string(forType: Self.dragType).flatMap(ModuleID.init(rawValue:))
-        return performDrop(source: source, at: convert(sender.draggingLocation, from: nil))
+    func finishResize() {
+        let update = pendingResize; pendingResize = nil; update?()
+        stopTracking(); store.persist()
     }
-    private func clearPreview() { preview.isHidden = true; previewTarget = nil }
-    override func cancelOperation(_ sender: Any?) { store.expand(nil) }
+    private func stopTracking() {
+        dragLink?.invalidate(); dragLink = nil; pendingPoint = nil; pendingResize = nil
+    }
+    private func resetMovePresentation() {
+        stopTracking()
+        if cursorLifted { NSCursor.pop(); cursorLifted = false }
+        lift.isHidden = true; lift.image = nil
+        modules.values.forEach { $0.alphaValue = 1; $0.header.cancelTracking() }
+        preview.isHidden = true; previewTarget = nil; keyboardMoving = false
+    }
+    /// Coalesce high-rate mouse events to one geometry update per display refresh.
+    func flushPointerMove() {
+        guard let point = pendingPoint, let id = store.moving else { return }
+        pendingPoint = nil
+        lift.frame.origin = CGPoint(x: point.x - pointerOffset.x - liftSize.width * 0.015 - ModuleLiftView.padding,
+                                    y: point.y - pointerOffset.y - liftSize.height * 0.015 - ModuleLiftView.padding)
+        if let slot = store.layout.slot(for: id, at: point, size: bounds.size) { store.previewMove(to: slot) }
+        updateLandingPreview()
+    }
+    private func updateLandingPreview() {
+        guard let id = store.moving,
+              let frame = Self.frames(layout: store.layout, size: bounds.size).modules[id] else { return }
+        preview.fillsSlot = !keyboardMoving
+        preview.frame = frame; preview.isHidden = false
+        if let location = store.layout.location(id) { previewTarget = ModuleSlot(column: location.column, index: location.index) }
+    }
+    func endPointerMove(at point: CGPoint) {
+        queuePointerMove(to: point); flushPointerMove()
+        endMove(commit: bounds.contains(point))
+    }
+    func endMove(commit: Bool) {
+        guard let id = store.moving else { return }
+        stopTracking()
+        modules[id]?.header.cancelTracking()
+        if cursorLifted { NSCursor.pop(); cursorLifted = false }
+        settling = true
+        // Animate the retained module from the lifted position into the model's slot.
+        if !keyboardMoving, let module = modules[id] { module.layer?.removeAllAnimations(); module.frame = lift.frame.insetBy(dx: ModuleLiftView.padding, dy: ModuleLiftView.padding) }
+        lift.isHidden = true; lift.image = nil
+        modules[id]?.alphaValue = 1
+        preview.isHidden = true; previewTarget = nil
+        if commit { store.finishMove(undoManager: window?.undoManager) } else { store.cancelMove() }
+        arrange(animated: true); settling = false; keyboardMoving = false
+        NSAccessibility.post(element: modules[id]?.header ?? self, notification: .layoutChanged)
+    }
+    func beginKeyboardMove(_ id: ModuleID) {
+        guard store.beginMove(id) else { return }
+        keyboardMoving = true; updateLandingPreview(); window?.makeFirstResponder(self)
+        announce("Moving \(id.title). Use arrow keys, Return to drop, Escape to cancel.")
+    }
+    private func announce(_ message: String) {
+        setAccessibilityValue(message)
+        NSAccessibility.post(element: NSApp!, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
+    private func handleMoveKey(_ event: NSEvent) -> Bool {
+        switch event.keyCode {
+        case 53: endMove(commit: false)
+        case 36, 76: endMove(commit: true)
+        case 123, 124, 125, 126:
+            guard keyboardMoving else { return true }
+            let directions: [UInt16: ModuleMoveDirection] = [123: .left, 124: .right, 125: .down, 126: .up]
+            store.moveByKeyboard(directions[event.keyCode]!)
+            updateLandingPreview()
+            if let id = store.moving, let location = store.layout.location(id) {
+                announce("\(id.title), column \(location.column + 1), row \(location.index + 1)")
+            }
+        default: return false
+        }
+        return true
+    }
+    override func cancelOperation(_ sender: Any?) {
+        if store.moving != nil { endMove(commit: false) } else { store.expand(nil) }
+    }
+    /// Keep native text editors' undo chains intact. After a module drop the workspace
+    /// owns focus, so Command-Z also works in menu-bar-only app configurations.
+    private func handleUndoKey(_ event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, event.modifierFlags.contains(.command),
+              !event.modifierFlags.contains(.option), !event.modifierFlags.contains(.control),
+              event.charactersIgnoringModifiers?.lowercased() == "z", let undo = window?.undoManager else { return false }
+        if event.modifierFlags.contains(.shift) {
+            guard undo.canRedo else { return false }; undo.redo()
+        } else {
+            guard undo.canUndo else { return false }; undo.undo()
+        }
+        return true
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        handleUndoKey(event) || super.performKeyEquivalent(with: event)
+    }
     override func keyDown(with event: NSEvent) {
+        if handleUndoKey(event) { return }
+        if store.moving != nil, handleMoveKey(event) { return }
         if event.keyCode == 53 { store.expand(nil) } else { super.keyDown(with: event) }
     }
+
 }
 
 /// A deliberately hidden or vacated column always explains how to fill it again.
@@ -425,12 +539,40 @@ final class ModuleEmptyColumnView: NSView {
     @objc private func restoreDefault() { store.apply(.default) }
 }
 
+/// Draw the shadow inside a padded overlay so offscreen cacheDisplay and the live
+/// compositor show the same lift. The captured content never runs a second view graph.
+private final class ModuleLiftView: NSView {
+    static let padding: CGFloat = 26
+    var image: NSImage? { didSet { needsDisplay = true } }
+    override var isFlipped: Bool { true }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        let card = bounds.insetBy(dx: Self.padding, dy: Self.padding)
+        let path = NSBezierPath(roundedRect: card, xRadius: 8, yRadius: 8)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow(); shadow.shadowColor = DesignTokens.nativeColour(.shadow).withAlphaComponent(0.22)
+        shadow.shadowBlurRadius = 18; shadow.shadowOffset = CGSize(width: 0, height: -6)
+        shadow.set(); DesignTokens.nativeColour(.surface).setFill(); path.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        NSGraphicsContext.saveGraphicsState(); path.addClip()
+        image?.draw(in: card, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
 final class ModuleDropPreview: NSView {
+    var fillsSlot = true { didSet { if oldValue != fillsSlot { needsDisplay = true } } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
         DesignTokens.nativeColour(.accentTint).setFill()
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
-        path.fill(); DesignTokens.nativeColour(.accent).setStroke(); path.lineWidth = 2; path.stroke()
+        if fillsSlot { path.fill() }
+        DesignTokens.nativeColour(.accent).setStroke(); path.lineWidth = 2; path.stroke()
     }
 }
 
@@ -496,12 +638,15 @@ final class ModuleFrameView: NSView {
 }
 
 @MainActor
-final class ModuleHeaderView: NSView, NSDraggingSource {
+final class ModuleHeaderView: NSView {
     let id: ModuleID
     let store: ModuleLayoutStore
     private let titleLabel: NSTextField
     private let handle = NSTextField(labelWithString: "⠿")
     private var controls: [NSButton] = []
+    private var downPoint: CGPoint?
+    private var holdTimer: Timer?
+    private var workspace: ModuleWorkspaceView? { superview?.superview as? ModuleWorkspaceView }
     override var isFlipped: Bool { true }
     init(id: ModuleID, store: ModuleLayoutStore) {
         self.id = id; self.store = store; titleLabel = NSTextField(labelWithString: id.title)
@@ -509,7 +654,10 @@ final class ModuleHeaderView: NSView, NSDraggingSource {
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingTail
         handle.alignment = .center
-        handle.setAccessibilityLabel("Drag \(id.title) to move or swap")
+        handle.setAccessibilityLabel("Drag \(id.title) to move")
+        setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel(id.title)
+        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Move module", target: self, selector: #selector(moveModule))])
+        toolTip = "Drag to move. Or choose Move module and use arrow keys."
         addSubview(handle); addSubview(titleLabel)
         for (symbol, label, action) in [("arrow.up.left.and.arrow.down.right", "Expand", #selector(expand)), ("chevron.down", "Shrink to header", #selector(collapse)), ("xmark", "Hide", #selector(hideModule))] {
             let button = ModuleIconButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
@@ -557,19 +705,47 @@ final class ModuleHeaderView: NSView, NSDraggingSource {
     @objc private func expand() { store.expand(id) }
     @objc private func collapse() { store.toggleCollapse(id) }
     @objc private func hideModule() { store.hide(id) }
-    override func mouseDown(with event: NSEvent) { store.focused = id }
-    override func mouseDragged(with event: NSEvent) {
-        guard store.expanded == nil else { return }
-        let item = NSPasteboardItem(); item.setString(id.rawValue, forType: ModuleWorkspaceView.dragType)
-        let dragging = NSDraggingItem(pasteboardWriter: item)
-        let image = NSImage(size: bounds.size)
-        image.lockFocus(); DesignTokens.nativeColour(.surface).setFill(); bounds.fill();
-        (id.title as NSString).draw(at: CGPoint(x: 28, y: 8), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: DesignTokens.nativeColour(.text)])
-        image.unlockFocus()
-        dragging.setDraggingFrame(bounds, contents: image)
-        beginDraggingSession(with: [dragging], event: event, source: self)
+    @objc @discardableResult func moveModule() -> Bool {
+        workspace?.beginKeyboardMove(id); return store.moving == id
     }
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .move }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        let item = menu.addItem(withTitle: "Move module", action: #selector(moveModule), keyEquivalent: "")
+        item.target = self; return menu
+    }
+    override func resetCursorRects() {
+        addCursorRect(CGRect(x: 0, y: 0, width: max(0, bounds.width - 88), height: bounds.height), cursor: .openHand)
+    }
+    func cancelTracking() { holdTimer?.invalidate(); holdTimer = nil; downPoint = nil }
+    override func mouseDown(with event: NSEvent) {
+        workspace?.endMove(commit: false)
+        store.focused = id
+        guard let workspace else { return }
+        let point = workspace.convert(event.locationInWindow, from: nil)
+        downPoint = point
+        holdTimer?.invalidate()
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.downPoint != nil else { return }
+                self.workspace?.beginPointerMove(self.id, at: point)
+            }
+        }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let workspace, let downPoint else { return }
+        let point = workspace.convert(event.locationInWindow, from: nil)
+        if store.moving == nil, hypot(point.x - downPoint.x, point.y - downPoint.y) >= 3 {
+            holdTimer?.invalidate(); holdTimer = nil
+            workspace.beginPointerMove(id, at: downPoint)
+        }
+        workspace.queuePointerMove(to: point)
+    }
+    override func mouseUp(with event: NSEvent) {
+        holdTimer?.invalidate(); holdTimer = nil; downPoint = nil
+        guard let workspace, store.moving == id else { return }
+        workspace.endPointerMove(at: workspace.convert(event.locationInWindow, from: nil))
+    }
+
 }
 
 /// Native symbol buttons share the same continuous rounded hover used by the SwiftUI kit.
@@ -619,18 +795,24 @@ final class ModuleDividerView: NSView {
         }
     }
     override func mouseDown(with event: NSEvent) {
+        workspace?.endMove(commit: false)
         start = event.locationInWindow; initialWidths = workspace?.store.layout.widths ?? []; initialKind = kind
     }
     override func mouseDragged(with event: NSEvent) {
         guard let workspace, let start, let initialKind else { return }
-        switch initialKind {
-        case .columns(let boundary):
-            workspace.resizeColumns(boundary, delta: (event.locationInWindow.x - start.x) / max(1, workspace.bounds.width - 32), initial: initialWidths)
-        case .rows(let first, let second, let a, let b):
-            let delta = start.y - event.locationInWindow.y
-            let next = min(a + b - 64, max(64, a + delta))
-            workspace.store.resizeRows(first, second, firstHeight: next, secondHeight: a + b - next)
+        let point = event.locationInWindow, widths = initialWidths
+        workspace.queueResize { [weak workspace] in
+            guard let workspace else { return }
+            switch initialKind {
+            case .columns(let boundary):
+                workspace.resizeColumns(boundary, delta: (point.x - start.x) / max(1, workspace.bounds.width - 32), initial: widths)
+            case .rows(let first, let second, let a, let b):
+                let delta = start.y - point.y
+                let minimum = min(64, (a + b) / 2)
+                let next = min(a + b - minimum, max(minimum, a + delta))
+                workspace.store.resizeRows(first, second, firstHeight: next, secondHeight: a + b - next)
+            }
         }
     }
-    override func mouseUp(with event: NSEvent) { start = nil; initialKind = nil; workspace?.store.persist() }
+    override func mouseUp(with event: NSEvent) { start = nil; initialKind = nil; workspace?.finishResize() }
 }

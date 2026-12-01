@@ -29,7 +29,7 @@ final class MainWindowPerformanceTests: XCTestCase {
                 "PULSAR_CC_FIXTURE": "3", "PULSAR_STORAGE": directory.path]) { _, new in new }
             process.standardOutput = output; process.standardError = output
             try process.run()
-            let deadline = Date().addingTimeInterval(env["PULSAR_PERF_TEST"] == "1" ? 100 : 40)
+            let deadline = Date().addingTimeInterval(env["PULSAR_PERF_TEST"] == "1" ? 150 : 60)
             while process.isRunning && Date() < deadline { try await SafeSleep.sleep(.milliseconds(100)) }
             if process.isRunning { process.terminate(); XCTFail("Main-window perf harness timed out") }
             let result = try String(contentsOf: log, encoding: .utf8)
@@ -80,6 +80,7 @@ final class MainWindowPerformanceTests: XCTestCase {
         // Warm font/image/SwiftUI caches outside measurement.
         try await SafeSleep.sleep(.seconds(1))
         host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+        try await scriptedDrag(in: window, root: host, extended: env["PULSAR_PERF_TEST"] == "1")
         let counter = HostingLayoutCounter(root: host)
         defer { counter.restore() }
         let duration = env["PULSAR_PERF_TEST"] == "1" ? 20.0 : 2.0
@@ -132,6 +133,115 @@ final class MainWindowPerformanceTests: XCTestCase {
             let limit = duration > 2 ? (phase == "visible" ? 5.0 : 1.0) : 15.0
             XCTAssertLessThan(percent, limit, "\(phase): main-thread CPU regression")
             XCTAssertLessThan(Double(passes) / seconds, 180, "\(phase): hosting layout storm")
+        }
+    }
+
+    /// Synthetic AppKit header events exercise the shipping tracking path. Work per frame
+    /// includes native/SwiftUI layout and drawing; no capture/encoding IO is timed.
+    private func scriptedDrag(in window: OffscreenTestWindow, root: NSView, extended: Bool) async throws {
+        func workspace(in view: NSView) -> ModuleWorkspaceView? {
+            if let workspace = view as? ModuleWorkspaceView { return workspace }
+            return view.subviews.lazy.compactMap { workspace(in: $0) }.first
+        }
+        let view = try XCTUnwrap(workspace(in: root))
+        let modules = view.store
+        modules.apply(.default); modules.reveal(.cast)
+        root.layoutSubtreeIfNeeded()
+        let originalHosts = view.modules.mapValues(ObjectIdentifier.init)
+        let frame = try XCTUnwrap(view.modules[.missions]?.frame)
+        let header = try XCTUnwrap(view.modules[.missions]?.header)
+        let start = CGPoint(x: frame.midX, y: frame.minY + 16)
+        let destination = CGPoint(x: view.columnFrames[2].midX, y: 90)
+        var costs: [Double] = []
+        let cpu = try mainThreadCPU(), clock = ProcessInfo.processInfo.systemUptime
+        try header.mouseDown(with: dragEvent(.leftMouseDown, point: start, in: view))
+        let frames = extended ? 180 : 30
+        for index in 0..<frames {
+            let began = ProcessInfo.processInfo.systemUptime
+            let fraction = min(1, Double(index + 1) / Double(frames - 5))
+            let point = CGPoint(x: start.x + (destination.x - start.x) * fraction,
+                                y: start.y + (destination.y - start.y) * fraction)
+            try header.mouseDragged(with: dragEvent(.leftMouseDragged, point: point, in: view))
+            view.flushPointerMove()
+            root.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            costs.append(ProcessInfo.processInfo.systemUptime - began)
+            let remaining = max(0.001, clock + Double(index + 1) / 60 - ProcessInfo.processInfo.systemUptime)
+            try await SafeSleep.sleep(.nanoseconds(Int64(remaining * 1_000_000_000)))
+        }
+        try header.mouseUp(with: dragEvent(.leftMouseUp, point: destination, in: view))
+        let elapsed = ProcessInfo.processInfo.systemUptime - clock
+        let percent = 100 * (try mainThreadCPU() - cpu) / elapsed
+        let p95 = costs.sorted()[Int(Double(costs.count - 1) * 0.95)] * 1000
+        print(String(format: "PULSAR_PERF phase=drag frames=%d frame_work_p95_ms=%.3f main_cpu_pct=%.3f wall_s=%.3f", frames, p95, percent, elapsed))
+        XCTAssertLessThan(p95, 16.7)
+        XCTAssertNil(modules.moving)
+        XCTAssertFalse(view.trackingDisplayRefresh)
+        XCTAssertEqual(view.modules.mapValues(ObjectIdentifier.init), originalHosts)
+        // Do not service layout or poll after drop: a leaked timer/display link must show
+        // up here. Use the same 1% extended CPU ceiling as occluded/closed phases.
+        let idleCPU = try mainThreadCPU(), idleClock = ProcessInfo.processInfo.systemUptime
+        let idleDuration = extended ? 10.0 : 0.5
+        try await SafeSleep.sleep(.milliseconds(Int64(idleDuration * 1000)))
+        let idleWall = ProcessInfo.processInfo.systemUptime - idleClock
+        let idlePercent = 100 * (try mainThreadCPU() - idleCPU) / idleWall
+        print(String(format: "PULSAR_PERF phase=after_drop wall_s=%.3f main_cpu_pct=%.3f", idleWall, idlePercent))
+        XCTAssertLessThan(idlePercent, extended ? 1 : 15)
+        if let path = ProcessInfo.processInfo.environment["PULSAR_DRAG_PROOF"] {
+            try await captureDrag(in: window, root: root, workspace: view, directory: URL(fileURLWithPath: path))
+        }
+        modules.apply(.default); modules.reveal(.cast)
+    }
+
+    private func captureDrag(in window: OffscreenTestWindow, root: NSView, workspace view: ModuleWorkspaceView, directory: URL) async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for dark in [false, true] {
+            let theme = dark ? "dark" : "light"
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            root.appearance = window.appearance
+            view.store.apply(.default); view.store.reveal(.cast)
+            root.layoutSubtreeIfNeeded()
+            try await SafeSleep.sleep(.milliseconds(300))
+            func capture(_ name: String) throws {
+                XCTAssertFalse(window.isOnAnyScreen)
+                XCTAssertEqual(window.frame.origin, OffscreenTestWindow.origin)
+                root.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+                let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1440, pixelsHigh: 900, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                rep.size = root.bounds.size
+                root.cacheDisplay(in: root.bounds, to: rep)
+                // Render the presentation tree, including native layer springs and the
+                // lifted shadow. cacheDisplay alone captures only final model frames.
+                let layer = try XCTUnwrap(root.layer?.presentation() ?? root.layer)
+                let cg = try XCTUnwrap(CGContext(data: nil, width: 1440, height: 900, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                cg.translateBy(x: 0, y: 900)
+                cg.scaleBy(x: 1440 / root.bounds.width, y: -900 / root.bounds.height)
+                layer.render(in: cg)
+                let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(cg.makeImage()))
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name + ".png"))
+            }
+            try capture("before-1440-" + theme)
+            let framesDirectory = directory.appendingPathComponent("frames-" + theme)
+            try FileManager.default.createDirectory(at: framesDirectory, withIntermediateDirectories: true)
+            let module = try XCTUnwrap(view.modules[.missions])
+            let start = CGPoint(x: module.frame.midX, y: module.frame.minY + 16)
+            let destination = CGPoint(x: view.columnFrames[2].midX, y: 90)
+            try module.header.mouseDown(with: dragEvent(.leftMouseDown, point: start, in: view))
+            for index in 0..<60 {
+                let fraction = min(1, Double(index) / 45)
+                let point = CGPoint(x: start.x + (destination.x - start.x) * fraction,
+                                    y: start.y + (destination.y - start.y) * fraction)
+                try module.header.mouseDragged(with: dragEvent(.leftMouseDragged, point: point, in: view))
+                view.flushPointerMove()
+                if index == 45 { try capture("mid-drag-1440-" + theme) }
+                try capture(String(format: "frames-%@/frame-%03d", theme, index))
+                try await SafeSleep.sleep(.milliseconds(16))
+            }
+            try module.header.mouseUp(with: dragEvent(.leftMouseUp, point: destination, in: view))
+            for index in 60..<90 {
+                try capture(String(format: "frames-%@/frame-%03d", theme, index))
+                try await SafeSleep.sleep(.milliseconds(16))
+            }
+            try capture("after-1440-" + theme)
         }
     }
 
