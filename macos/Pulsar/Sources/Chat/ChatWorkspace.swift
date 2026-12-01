@@ -93,6 +93,8 @@ struct ChatTranscriptTail {
     let url: URL
     private(set) var offset: UInt64 = 0
     private var identity: UInt64?
+    // Explicit: a private stored property makes the memberwise init private in release builds.
+    init(url: URL) { self.url = url }
     mutating func read() throws -> Data {
         guard FileManager.default.fileExists(atPath: url.path) else { return Data() }
         let handle = try FileHandle(forReadingFrom: url)
