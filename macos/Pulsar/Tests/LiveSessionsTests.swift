@@ -290,7 +290,7 @@ final class LiveSessionsTests: XCTestCase {
         XCTAssertEqual(SessionStatusSentence.make(tool: "Bash"), "Running a command")
         XCTAssertEqual(SessionStatusSentence.make(tool: "Bash", input: ["description": ""]), "Running a command")
         XCTAssertEqual(SessionStatusSentence.make(tool: "Other", assistant: "Inspecting results. Next sentence."), "Inspecting results")
-        XCTAssertEqual(SessionStatusSentence.make(tool: nil, assistant: String(repeating: "x", count: 90)).count, 80)
+        XCTAssertEqual(SessionStatusSentence.make(tool: nil, assistant: String(repeating: "x", count: 90)).count, 90, "A single identifier must never be cut mid-word")
     }
 
     func testJSONShapeAllLiveRowsAndSharedFlowMembership() throws {

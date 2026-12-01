@@ -404,7 +404,7 @@ extension HardeningR2Tests {
                         .defaultAppStorage(defaults).environment(\.colorScheme, .dark)
                     let renderer = ImageRenderer(content: view)
                     let image = try XCTUnwrap(renderer.nsImage)
-                    XCTAssertEqual(image.size.width, expanded ? width + 4 : 44)
+                    XCTAssertEqual(image.size.width, expanded ? width + 4 : 72)
                     if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
                         // Native hosting captures platform scroll views omitted by ImageRenderer.
                         let host = NSHostingView(rootView: view)

@@ -23,6 +23,8 @@ struct AgentBar: View {
     @State private var stopBusy = false
     @State private var stopError: String?
     @State private var collapsedSessions = Set<String>()
+    @State private var viewed: [String: Date] = [:]
+    @State private var newLines = false
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
     static func speakerCategory(isSpeaking: Bool, agent: String?, last: String = "pulsar") -> String {
@@ -42,7 +44,7 @@ struct AgentBar: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
-                    if expanded { Text("Agents").font(.headline); Spacer() }
+                    if expanded { Text("Agents").font(.headline); LiveCapsule(count: sessions.snapshot.sessionCount); Spacer() }
                     Button { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
                         .buttonStyle(GhostButtonStyle())
                         .help("Toggle agent bar (⌘⇧A)")
@@ -59,7 +61,7 @@ struct AgentBar: View {
                     rail
                 }
             }
-            .frame(width: expanded ? Self.clampedWidth(width) : 44)
+            .frame(width: expanded ? Self.clampedWidth(width) : 72)
             .background(DesignTokens.raised)
             if expanded {
                 Rectangle().fill(DesignTokens.border).frame(width: 4)
@@ -88,6 +90,7 @@ struct AgentBar: View {
             FaceView(category: category, size: 120,
                 amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
                 portraitManager: viewModel.portraitManager, animated: windowVisible && viewModel.playback.isPlaying)
+                .modifier(SpeakingRing(category: category, amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0))
             Text(speakerName).font(.headline).foregroundStyle(color)
             Text(category == "command-centre" ? "Router" : DroneRegistry.role(for: category))
                 .font(.caption).foregroundStyle(color)
@@ -99,12 +102,12 @@ struct AgentBar: View {
             OverlayScrollView {
                 TimelineView(VisibilityTimelineSchedule(active: windowVisible)) { clock in
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        Color.clear.frame(height: 1).id("newest")
+
                         if viewModel.playback.recentLines.isEmpty {
                             Text("No spoken lines yet").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                         }
-                        ForEach(Array(viewModel.playback.recentLines.enumerated()), id: \.element.id) { index, line in
-                            if SpokenHistory.startsDay(line.timestamp, after: index > 0 ? viewModel.playback.recentLines[index - 1].timestamp : nil) {
+                        ForEach(Array(viewModel.playback.recentLines.reversed().enumerated()), id: \.element.id) { index, line in
+                            if SpokenHistory.startsDay(line.timestamp, after: index > 0 ? Array(viewModel.playback.recentLines.reversed())[index - 1].timestamp : nil) {
                                 HStack {
                                     Rectangle().frame(height: 1)
                                     Text(line.timestamp.formatted(date: .abbreviated, time: .omitted)).font(.caption2)
@@ -127,16 +130,24 @@ struct AgentBar: View {
                             }.id(line.id)
                                 .transition(.move(edge: .top).combined(with: .opacity))
                         }
+                    Color.clear.frame(height: 1).id("newest")
                     }.padding(12)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if newLines && !followingTranscript {
+                    Button("New lines below") { followingTranscript = true; newLines = false; proxy.scrollTo("newest", anchor: .bottom) }
+                        .buttonStyle(SecondaryButtonStyle()).padding(8)
                 }
             }
             .background(TranscriptScrollObserver { followingTranscript = false })
             .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { _ in followingTranscript = false })
             .onChange(of: viewModel.playback.recentLines.first?.id) { _, _ in
-                if followingTranscript { withAnimation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("newest", anchor: .top) } }
+                if !followingTranscript { newLines = true }
+                if followingTranscript { withAnimation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("newest", anchor: .bottom) } }
             }
             .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2), value: viewModel.playback.recentLines.first?.id)
-            .onAppear { followingTranscript = true; proxy.scrollTo("newest", anchor: .top) }
+            .onAppear { followingTranscript = true; proxy.scrollTo("newest", anchor: .bottom) }
             .task { await viewModel.playback.loadSpokenHistory() }
         }.frame(minHeight: 80, maxHeight: .infinity)
     }
@@ -169,12 +180,12 @@ struct AgentBar: View {
                                     }.buttonStyle(GhostButtonStyle())
                                         .accessibilityLabel((collapsedSessions.contains(row.id) ? "Expand " : "Collapse ") + row.displayTitle)
                                 }
-                                Button { SessionLink.open(row.openSessionId) } label: {
+                                Button { viewed[row.id] = row.lastActivityAt; SessionLink.open(row.openSessionId) } label: {
                                     HStack(alignment: .top, spacing: 8) {
                                         FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 6) {
-                                                Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
+                                                Text(SessionTitle.plain(row.displayTitle)).font(.system(size: 12, weight: (viewed[row.id] ?? .distantPast) < row.lastActivityAt ? .semibold : .regular)).lineLimit(2)
                                                 if row.isHeadless { HeadlessSessionTag() }
                                                 Spacer(minLength: 0)
                                                 if state == .waiting { WaitingOnYou() } else {
@@ -235,16 +246,32 @@ struct AgentBar: View {
     }
 
     private var rail: some View {
-        VStack(spacing: 10) {
-            DroneFace(category: category, size: 32)
-                .modifier(AgentBarPulse(active: windowVisible && viewModel.playback.isPlaying, reduceMotion: reduceMotion))
-            ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
-                FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
-                    .modifier(AgentBarPulse(active: windowVisible && sessions.snapshot.live.contains { $0.state == .waiting_on_user }, reduceMotion: reduceMotion))
-                    .help(row.displayTitle + ": " + row.status)
-                    .onTapGesture { SessionLink.open(row.openSessionId) }
+        VStack(spacing: 8) {
+            FaceView(category: category, size: 32)
+                .modifier(SpeakingRing(category: category, amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0))
+            if viewModel.playback.isPlaying {
+                HStack(spacing: -6) {
+                    ForEach(Array(sessions.snapshot.live.prefix(3))) { row in FaceView(category: row.castCategory, size: 16) }
+                }.accessibilityLabel("Speaking huddle")
             }
-            Spacer()
+            OverlayScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
+                        Button { viewed[row.id] = row.lastActivityAt; SessionLink.open(row.openSessionId) } label: {
+                            VStack(spacing: 4) {
+                                FaceView(category: row.castCategory, size: 32)
+                                    .overlay(alignment: .topTrailing) {
+                                        if activity(row, now: Date()) == .waiting { Circle().fill(DesignTokens.warning).frame(width: 10, height: 10).accessibilityLabel("Needs you") }
+                                    }
+                                Text(activity(row, now: Date()).rawValue).font(.system(size: 9, weight: .medium))
+                                    .foregroundStyle(stateColor(activity(row, now: Date())))
+                            }
+                        }.buttonStyle(GhostButtonStyle()).help(row.displayTitle + ": " + row.status)
+                            .accessibilityLabel(SessionTitle.plain(row.displayTitle) + ". " + activity(row, now: Date()).rawValue)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
         }.padding(.top, 8)
     }
     private func activity(_ row: LiveSession, now: Date) -> LiveSession.Activity {

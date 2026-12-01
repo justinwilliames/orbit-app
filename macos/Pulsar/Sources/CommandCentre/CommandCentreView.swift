@@ -106,7 +106,7 @@ struct CommandCentreView: View {
         case .missions: AnswerInboxView(compact: true)
         case .chat: OrchestratorChatSlot()
         case .slack: SlackPanel(model: slack)
-        case .map: RoutingFlowView(store: store, open: { node in
+        case .map: RoutingFlowView(store: store, viewModel: viewModel, open: { node in
             if AnswerInbox.shared.snapshot.waiting(local: node.id, cli: node.cliIds.first) { modules.reveal(.missions) }
             else { SessionLink.open(node) }
         })

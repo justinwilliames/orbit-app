@@ -30,6 +30,7 @@ final class UISnapshotHarness: XCTestCase {
     private var appearance: String { dark ? "dark" : "light" }
 
     func testAllSurfaces() async throws {
+        if ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOT_SURFACE"] == "map" { throw XCTSkip("Map-only native review requested") }
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
             throw XCTSkip("Set PULSAR_UI_SNAPSHOTS=<output dir> to render fixture-only UI screenshots.")
         }
@@ -183,6 +184,7 @@ final class UISnapshotHarness: XCTestCase {
     /// Native assembled-module capture remains available when the host cannot start
     /// WebKit helpers. Web modules are explicitly hidden; no replacement HTML is drawn.
     func testNativeModuleWorkspace() async throws {
+        if ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOT_SURFACE"] == "map" { throw XCTSkip("Map-only native review requested") }
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
             throw XCTSkip("Set PULSAR_UI_SNAPSHOTS to capture the assembled native modules")
         }
@@ -247,6 +249,104 @@ final class UISnapshotHarness: XCTestCase {
         }
         XCTAssertEqual(entries.count, 8)
         print("NATIVE_MODULE_SNAPSHOTS: \(entries.count) at \(destination.path)")
+    }
+
+    /// Map review matrix does not need WebKit services or any real accounts.
+    func testLiveMapNativeProof() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_UI_SNAPSHOTS to render map review fixtures")
+        }
+        let before = ProcessInfo.processInfo.environment["PULSAR_MAP_REVIEW_BEFORE"] == "1"
+        destination = URL(fileURLWithPath: path).appendingPathComponent("live-map")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))
+        defer { LiveSessionStore.shared.installUISnapshot(.init()) }
+        for isDark in [false, true] {
+            dark = isDark
+            for fixture in ["1", "3", "8x3"] {
+                let store = try makeStore(fixture: fixture, missions: fixture == "3")
+                var seed = LiveSessionStore.shared.snapshot
+                if !seed.sessions.isEmpty { seed.sessions[0].state = .waiting_on_user; seed.sessions[0].status = "Ready for your review" }
+                LiveSessionStore.shared.installUISnapshot(seed)
+                let flow = await CommandCentreFixture.flow(store.snapshot, environment: [:])
+                for size in [CGSize(width: 1280, height: 800), CGSize(width: 280, height: 480)] {
+                    let content: AnyView
+                    if before {
+                        content = AnyView(LiveMapBaselineFixture(snapshot: LiveSessionStore.shared.snapshot.applying(to: flow), metadata: store.snapshot, visible: false))
+                    } else {
+                        content = AnyView(LiveMapView(flow: flow, metadata: store.snapshot, missions: store.missions, visible: false, open: { _ in }))
+                    }
+                    let window = try await mount(content, size: size)
+                    try await capture(window, surface: "map-\(fixture)", size: size, fixture: "PULSAR_CC_FIXTURE=\(fixture); \(before ? "frozen pre-lane renderer" : "shipping Canvas renderer"); native; no WebKit")
+                    if !before && fixture == "3" && size.width == 1280 {
+                        let input = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? LiveMapInput.InputView }.first)
+                        func press(_ code: UInt16, text: String) throws {
+                            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+                            XCTAssertTrue(input.input?.key(event) == true)
+                        }
+                        try press(48, text: "\t"); try press(48, text: "\t"); try press(36, text: "\r")
+                        try await settle(window)
+                        try await capture(window, surface: "map-3-detail", size: size, fixture: "Tab twice + Enter; one inline detail; shared status sentence")
+                        try press(53, text: "")
+                    }
+                    dispose(window)
+                }
+            }
+        }
+        XCTAssertEqual(entries.count, before ? 12 : 14)
+        let phase = before ? "Before — frozen pre-lane renderer" : "After — shipping Canvas renderer"
+        let inventory = entries.map { "| [\($0.name)](\($0.name)) | \($0.appearance) | \(Int($0.window.width)) × \(Int($0.window.height)) | \($0.fixture) |" }.joined(separator: "\n")
+        let index = "# Live map review\n\n\(phase). \(entries.count) PNGs captured successfully by `UISnapshotHarness.testLiveMapNativeProof` in release configuration.\n\nNative views only; transparent OffscreenTestWindow; public fixtures; no WebKit, real accounts, network or speech.\n\n| File | Appearance | Viewport | Fixture |\n|---|---|---|---|\n" + inventory + "\n"
+        try index.write(to: destination.appendingPathComponent("INDEX.md"), atomically: true, encoding: .utf8)
+        print("LIVE_MAP_REVIEW: \(entries.count) at \(destination.path)")
+    }
+
+    func testLiveMapRenderedFrameTimes() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else { throw XCTSkip("Map rendering benchmark accompanies the review captures") }
+        if ProcessInfo.processInfo.environment["PULSAR_MAP_REVIEW_BEFORE"] == "1" { throw XCTSkip("Performance gate measures the shipping renderer") }
+        let now = Date()
+        let rows = (0..<200).map { index in
+            LiveSession(id: "frame-\(index)", parentId: index % 4 == 0 ? nil : "frame-\(index - index % 4)",
+                title: "Review sample \(index)", state: .tool, status: "Checking the sample layout", startedAt: now, lastActivityAt: now, live: true)
+        }
+        let scene = LiveMapScene(rows: rows), size = CGSize(width: 1280, height: 800)
+        let values = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        let images = Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in
+            SharedFaceImageCache.shared.image(named: drone.portraitAsset).map { (drone.category, Image(nsImage: $0)) }
+        })
+        var transform = LiveMapTransform.fit(scene.bounds, in: CGRect(origin: .zero, size: size))
+        func content() -> some View {
+            Canvas { context, dimensions in
+                LiveMapRenderer(scene: scene, rows: values, portraits: images, transform: transform,
+                    selected: nil, focused: nil, stale: false, waiting: [], now: now, time: now.timeIntervalSince1970,
+                    animate: false, speaking: nil, amplitude: 0).draw(context: &context, size: dimensions)
+            }.background(DesignTokens.surfaceAlt)
+        }
+        let host = NSHostingView(rootView: AnyView(content()))
+        let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host; window.orderFrontRegardless()
+        defer { dispose(window) }
+        try await settle(window)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        var times: [Double] = []
+        for _ in 0..<60 {
+            let start = CACurrentMediaTime()
+            transform.pan(CGSize(width: 2, height: 1))
+            host.rootView = AnyView(content())
+            try await SafeSleep.sleep(.milliseconds(1)) // let the SwiftUI transaction commit before readback
+            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            times.append((CACurrentMediaTime() - start) * 1000)
+        }
+        times.sort()
+        let p95 = times[Int(Double(times.count - 1) * 0.95)]
+        let report = "LIVE_MAP_RENDER nodes=200 frames=60 mean_ms=\(times.reduce(0,+) / Double(times.count)) p95_ms=\(p95) max_ms=\(times.last!) budget_ms=16.67; offscreen Canvas update + raster readback\n"
+        print(report)
+        let directory = URL(fileURLWithPath: path).appendingPathComponent("live-map")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try report.write(to: directory.appendingPathComponent("frame-times.txt"), atomically: true, encoding: .utf8)
+        XCTAssertLessThan(p95, 16.67, "200-node rendered fixture must meet the 60 fps CPU frame budget")
     }
 
     /// This branch has Connect to Claude, not a separate CLI connection wizard.

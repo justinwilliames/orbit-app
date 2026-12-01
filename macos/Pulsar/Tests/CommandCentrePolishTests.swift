@@ -679,8 +679,9 @@ final class CommandCentreMarkTests: XCTestCase {
         let map = try String(contentsOf: sources.appendingPathComponent("CommandCentreConstellation.swift"), encoding: .utf8)
         let shell = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
         let strip = try String(contentsOf: sources.appendingPathComponent("AgentBar.swift"), encoding: .utf8)
-        XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible && !reduceMotion)"))
-        XCTAssertTrue(map.contains("seat(\"Orchestrator\", drone: \"pulsar\")"))
+        XCTAssertTrue(map.contains("LiveMapView(flow: snapshot"))
+        let scene = try String(contentsOf: sources.appendingPathComponent("LiveMapScene.swift"), encoding: .utf8)
+        XCTAssertTrue(scene.contains("title: \"Pulsar Orchestrator\", category: \"pulsar\""))
         XCTAssertFalse(map.contains("\"atlas\""))
         XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))

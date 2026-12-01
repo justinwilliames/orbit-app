@@ -1,0 +1,112 @@
+import AppKit
+import Combine
+import QuartzCore
+import SwiftUI
+
+@MainActor
+final class LiveMapViewport: ObservableObject {
+    @Published private(set) var transform = LiveMapTransform()
+    @Published private(set) var fitScale: CGFloat = 1
+    private var timer: Timer?
+    private var generation = UUID()
+    var zoom: CGFloat { transform.scale / max(0.0001, fitScale) }
+    func fit(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
+        let destination = LiveMapTransform.fit(scene.bounds, in: viewport)
+        fitScale = destination.scale
+        animate(to: destination, enabled: animated)
+    }
+    func update(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
+        if !transform.userAdjusted { fit(scene: scene, viewport: viewport, animated: animated) }
+    }
+    func pan(_ delta: CGSize) { stop(); transform.pan(delta) }
+    func zoom(_ factor: CGFloat, at point: CGPoint) { stop(); transform.zoom(factor, at: point, fitScale: fitScale) }
+    func jump(to node: LiveMapScene.Node, viewport: CGRect) {
+        var destination = transform
+        destination.scale = max(fitScale, min(fitScale * 3, 1))
+        destination.offset = CGPoint(x: viewport.midX - node.centre.x * destination.scale, y: viewport.midY - node.centre.y * destination.scale)
+        destination.userAdjusted = true
+        animate(to: destination, enabled: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+    func coast(velocity: CGSize) {
+        stop()
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        var velocity = velocity
+        guard hypot(velocity.width, velocity.height) > 20 else { return }
+        let token = generation
+        timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == token else { return }
+                self.transform.pan(CGSize(width: velocity.width / 60, height: velocity.height / 60))
+                velocity.width *= 0.88; velocity.height *= 0.88
+                if hypot(velocity.width, velocity.height) < 5 { self.stop() }
+            }
+        }
+    }
+    private func animate(to destination: LiveMapTransform, enabled: Bool) {
+        stop()
+        guard enabled else { transform = destination; return }
+        let from = transform, began = CACurrentMediaTime(), token = generation
+        timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == token else { return }
+                let t = min(1, (CACurrentMediaTime() - began) / 0.24), ease = CGFloat(1 - pow(1 - t, 3))
+                self.transform = LiveMapTransform(scale: from.scale + (destination.scale - from.scale) * ease,
+                    offset: CGPoint(x: from.offset.x + (destination.offset.x - from.offset.x) * ease,
+                                    y: from.offset.y + (destination.offset.y - from.offset.y) * ease), userAdjusted: destination.userAdjusted)
+                if t == 1 { self.stop() }
+            }
+        }
+    }
+    func resumeAutoFit() { transform.userAdjusted = false }
+    func stop() { timer?.invalidate(); timer = nil; generation = UUID() }
+    deinit { timer?.invalidate() }
+}
+
+/// One event surface, independent of node count; no node is draggable.
+struct LiveMapInput: NSViewRepresentable {
+    var hit: (CGPoint) -> Bool
+    var select: (CGPoint) -> Void
+    var fit: () -> Void
+    var pan: (CGSize) -> Void
+    var zoom: (CGFloat, CGPoint) -> Void
+    var coast: (CGSize) -> Void
+    var key: (NSEvent) -> Bool
+    func makeNSView(context: Context) -> InputView { let view = InputView(); updateNSView(view, context: context); return view }
+    func updateNSView(_ view: InputView, context: Context) { view.input = self }
+    final class InputView: NSView {
+        var input: LiveMapInput?
+        var last: CGPoint = .zero
+        var began: CGPoint = .zero
+        var canPan = false
+        var dragged = false
+        var lastTime: TimeInterval = 0
+        var velocity: CGSize = .zero
+        override var isFlipped: Bool { true }
+        override var acceptsFirstResponder: Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.makeFirstResponder(self)
+            began = convert(event.locationInWindow, from: nil); last = began
+            canPan = input?.hit(began) != true; dragged = false; velocity = .zero; lastTime = event.timestamp
+            if event.clickCount == 2 && canPan { input?.fit(); canPan = false }
+        }
+        override func mouseDragged(with event: NSEvent) {
+            guard canPan else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            if !dragged && hypot(point.x - began.x, point.y - began.y) < 3 { return }
+            dragged = true
+            let delta = CGSize(width: point.x - last.x, height: point.y - last.y)
+            let dt = max(1 / 120, event.timestamp - lastTime)
+            velocity = CGSize(width: delta.width / dt, height: delta.height / dt)
+            input?.pan(delta); last = point; lastTime = event.timestamp
+        }
+        override func mouseUp(with event: NSEvent) {
+            if dragged { input?.coast(velocity) }
+            else if event.clickCount == 1 { input?.select(convert(event.locationInWindow, from: nil)) }
+        }
+        override func scrollWheel(with event: NSEvent) {
+            input?.zoom(exp(-event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.006 : 0.035)), convert(event.locationInWindow, from: nil))
+        }
+        override func magnify(with event: NSEvent) { input?.zoom(1 + event.magnification, convert(event.locationInWindow, from: nil)) }
+        override func keyDown(with event: NSEvent) { if input?.key(event) != true { super.keyDown(with: event) } }
+    }
+}
