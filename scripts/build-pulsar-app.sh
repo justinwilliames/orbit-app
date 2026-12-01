@@ -146,6 +146,7 @@ RESOURCE_BUNDLE="$PRODUCTS_DIR/Pulsar_Pulsar.bundle"
 if [ -d "$RESOURCE_BUNDLE" ]; then
   RESOURCE_BUNDLE="$(bundle_resources "$RESOURCE_BUNDLE")"
   cp "$RESOURCE_BUNDLE/cast.json" "$APP_BUNDLE/Contents/Resources/cast.json"
+  cp "$RESOURCE_BUNDLE/whats-new.json" "$APP_BUNDLE/Contents/Resources/whats-new.json"
   cp "$RESOURCE_BUNDLE/pronunciations.default.json" "$APP_BUNDLE/Contents/Resources/pronunciations.default.json"
   cp -R "$RESOURCE_BUNDLE/Brand" "$APP_BUNDLE/Contents/Resources/Brand"
   cp -R "$RESOURCE_BUNDLE/Icons" "$APP_BUNDLE/Contents/Resources/Icons"

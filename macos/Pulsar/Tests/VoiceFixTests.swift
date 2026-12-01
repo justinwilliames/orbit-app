@@ -191,4 +191,13 @@ final class VoiceFixTests: XCTestCase {
         XCTAssertEqual(preambles, 9)
         XCTAssertEqual(paired, preambles)
     }
+
+    func testWhatsNewShowsOncePerBuildAndShips() throws {
+        let note = WhatsNewBar.Note(id: "b1", summary: "New things")
+        XCTAssertTrue(WhatsNewBar.shouldShow(note, dismissedID: ""))
+        XCTAssertFalse(WhatsNewBar.shouldShow(note, dismissedID: "b1"))
+        XCTAssertTrue(WhatsNewBar.shouldShow(WhatsNewBar.Note(id: "b2", summary: "More"), dismissedID: "b1"))
+        XCTAssertFalse(WhatsNewBar.shouldShow(nil, dismissedID: ""))
+        XCTAssertNotNil(WhatsNewBar.bundled(), "whats-new.json must ship in the bundle")
+    }
 }
