@@ -13,6 +13,7 @@ struct CapturedHang: Codable, Sendable {
 final class MainThreadWatchdog: @unchecked Sendable {
     static let shared = MainThreadWatchdog()
     private let lock = NSLock()
+    private let captureLock = NSLock()
     private var acknowledged = DispatchTime.now().uptimeNanoseconds
     private var pending = false
     private var reported = false
@@ -53,13 +54,19 @@ final class MainThreadWatchdog: @unchecked Sendable {
             }
         }
         if capture {
-            var buffer = [CChar](repeating: 0, count: 65_536)
-            let count = pulsar_capture_main_stack(&buffer, buffer.count)
-            let stack = count > 0 ? String(cString: buffer).split(separator: "\n").map(String.init)
-                : ["Main-thread backtrace unavailable (signal blocked or already owned)"]
+            let stack = cheapSelfSample() ?? ["Main-thread backtrace unavailable (signal blocked or already owned)"]
             do { _ = try write(stallSeconds: elapsed, stack: stack) }
             catch { NSLog("[Pulsar] hang capture failed: %@", error.localizedDescription) }
         }
+    }
+    /// Reuse the installed, prewarmed in-process capture. Never compete with another
+    /// capture or install a signal handler from the sampler's worker thread.
+    func cheapSelfSample() -> [String]? {
+        guard captureLock.try() else { return nil }
+        defer { captureLock.unlock() }
+        var buffer = [CChar](repeating: 0, count: 65_536)
+        guard pulsar_capture_main_stack(&buffer, buffer.count) > 0 else { return nil }
+        return String(cString: buffer).split(separator: "\n").map(String.init)
     }
     @discardableResult func write(stallSeconds: Double, stack: [String], now: Date = Date()) throws -> URL {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)

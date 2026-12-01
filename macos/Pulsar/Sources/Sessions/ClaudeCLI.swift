@@ -197,12 +197,14 @@ struct ClaudeCLI: Sendable {
         let raw = (try? JSONSerialization.jsonObject(with: Data(auth.output.utf8))) as? [String: Any]
         let version = await runner.run(executable: path, arguments: ["--version"], cwd: nil, timeout: 10, environment: environment)
         let loggedIn = auth.status == 0 && raw?["loggedIn"] as? Bool == true
-        return ClaudeCLIStatus(path: path, version: String(version.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)),
+        let status = ClaudeCLIStatus(path: path, version: String(version.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)),
             loggedIn: loggedIn, authMethod: raw?["authMethod"] as? String,
             subscription: raw?["subscription"] as? String ?? raw?["subscriptionType"] as? String,
             email: raw?["email"] as? String,
             usage: raw?["usageStatus"] as? String ?? raw?["limitStatus"] as? String ?? raw?["usage"] as? String,
             verifiedAt: now, reason: loggedIn ? nil : "Claude account \(account.label): not logged in — run auth login in Terminal",
             account: account, accountHome: resolver.home)
+        HealthUsageCache.shared.record(status)
+        return status
     }
 }

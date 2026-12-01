@@ -27,6 +27,7 @@ struct AnswerInboxView: View {
     }
     @ObservedObject var permissions: PermissionCenter = .shared
     @ObservedObject private var sessions = LiveSessionStore.shared
+    @ObservedObject private var health = SystemHealthModel.shared
     @ObservedObject private var recovery = StallRecoveryService.shared
     var compact = false
     var waitingRequest = 0
@@ -77,10 +78,18 @@ struct AnswerInboxView: View {
             if let error = permissions.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Answer refused: " + error) }
-            if !inbox.unavailable || !permissionPrompts.isEmpty || !waitingSessions.isEmpty || !recovery.cards.isEmpty {
+            if !inbox.unavailable || !permissionPrompts.isEmpty || !waitingSessions.isEmpty || !recovery.cards.isEmpty || !health.snapshot.alerts.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(health.snapshot.alerts, id: \.self) { alert in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Label("Needs you · System Health", systemImage: "exclamationmark.triangle.fill").font(.headline)
+                                    Text(alert).font(.callout)
+                                    Button("Review System Health") { ModuleLayoutStore.shared.reveal(.systemHealth) }
+                                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(DesignTokens.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                            }
                             if !recovery.cards.isEmpty {
                                 Text("Needs you · session recovery").font(.subheadline.bold())
                                 ForEach(recovery.cards) { card in
@@ -111,7 +120,7 @@ struct AnswerInboxView: View {
                                 }
                             }
                             if let error = recovery.error { Text(error).font(.caption).foregroundStyle(.red) }
-                            if !inbox.unavailable && rows(.needs).isEmpty && recovery.cards.isEmpty && waitingSessions.isEmpty && permissionPrompts.isEmpty { Text("Nothing needs you").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 8) }
+                            if !inbox.unavailable && rows(.needs).isEmpty && recovery.cards.isEmpty && waitingSessions.isEmpty && permissionPrompts.isEmpty && health.snapshot.alerts.isEmpty { Text("Nothing needs you").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 8) }
                             section(.needs)
                             section(.others)
                             DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)

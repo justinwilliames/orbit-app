@@ -126,6 +126,7 @@ struct CommandCentreView: View {
             else { SessionLink.open(node) }
         })
         case .cast: CastTranscriptModule(viewModel: viewModel)
+        case .systemHealth: SystemHealthView()
         }
     }
     private func revealWaiting() {

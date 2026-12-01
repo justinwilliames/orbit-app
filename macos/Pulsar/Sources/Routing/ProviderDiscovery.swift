@@ -92,6 +92,7 @@ struct ProviderDiscovery: RoutingProviderDiscovering {
             health.models = (try? Data(contentsOf: cache)).flatMap { try? JSONDecoder().decode(Cache.self, from: $0).models.map(\.slug) } ?? []
         }
         health.remaining = codexUsageLeft()
+        HealthUsageCache.shared.record(key: "Codex", at: Date(), text: health.status + " · Limit: " + (health.remaining.map { String(format: "%.0f%% remaining", $0 * 100) } ?? "unknown"))
         return health
     }
 

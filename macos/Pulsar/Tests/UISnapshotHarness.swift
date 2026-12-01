@@ -248,6 +248,41 @@ final class UISnapshotHarness: XCTestCase {
         completedMatrix = true
     }
 
+    /// Lane B8: fixed, generic readings; never inspect the host or launch a process.
+    func testSystemHealthSurfaces() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_UI_SNAPSHOTS to capture System Health fixtures")
+        }
+        destination = URL(fileURLWithPath: path).appendingPathComponent("system-health")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        var math = HealthMath(), snapshot = HealthSnapshot()
+        for second in stride(from: 0, through: 598, by: 2) {
+            let processes = [
+                ProcessReading(pid: 100, parent: 1, name: "Pulsar", identity: "fixture", cpuNanoseconds: UInt64(second) * 8_000_000, footprint: UInt64(220_000_000 + second * 40_000)),
+                ProcessReading(pid: 200, parent: 1, name: "claude", identity: "fixture", cpuNanoseconds: UInt64(second) * 1_000_000_000, footprint: 680_000_000),
+                ProcessReading(pid: 201, parent: 200, name: "swift-frontend", identity: "fixture", cpuNanoseconds: UInt64(second) * 220_000_000, footprint: 340_000_000)]
+            let raw = HealthRawReading(time: Double(second), processes: processes, hostTicks: [UInt64(second * 20), UInt64(second * 8), UInt64(second * 72), 0],
+                memoryUsed: 9_400_000_000, pressure: 1, swapUsed: 128_000_000, gpu: 18 + sin(Double(second) / 30) * 9,
+                thermal: "Nominal", diskFree: 240_000_000_000, battery: 84, power: "AC Power")
+            snapshot = math.ingest(raw, pulsarPID: 100, owners: [200: "sample-session"])
+        }
+        snapshot.usage = ["Claude · Default · Connected · Plan: Sample plan · Limit: unknown", "Codex · Connected · Limit: 72% remaining"]
+        let model = SystemHealthModel(sampler: SystemHealthSampler())
+        model.snapshot = snapshot
+        for isDark in [false, true] {
+            dark = isDark
+            for width in [1280, 360] {
+                let size = CGSize(width: width, height: width == 360 ? 1600 : 960)
+                let window = try await mount(SystemHealthView(model: model, fixture: true), size: size)
+                try await capture(window, surface: width == 360 ? "system-health-narrow" : "system-health", size: size,
+                    fixture: "Fixed generic host/process counters; 300 samples; no host data or actions")
+                XCTAssertFalse(window.isOnAnyScreen)
+                dispose(window)
+            }
+        }
+    }
+
     func testAllSurfaces() async throws {
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
             throw XCTSkip("Set PULSAR_UI_SNAPSHOTS=<output dir> to render fixture-only UI screenshots.")
@@ -831,12 +866,12 @@ final class UISnapshotHarness: XCTestCase {
             XCTFail("Expected content missing from \(surface): \(error.localizedDescription)")
             throw error
         }
-        let data = try cappedPNG(bitmap, keepSize: Int(size.width) == 1280)
+        let data = try cappedPNG(bitmap, keepSize: Int(size.width) == 1280 || surface.hasPrefix("system-health"))
         let name = "\(surface)-\(appearance)-\(Int(size.width)).png"
         try data.write(to: destination.appendingPathComponent(name), options: .atomic)
         let decoded = try XCTUnwrap(NSBitmapImageRep(data: data))
         try assertNonBlank(decoded, label: name)
-        if Int(size.width) == 1280 { XCTAssertEqual(decoded.pixelsWide, 1280); XCTAssertEqual(decoded.pixelsHigh, 800) }
+        if Int(size.width) == 1280 { XCTAssertEqual(decoded.pixelsWide, 1280); XCTAssertEqual(decoded.pixelsHigh, Int(size.height)) }
         entries.append(Entry(name: name, surface: surface, window: size,
             pixels: CGSize(width: decoded.pixelsWide, height: decoded.pixelsHigh), appearance: appearance, fixture: fixture, bytes: data.count))
     }
@@ -925,6 +960,7 @@ final class UISnapshotHarness: XCTestCase {
                 throw ContentError(message: "Settings content missing in \(surface): \(text)")
             }
         }
+        else if surface.hasPrefix("system-health") { expected = ["system health", "pulsar", "footprint", "the mac", "memory pressure", "agent processes"] }
         else if surface.hasPrefix("onboarding-") { expected = ["set up pulsar", "step"] }
         else if surface.hasPrefix("agent-bar") { expected = ["agents"] }
         else if surface == "about" { expected = ["pulsar"] }

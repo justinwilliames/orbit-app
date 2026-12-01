@@ -104,36 +104,31 @@ actor SessionProcessProbe {
     }
     func recoveryProcesses(fresh: Bool = false) -> [RecoveryProcess] { if fresh { lastScan = .distantPast }; _ = processes(); return readError == nil ? recoveryTable : [] }
     func interruptRecoveryProcess(_ process: RecoveryProcess) -> Bool {
-        let raw = CodexProbe.output("/bin/ps", ["-p", String(process.pid), "-o", "lstart="])
-        let identity = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let identity = ProcessTable.read(pid: Int32(process.pid))?.identity
         guard process.pid > 1, identity == process.identity else { return false }
         return Darwin.kill(Int32(process.pid), SIGINT) == 0
     }
     func terminateRecoveryProcess(_ process: RecoveryProcess) -> Bool {
         // Bypass cache for PID-reuse protection immediately before signalling.
-        let raw = CodexProbe.output("/bin/ps", ["-p", String(process.pid), "-o", "lstart="])
-        let identity = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let identity = ProcessTable.read(pid: Int32(process.pid))?.identity
         guard process.pid > 1, identity == process.identity else { return false }
         return Darwin.kill(Int32(process.pid), SIGKILL) == 0
     }
 
     func processes() -> [SessionProcess] {
         guard Date().timeIntervalSince(lastScan) >= 2 else { return cached }
-        let listing = CodexProbe.output("/bin/ps", ["-ww", "-axo", "pid=,ppid=,time=,lstart=,comm=,args="])
-        readError = listing.isEmpty ? "Process discovery unavailable: ps could not be read." : nil
-        // Keep the whole process table from the same scan for per-session CPU/ancestry.
-        // An unreadable table must retain its previous sample, never imply an exit.
-        guard !listing.isEmpty else { return cached }
-        var telemetry: [RecoveryProcess] = []
-        cached = listing.split(separator: "\n").compactMap { line in
-            let fields = line.split(maxSplits: 9, whereSeparator: \.isWhitespace).map(String.init)
-            guard fields.count == 10, let pid = Int(fields[0]), let parent = Int(fields[1]) else { return nil }
-            telemetry.append(RecoveryProcess(pid: pid, parent: parent, identity: fields[3...7].joined(separator: " "), cpu: Self.cpuSeconds(fields[2])))
-            let fallback = fields[9].split(whereSeparator: \.isWhitespace).map(String.init)
-            let names = [fields[8], fallback.first ?? ""].map { URL(fileURLWithPath: $0).lastPathComponent }
-            guard let kind = names.first(where: { ["claude", "codex"].contains($0) }) else { return nil }
+        guard let listing = ProcessTable.read(), !listing.isEmpty else {
+            readError = "Process discovery unavailable: libproc could not be read."
+            return cached
+        }
+        readError = nil
+        recoveryTable = listing.map { RecoveryProcess(pid: $0.pid, parent: $0.parent, identity: $0.identity, cpu: Double($0.cpuNanoseconds ?? 0) / 1_000_000_000) }
+        cached = listing.compactMap { reading in
+            let pid = reading.pid
+            guard ["claude", "codex"].contains(reading.name) else { return nil }
+            let kind = reading.name
             let own = Self.arguments(pid: Int32(pid))
-            var argv = own?.0 ?? fallback
+            var argv = own?.0 ?? [kind]
             // Native Claude builds may use a versioned binary path as argv[0].
             if !argv.isEmpty { argv[0] = kind }
             guard var process = SessionProcess.parse(pid: pid, arguments: argv, environment: own?.1 ?? [:]) else { return nil }
@@ -141,20 +136,18 @@ actor SessionProcessProbe {
                 let registry = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions/\(pid).json")
                 if let data = try? Data(contentsOf: registry), data.count < 65_536,
                    let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                    process = process.applyingRegistry(raw, processStart: fields[3...7].joined(separator: " "))
+                    process = process.applyingRegistry(raw, processStart: ProcessTable.registryStart(reading))
                 }
             }
             // Only unresolved Claude processes need open-file evidence; no cwd guessing.
             if process.kind == .claude, process.sessionID == nil {
-                let files = CodexProbe.output("/usr/sbin/lsof", ["-a", "-p", String(pid), "-Fn"])
-                process.transcriptPaths = files.split(separator: "\n").filter { $0.hasPrefix("n/") && $0.hasSuffix(".jsonl") && $0.contains("/.claude/projects/") && !$0.contains("/subagents/") && !$0.contains("/tool-results/") }.map { String($0.dropFirst()) }
+                process.transcriptPaths = ProcessTable.transcriptPaths(pid: Int32(pid))
                 if process.transcriptPaths.count == 1 {
                     process.sessionID = URL(fileURLWithPath: process.transcriptPaths[0]).deletingPathExtension().lastPathComponent
                 }
             }
             return process
         }
-        recoveryTable = telemetry
         lastScan = Date()
         return cached
     }

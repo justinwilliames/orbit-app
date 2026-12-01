@@ -3,7 +3,7 @@ import Combine
 
 /// Stable identifiers are also the on-disk schema and the private drag payload.
 enum ModuleID: String, CaseIterable, Codable, Identifiable {
-    case missions, chat, map, cast, slack
+    case missions, chat, map, cast, slack, systemHealth
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -12,6 +12,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable {
         case .map: return "Live map"
         case .cast: return "Cast + transcript"
         case .slack: return "Slack"
+        case .systemHealth: return "System Health"
         }
     }
 }
@@ -31,12 +32,20 @@ struct ModuleLayout: Codable, Equatable {
     static func preset(_ preset: ModulePreset) -> Self {
         switch preset {
         case .default:
-            return Self(columns: [[.missions, .cast], [.chat], [.map, .slack]], widths: [0.23, 0.49, 0.28], collapsed: [.cast])
+            return Self(columns: [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]], widths: [0.23, 0.49, 0.28], collapsed: [.cast], hidden: [.systemHealth])
         case .missionControl:
-            return Self(columns: [[.map, .chat], [.missions], [.cast, .slack]], widths: [0.42, 0.34, 0.24], collapsed: [.cast])
+            return Self(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24], collapsed: [.cast], hidden: [.systemHealth])
         case .mapFocus:
-            return Self(columns: [[.missions, .cast], [.map], [.chat, .slack]], widths: [0.22, 0.54, 0.24], collapsed: [.cast])
+            return Self(columns: [[.missions, .cast], [.map], [.chat, .slack, .systemHealth]], widths: [0.22, 0.54, 0.24], collapsed: [.cast], hidden: [.systemHealth])
         }
+    }
+    /// Add a newly shipped module without discarding the user's saved arrangement.
+    var addingHealthIfNeeded: Self {
+        var result = self
+        if version == 1, columns.count == 3, !columns.flatMap({ $0 }).contains(.systemHealth) {
+            result.columns[2].append(.systemHealth); result.hidden.insert(.systemHealth)
+        }
+        return result
     }
     /// Reject a corrupt/unknown schema rather than producing missing or duplicate panes.
     var isValid: Bool {
@@ -74,10 +83,10 @@ final class ModuleLayoutStore: ObservableObject {
 
     init(defaults: UserDefaults = UISnapshotMode.defaults) {
         self.defaults = defaults
-        let restored = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode(ModuleLayout.self, from: $0) }
+        let restored = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode(ModuleLayout.self, from: $0).addingHealthIfNeeded }
         layout = restored?.isValid == true ? restored! : .preset(.default)
         let presets = defaults.data(forKey: Self.storageKey + ".presets").flatMap { try? JSONDecoder().decode([String: ModuleLayout].self, from: $0) } ?? [:]
-        savedPresets = presets.filter { $0.value.isValid }
+        savedPresets = presets.mapValues(\.addingHealthIfNeeded).filter { $0.value.isValid }
     }
     func persist() {
         if let data = try? JSONEncoder().encode(layout) { defaults.set(data, forKey: Self.storageKey) }

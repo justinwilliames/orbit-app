@@ -175,6 +175,7 @@ struct CommandCentreConstellation: View {
     let metadata: AgentMapSnapshot
     let visible: Bool
     var open: (AgentNode) -> Void = { SessionLink.open($0) }
+    @State private var healthFocusedSession: String?
     @State private var showsList = false
     @State private var highlighting = false
     @State private var highlightGeneration = UUID()
@@ -195,6 +196,7 @@ struct CommandCentreConstellation: View {
                 : playback.activeFlights(at: playback.time(at: Date()))
             let swarm = CommandCentreSwarmLayout(geometry: geometry, targets: targets, flights: flights)
             let traffic = CommandCentreTrafficLayout(events: playback.events, geometry: geometry, targets: targets, swarm: swarm)
+            ScrollViewReader { healthProxy in
             ScrollView([.horizontal, .vertical]) {
             ZStack(alignment: .topTrailing) {
                 Canvas { context, _ in
@@ -255,7 +257,9 @@ struct CommandCentreConstellation: View {
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         CommandCentreSessionCard(source: cardSource(source), status: source.status ?? status(details[source.id]),
                                        size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight), displayTitle: titles[source.id])
-                    }.buttonStyle(GhostButtonStyle()).position(geometry.points[index]).zIndex(2)
+                    }.buttonStyle(GhostButtonStyle())
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(healthFocusedSession == source.id ? DesignTokens.accent : .clear, lineWidth: 3))
+                        .id(source.id).position(geometry.points[index]).zIndex(2)
                         .accessibilityLabel(accessibilityLabel(source))
                 }
                 seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator).zIndex(10)
@@ -272,6 +276,12 @@ struct CommandCentreConstellation: View {
                     .padding(CommandCentreCardLayout.edgeInset).zIndex(20)
             }.frame(width: canvasSize.width, height: canvasSize.height, alignment: .topTrailing)
             }.defaultScrollAnchor(.center)
+            .onReceive(NotificationCenter.default.publisher(for: SystemHealthModel.focusSession)) { note in
+                guard let id = note.object as? String else { return }
+                healthFocusedSession = id; showsList = true
+                healthProxy.scrollTo(id, anchor: .center)
+            }
+            }
         }.background(DesignTokens.surfaceAlt)
         .overlay(alignment: .bottomLeading) {
             Text(snapshot.countLabel + " · " + liveSessions.freshnessLabel)
@@ -358,6 +368,7 @@ struct CommandCentreConstellation: View {
         return direction + hop.timestamp.formatted(date: .omitted, time: .shortened)
     }
     private func routingList(_ targets: [SessionSource], details: [String: AgentNode]) -> some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(droneNames(sessionID: nil)).pulsarText(.body)
@@ -379,11 +390,16 @@ struct CommandCentreConstellation: View {
                                 Text("Last activity " + Date(timeIntervalSince1970: node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened)).pulsarText(.label)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(GhostButtonStyle()).accessibilityLabel(accessibilityLabel(source))
+                    }.buttonStyle(GhostButtonStyle()).id(source.id)
+                        .background(healthFocusedSession == source.id ? DesignTokens.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel(accessibilityLabel(source))
                 }
             }.padding(16)
         }.background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.border))
+            .onAppear { if let id = healthFocusedSession { proxy.scrollTo(id, anchor: .center) } }
+            .onChange(of: healthFocusedSession) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
+        }
     }
 }
 
