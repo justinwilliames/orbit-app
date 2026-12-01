@@ -220,8 +220,12 @@ def offline_launch():
             child = subprocess.Popen([executable] + resume + ['--', brief],
                 cwd=resume_cwd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                 stderr=log, start_new_session=True)
-            # Catch immediate CLI failures without waiting for the real task.
-            time.sleep(0.1)
+            # Catch early CLI failures (bad session, auth, flags) without waiting for the real
+            # task: watch the first 3 s. A fixed 0.1 s missed failures on a busy machine.
+            for _ in range(60):
+                if child.poll() is not None:
+                    break
+                time.sleep(0.05)
             if child.poll() is not None and child.returncode != 0:
                 raise ValueError('Headless resume failed (exit %s); see %s' % (child.returncode, log_path))
             record['confirmed'] = True

@@ -60,11 +60,28 @@ final class PulsarSpawnTests: XCTestCase {
         var stdout: Pipe
         var stderr: Pipe
         func finish() async throws -> (Int32, String, String) {
-            // Drain both streams while the process runs; failures must not block on a full pipe.
-            async let output = Task.detached { stdout.fileHandleForReading.readDataToEndOfFile() }.value
-            async let error = Task.detached { stderr.fileHandleForReading.readDataToEndOfFile() }.value
-            let status = await Task.detached { process.waitUntilExit(); return process.terminationStatus }.value
-            return await (status, String(decoding: output, as: UTF8.self), String(decoding: error, as: UTF8.self))
+            // Blocking reads and waits run on GCD threads, never Swift's cooperative pool (a blocked
+            // pool starved the old timeout). A spawn still running after 90 s is terminated, so a
+            // stall fails the test instead of hanging the suite.
+            final class Box: @unchecked Sendable { var data = Data() }
+            let out = Box(), err = Box(), group = DispatchGroup()
+            for (handle, box) in [(stdout.fileHandleForReading, out), (stderr.fileHandleForReading, err)] {
+                group.enter()
+                DispatchQueue.global().async { box.data = handle.readDataToEndOfFile(); group.leave() }
+            }
+            // Poll isRunning only: Process.waitUntilExit spins a run loop and can block forever off
+            // the main thread even after the child has exited.
+            let deadline = Date().addingTimeInterval(90)
+            var terminated = false
+            while process.isRunning {
+                if !terminated, Date() > deadline { process.terminate(); terminated = true }
+                if Date() > deadline.addingTimeInterval(5) { kill(process.processIdentifier, SIGKILL) }
+                try await SafeSleep.sleep(.milliseconds(50))
+            }
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().async { _ = group.wait(timeout: .now() + 5); done.resume() }
+            }
+            return (process.terminationStatus, String(decoding: out.data, as: UTF8.self), String(decoding: err.data, as: UTF8.self))
         }
     }
     private func spawn(_ fixture: Fixture, healthUp: Bool = false, mission: String = "ask-routing", worktree: String = "yes") throws -> Running {
@@ -115,7 +132,7 @@ final class PulsarSpawnTests: XCTestCase {
     }
     private func requestURL(_ fixture: Fixture) throws -> URL? {
         try FileManager.default.contentsOfDirectory(at: fixture.queue, includingPropertiesForKeys: nil)
-            .first { $0.pathExtension == "json" && $0.lastPathComponent != "launches.json" && !$0.lastPathComponent.hasSuffix(".result.json") }
+            .first { $0.lastPathComponent.range(of: #"^[A-Za-z0-9_-]+\.json$"#, options: .regularExpression) != nil && $0.lastPathComponent != "launches.json" }
     }
     private func verify(_ fixture: Fixture, reply: [String: Any], route: String) throws {
         XCTAssertEqual(reply["route"] as? String, route)
@@ -203,11 +220,18 @@ final class PulsarSpawnTests: XCTestCase {
         let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: fixture.home, path: fixture.cli.deletingLastPathComponent().path))
         let launcher = SessionLauncher(home: fixture.home, cli: cli)
         let running = try spawn(fixture, healthUp: true)
-        for _ in 0..<200 {
-            if FileManager.default.fileExists(atPath: fixture.queue.path), try requestURL(fixture) != nil { break }
-            try await SafeSleep.sleep(.milliseconds(10))
+        // Keep consuming the queue until the spawn script has its answer: a single early pass
+        // races the script under load (the request may land after it) and hangs the script.
+        let pump = Task {
+            let deadline = Date().addingTimeInterval(60)
+            while !Task.isCancelled, Date() < deadline {
+                if FileManager.default.fileExists(atPath: fixture.queue.path), (try? requestURL(fixture)) != nil {
+                    await launcher.processPending(enabled: true)
+                }
+                try? await SafeSleep.sleep(.milliseconds(100))
+            }
         }
-        await launcher.processPending(enabled: true)
+        defer { pump.cancel() }
         let reply = try await response(running)
         try verify(fixture, reply: reply, route: "headless")
         XCTAssertTrue(try calls(fixture).first!.contains("-w"))
