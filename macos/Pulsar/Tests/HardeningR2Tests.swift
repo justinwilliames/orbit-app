@@ -90,6 +90,8 @@ final class HardeningR2Tests: XCTestCase {
         restored.accept(action())
         XCTAssertEqual(restored.phases["request"], .unconfirmed)
         XCTAssertEqual(sends, 1)
+        XCTAssertEqual(sender.activity.entries.last?.outcome, OrchestratorSender.Phase.unconfirmed.notice)
+        XCTAssertNotNil(sender.activity.retry[sender.activity.entries.last!.id])
     }
     func testJournalCorruptionAndQueuedWriteFailureFailClosed() throws {
         let journal = temporaryJournal()
@@ -142,38 +144,39 @@ final class HardeningR2Tests: XCTestCase {
         XCTAssertEqual(try journal.read().first?.state, .unknown)
         XCTAssertEqual(sends, 0)
     }
-    func testUndoRemainsAvailableWhileQueuedBehindAnotherSend() async throws {
+    func testConfirmedAcceptWaitsBehindAnotherSendAndCannotDuplicate() async throws {
         let journal = temporaryJournal()
         defer { try? FileManager.default.removeItem(at: journal.url.deletingLastPathComponent()) }
         var release: CheckedContinuation<Void, Never>?
         var sends = 0
-        let sender = OrchestratorSender(journal: journal, delay: { _ in }, deliver: { _, _ in
+        let sender = OrchestratorSender(journal: journal, deliver: { _, _ in
             sends += 1
-            await withCheckedContinuation { release = $0 }
+            if sends == 1 { await withCheckedContinuation { release = $0 } }
             return true
         })
         sender.accept(action("first"))
         try await waitUntil { release != nil }
         sender.accept(action("second"))
-        try await Task.sleep(for: .milliseconds(60))
-        XCTAssertEqual(sender.phases["second"], .undoable)
-        sender.undo("second")
+        sender.accept(action("second"))
+        XCTAssertEqual(sender.phases["second"], .sending)
         release?.resume()
-        try await waitUntil { sender.phases["first"] == .sent }
-        XCTAssertEqual(sends, 1)
-        XCTAssertEqual(try journal.read().first { $0.requestID == "second" }?.state, .cancelled)
+        try await waitUntil { sender.phases["second"] == .sent }
+        XCTAssertEqual(sends, 2)
+        XCTAssertEqual(try journal.read().first { $0.requestID == "second" }?.state, .confirmed)
     }
     func testDispatchBoundaryFailureAndPageFailureHaveDistinctOutcomes() async {
         enum Failure: Error { case fixture }
         var dispatches = 0
         let rejected = await OrchestratorSender.performSubmission(action().context, nonce: "fixture", evaluate: { script in
-            if script.contains("execCommand") { return "inserted" }
+            if script.contains("execCommand('insertText'") { return "inserted" }
+            if script.contains("execCommand('delete'") { return true }
             dispatches += 1; return true
         }, beforeDispatch: { throw Failure.fixture })
         XCTAssertEqual(rejected, .notAttempted)
         XCTAssertEqual(dispatches, 0)
         let unknown = await OrchestratorSender.performSubmission(action().context, nonce: "fixture", evaluate: { script in
-            if script.contains("execCommand") { return "inserted" }
+            if script.contains("execCommand('insertText'") { return "inserted" }
+            if script.contains("execCommand('delete'") { return true }
             dispatches += 1; throw Failure.fixture
         }, beforeDispatch: {})
         XCTAssertEqual(unknown, .unknown)
@@ -201,9 +204,10 @@ final class HardeningR2Tests: XCTestCase {
         let waiting = columns[WorkloadColumn.allCases.firstIndex(of: .waiting)!]
         let quiet = columns[WorkloadColumn.allCases.firstIndex(of: .quiet)!]
         XCTAssertEqual(Set((waiting + quiet).flatMap(\.allRequests).map(\.id)), Set(snapshot.requests.map(\.id)))
-        XCTAssertEqual(waiting.count, snapshot.needsSessionCount)
-        XCTAssertEqual(quiet.flatMap(\.allRequests).count, snapshot.quietNeeds.count)
-        XCTAssertEqual((waiting + quiet).count, 36)
+        XCTAssertEqual(waiting.count, 1)
+        XCTAssertTrue(quiet.isEmpty)
+        XCTAssertEqual(waiting.first?.node.runCount, 36)
+        XCTAssertEqual(waiting.first?.node.olderRuns.count, 35)
         for card in (waiting + quiet).flatMap(\.requestItems) {
             if card.need?.kind == .proposal { XCTAssertNotNil(card.action) }
             else { XCTAssertNil(card.action) }
@@ -259,28 +263,33 @@ extension HardeningR2Tests {
         page.evaluateScript("""
             var window = { sends: 0 };
             var messages = [];
+            var button = { disabled: true, getAttribute: () => null, click: () => {
+                window.sends++;
+                messages.push({ innerText: editor.value, isContentEditable: false, closest: () => null });
+                editor.value = '';
+            }};
+            var form = { querySelector: () => button, querySelectorAll: selector => selector === 'form' ? [] : [editor] };
             function makeEditor() {
                 return { value: '', tagName: 'TEXTAREA', disabled: false, readOnly: false,
                     isContentEditable: false, innerText: '',
-                    getClientRects: () => [1], closest: () => null,
+                    getClientRects: () => [1], closest: selector => selector === 'form' ? form : null,
+                    matches: () => false,
                     focus: function() { document.activeElement = this; },
                     setSelectionRange: () => {},
-                    dispatchEvent: function(event) {
-                        if(event.key === 'Enter') {
-                            window.sends++;
-                            messages.push({ innerText: this.value, isContentEditable: false, closest: () => null });
-                            this.value = '';
-                        }
-                    }
+                    dispatchEvent: event => { if(event.type === 'input') button.disabled = false; }
                 };
             }
             var editor = makeEditor();
             var document = {
                 activeElement: null,
+                querySelector: selector => selector === 'main' ? form : null,
                 querySelectorAll: selector => selector.startsWith('[contenteditable=') ? [editor] : messages,
-                execCommand: (command, unused, text) => { editor.value += text; return true; }
+                execCommand: (command, unused, text) => { editor.value = command === 'delete' ? '' : text; return true; }
             };
-            function KeyboardEvent(type, properties) { Object.assign(this, properties); }
+            form.querySelectorAll = selector => selector === 'form' ? [form] : selector.startsWith('[contenteditable=') ? [editor] : messages;
+            function KeyboardEvent(type, properties) { this.type = type; Object.assign(this, properties); }
+            function InputEvent(type, properties) { this.type = type; Object.assign(this, properties); }
+
             """)
         XCTAssertNil(page.exception)
         return page
@@ -312,19 +321,6 @@ extension HardeningR2Tests {
         XCTAssertEqual(page.evaluateScript("window.sends")?.toInt32(), 1)
         XCTAssertEqual(page.evaluateScript("messages[0].innerText")?.toString(), OrchestratorSender.acceptedText(context, nonce: "fixture"))
     }
-    func testActualJavaScriptRemoveSendsExactPayloadOnceAndConfirmsNonce() async throws {
-        let page = try pageFixture()
-        let context = SessionContext(id: "local_work", title: "Work", ask: "Not included")
-        var intents = 0
-        let result = await OrchestratorSender.performSubmission(context, nonce: "remove-fixture", kind: .remove,
-            evaluate: { try self.evaluate($0, in: page) }, beforeDispatch: { intents += 1 })
-        XCTAssertEqual(result, .confirmed)
-        XCTAssertEqual(intents, 1)
-        XCTAssertEqual(page.evaluateScript("window.sends")?.toInt32(), 1)
-        XCTAssertEqual(page.evaluateScript("messages[0].innerText")?.toString(), OrchestratorSender.removedText(context, nonce: "remove-fixture"))
-        page.evaluateScript("messages = [{ innerText: '(via: one-click remove) [pulsar:wrong]', isContentEditable: false, closest: () => null }]")
-        XCTAssertEqual(try evaluate(OrchestratorComposer.confirmation(OrchestratorSender.removedText(context, nonce: "remove-fixture")), in: page) as? Bool, false)
-    }
     func testActualJavaScriptRejectsUserEditsEditorReplacementAndReload() async throws {
         for mutation in ["editor.value += ' my private draft'", "editor = makeEditor()", "window.__pulsarEditor = undefined"] {
             let page = try pageFixture()
@@ -342,7 +338,7 @@ extension HardeningR2Tests {
         _ = try evaluate(OrchestratorComposer.insertion(payload, requiresEmpty: true), in: page)
         page.evaluateScript("messages.push({ innerText: 'Only a marker [pulsar:fixture]', isContentEditable: false, closest: () => null })")
         XCTAssertEqual(try evaluate(OrchestratorComposer.confirmation(payload), in: page) as? Bool, false)
-        page.evaluateScript("messages.push({ innerText: \(OrchestratorComposer.encoded(payload)), isContentEditable: false, closest: () => null })")
+        page.evaluateScript("editor.value = ''; messages.push({ innerText: \(OrchestratorComposer.encoded(payload)), isContentEditable: false, closest: () => null })")
         XCTAssertEqual(try evaluate(OrchestratorComposer.confirmation(payload), in: page) as? Bool, true)
         page.evaluateScript("window.__pulsarMessages = new Set(messages)")
         XCTAssertEqual(try evaluate(OrchestratorComposer.confirmation(payload), in: page) as? Bool, false)
@@ -494,5 +490,65 @@ extension HardeningR2Tests {
         release?.resume()
         try await waitUntil { restarted.phases["request"] == .sent }
         XCTAssertEqual(sends, 1)
+    }
+}
+
+extension HardeningR2Tests {
+    func testRealScriptsWaitForEnabledButtonRetryOnceAndAlwaysCleanFailures() async throws {
+        for kind in ["accept", "remove"] {
+            for mode in ["delayed", "retry", "retained", "disabled", "no-readback"] {
+                let page = try pageFixture()
+                page.evaluateScript("""
+                    window.clicks = 0;
+                    const originalClick = button.click;
+                    button.click = () => {
+                        window.clicks++;
+                        if ('\(mode)' === 'retained' || ('\(mode)' === 'retry' && window.clicks === 1)) return;
+                        if ('\(mode)' === 'no-readback') { editor.value = ''; return; }
+                        originalClick();
+                    };
+                    if ('\(mode)' === 'delayed' || '\(mode)' === 'disabled') editor.dispatchEvent = () => {};
+                    """)
+                var clock = Date(timeIntervalSince1970: 0)
+                var intents = 0
+                let text = "Fixture (via: one-click \(kind)) [pulsar:fixture]"
+                let result = await OrchestratorSender.performSubmission(text: text, kind: kind,
+                    evaluate: { try self.evaluate($0, in: page) }, beforeDispatch: { intents += 1 },
+                    pause: {
+                        clock += 0.25
+                        if mode == "delayed", clock.timeIntervalSince1970 >= 0.5 { page.evaluateScript("button.disabled = false") }
+                    }, now: { clock })
+                XCTAssertEqual(result, ["delayed", "retry"].contains(mode) ? .confirmed : mode == "disabled" ? .notAttempted : .unknown, "\(kind) \(mode)")
+                XCTAssertEqual(page.evaluateScript("editor.value")?.toString(), "", "\(kind) \(mode)")
+                XCTAssertEqual(page.evaluateScript("window.clicks")?.toInt32(), mode == "disabled" ? 0 : ["retry", "retained"].contains(mode) ? 2 : 1)
+                XCTAssertEqual(page.evaluateScript("window.sends")?.toInt32(), ["delayed", "retry"].contains(mode) ? 1 : 0)
+                XCTAssertEqual(intents, 1)
+            }
+        }
+    }
+
+    func testRemoveScriptFailureClearsComposerAndAppendsFallback() async throws {
+        let page = try pageFixture()
+        page.evaluateScript("button.click = () => {}")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = root.appendingPathComponent("mark-done-queue.json")
+        let activity = ActionActivity(url: root.appendingPathComponent("activity.json"))
+        var calls = 0
+        let store = AgentMapStore(clearedURL: root.appendingPathComponent("cleared.json"), markDoneURL: queue,
+            removalDelay: { _ in }, removalDeliver: { requests in
+                calls += 1
+                var clock = Date(timeIntervalSince1970: 0)
+                return await OrchestratorSender.performSubmission(text: OrchestratorSender.removedText(requests, nonce: "fixture"), kind: "remove",
+                    evaluate: { try self.evaluate($0, in: page) }, beforeDispatch: {}, pause: { clock += 0.25 }, now: { clock })
+            }, activity: activity)
+        let node = AgentNode(id: "local_fixture", title: "Fixture", depth: 0, role: .program, region: nil,
+            state: .idle, detail: "", openPRs: 0, lastActivityAt: 100, children: [])
+        store.apply(AgentMapSnapshot(workloadNodes: [node], tuckSessions: [.init(id: node.id, state: .idle, activity: 100)]))
+        store.remove(node.id)
+        try await waitUntil { activity.entries.last?.outcome == "Removed locally · queued for Orchestrator" }
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(page.evaluateScript("editor.value")?.toString(), "")
+        XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: queue)).map(\.sessionId), [node.id])
     }
 }

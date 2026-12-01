@@ -267,7 +267,9 @@ actor RoutingFlowReader {
             sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
                                               sectionEmoji: group.emoji, sectionColor: group.color, isRetired: retired.contains(record.id),
                                               isRunning: record.isRunning, isArchived: record.isArchived,
-                                              isTucked: cleared[record.id]?.tucked == true,
+                                              isTucked: cleared[record.id]?.tucked == true || cleared.values.contains {
+                                                  $0.tucked && $0.scheduledTaskId != nil && $0.scheduledTaskId == record.routine
+                                              },
                                               isScheduled: record.routine != nil, lastActivityAt: activity, status: status)
         }
         func source(_ raw: String) -> SessionSource {
@@ -371,7 +373,7 @@ actor RoutingFlowReader {
                 lastActivityAt: activity.map { Date(timeIntervalSince1970: $0 / 1000) },
                 status: readableStatus,
                 isArchived: raw["isArchived"] as? Bool ?? false,
-                routine: (raw["scheduledTaskId"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+                routine: ScheduledRun.routine(in: raw))
             records[url.path] = CachedRecord(modified: modified, size: size, record: record)
             result.append(record)
         }

@@ -16,6 +16,7 @@ struct Icon: View {
         case clipboardCheck = "clipboard-check"
         case gitPullRequest = "git-pull-request"
         case gripVertical = "grip-vertical"
+        case history = "history"
         case list = "list"
         case listTodo = "list-todo"
         case messagesSquare = "messages-square"

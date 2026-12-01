@@ -108,9 +108,8 @@ struct CommandCentreView: View {
                 .onAppear { windowWidth = geometry.size.width }
                 .onChange(of: geometry.size.width) { _, width in windowWidth = width }
             }
-            // Speech and action outcomes overlay the content; the header never changes height.
+            // Speech overlays the content; action outcomes live in the activity log.
             .overlay(alignment: .topLeading) { SpeakingPanel(viewModel: viewModel) }
-            .overlay(alignment: .bottomTrailing) { AcceptStatusBanner(store: store).padding(DesignTokens.Space.lg) }
         }
         .background {
             Button("Reload panel") { reloadPanel()
@@ -155,7 +154,6 @@ struct CommandCentreView: View {
             else if route == "Settings" { showsSettings = true }
             else if route == "Voice" { Task { await viewModel.saveSettings(muted: !viewModel.isMuted) } }
             else if route == "Reload" { reloadPanel() }
-            else if route == "Undo queued actions" { store.undoQueuedActions() }
         }
         .onReceive(NotificationCenter.default.publisher(for: Self.showWaiting)) { _ in
             tab = .programs
@@ -328,6 +326,7 @@ struct CommandCentreView: View {
             .help("Toggle Slack (⌘\\)")
             .accessibilityLabel("Slack")
             .accessibilityValue(slack.unread > 0 ? "\(slack.unread) unread" : slack.hasUnread ? "Unread messages" : "No unread messages")
+            ActivityLogButton(activity: .shared)
             Button { showsSettings = true } label: { Icon(.settings, size: .medium) }
                 .buttonStyle(GhostButtonStyle())
                 .help("Settings (⌘,)").accessibilityLabel("Settings")
@@ -646,9 +645,9 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         guard menu.item(withTitle: "View") == nil else { return }
         let item = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "View")
-        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Command Centre", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r"), ("Undo queued actions", "z")] {
+        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Command Centre", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r")] {
             let command = NSMenuItem(title: title, action: #selector(navigate(_:)), keyEquivalent: key)
-            command.keyEquivalentModifierMask = title == "Undo queued actions" ? [.command, .shift] : .command
+            command.keyEquivalentModifierMask = .command
             command.target = self
             submenu.addItem(command)
         }
@@ -673,7 +672,6 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     func windowDidDeminiaturize(_ notification: Notification) { onSurfaceChanged?() }
 
     func windowWillClose(_ notification: Notification) {
-        store.undoQueuedActions()
         window?.orderOut(nil)
         onSurfaceChanged?()
         store.windowClosed()
