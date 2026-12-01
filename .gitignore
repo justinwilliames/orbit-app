@@ -21,3 +21,4 @@ generated-images/frame-sheets/
 generated-images/*-android-v5*.png
 generated-images/*-android-v6*.png
 generated-images/*-android-v7*.png
+.local/
