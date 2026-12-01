@@ -685,7 +685,7 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
-        XCTAssertTrue(strip.contains("FaceView(category: category, size: 120"))
+        XCTAssertTrue(strip.contains("CastStageView(viewModel: viewModel"))
         let face = try String(contentsOf: sources.deletingLastPathComponent().appendingPathComponent("Views/Shared/FaceView.swift"), encoding: .utf8)
         XCTAssertTrue(face.contains("CommandCentreMark(size: size)"))
         for source in [shell, strip] {

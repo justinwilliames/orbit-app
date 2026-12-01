@@ -18,6 +18,7 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             Form {
+                identityPreferences
                 UserPhotoSection()
                 ClaudeConnectionView()
                 SessionLauncherSettings()
@@ -56,14 +57,40 @@ struct SettingsView: View {
                 HStack {
                     Text("Crashes + hangs: \(crashCapture.countIn24Hours) in 24h").foregroundStyle(DesignTokens.textSecondary)
                     Spacer()
-                    Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
+                    Button("Open crash logs") { NSWorkspace.shared.open(crashCapture.folder) }
                 }.padding(12)
-            }.tabItem { Label("Setup", systemImage: "checklist") }
+            }.tabItem { Label("Connect", systemImage: "checklist") }
         }
         .font(.system(size: 13))
         .buttonStyle(SecondaryButtonStyle())
         .padding(16)
         .task { await viewModel.loadSettings() }
+    }
+
+    private var identityPreferences: some View {
+        Section("Agents") {
+            Toggle("Agent names and personas", isOn: Binding(
+                get: { AgentPresentation.shared.personasEnabled },
+                set: { enabled in Task {
+                    switch await viewModel.saveSettings(personasEnabled: enabled) {
+                    case .success: break
+                    case .failure(let message): statusMessage = message; statusKind = .error
+                    }
+                } }))
+            Text("When off, agents use role titles, SF Symbols and a shared neutral voice.")
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle("Generate lines with your Claude CLI", isOn: Binding(
+                get: { AgentPresentation.shared.generateLines },
+                set: { enabled in Task {
+                    switch await viewModel.saveSettings(generateLines: enabled) {
+                    case .success: break
+                    case .failure(let message): statusMessage = message; statusKind = .error
+                    }
+                } }))
+            Text("Sends recent status sentences to your own Claude account when you tap an agent. Off by default. Falls back to a local status template after four seconds.")
+                .font(.caption).foregroundStyle(.secondary)
+            statusBanner
+        }
     }
 
     // MARK: - Kokoro (opt-in on-device neural voice)
@@ -79,13 +106,13 @@ struct SettingsView: View {
     @ViewBuilder
     private var kokoroSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("NEURAL VOICE")
+            Text("Voice model")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Kokoro — on-device")
+                Text("On-device voice")
                     .font(.caption.weight(.medium))
                 // "macOS voices keep working either way" was true when Kokoro was
                 // opt-in alongside the `say` engine. It is now the ONLY engine, so
@@ -112,7 +139,7 @@ struct SettingsView: View {
             switch kokoro.phase {
             case .notInstalled:
                 Button { kokoro.download() } label: {
-                    Label("Download Kokoro (315 MB)", systemImage: "arrow.down.circle")
+                    Label("Download voice (315 MB)", systemImage: "arrow.down.circle")
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
@@ -144,7 +171,7 @@ struct SettingsView: View {
                         .foregroundStyle(.green)
                         .font(.system(size: 13))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Use Kokoro")
+                        Text("Voice ready")
                             .font(.caption.weight(.medium))
                         Text(kokoro.installedSize().map { "Installed — \(mb($0)) on disk." }
                              ?? "Installed.")
@@ -215,13 +242,15 @@ struct SettingsView: View {
                             }
                         })) {
                         ForEach(KokoroVoiceClient.englishVoices, id: \.self) { voice in
-                            Text(voice + (KokoroVoiceClient.isVoiceInstalled(voice) ? " · Downloaded" : " · Download")).tag(voice)
+                            Text(AgentPresentation.voiceLabel(voice) + (KokoroVoiceClient.isVoiceInstalled(voice) ? " · Downloaded" : " · Download")).tag(voice)
                         }
                     }
                     .labelsHidden()
                     .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled())
                 }
             }
+            if !KokoroVoiceClient.isInstalled() { Text("Download the voice model before choosing or previewing voices.").font(.caption).foregroundStyle(.secondary) }
+            if kokoro.isBusy { Text("Wait for the voice download to finish before previewing.").font(.caption).foregroundStyle(.secondary) }
             if let voiceError { Text(voiceError).font(.caption).foregroundStyle(.red) }
         }
         .confirmationDialog("Download this voice?", isPresented: $confirmVoiceDownload, titleVisibility: .visible) {
@@ -268,7 +297,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var agentIntegrationsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("AGENT INTEGRATIONS")
+            Text("Agent integrations")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
@@ -284,12 +313,12 @@ struct SettingsView: View {
 
             if claudeIntegrationInstalled && !isInstallingClaude {
                 doneBadge("Installed — both skills and all hooks are wired.")
-                Button("Re-install") { installClaudeIntegration() }
+                Button("Reconnect") { installClaudeIntegration() }
                     .buttonStyle(GhostButtonStyle())
                     .controlSize(.small)
             } else {
                 Button(action: installClaudeIntegration) {
-                    Label(isInstallingClaude ? "Installing…" : "Set up Claude Code",
+                    Label(isInstallingClaude ? "Installing…" : "Connect Claude Code",
                           systemImage: "wand.and.stars")
                 }
                 .buttonStyle(SecondaryButtonStyle())
@@ -299,7 +328,7 @@ struct SettingsView: View {
 
             if didInstallClaude {
                 Button(action: restartClaudeCode) {
-                    Label("Restart Claude Code", systemImage: "arrow.clockwise")
+                    Label("Restart the Claude app", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
@@ -328,12 +357,12 @@ struct SettingsView: View {
 
             if codexIntegrationInstalled && !isInstallingCodex {
                 doneBadge("Installed — Pulsar, Pulsar Team and hooks are available.")
-                Button("Re-install") { installCodexIntegration() }
+                Button("Reconnect") { installCodexIntegration() }
                     .buttonStyle(GhostButtonStyle())
                     .controlSize(.small)
             } else {
                 Button(action: installCodexIntegration) {
-                    Label(isInstallingCodex ? "Installing…" : "Set up Codex",
+                    Label(isInstallingCodex ? "Installing…" : "Connect Codex",
                           systemImage: "wand.and.stars")
                 }
                 .buttonStyle(SecondaryButtonStyle())
@@ -352,7 +381,7 @@ struct SettingsView: View {
             if !claudeIntegrationInstalled || !codexIntegrationInstalled {
                 Divider()
                 Button(action: installBothIntegrations) {
-                    Label(isInstallingBoth ? "Installing both…" : "Set up both",
+                    Label(isInstallingBoth ? "Installing both…" : "Connect both",
                           systemImage: "person.2.badge.gearshape")
                 }
                 .buttonStyle(PrimaryButtonStyle())
@@ -372,7 +401,7 @@ struct SettingsView: View {
         guard let appURL = NSWorkspace.shared
             .urlForApplication(withBundleIdentifier: bundleID) else {
             statusKind = .info
-            statusMessage = "Couldn't find Claude Code to restart it — quit and reopen it yourself to go live."
+            statusMessage = "Couldn’t find the Claude app to restart it — quit and reopen it yourself to go live."
             return
         }
 
@@ -388,7 +417,7 @@ struct SettingsView: View {
             NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, _ in }
         }
         statusKind = .ok
-        statusMessage = "Restarting Claude Code…"
+        statusMessage = "Restarting the Claude app…"
     }
 
     private func uninstallClaudeIntegration() {
@@ -551,7 +580,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var personaSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("PERSONA")
+            Text("Persona")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
@@ -559,20 +588,22 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Give your Claude the Pulsar personality")
                     .font(.caption.weight(.medium))
-                Text("Copies a ready-to-paste persona block. Drop it into your CLAUDE.md (or a project's) and your Claude takes on Pulsar's voice — a self-aware robot that's secretly your hype-man.")
+                Text("Copies instructions for the Pulsar personality to use in your Claude Code project.")
                     .font(.caption2)
                     .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if personaInstalled {
-                doneBadge("Added to your CLAUDE.md.")
+                doneBadge("Added to your Claude Code instructions.")
             }
             Button(action: copyPersonaPrompt) {
                 Label("Copy Pulsar persona for your Claude", systemImage: "doc.on.clipboard")
             }
             .buttonStyle(SecondaryButtonStyle())
             .controlSize(.small)
+            .disabled(!AgentPresentation.shared.personasEnabled)
+            if !AgentPresentation.shared.personasEnabled { Text("Turn on Agent names and personas to copy a persona.").font(.caption) }
         }
     }
 
@@ -652,7 +683,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var voiceSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("VOICE")
+            Text("Voice")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
@@ -666,7 +697,7 @@ struct SettingsView: View {
                 }
             }
 
-            Text("REGISTER")
+            Text("Register")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
@@ -728,7 +759,7 @@ struct SettingsView: View {
             if !VoiceEngine.isReady {
                 recoveryBanner(icon: "exclamationmark.triangle.fill",
                                text: "No voice model installed — Pulsar cannot speak. "
-                                   + "Download the Kokoro voice below.",
+                                   + "Download the voice model below.",
                                actionLabel: "Download", tint: .red) {
                     kokoro.download()
                 }

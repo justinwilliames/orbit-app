@@ -57,4 +57,8 @@ cmp "$REPO_ROOT/pulsar-spawn/SKILL.md" "$CLAUDE_PAYLOAD/skills/pulsar-spawn/SKIL
 grep -q '^Version: 2 ' "$REPO_ROOT/ORCHESTRATOR.md"
 grep -q 'lsregister -f' "$REPO_ROOT/scripts/install-pulsar-app.sh"
 
+cmp "$REPO_ROOT/scripts/cast-data.py" "$CLAUDE_PAYLOAD/scripts/cast-data.py"
+cmp "$REPO_ROOT/macos/Pulsar/Sources/Resources/cast.json" "$CLAUDE_PAYLOAD/cast.json"
+cmp "$CLAUDE_PAYLOAD/cast.json" "$CODEX_PAYLOAD/cast.json"
+python3 "$REPO_ROOT/scripts/test-polish-voice.py"
 echo "Integration parity checks passed."

@@ -359,7 +359,7 @@ struct CommandCentreConstellation: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(droneNames(sessionID: nil)).pulsarText(.body)
-                if targets.isEmpty { Text("No active sessions").pulsarText(.body) }
+                if targets.isEmpty { Text("No running sessions").pulsarText(.body) }
                 ForEach(targets, id: \.id) { source in
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         VStack(alignment: .leading, spacing: 4) {

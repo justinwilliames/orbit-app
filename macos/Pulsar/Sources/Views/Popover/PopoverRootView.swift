@@ -73,7 +73,7 @@ struct PopoverRootView: View {
                 .font(.headline).foregroundStyle(DesignTokens.warning)
             AnswerInboxView(compact: true)
             Divider()
-            Text("Running work").font(.headline)
+            Text("Running sessions").font(.headline)
             ForEach(Array(sessions.snapshot.live.prefix(3))) { session in
                 Text(session.displayTitle).lineLimit(1).foregroundStyle(DesignTokens.textSecondary)
             }

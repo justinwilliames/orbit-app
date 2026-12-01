@@ -50,7 +50,7 @@ struct AnswerInboxView: View {
             HStack {
                 Text("Missions").font(.headline)
                 Spacer()
-                Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                Text("Running sessions · \(sessions.snapshot.sessionCount)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }
             if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Answer refused: " + error) }
@@ -79,7 +79,7 @@ struct AnswerInboxView: View {
                 .onChange(of: group) { _, value in proxy.scrollTo(value, anchor: .top) }
             }
             if compact && !sessions.snapshot.live.isEmpty {
-                Text("Running work").font(.caption.bold())
+                Text("Running sessions").font(.caption.bold())
                 ForEach(Array(sessions.snapshot.live.prefix(3))) { row in
                     Button { SessionLink.open(row.openSessionId) } label: {
                         HStack {
@@ -93,7 +93,7 @@ struct AnswerInboxView: View {
             }
             if !compact && !sessions.snapshot.live.isEmpty {
                 HStack {
-                    Text("Live now").font(.caption)
+                    Text("Running sessions").font(.caption)
                     ForEach(Array(sessions.snapshot.live.prefix(6))) { row in
                         DroneFace(category: row.castCategory, size: 24).help(row.displayTitle)
                     }
@@ -107,6 +107,7 @@ struct AnswerInboxView: View {
             else { selectFirst() }
             keyboardFocused = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: CommandCentreView.showWaiting)) { _ in group = .needs; selectFirst(); keyboardFocused = true }
         .onChange(of: waitingRequest) { _, _ in group = .needs; selectFirst(); keyboardFocused = true }
         .onChange(of: snapshot.asks) { previous, updated in
             if previous.first(where: { $0.id == selected }) != updated.first(where: { $0.id == selected }) {
@@ -147,7 +148,7 @@ struct AnswerInboxView: View {
     @ViewBuilder private func section(_ section: InboxGroup) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if section == .needs || section == .others { Text(section.rawValue + " · \(rows(section).count)").font(.subheadline.bold()) }
-            ForEach(Array(rows(section).enumerated()), id: \.offset) { _, ask in row(ask) }
+            ForEach(rows(section)) { ask in row(ask) }
         }.id(section)
     }
     private func row(_ ask: InboxAsk) -> some View {

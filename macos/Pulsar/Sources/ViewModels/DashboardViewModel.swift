@@ -6,6 +6,15 @@ import SwiftUI
 @MainActor
 final class DashboardViewModel {
     var playback = PlaybackState()
+    var tapToTalk = TapToTalkController()
+    var castPresence: CastPresence {
+        CastPresence(inFlight: inFlightDrones, playing: playback.isPlaying,
+            currentVoice: playback.stage.idleSince.map { Date().timeIntervalSince($0) >= 6 } == true ? nil : playback.currentVoice,
+            category: playback.currentAgentCategory, queue: queueItems)
+    }
+    func talk(to category: String) {
+        Task { await tapToTalk.tap(category: category, snapshot: LiveSessionStore.shared.snapshot, previous: playback.recentLines) }
+    }
     var lipSync = LipSyncEngine()
     var portraitManager = PortraitManager()
     var connectionStatus: ConnectionStatus = .disconnected
@@ -111,6 +120,8 @@ final class DashboardViewModel {
     private func handleSettingsEvent(_ data: Data) {
         guard let updated = try? decoder.decode(DaemonSettings.self, from: data) else { return }
         settings = updated
+        AgentPresentation.shared.personasEnabled = updated.personasEnabled ?? true
+        AgentPresentation.shared.generateLines = updated.generateLines ?? false
     }
 
     private func handleStateEvent(_ data: Data) {
@@ -296,12 +307,14 @@ final class DashboardViewModel {
         // than blanking the UI — a transient daemon hiccup shouldn't wipe state.
         if let fresh = try? await api.fetchSettings() {
             settings = fresh
+            AgentPresentation.shared.personasEnabled = fresh.personasEnabled ?? true
+            AgentPresentation.shared.generateLines = fresh.generateLines ?? false
         }
     }
 
-    func saveSettings(voices: String? = nil, muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async -> SaveResult {
+    func saveSettings(personasEnabled: Bool? = nil, generateLines: Bool? = nil, voices: String? = nil, muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async -> SaveResult {
         do {
-            let response = try await api.saveSettings(voices: voices, muted: muted, expletivesEnabled: expletivesEnabled, canonEnabled: canonEnabled, nativeVoice: nativeVoice)
+            let response = try await api.saveSettings(personasEnabled: personasEnabled, generateLines: generateLines, voices: voices, muted: muted, expletivesEnabled: expletivesEnabled, canonEnabled: canonEnabled, nativeVoice: nativeVoice)
             if let error = response.error {
                 return .failure(error)
             }

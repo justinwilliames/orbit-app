@@ -20,6 +20,7 @@ struct CommandCentreView: View {
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
     @State private var onboardingPanel: OnboardingPanel?
     @State private var checked = false
+    @State private var confirmSkip = false
     private let initialTab: Tab?
 
     init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
@@ -32,6 +33,13 @@ struct CommandCentreView: View {
     var body: some View {
         VStack(spacing: 0) {
             DaemonRecoveryBanner()
+            if onboardingSkipped && !onboardingComplete {
+                HStack {
+                    Text("Finish connecting Pulsar to unlock live work.").font(.caption)
+                    Spacer()
+                    Button("Finish setup") { onboardingSkipped = false }
+                }.padding(8).background(.thinMaterial)
+            }
             if !onboardingComplete && !onboardingSkipped && onboardingPanel != nil {
                 HStack {
                     Button("Back to setup") { onboardingPanel = nil }
@@ -47,9 +55,10 @@ struct CommandCentreView: View {
                 VStack {
                     if checked {
                         ScrollView {
+                            HStack { Spacer(); Button("Finish later") { confirmSkip = true } }.padding(12)
                             OnboardingView(setup: setup, slack: slack, store: store,
                                 openPulsarTeam: { modules.reveal(.chat); onboardingPanel = .team },
-                                openSlack: { modules.reveal(.slack); onboardingPanel = .slack })
+                                openSlack: { modules.reveal(.slack); onboardingPanel = .slack }, finish: finishOnboarding)
                                 .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
                         }
                     } else { SkeletonLayout(text: "Checking setup…") }
@@ -57,6 +66,10 @@ struct CommandCentreView: View {
             }
         }
         .background(ModuleToolbar(store: modules, openSettings: showSettings, toggleVoice: { Task { await viewModel.toggleMute() } }))
+        .confirmationDialog("Leave setup unfinished?", isPresented: $confirmSkip, titleVisibility: .visible) {
+            Button("Finish later") { onboardingSkipped = true; UISnapshotMode.defaults.set(true, forKey: "onboarding.skipConfirmed") }
+            Button("Continue setup", role: .cancel) {}
+        } message: { Text("Live work stays locked until you connect Claude Code. Resume with Finish setup at any time.") }
         .alert("Save current as preset", isPresented: $savePreset) {
             TextField("Preset name", text: $presetName)
             Button("Save") { modules.savePreset(presetName); presetName = "" }
@@ -86,16 +99,15 @@ struct CommandCentreView: View {
         .onReceive(NotificationCenter.default.publisher(for: ClaudeConnection.changed)) { _ in
             guard !onboardingComplete else { return }
             Task {
-                let status = await setup.recheck(slack: slack)
-                if status.requiredDone { onboardingComplete = true }
+                _ = await setup.recheck(slack: slack)
             }
         }
         .task {
+            if onboardingSkipped && !UISnapshotMode.defaults.bool(forKey: "onboarding.skipConfirmed") { onboardingSkipped = false }
             if let initialTab { modules.reveal(initialTab == .chief ? .chat : initialTab == .programs ? .missions : .map) }
             await AnswerInbox.shared.refresh()
             if !UISnapshotMode.enabled {
-                let status = await setup.recheck(slack: slack)
-                if status.requiredDone { onboardingComplete = true }
+                _ = await setup.recheck(slack: slack)
             }
             checked = true
         }
@@ -103,7 +115,7 @@ struct CommandCentreView: View {
     }
     @ViewBuilder private func moduleContent(_ id: ModuleID) -> some View {
         switch id {
-        case .missions: AnswerInboxView(compact: true)
+        case .missions: ClaudeConnectionGate(feature: .missions) { AnswerInboxView(compact: true) }
         case .chat: OrchestratorChatSlot()
         case .slack: SlackPanel(model: slack)
         case .map: RoutingFlowView(store: store, open: { node in
@@ -111,6 +123,13 @@ struct CommandCentreView: View {
             else { SessionLink.open(node) }
         })
         case .cast: CastTranscriptModule(viewModel: viewModel)
+        }
+    }
+    private func finishOnboarding() {
+        onboardingComplete = true; onboardingSkipped = false; onboardingPanel = nil
+        modules.reveal(AnswerInbox.shared.snapshot.needsYou.isEmpty ? .map : .missions)
+        if !AnswerInbox.shared.snapshot.needsYou.isEmpty {
+            NotificationCenter.default.post(name: Self.showWaiting, object: nil)
         }
     }
     private func showSettings() {
@@ -127,22 +146,10 @@ struct CommandCentreView: View {
 struct CastTranscriptModule: View {
     let viewModel: DashboardViewModel
     @Environment(\.webPanelVisible) private var visible
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var category: String { AgentBar.speakerCategory(isSpeaking: viewModel.playback.isPlaying, agent: viewModel.playback.currentAgentCategory) }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    FaceView(category: category, size: 56, amplitude: visible && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-                        portraitManager: viewModel.portraitManager, animated: visible && viewModel.playback.isPlaying)
-                    VStack(alignment: .leading) {
-                        Text(DroneRegistry.speaker(for: category).name).font(.headline)
-                        Text(viewModel.playback.isPlaying ? "Speaking" : "Quiet").foregroundStyle(DesignTokens.textSecondary)
-                    }
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 32))]) {
-                    ForEach(DroneRegistry.drones, id: \.category) { drone in FaceView(category: drone.category, size: 32) }
-                }
+                CastStageView(viewModel: viewModel, active: visible)
                 Divider()
                 Text("Transcript · newest first").font(.headline)
                 if viewModel.playback.recentLines.isEmpty { Text("No spoken lines yet").foregroundStyle(DesignTokens.textSecondary) }
@@ -154,7 +161,7 @@ struct CastTranscriptModule: View {
                     }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        }.font(.system(size: 13)).background(DesignTokens.surface)
+        }.font(.system(size: 13)).background(SidebarMaterial())
     }
 }
 
@@ -173,7 +180,7 @@ struct CommandCentreSettingsSheet: View {
             HStack {
                 Text("Settings").pulsarText(.display)
                 Spacer()
-                Button("Done", action: done).buttonStyle(SecondaryButtonStyle())
+                Button("Close", action: done).buttonStyle(SecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }.padding(DesignTokens.Space.twenty)
             SetupView(model: setup, store: store, slack: slack,

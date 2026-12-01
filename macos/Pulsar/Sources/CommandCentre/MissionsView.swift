@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 extension WorkloadCardItem {
@@ -43,8 +44,12 @@ struct MissionSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Missions").font(.headline)
-            TextField("History log", text: $asksLog)
-            Text("asks.json supplies the answer inbox. Markdown is read-only history.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            Button("Choose extra missions file…") {
+                let panel = NSOpenPanel(); panel.canChooseDirectories = false
+                panel.allowsMultipleSelection = false
+                if panel.runModal() == .OK, let url = panel.url { asksLog = url.path }
+            }
+            Text("Missions come from your Claude Code sessions. Add a file only for extra history.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Text("Outward approvals always require a preview and explicit confirmation.").font(.caption)
         }
     }

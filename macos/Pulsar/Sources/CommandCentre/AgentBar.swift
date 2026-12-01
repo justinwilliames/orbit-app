@@ -26,14 +26,14 @@ struct AgentBar: View {
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
     static func speakerCategory(isSpeaking: Bool, agent: String?, last: String = "pulsar") -> String {
-        guard isSpeaking else { return "pulsar" }
+        guard isSpeaking else { return resolvedCategory(last) }
         let raw = agent?.isEmpty == false ? agent! : "pulsar"
         if SeatMarkIdentity(category: raw) == .commandCentre { return "command-centre" }
         return resolvedCategory(raw)
     }
     static func clampedWidth(_ width: Double) -> Double { min(420, max(260, width)) }
     private var category: String {
-        Self.speakerCategory(isSpeaking: viewModel.playback.isPlaying, agent: viewModel.playback.currentAgentCategory)
+        Self.speakerCategory(isSpeaking: viewModel.playback.isPlaying, agent: viewModel.playback.currentAgentCategory, last: viewModel.playback.stage.category)
     }
     private var color: Color { droneColor(for: category) }
     private var speakerName: String { category == "command-centre" ? "Command Centre" : DroneRegistry.speaker(for: category).name }
@@ -60,7 +60,7 @@ struct AgentBar: View {
                 }
             }
             .frame(width: expanded ? Self.clampedWidth(width) : 44)
-            .background(DesignTokens.raised)
+            .background(SidebarMaterial())
             if expanded {
                 Rectangle().fill(DesignTokens.border).frame(width: 4)
                     .contentShape(Rectangle())
@@ -83,16 +83,7 @@ struct AgentBar: View {
         }
     }
 
-    private var head: some View {
-        VStack(spacing: 6) {
-            FaceView(category: category, size: 120,
-                amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-                portraitManager: viewModel.portraitManager, animated: windowVisible && viewModel.playback.isPlaying)
-            Text(speakerName).font(.headline).foregroundStyle(color)
-            Text(category == "command-centre" ? "Router" : DroneRegistry.role(for: category))
-                .font(.caption).foregroundStyle(color)
-        }.padding(12)
-    }
+    private var head: some View { CastStageView(viewModel: viewModel, active: windowVisible) }
 
     private var transcript: some View {
         ScrollViewReader { proxy in

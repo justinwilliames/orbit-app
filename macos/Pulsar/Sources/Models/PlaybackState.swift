@@ -14,6 +14,8 @@ final class PlaybackState {
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
 
+    var stage = CastStageState()
+    var audibleCategory: String?
     var recentLines: [SpokenLine] = []
     private var receivedSpeechIDs = Set<String>()
     private let spokenHistoryURL: URL
@@ -92,6 +94,11 @@ final class PlaybackState {
            let index = recentLines.firstIndex(where: { $0.id == id }) {
             recentLines[index].timestamp = SpokenHistory.timestamp(timestamp)
         }
+        if data.type == "clock", data.id != currentId { return }
+        if data.audioStartedAt != nil {
+            audibleCategory = Self.resolvedCategory(data.agent ?? currentAgentCategory)
+            stage.playbackStarted(category: audibleCategory, id: data.id, at: Date())
+        }
         if data.type == "clock" {
             guard data.id == currentId else { return }
             elapsed = data.offset ?? elapsed
@@ -101,7 +108,9 @@ final class PlaybackState {
         }
         stopTimer()
         if data.type == "idle" {
-            // Retain the completed text for transcript history. The idle portrait returns to Pulsar.
+            // Retain the completed text for transcript history. The stage holds its last speaker.
+            stage.idle(at: Date())
+            audibleCategory = nil
             isPlaying = false
             currentId = nil
             currentType = "idle"

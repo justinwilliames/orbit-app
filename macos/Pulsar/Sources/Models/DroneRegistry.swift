@@ -16,7 +16,11 @@ enum DroneRegistry {
     }
     struct Drone: Codable, Sendable {
         var category: String = ""
-        let name: String
+        let personaName: String
+        var name: String { AgentPresentation.name(self, personas: AgentPresentation.shared.personasEnabled) }
+        let symbol: String
+        let tapPrefix: String
+        let idleLine: String
         let role: String
         let kokoroVoice: String
         let nativeVoice: String
@@ -46,7 +50,8 @@ enum DroneRegistry {
             }))
         }
         enum CodingKeys: String, CodingKey {
-            case name, role, kokoroVoice, nativeVoice, portraitAsset, mouthFramePrefix,
+            case personaName = "name"
+            case symbol, tapPrefix, idleLine, role, kokoroVoice, nativeVoice, portraitAsset, mouthFramePrefix,
                  blinkAsset, colour, lightColour, darkColour, areas, agentTypes, keywords, routingPriority, badge, pronouns, motion, personality
         }
     }
@@ -109,10 +114,13 @@ enum DroneRegistry {
     }
 
     static func personalityPrompt(for category: String) -> String {
+        guard AgentPresentation.shared.personasEnabled else { return promptGuardrails + "\nUse plain role titles, a neutral voice and factual language. No personas, jokes or catchphrases." }
         guard let p = speaker(for: category).personality else { return "" }
         return [promptPreamble, promptGuardrails, p.bio, p.talk, p.humour, p.examples.joined(separator: "\n")].joined(separator: "\n")
     }
-    static func voice(for category: String?) -> String { speaker(for: category).nativeVoice }
+    static func voice(for category: String?) -> String {
+        PulsarConfig.shared.personasEnabled ? speaker(for: category).nativeVoice : pulsarVoice
+    }
     static func droneColor(for category: String?) -> Color { speaker(for: category).color }
     static func isDrone(_ category: String?) -> Bool { drone(for: category) != nil }
     static func role(for category: String?) -> String { speaker(for: category).role }

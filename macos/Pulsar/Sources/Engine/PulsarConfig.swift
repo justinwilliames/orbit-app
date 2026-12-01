@@ -119,6 +119,9 @@ final class PulsarConfig: @unchecked Sendable {
 
     // MARK: - Config values
 
+    var personasEnabled: Bool { lock.withLock { _config["PULSAR_PERSONAS"] } != "0" }
+    var generateLines: Bool { lock.withLock { _config["PULSAR_GENERATE_LINES"] } == "1" }
+
     var voiceScope: VoiceScope {
         VoiceScope(rawValue: lock.withLock { _config["PULSAR_VOICES"] } ?? "all") ?? .all
     }

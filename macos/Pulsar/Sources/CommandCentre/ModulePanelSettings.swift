@@ -12,15 +12,21 @@ struct ModulePanelSettings: View {
                 Text(slack.signedIn ? "Signed in to Slack" + (slack.workspaceName.map { " · \($0)" } ?? "") : "Not signed in")
                     .font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: DesignTokens.Space.sm)
-                Button("Sign out of Slack") { slack.signOut() }.disabled(!slack.signedIn)
-                    .buttonStyle(GhostButtonStyle()).disabled(slack.signingOut)
+                if slack.signedIn {
+                    Button("Sign out of Slack") { slack.signOut() }.buttonStyle(GhostButtonStyle()).disabled(slack.signingOut)
+                } else {
+                    Button("Connect Slack") { ModuleLayoutStore.shared.reveal(.slack); AppDelegate.shared?.openCommandCentre() }
+                }
             }
             HStack {
-                Text(orchestrator.signedIn ? "Signed in to claude.ai" : "Not signed in to claude.ai")
+                Text(orchestrator.signedIn ? "Connected to the Claude app" : "Claude app not connected")
                     .font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: DesignTokens.Space.sm)
-                Button("Sign out of claude.ai") { orchestrator.signOut() }.disabled(!orchestrator.signedIn)
-                    .buttonStyle(GhostButtonStyle()).disabled(orchestrator.signingOut)
+                if orchestrator.signedIn {
+                    Button("Sign out of the Claude app") { orchestrator.signOut() }.buttonStyle(GhostButtonStyle()).disabled(orchestrator.signingOut)
+                } else {
+                    Button("Connect the Claude app") { ModuleLayoutStore.shared.reveal(.chat); AppDelegate.shared?.openCommandCentre() }
+                }
             }
             HStack {
                 Text("Text size").font(.system(size: 12))

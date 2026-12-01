@@ -80,6 +80,6 @@ final class SpeechRevealTests: XCTestCase {
             XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: true, agent: drone, last: "pulsar"), drone)
         }
         // After the line ends, the panel keeps the speaker it just showed.
-        XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: false, agent: nil, last: "nebula"), "pulsar")
+        XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: false, agent: nil, last: "nebula"), "nebula")
     }
 }

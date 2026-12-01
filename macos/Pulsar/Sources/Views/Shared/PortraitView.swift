@@ -35,7 +35,7 @@ struct PortraitView: View {
     /// Resource references come from the shared cache; views retain no decoded copies.
     @ObservedObject private var imageCache = SharedFaceImageCache.shared
     @State private var windowVisible = false
-    private var frames: [NSImage] { windowVisible ? Self.loadFrames(droneName: droneName) : [] }
+    private var frames: [NSImage] { Self.loadFrames(droneName: droneName) }
     /// The blink frame (eyes closed). Optional — blink simply no-ops if absent.
     private var blinkFrame: NSImage? { Self.image(named: DroneRegistry.speaker(for: droneName).blinkAsset) }
 

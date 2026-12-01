@@ -445,6 +445,10 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.json(ErrorResponse("Entry not found in history"), status: .notFound)
         }
 
+        if !PulsarConfig.shared.personasEnabled && DroneRegistry.drones.contains(where: { $0.personaName == item.voice }) {
+            return try Self.json(ErrorResponse("This recording uses an agent persona. Turn on Agent names and personas to replay it."), status: .badRequest)
+        }
+
         let audioURL = PulsarConfig.shared.historyAudioDir.appendingPathComponent("\(id).mp3")
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             // Item is in history but its audio isn't retained — only happens
@@ -731,7 +735,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
 
         guard update.muted != nil ||
                 update.expletives_enabled != nil ||
-                update.canon_enabled != nil || update.voices != nil
+                update.canon_enabled != nil || update.voices != nil || update.personas_enabled != nil || update.generate_lines != nil
         else {
             return try Self.json(ErrorResponse("No fields to update"), status: .badRequest)
         }
@@ -762,6 +766,16 @@ final class PulsarHTTPServer: @unchecked Sendable {
                     // pause, not destruction — see muteNow).
                     await audioQueue.resumeAfterUnmute()
                 }
+            }
+            if let personas = update.personas_enabled {
+                let changed = config.personasEnabled != personas
+                try config.set("PULSAR_PERSONAS", value: personas ? "1" : "0")
+                if changed { await audioQueue.stopAndClear() }
+                await MainActor.run { AgentPresentation.shared.personasEnabled = personas }
+            }
+            if let generate = update.generate_lines {
+                try config.set("PULSAR_GENERATE_LINES", value: generate ? "1" : "0")
+                await MainActor.run { AgentPresentation.shared.generateLines = generate }
             }
             if let expletives = update.expletives_enabled {
                 try config.set("PULSAR_EXPLETIVES", value: expletives ? "1" : "0")
@@ -976,6 +990,11 @@ final class PulsarHTTPServer: @unchecked Sendable {
         // The speaking sub-agent's session, from say.sh (CLAUDE_CODE_SESSION_ID).
         // Session-scopes the claim-on-speak promotion below. Absent → nil, and
         // promotion falls back to the old cross-session behaviour.
+        if !cfg.personasEnabled, !settingsPreview {
+            let snapshot = await LiveSessions.shared.snapshot()
+            let context = CastWorkContext.recent(category: DroneRegistry.resolvedCategory(agentCategory), snapshot: snapshot, previous: [], now: Date())
+            text = AgentPresentation.neutralSpeech(category: agentCategory, context: context)
+        }
         let speakSessionId = (body["session_id"] as? String).flatMap {
             $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0
         }
@@ -1011,9 +1030,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         // voiceLabel carries the SPEAKER, not a hardcoded "Pulsar" — a tagged
         // drone line is labelled by its capitalized category so /history can
         // attribute who actually spoke (2026-07-06 voice audit §2).
-        let speakerLabel = agentCategory.flatMap {
-            $0.isEmpty ? nil : $0.capitalized
-        } ?? "Pulsar"
+        let speakerLabel = AgentPresentation.name(DroneRegistry.speaker(for: agentCategory), personas: cfg.personasEnabled)
         let entry = AudioEntry(
             id: entryId, text: String(text.prefix(100)), voiceId: "native",
             voiceLabel: speakerLabel, createdAt: Date(), channel: channel,
@@ -1086,6 +1103,8 @@ final class PulsarHTTPServer: @unchecked Sendable {
     nonisolated private static func currentSettings() -> SettingsResponse {
         let config = PulsarConfig.shared
         return SettingsResponse(
+            personas_enabled: config.personasEnabled,
+            generate_lines: config.generateLines,
             voices: config.voiceScope.rawValue,
             muted: config.isMuted,
             expletives_enabled: config.expletivesEnabled,
@@ -1341,6 +1360,8 @@ private struct SubagentResponse: Encodable, Sendable {
 }
 
 private struct SettingsResponse: Encodable, Sendable {
+    let personas_enabled: Bool
+    let generate_lines: Bool
     let voices: String
     let muted: Bool
     let expletives_enabled: Bool
@@ -1354,6 +1375,8 @@ private struct SettingsResponse: Encodable, Sendable {
 }
 
 private struct SettingsUpdateRequest: Decodable, Sendable {
+    let personas_enabled: Bool?
+    let generate_lines: Bool?
     let voices: String?
     let muted: Bool?
     let expletives_enabled: Bool?

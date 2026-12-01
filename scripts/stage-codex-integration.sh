@@ -39,6 +39,8 @@ cp "$REPO_ROOT/skills/pulsar-team/scripts/drone-liveness.sh" \
   "$DEST/skills/pulsar-team/scripts/drone-liveness.sh"
 cp "$REPO_ROOT/CANON.md" "$DEST/CANON.md"
 cp "$REPO_ROOT/voices.json" "$DEST/voices.json"
+cp "$REPO_ROOT/macos/Pulsar/Sources/Resources/cast.json" "$DEST/cast.json"
+cp "$REPO_ROOT/scripts/cast-data.py" "$DEST/scripts/cast-data.py"
 
 for name in say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh \
             statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh; do

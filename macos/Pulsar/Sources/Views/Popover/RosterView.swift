@@ -70,7 +70,7 @@ struct RosterView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("MEET THE TEAM")
+                Text("Meet the team")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DesignTokens.textSecondary)
                     .tracking(0.5)
@@ -82,6 +82,7 @@ struct RosterView: View {
                 // three scrolls down in the lowest-contrast style in the app: the
                 // one string whose job is "these aren't real people" was the
                 // least readable text on screen (caught the same cycle it landed).
+                if AgentPresentation.shared.personasEnabled {
                 Text("Invented characters — names, voices and faces given to "
                      + "sub-agents so you can tell the work apart. None is a real "
                      + "person.")
@@ -90,6 +91,7 @@ struct RosterView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
                     .padding(.bottom, 2)
+                }
 
                 ForEach(cast) { member in
                     row(member)
@@ -106,19 +108,21 @@ struct RosterView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(member.name.uppercased())
+                    Text(member.name)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .tracking(0.6)
                         .foregroundStyle(.primary)
+                    if AgentPresentation.shared.personasEnabled {
                     Text("·")
                         .foregroundStyle(DesignTokens.textSecondary)
-                    Text(member.role.uppercased())
+                    Text(member.role)
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .tracking(0.8)
                         // Not the raw accent: it is the only channel carrying this
                         // label and six of ten accents fail WCAG on this surface.
                         .foregroundStyle(member.color.legible(on: .textBackgroundColor))
                 }
+                    }
                 Text(member.blurb)
                     .font(.caption2)
                     .foregroundStyle(DesignTokens.textSecondary)
