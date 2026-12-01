@@ -70,4 +70,16 @@ final class SpeechRevealTests: XCTestCase {
         }
     }
 
+
+    func testSpeakerComesOnlyFromTheLinesOwnAgent() {
+        // A plain line right after a Sentinel line is Pulsar, not Sentinel.
+        XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: true, agent: nil, last: "sentinel"), "pulsar")
+        XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: true, agent: "", last: "sentinel"), "pulsar")
+        XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: true, agent: "atlas", last: "pulsar"), "atlas")
+        for drone in ["voyager", "sentinel", "nova", "nebula", "echo", "atlas", "iris", "meridian", "vector"] {
+            XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: true, agent: drone, last: "pulsar"), drone)
+        }
+        // After the line ends, the panel keeps the speaker it just showed.
+        XCTAssertEqual(SpeakingPanel.speakerCategory(isSpeaking: false, agent: nil, last: "nebula"), "nebula")
+    }
 }

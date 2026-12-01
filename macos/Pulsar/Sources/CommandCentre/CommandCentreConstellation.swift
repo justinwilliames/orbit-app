@@ -247,7 +247,7 @@ struct CommandCentreConstellation: View {
                 VStack {
                     Spacer()
                     HStack {
-                        Text(snapshot.reason.map { "Routing history unavailable: " + $0 } ?? plural(targets.count + topology.children.values.reduce(0) { $0 + $1.count }, "active session") + " · Ambient stream · bright comets are real messages")
+                        Text(snapshot.reason.map { "Routing history unavailable: " + $0 } ?? plural(targets.count + topology.children.values.reduce(0) { $0 + $1.count }, "active session"))
                             .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                     }

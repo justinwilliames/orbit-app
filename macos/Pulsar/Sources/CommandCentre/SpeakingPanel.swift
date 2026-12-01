@@ -20,10 +20,17 @@ struct SpeakingPanel: View {
     private var isSpeaking: Bool { viewModel.playback.isPlaying }
     private var visible: Bool { isSpeaking || lingering || pinned }
 
-    private var category: String {
-        let raw = viewModel.playback.currentAgentCategory ?? lastCategory
+    /// The speaker of the line on screen. While a line plays it comes only from that line's
+    /// own agent field, defaulting to Pulsar, so an untagged line never inherits the previous
+    /// drone's face or name. After the line ends, the panel keeps the speaker it just showed.
+    static func speakerCategory(isSpeaking: Bool, agent: String?, last: String) -> String {
+        let raw = isSpeaking ? (agent?.isEmpty == false ? agent! : "pulsar") : last
         if SeatMarkIdentity(category: raw) == .commandCentre { return "command-centre" }
         return DroneRegistry.drone(for: SeatMarkIdentity(category: raw).portraitCategory ?? raw)?.category ?? "pulsar"
+    }
+
+    private var category: String {
+        Self.speakerCategory(isSpeaking: isSpeaking, agent: viewModel.playback.currentAgentCategory, last: lastCategory)
     }
 
     private var text: String {
@@ -42,7 +49,7 @@ struct SpeakingPanel: View {
         .animation(reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.35), value: visible)
         .onChange(of: viewModel.playback.currentText) { _, new in
             if let new, !new.isEmpty { lastText = new }
-            if let raw = viewModel.playback.currentAgentCategory { lastCategory = raw }
+            if new != nil { lastCategory = viewModel.playback.currentAgentCategory ?? "pulsar" }
         }
         .onChange(of: isSpeaking) { _, speaking in
             hideTask?.cancel()
