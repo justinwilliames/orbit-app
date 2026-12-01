@@ -12,7 +12,8 @@ freshness and duplicate-record discovery are retained.
   member count. Every member is retained, including orphan children and deep trees.
 - Layout and connector paths are cached by membership/title/mission identity. Rendering
   culls the viewport. Parent cards are 300 points wide and grow for full titles; children
-  use 30-point portraits and 3-point rings on separate parent rings.
+  use 30-point portraits on separate parent rings. All Canvas keylines use 8% of the
+  head diameter/tile short dimension, with a one-screen-pixel minimum.
 - Fit reserves controls, then fills 84% of the available limiting dimension. The zoom
   dock is relative to Fit (0.5–3×). Pan and cursor-centred zoom suspend auto-fit. Fit and
   empty-space double click restore it. The same transform drives drawing and hit tests.
@@ -99,3 +100,32 @@ Implementation files:
 Final normal test recipe: **350 tests, 22 skipped, zero failures**. Integration parity and
 `git diff --check` pass. The previously landed RoutingFlowReader activity/deduplication
 fix and its tests remain intact. Changes are left uncommitted and are not installed.
+
+## Owner map acceptance (wave C lane 5b)
+
+Relative zoom 0.5× Fit collapses each family into at most three overlapping heads;
+only this lowest LOD (through 0.65×) shows a count of the remaining agents. From
+0.65× to 1.3×, heads fan around their parent; at 1.3× and above every sub-agent is
+on its named ring and no count chip remains. Scroll, pinch, slider and keyboard
+share the animated viewport destination, with immediate updates under Reduce Motion.
+Pan retains the prepared geometry; a scale/LOD change refreshes the cached presentation.
+
+The single Canvas paints edges, all cards, all heads/stacks, then labels. Paths are
+polylines between tile/portrait borders, detouring through clear channels (with a
+corner visibility graph fallback). Head outlines and link thickness are included
+in route clearance. Painting, native hit tests, inline anchors and acceptance tests
+share the same presentation. Measured name rectangles avoid heads, cards and names.
+
+`LiveMapTests` checks proportional/minimum keylines at three scales, three-level
+stack/ring/label geometry, max-zoom count removal, reverse folding, animation positions,
+native scroll/pinch and absolute slider updates. Every routed AND emitted Path
+segment is checked, with the 1/3/8×3/3×5 fixtures at 1280×800 and 280×480.
+Axis-aligned connector culling and a deliberately blocked route have explicit tests.
+
+`UISnapshotHarness.testLiveMapZoomAcceptanceProof` captures the shipping Canvas at
+0.5×/1.5×/3× Fit, anchored on Session 1, using the public 3×5 fixture (so the lowest
+LOD demonstrates a +2 count). Run through the normal snapshot script with
+`PULSAR_UI_SNAPSHOT_SURFACE=map`. The six files are written directly to the output
+root as `map-zoom-{1,2,3}-{light,dark}.png`; the normal 14-file fixture/detail matrix
+and rendered frame report remain under `live-map/`. Before-5b captures were rendered
+before changing shipping sources and retained separately in `wave-C/before-5b/`.

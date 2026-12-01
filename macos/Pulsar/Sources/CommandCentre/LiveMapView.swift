@@ -52,7 +52,7 @@ struct LiveMapView: View {
                             now: today ? Date(timeIntervalSince1970: cursor) : clock.date,
                             time: clock.date.timeIntervalSinceReferenceDate, animate: visible && !reduceMotion,
                             speaking: viewModel?.playback.isPlaying == true ? viewModel?.playback.currentAgentCategory : nil,
-                            amplitude: CGFloat(viewModel?.lipSync.amplitude ?? 0)).draw(context: &context, size: size)
+                            amplitude: CGFloat(viewModel?.lipSync.amplitude ?? 0), zoom: viewport.zoom).draw(context: &context, size: size)
                     }
                 }.accessibilityLabel("Live map. \(current.count) agents. Use Tab to move between agents and Enter for details.")
                 .accessibilityChildren {
@@ -63,9 +63,9 @@ struct LiveMapView: View {
                         }.buttonStyle(GhostButtonStyle())
                     }
                 }
-                LiveMapInput(hit: { scene.hit(viewport.transform.world($0), scale: viewport.transform.scale) != nil }, select: { point in
-                    selected = scene.hit(viewport.transform.world(point), scale: viewport.transform.scale)?.id; focused = selected
-                }, fit: { fit(available) }, pan: { viewport.pan($0) }, zoom: { viewport.zoom($0, at: $1) },
+                LiveMapInput(hit: { scene.hit(viewport.transform.world($0), scale: viewport.transform.scale, zoom: viewport.zoom) != nil }, select: { point in
+                    selected = scene.hit(viewport.transform.world(point), scale: viewport.transform.scale, zoom: viewport.zoom)?.id; focused = selected
+                }, fit: { fit(available) }, pan: { viewport.pan($0) }, zoom: { viewport.zoom($0, at: $1, animated: visible && !reduceMotion) },
                    coast: { viewport.coast(velocity: $0) }, key: { key($0, viewport: available) })
                     .accessibilityHidden(true)
                 topControls
@@ -123,15 +123,16 @@ struct LiveMapView: View {
     }
     private func zoomControls(_ available: CGRect) -> some View {
         VStack(spacing: 4) {
-            Button { viewport.zoom(1.2, at: CGPoint(x: available.midX, y: available.midY)) } label: { Image(systemName: "plus") }.buttonStyle(GhostButtonStyle()).accessibilityLabel("Zoom in")
-            Slider(value: Binding(get: { Double(viewport.zoom) }, set: { viewport.zoom(CGFloat($0) / viewport.zoom, at: CGPoint(x: available.midX, y: available.midY)) }), in: 0.5...3)
+            Button { viewport.zoom(1.2, at: CGPoint(x: available.midX, y: available.midY), animated: visible && !reduceMotion) } label: { Image(systemName: "plus") }.buttonStyle(GhostButtonStyle()).accessibilityLabel("Zoom in")
+            Slider(value: Binding(get: { Double(viewport.zoom) }, set: { viewport.setZoom(CGFloat($0), at: CGPoint(x: available.midX, y: available.midY), animated: visible && !reduceMotion) }), in: 0.5...3)
                 .rotationEffect(.degrees(-90)).frame(width: 72, height: 24).frame(width: 28, height: 80).accessibilityLabel("Map zoom")
-            Button { viewport.zoom(1 / 1.2, at: CGPoint(x: available.midX, y: available.midY)) } label: { Image(systemName: "minus") }.buttonStyle(GhostButtonStyle()).accessibilityLabel("Zoom out")
+            Button { viewport.zoom(1 / 1.2, at: CGPoint(x: available.midX, y: available.midY), animated: visible && !reduceMotion) } label: { Image(systemName: "minus") }.buttonStyle(GhostButtonStyle()).accessibilityLabel("Zoom out")
             Button("Fit") { fit(available) }.buttonStyle(GhostButtonStyle())
         }.padding(4).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     private func detail(_ node: LiveMapScene.Node, row: LiveSession?, size: CGSize) -> some View {
-        let anchor = viewport.transform.screen(node.displayedFace(scale: viewport.transform.scale))
+        let face = scene.presentation(scale: viewport.transform.scale, zoom: viewport.zoom).nodes.first { $0.node.id == node.id }?.face ?? node.face
+        let anchor = viewport.transform.screen(face)
         let width = min(296, max(180, size.width - 24))
         let right = anchor.maxX + width / 2 + 16
         let preferred = right + width / 2 < size.width ? right : anchor.minX - width / 2 - 16
@@ -211,8 +212,8 @@ struct LiveMapView: View {
             return true
         }
         if event.keyCode == 36 { selected = focused ?? scene.nodes.first?.id; return true }
-        if text == "+" || text == "=" { viewport.zoom(1.2, at: CGPoint(x: rect.midX, y: rect.midY)); return true }
-        if text == "-" { viewport.zoom(1 / 1.2, at: CGPoint(x: rect.midX, y: rect.midY)); return true }
+        if text == "+" || text == "=" { viewport.zoom(1.2, at: CGPoint(x: rect.midX, y: rect.midY), animated: visible && !reduceMotion); return true }
+        if text == "-" { viewport.zoom(1 / 1.2, at: CGPoint(x: rect.midX, y: rect.midY), animated: visible && !reduceMotion); return true }
         return false
     }
 }

@@ -3,6 +3,10 @@ import SwiftUI
 import XCTest
 @testable import Pulsar
 
+private final class MapMagnifyEvent: NSEvent {
+    override var magnification: CGFloat { 0.5 }
+}
+
 @MainActor
 final class LiveMapTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -10,6 +14,127 @@ final class LiveMapTests: XCTestCase {
         LiveSession(id: id, parentId: parent, mission: mission, title: title ?? "Session \(id)", state: .tool,
             status: "Reviewing the changes", startedAt: now.addingTimeInterval(-300), lastActivityAt: now, isRunning: true, live: true)
     }
+    func testProportionalKeylinesAtThreeZoomLevels() throws {
+        for scale in [CGFloat(0.05), 0.3, 1.5] {
+            for size in [CGFloat(6), 30, 56, 120, 300] {
+                let pixels = LiveMapScene.keyline(size: size, scale: scale) * scale
+                XCTAssertEqual(pixels, max(1, size * scale * 0.08), accuracy: 0.00001)
+                XCTAssertGreaterThanOrEqual(pixels, 1)
+                if size * scale * 0.08 >= 1 { XCTAssertEqual(pixels / (size * scale), 0.08, accuracy: 0.00001) }
+            }
+        }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let renderer = try String(contentsOf: root.appendingPathComponent("Sources/CommandCentre/LiveMapRenderer.swift"), encoding: .utf8)
+        let strokes = renderer.components(separatedBy: "lineWidth:").dropFirst()
+        XCTAssertFalse(strokes.isEmpty)
+        for stroke in strokes {
+            let expression = stroke.trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertTrue(expression.hasPrefix("width(") || expression.hasPrefix("keyline") || expression.hasPrefix("LiveMapScene.keyline("), expression)
+        }
+    }
+
+    func testZoomStacksFanToNamedNonOverlappingRingsAndFoldBack() {
+        let rows = [row("root")] + (0..<8).map { row("child-\($0)", parent: "root") }
+        let scene = LiveMapScene(rows: rows)
+        let scale = LiveMapTransform.fit(scene.bounds, in: CGRect(x: 0, y: 0, width: 1280, height: 800)).scale
+        for zoom in [CGFloat(0.5), 1.5, 3, 0.5] {
+            let display = scene.presentation(scale: scale * zoom, zoom: zoom)
+            let kids = display.nodes.filter { $0.node.parent != nil }
+            if zoom == 0.5 {
+                XCTAssertEqual(kids.count, 3)
+                XCTAssertTrue(kids.allSatisfy(\.stacked))
+                XCTAssertEqual(display.counts.map(\.hidden), [5])
+            } else {
+                XCTAssertEqual(kids.count, 8)
+                XCTAssertTrue(display.counts.isEmpty, "+N must disappear as soon as there is room")
+                XCTAssertEqual(display.expansion, 1)
+                for (index, child) in kids.enumerated() {
+                    XCTAssertFalse(child.stacked)
+                    XCTAssertFalse(child.node.title.isEmpty)
+                    XCTAssertNotNil(child.nameFrame)
+                    for other in display.nodes where other.node.parent == nil { XCTAssertFalse(child.face.intersects(other.bounds)) }
+                    for other in kids.dropFirst(index + 1) { XCTAssertFalse(child.face.intersects(other.face)) }
+                }
+            }
+        }
+        for zoom in stride(from: CGFloat(0.5), through: 1.3, by: 0.05) {
+            let display = scene.presentation(scale: scale * zoom, zoom: zoom)
+            let owner = display.nodes.first { $0.node.id == "root" }!
+            for child in display.nodes where child.node.parent != nil {
+                XCTAssertFalse(child.face.intersects(owner.bounds), "Fan animation must go around its parent's head and card")
+            }
+        }
+        let middle = scene.presentation(scale: scale, zoom: 1)
+        XCTAssertGreaterThan(middle.expansion, 0)
+        XCTAssertLessThan(middle.expansion, 1)
+        XCTAssertTrue(middle.counts.isEmpty)
+    }
+
+    func testEveryEdgeSegmentAvoidsEveryHeadAndCardAtThreeZoomLevels() async throws {
+        for fixture in ["1", "3", "8x3", "3x5"] {
+            let metadata = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_CC_FIXTURE": fixture]))
+            let flow = await CommandCentreFixture.flow(metadata, environment: [:])
+            let scene = LiveMapScene(rows: LiveMapGraph.rows(flow: flow, live: .init(), missions: .init()))
+            for size in [CGSize(width: 1280, height: 800), CGSize(width: 280, height: 480)] {
+                let fit = LiveMapTransform.fit(scene.bounds, in: CGRect(origin: .zero, size: size))
+                for zoom in [CGFloat(0.5), 1.5, 3] {
+                    let display = scene.presentation(scale: fit.scale * zoom, zoom: zoom)
+                    XCTAssertTrue(display.counts.isEmpty || zoom == 0.5)
+                    XCTAssertEqual(display.edges.count, display.nodes.filter { $0.node.id != LiveMapGraph.centreID && !$0.stacked }.count)
+                    for edge in display.edges {
+                        XCTAssertGreaterThanOrEqual(edge.points.count, 2, "Missing route: \(fixture) \(zoom) \(edge.child)")
+                        var renderedSegments = 0
+                        edge.path.forEach { element in
+                            if case .line = element { renderedSegments += 1 }
+                        }
+                        XCTAssertEqual(renderedSegments, edge.points.count - 1, "The actual Path must draw every routed segment")
+                        for (a, b) in zip(edge.points, edge.points.dropFirst()) {
+                            for item in display.nodes {
+                                let outline = LiveMapScene.keyline(size: item.face.width, scale: fit.scale * zoom) / 2
+                                let bounds = item.bounds.insetBy(dx: -outline, dy: -outline)
+                                XCTAssertFalse(LiveMapScene.segment(a, b, intersects: bounds), "\(fixture) zoom=\(zoom) edge=\(edge.child) crosses \(item.node.id)")
+                            }
+                        }
+                    }
+                    let labels = display.nodes.compactMap(\.nameFrame)
+                    for (index, label) in labels.enumerated() {
+                        for other in labels.dropFirst(index + 1) { XCTAssertFalse(label.intersects(other)) }
+                        for item in display.nodes { XCTAssertFalse(label.intersects(item.bounds)) }
+                    }
+                    if zoom == 3 { XCTAssertTrue(display.nodes.filter { $0.node.parent != nil }.allSatisfy { $0.nameFrame != nil }) }
+                    if zoom > 0.5 {
+                        for (index, item) in display.nodes.enumerated() {
+                            for other in display.nodes.dropFirst(index + 1) { XCTAssertFalse(item.face.intersects(other.face), "\(fixture) \(zoom)") }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(LiveMapRenderer.drawOrder, [.edges, .cards, .heads, .labels])
+    }
+
+    func testAxisAlignedConnectorsAreNotCulledAsEmptyRectangles() {
+        let viewport = CGRect(x: 0, y: 0, width: 100, height: 100)
+        for points in [[CGPoint(x: 10, y: 10), CGPoint(x: 90, y: 10)],
+                       [CGPoint(x: 10, y: 10), CGPoint(x: 10, y: 90)]] {
+            let edge = LiveMapScene.Edge(child: "sample", points: points)
+            XCTAssertTrue(edge.visible(in: viewport, stroke: 1))
+            XCTAssertFalse(edge.visible(in: viewport.offsetBy(dx: 200, dy: 200), stroke: 1))
+        }
+    }
+
+    func testConnectorDetoursAroundAnUnrelatedTile() {
+        let source = CGRect(x: 0, y: 0, width: 30, height: 30)
+        let target = CGRect(x: 200, y: 0, width: 30, height: 30)
+        let obstacle = CGRect(x: 80, y: -20, width: 60, height: 70)
+        let points = LiveMapScene.route(from: source, to: target, avoiding: [source, target, obstacle], clearance: 3)
+        XCTAssertGreaterThan(points.count, 2)
+        for (a, b) in zip(points, points.dropFirst()) {
+            for bounds in [source, target, obstacle] { XCTAssertFalse(LiveMapScene.segment(a, b, intersects: bounds)) }
+        }
+        XCTAssertFalse(source.contains(points.first!)); XCTAssertFalse(target.contains(points.last!))
+    }
+
     func testReaderAndLiveUnionIncludesUnlinkedWorkAndExcludesSeats() {
         let flow = RoutingFlowSnapshot(team: SessionSource(id: "seat", title: "Seat"), sources: [
             "unlinked": SessionSource(id: "unlinked", title: "Unlinked", lastActivityAt: now),
@@ -90,6 +215,39 @@ final class LiveMapTests: XCTestCase {
         XCTAssertEqual(model.transform, original)
         XCTAssertFalse(model.transform.userAdjusted)
     }
+    func testPinchScrollAndSliderShareAnimatedZoomAndLOD() async throws {
+        let scene = LiveMapScene(rows: [row("root")] + (0..<5).map { row("child-\($0)", parent: "root") })
+        let model = LiveMapViewport(), rect = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        model.fit(scene: scene, viewport: rect, animated: false)
+        model.setZoom(0.5, at: CGPoint(x: 640, y: 400))
+        let input = LiveMapInput(hit: { _ in false }, select: { _ in }, fit: {}, pan: { _ in },
+            zoom: { model.zoom($0, at: $1, animated: true) }, coast: { _ in }, key: { _ in false })
+        let view = LiveMapInput.InputView(); view.input = input
+        let scroll = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0))
+        let scrollEvent = try XCTUnwrap(NSEvent(cgEvent: scroll))
+        view.scrollWheel(with: scrollEvent)
+        try await SafeSleep.sleep(.milliseconds(320))
+        XCTAssertGreaterThan(model.zoom, 0.5, "Native scroll must drive animated zoom")
+        // Continuous input accumulates at its pending destination; absolute slider
+        // updates replace that destination instead of multiplying it repeatedly.
+        model.setZoom(2, at: CGPoint(x: 640, y: 400), animated: true)
+        model.setZoom(3, at: CGPoint(x: 640, y: 400), animated: true)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { XCTAssertLessThan(model.zoom, 3) }
+        try await SafeSleep.sleep(.milliseconds(320))
+        XCTAssertEqual(model.zoom, 3, accuracy: 0.00001)
+        XCTAssertTrue(scene.presentation(scale: model.transform.scale, zoom: model.zoom).counts.isEmpty)
+        let pinch = MapMagnifyEvent()
+        var pinchFactors: [CGFloat] = []
+        view.input?.zoom = { factor, _ in pinchFactors.append(factor) }
+        view.magnify(with: pinch)
+        XCTAssertEqual(pinchFactors, [1 + pinch.magnification])
+        model.setZoom(0.5, at: CGPoint(x: 640, y: 400), animated: true)
+        try await SafeSleep.sleep(.milliseconds(320))
+        XCTAssertEqual(model.zoom, 0.5, accuracy: 0.00001)
+        XCTAssertEqual(scene.presentation(scale: model.transform.scale, zoom: model.zoom).nodes.filter { $0.stacked }.count, 3)
+        model.stop()
+    }
+
     func testHistoryIncrementalJSONLReplayAndSummary() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -177,7 +335,7 @@ final class LiveMapTests: XCTestCase {
             for glyph in ["terminal", "chevron.left.forwardslash.chevron.right", "openai", "codex-logo"] { XCTAssertFalse(source.lowercased().contains(glyph), file) }
             XCTAssertTrue(source.contains("castCategory") || source.contains("node.category"))
         }
-        XCTAssertTrue(renderer.contains("scene.visible(in: world)"))
+        XCTAssertTrue(renderer.contains("scene.presentation(scale:"))
         XCTAssertTrue(view.contains("@State private var selected: String?"))
     }
     func testTodayIndexOpensWithinOneSecondAndReplayUsesBinarySearch() async {

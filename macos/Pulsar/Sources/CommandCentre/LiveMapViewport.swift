@@ -9,6 +9,7 @@ final class LiveMapViewport: ObservableObject {
     @Published private(set) var fitScale: CGFloat = 1
     private var timer: Timer?
     private var generation = UUID()
+    private var zoomDestination: LiveMapTransform?
     var zoom: CGFloat { transform.scale / max(0.0001, fitScale) }
     func fit(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
         let destination = LiveMapTransform.fit(scene.bounds, in: viewport)
@@ -19,7 +20,16 @@ final class LiveMapViewport: ObservableObject {
         if !transform.userAdjusted { fit(scene: scene, viewport: viewport, animated: animated) }
     }
     func pan(_ delta: CGSize) { stop(); transform.pan(delta) }
-    func zoom(_ factor: CGFloat, at point: CGPoint) { stop(); transform.zoom(factor, at: point, fitScale: fitScale) }
+    func zoom(_ factor: CGFloat, at point: CGPoint, animated: Bool = false) {
+        var destination = zoomDestination ?? transform
+        destination.zoom(factor, at: point, fitScale: fitScale)
+        animate(to: destination, enabled: animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        if animated { zoomDestination = destination }
+    }
+    func setZoom(_ value: CGFloat, at point: CGPoint, animated: Bool = false) {
+        let pendingZoom = (zoomDestination ?? transform).scale / max(0.0001, fitScale)
+        zoom(value / pendingZoom, at: point, animated: animated)
+    }
     func jump(to node: LiveMapScene.Node, viewport: CGRect) {
         var destination = transform
         destination.scale = max(fitScale, min(fitScale * 3, 1))
@@ -58,7 +68,7 @@ final class LiveMapViewport: ObservableObject {
         }
     }
     func resumeAutoFit() { transform.userAdjusted = false }
-    func stop() { timer?.invalidate(); timer = nil; generation = UUID() }
+    func stop() { timer?.invalidate(); timer = nil; zoomDestination = nil; generation = UUID() }
     deinit { timer?.invalidate() }
 }
 

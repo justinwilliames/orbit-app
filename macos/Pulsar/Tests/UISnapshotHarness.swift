@@ -302,6 +302,47 @@ final class UISnapshotHarness: XCTestCase {
         print("LIVE_MAP_REVIEW: \(entries.count) at \(destination.path)")
     }
 
+    /// Same shipping Canvas and transforms, frozen before edits and rerun after them.
+    func testLiveMapZoomAcceptanceProof() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_UI_SNAPSHOTS for the zoom matrix")
+        }
+        destination = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        defer { LiveSessionStore.shared.installUISnapshot(.init()) }
+        let store = try makeStore(fixture: "3x5")
+        let flow = await CommandCentreFixture.flow(store.snapshot, environment: [:])
+        let rows = LiveMapGraph.rows(flow: flow, live: LiveSessionStore.shared.snapshot, missions: .init())
+        let scene = LiveMapScene(rows: rows), size = CGSize(width: 1280, height: 800)
+        let values = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        let images = Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in
+            SharedFaceImageCache.shared.image(named: drone.portraitAsset).map { (drone.category, Image(nsImage: $0)) }
+        })
+        let fit = LiveMapTransform.fit(scene.bounds, in: CGRect(origin: .zero, size: size))
+        let anchor = scene.nodes.first { $0.id == "fixture-0" }!.centre
+        for isDark in [false, true] {
+            dark = isDark
+            for (index, zoom) in [CGFloat(0.5), 1.5, 3].enumerated() {
+                var transform = fit
+                transform.zoom(zoom, at: fit.screen(anchor), fitScale: fit.scale)
+                let window = try await mount(Canvas { context, dimensions in
+                    LiveMapRenderer(scene: scene, rows: values, portraits: images, transform: transform,
+                        selected: nil, focused: nil, stale: false, waiting: [], now: Date(), time: 0,
+                        animate: false, speaking: nil, amplitude: 0, zoom: zoom).draw(context: &context, size: dimensions)
+                }.background(DesignTokens.surfaceAlt), size: size)
+                let surface = "map-zoom-\(index + 1)"
+                try await capture(window, surface: surface, size: size, fixture: "3 sessions × 5 agents; zoom=\(zoom) × Fit; anchored on Session 1")
+                let source = destination.appendingPathComponent("\(surface)-\(appearance)-1280.png")
+                let target = destination.appendingPathComponent("\(surface)-\(appearance).png")
+                if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+                try FileManager.default.moveItem(at: source, to: target)
+                dispose(window)
+            }
+        }
+        XCTAssertEqual(entries.count, 6)
+    }
+
     func testLiveMapRenderedFrameTimes() async throws {
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else { throw XCTSkip("Map rendering benchmark accompanies the review captures") }
         if ProcessInfo.processInfo.environment["PULSAR_MAP_REVIEW_BEFORE"] == "1" { throw XCTSkip("Performance gate measures the shipping renderer") }
