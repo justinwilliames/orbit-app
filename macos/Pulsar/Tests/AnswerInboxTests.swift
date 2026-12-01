@@ -164,6 +164,9 @@ final class AnswerInboxTests: XCTestCase {
         func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
             calls.append(arguments); return ClaudeCLIOutput(status: 0, output: "")
         }
+        func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput {
+            calls.append(arguments); return ClaudeCLIOutput(status: 0, output: "")
+        }
     }
     func testInjectedDeliveryLeavesLiveDesktopQueuedAndIdleResumeIsDurable() async throws {
         let home = try home(), row = ask()
