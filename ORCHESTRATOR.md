@@ -19,8 +19,10 @@ and the session name.
   ALWAYS goes through the `pulsar-spawn` skill and
   `~/.claude/skills/pulsar/scripts/pulsar-spawn`. Supply a plain name, Mission ask
   id (or `new`), cwd, worktree choice, brief file and the spawning SESSION id as
-  parent. It lands in the desktop sidebar and on Pulsar's map via `claude --desktop`.
-- **Headless is only the script's fallback**, using `-p` when desktop launch fails.
+  parent. It lands on Pulsar's map with its Mission and parent links.
+- **Preserve focus.** The launcher seeds with READY and resumes with the brief
+  headlessly. Desktop import is deferred because Claude's deep-link handler
+  activates the window even with `open -g`. Report the returned route and reason.
   Respect a queued response: approval is one click in Missions when automatic
   starts are off. Never bypass the toggle or the rolling-hour cap.
 - **Use `start_session` only if pulsar-spawn reports the app can't launch.**

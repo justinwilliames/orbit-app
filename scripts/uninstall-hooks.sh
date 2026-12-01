@@ -8,7 +8,6 @@
 #   • Stop             → stop-hook.sh, chime.sh
 #   • UserPromptSubmit → turn-start.sh
 #   • SessionStart     → session-start-voice.sh
-#   • PreToolUse       → spawn-routing-hint.sh
 #
 # EVERYTHING ELSE is left untouched. Pulsar's own statusLine is removed, while
 # custom status lines and non-Pulsar hooks sharing those events all survive.

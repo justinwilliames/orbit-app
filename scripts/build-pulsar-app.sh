@@ -52,7 +52,7 @@ chmod +x "$CLAUDE_STAGE/skills/pulsar-team/scripts/"*.sh 2>/dev/null || true
 cp "$REPO_ROOT/scripts/cast-data.py" "$CLAUDE_STAGE/scripts/cast-data.py"
 mkdir -p "$CLAUDE_STAGE/skills/pulsar-spawn"
 cp "$REPO_ROOT/pulsar-spawn/SKILL.md" "$CLAUDE_STAGE/skills/pulsar-spawn/SKILL.md"
-for f in pulsar-spawn spawn-routing-hint.sh say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
+for f in pulsar-spawn say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
   cp "$REPO_ROOT/scripts/$f" "$CLAUDE_STAGE/scripts/$f"
 done
 

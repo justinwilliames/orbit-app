@@ -83,7 +83,7 @@ final class ClaudeIntegrationInstaller {
     // Files that make up the payload. Kept in lockstep with
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
-        "pulsar-spawn", "spawn-routing-hint.sh",
+        "pulsar-spawn",
         "say.sh", "session-start-voice.sh", "stop-hook.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
         "subagent-start.sh", "subagent-stop.sh",
@@ -237,6 +237,10 @@ final class ClaudeIntegrationInstaller {
                 try fm.setAttributes(execPerms, ofItemAtPath: dest.path)
             }
 
+            // Retire the old advisory script as well as its hook registration.
+            let retired = scriptsDir.appendingPathComponent("spawn-routing-hint.sh")
+            if fm.fileExists(atPath: retired.path) { try fm.removeItem(at: retired) }
+
             // Sibling skills are discovered one level below ~/.claude/skills.
             // Preserve any directory whose SKILL.md is not Pulsar-owned.
             for name in ["pulsar-team", "pulsar-spawn"] {
@@ -301,7 +305,6 @@ final class ClaudeIntegrationInstaller {
     }
 
     private let managedHooks: [ManagedHook] = [
-        .init(event: "PreToolUse", scriptName: "spawn-routing-hint.sh", label: "PreToolUse (session routing)", timeout: 5, group: .persona),
         .init(event: "Stop", scriptName: "stop-hook.sh", label: "Stop (voice)", timeout: 5, group: .voice),
         .init(event: "Stop", scriptName: "chime.sh", label: "Stop (chime)", timeout: 5, group: .voice),
         .init(event: "SessionStart", scriptName: "session-start-voice.sh", label: "SessionStart (voice directive + persona)", timeout: 5, group: .persona),
@@ -348,6 +351,7 @@ final class ClaudeIntegrationInstaller {
         var outcomes: [String] = []
         var previousStatusLine: [String: Any]? = nil
 
+        _ = removeHook(from: &hooks, event: "PreToolUse", scriptName: "spawn-routing-hint.sh")
         for managed in managedHooks where options.groups.contains(managed.group) {
             let command = scriptsDir.appendingPathComponent(managed.scriptName).path
             let outcome = upsertHook(into: &hooks, event: managed.event, command: command,
@@ -523,6 +527,7 @@ final class ClaudeIntegrationInstaller {
         var hooks = (root["hooks"] as? [String: Any]) ?? [:]
         var outcomes: [String] = []
 
+        _ = removeHook(from: &hooks, event: "PreToolUse", scriptName: "spawn-routing-hint.sh")
         for managed in managedHooks {
             let outcome = removeHook(from: &hooks,
                                      event: managed.event,

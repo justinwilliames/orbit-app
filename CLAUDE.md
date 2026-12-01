@@ -124,7 +124,6 @@ Install all hooks (8 total) with `scripts/install-hooks.sh`.
 
 | Hook             | Script                    | Purpose                          |
 |------------------|---------------------------|----------------------------------|
-| PreToolUse       | spawn-routing-hint.sh     | Suggest named sessions for long background briefs |
 | Stop             | stop-hook.sh              | Silent compatibility hook        |
 | Stop             | chime.sh                  | Turn-end sound                   |
 | SessionStart     | session-start-voice.sh    | Bespoke voice directive          |
@@ -173,9 +172,17 @@ Use the installed `~/.claude/skills/pulsar/scripts/pulsar-spawn` (see the
 transcript appears within 30 seconds; `route: queued` returns immediately.
 Mission `new` becomes the request id. Parent is the spawning session, never a
 shell parent. Mission and parent persist in launches.json and actions.log.
-The app uses the bundled CLI with `--desktop --name`; offline the script tries
-`--desktop`, then `-p --permission-mode acceptEdits` if desktop fails. Never use
-`--bg`. Both consumers share one lock and the same rolling-hour history. Offline
+Both consumers seed via `-p "Reply with exactly: READY" --name <title>
+--output-format json`, parse `session_id`, then start the real brief with
+`-p --resume <id> --permission-mode acceptEdits -- <brief>` without waiting for
+the task to finish. The response reports `route: headless` and a `reason`:
+Desktop import is deferred to preserve focus. Claude Desktop 6.28899.6
+(bundled CLI 2.1.330) registers `claude`
+in Info.plist and supports `claude://resume?session=<uuid>` for CLI import, but
+its `open-url` handler explicitly calls `show()` and `focus()` even with `open -g`.
+The existing `/epitaxy/local_<id>` link navigates an already imported session.
+Neither automatic Desktop handoff nor reactivating the previous app is used.
+Never use `--bg`. Both consumers share one lock and the same rolling-hour history. Offline
 approval and cap come from Pulsar's saved preferences (off by default).
 
 Read `<id>.result.json` for `launching`, `started`, `queued`, `queued_cap`, `needs_login`, `rejected`, or
@@ -185,7 +192,15 @@ request and outcome is recorded in `log.jsonl` with requester, title, brief hash
 first 200 characters and timestamp. `launches.json` retains names and rolling-hour
 history; do not overwrite these acknowledgement/history files. An interrupted
 launch reports its allocated session id and is never automatically launched again.
-Started results include `claude attach <id>` and `claude --desktop --resume <id>`.
+Started results include `claude attach <id>` and a manual
+`open -g "claude://resume?session=<id>"` command. The manual command can activate
+Desktop; spawn never executes it. Do not resume headlessly once Desktop owns a
+live session.
+
+Run `PULSAR_SPAWN_FOCUS_TEST=1 scripts/test-spawn-focus.sh` in a logged-in macOS
+GUI session for the opt-in real-CLI acceptance test. It uses only READY, records
+`lsappinfo front` before/during/after the spawn, and requires identical non-null
+front app ids. It does not change approval preferences or submit a real task.
 Stop in the live row asks inline, then invokes the CLI stop command.
 
 Command Centre visibility and frame are written on show, close, move and resize.

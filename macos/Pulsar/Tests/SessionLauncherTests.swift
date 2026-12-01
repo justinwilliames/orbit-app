@@ -29,9 +29,17 @@ private actor FakeClaudeRunner: ClaudeCLIRunning {
             await withCheckedContinuation { paused = $0 }
         }
         let index = arguments.firstIndex(of: "--session-id")!
-        return ClaudeCLIOutput(status: launchStatus, output: "Started desktop session \(printedID ?? arguments[index + 1])", pid: 123)
+        let sid = printedID ?? arguments[index + 1]
+        let transcript = cwd!.appendingPathComponent(".claude/projects/fixture/" + sid + ".jsonl")
+        try? FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data("{}\n".utf8).write(to: transcript)
+        return ClaudeCLIOutput(status: launchStatus, output: "{\"session_id\":\"\(sid)\",\"result\":\"READY\"}", pid: 123)
     }
-    func launches() -> [Call] { calls.filter { $0.arguments.first == "--desktop" } }
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput {
+        calls.append(Call(path: executable, arguments: arguments, cwd: cwd))
+        return ClaudeCLIOutput(status: launchStatus, output: "", pid: 124)
+    }
+    func launches() -> [Call] { calls.filter { $0.arguments.contains("--session-id") } }
 }
 
 final class SessionLauncherTests: XCTestCase {
@@ -79,15 +87,22 @@ final class SessionLauncherTests: XCTestCase {
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(call.cwd?.path, home.path)
         let args = call.arguments
-        XCTAssertEqual(Array(args.prefix(6)), ["--desktop", "--name", "Repair launcher", "--permission-mode", "acceptEdits", "--session-id"])
-        XCTAssertNotNil(UUID(uuidString: args[6]))
-        XCTAssertEqual(args[7], "-w"); XCTAssertTrue(args[8].hasPrefix("repair-launcher-"))
-        XCTAssertEqual(Array(args.suffix(4)), ["--model", "sonnet", "--", "Repair the launcher and verify the result."])
+        XCTAssertEqual(Array(args.prefix(9)), ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", "Repair launcher", "--permission-mode", "acceptEdits", "--session-id"])
+        XCTAssertNotNil(UUID(uuidString: args[9]))
+        XCTAssertEqual(args[10], "-w"); XCTAssertTrue(args[11].hasPrefix("repair-launcher-"))
+        XCTAssertEqual(Array(args.suffix(2)), ["--model", "sonnet"])
+        let deliveries = await fake.calls.filter { $0.arguments.contains("--resume") }
+        XCTAssertEqual(deliveries.count, 1)
+        XCTAssertEqual(deliveries.first?.arguments, ["-p", "--resume", printed, "--permission-mode", "acceptEdits", "--model", "sonnet", "--", "Repair the launcher and verify the result."])
+        let allCalls = await fake.calls
+        XCTAssertFalse(allCalls.contains { $0.path.path == "/usr/bin/open" || $0.arguments.contains("--desktop") })
         for forbidden in ["--bg", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions"] { XCTAssertFalse(args.contains(forbidden)) }
         let result = try result(home)
         XCTAssertEqual(result.status, .started); XCTAssertEqual(result.sessionId, printed)
         XCTAssertEqual(result.open?.attach, "claude attach \(printed)")
-        XCTAssertEqual(result.open?.desktop, "claude --desktop --resume \(printed)")
+        XCTAssertEqual(result.open?.desktop, "open -g \"claude://resume?session=\(printed)\"")
+        XCTAssertEqual(result.route, "headless")
+        XCTAssertTrue(result.reason?.contains("preserve focus") == true)
         let rows = await live.snapshot().live
         XCTAssertEqual(rows.map(\.displayTitle), ["Repair launcher"])
         let auditURL = home.appendingPathComponent(".claude/pulsar/session-requests/log.jsonl")
@@ -109,6 +124,43 @@ final class SessionLauncherTests: XCTestCase {
         await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
         let afterRecovery = await fake.launches().count; XCTAssertEqual(afterRecovery, 1)
         XCTAssertEqual(try self.result(home).sessionId, printed)
+    }
+
+    func testDesktopOwnedSeedNeverReceivesHeadlessBrief() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let sid = UUID().uuidString.lowercased()
+        await fake.configure(printedID: sid)
+        let record = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/account/scope/local_" + sid + ".json")
+        try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: record)
+        _ = try request(home)
+        await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
+        let result = try result(home)
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(result.sessionId, sid)
+        XCTAssertTrue(result.reason?.contains("Desktop already owns") == true)
+        let deliveries = await fake.calls.filter { $0.arguments.contains("--resume") }
+        XCTAssertTrue(deliveries.isEmpty)
+    }
+
+    func testSeedIDMustComeFromJSONAndDetachedBriefOutlivesStart() async throws {
+        let sid = UUID().uuidString.lowercased()
+        XCTAssertNil(SessionLauncher.printedID("diagnostic uuid " + sid))
+        XCTAssertNil(SessionLauncher.printedID("{\"session_id\":\"not-a-uuid\"}"))
+        let home = try home()
+        let script = home.appendingPathComponent("resume")
+        try "#!/bin/sh\nsleep 0.3\necho READY\necho done > finished\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let output = await ClaudeProcessRunner().start(executable: script, arguments: [], cwd: home, log: home.appendingPathComponent("resume.log"))
+        XCTAssertEqual(output.status, 0)
+        XCTAssertNotNil(output.pid)
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: home.appendingPathComponent("finished").path) { break }
+            try await SafeSleep.sleep(.milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("finished").path))
+        XCTAssertTrue(try String(contentsOf: home.appendingPathComponent("resume.log"), encoding: .utf8).contains("READY"))
     }
 
     func testDisabledStandingApprovalDoesNotRunCLI() async throws {
@@ -202,7 +254,9 @@ final class SessionLauncherTests: XCTestCase {
         let launches = await fake.launches()
         let call = try XCTUnwrap(launches.first)
         XCTAssertFalse(call.arguments.contains("--model")); XCTAssertFalse(call.arguments.contains("-w"))
-        XCTAssertEqual(Array(call.arguments.suffix(2)), ["--", "-This is still a positional brief"])
+        XCTAssertFalse(call.arguments.contains("-This is still a positional brief"))
+        let delivery = await fake.calls.last
+        XCTAssertEqual(Array(delivery!.arguments.suffix(2)), ["--", "-This is still a positional brief"])
         let id = try XCTUnwrap(result(home).sessionId)
         let stopped = await launcher.stop(sessionID: id); XCTAssertNil(stopped)
         let calls = await fake.calls; XCTAssertEqual(calls.last?.arguments, ["stop", id])
@@ -283,7 +337,7 @@ final class SessionLauncherTests: XCTestCase {
         await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
         let calls = await fake.launches()
         XCTAssertEqual(calls.first?.path.resolvingSymlinksInPath(), bundled.resolvingSymlinksInPath())
-        XCTAssertEqual(calls.first?.arguments.first, "--desktop")
+        XCTAssertEqual(calls.first?.arguments.first, "-p")
         XCTAssertFalse(calls.flatMap(\.arguments).contains("--bg"))
     }
 

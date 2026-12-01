@@ -258,8 +258,10 @@ enum ClaudeAddOns {
        --cwd, --worktree yes|no, --brief-file and --parent (your session id).
        Prepare briefs with subagent-brief; every brief says "report back to the
        from= address on this message". The script uses the existing request
-       queue, the bundled CLI's desktop mode, and only falls back to print mode
-       when desktop launch fails. Never use --bg. Always tell the user the
+       queue, seeds a named session with READY and resumes with the real brief
+       headlessly to preserve focus. Desktop import is deferred because Claude's
+       deep-link handler activates its window even with open -g. Never use --bg.
+       Always tell the user the
        route and session name. When approval is off the request waits for one
        click in Missions; never enable the toggle yourself. The cap and audit
        history still apply. Use start_session only if pulsar-spawn reports the
