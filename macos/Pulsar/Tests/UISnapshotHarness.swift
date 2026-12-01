@@ -443,11 +443,23 @@ final class UISnapshotHarness: XCTestCase {
             ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
             defaults.set(OnboardingStep.slack.rawValue, forKey: "onboarding.currentStep")
             defaults.set(true, forKey: "onboarding.welcomed")
-            let readyView = OnboardingView(setup: setup, slack: slack, store: store, openPulsarTeam: {}, openSlack: {})
+            defaults.set(false, forKey: "onboarding.complete")
+            var finished = false
+            let readyView = OnboardingView(setup: setup, slack: slack, store: store, openPulsarTeam: {}, openSlack: {}, finish: { finished = true })
                 .frame(width: 560).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             let readyWindow = try await mount(readyView, size: CGSize(width: 1280, height: 800), titled: true)
             try await capture(readyWindow, surface: "onboarding-9-ready-open-live-work", size: CGSize(width: 1280, height: 800), fixture: "all required checks ready; explicit finish action")
+            XCTAssertTrue(Self.pressAccessibilityButton("Open live work", in: try XCTUnwrap(readyWindow.contentView)))
+            try await settle(readyWindow)
+            XCTAssertTrue(finished)
+            XCTAssertTrue(defaults.bool(forKey: "onboarding.complete"))
             dispose(readyWindow)
+            ModuleLayoutStore.shared.apply(.default)
+            let firstWork = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm),
+                size: CGSize(width: 1280, height: 800), titled: true)
+            try await capture(firstWork, surface: "onboarding-opened-live-work", size: CGSize(width: 1280, height: 800),
+                fixture: "Open live work pressed; finish callback and persisted completion verified; live workspace opens")
+            dispose(firstWork)
             defaults.set(true, forKey: "onboarding.complete")
             ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
             SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
@@ -590,6 +602,14 @@ final class UISnapshotHarness: XCTestCase {
                         XCTAssertGreaterThan(try XCTUnwrap(workspace.modules[id]).frame.width, 180)
                     }
                     try await capture(window, surface: "modules-preset-" + slug(preset.rawValue), size: size, fixture: "All shipping modules; preset " + preset.rawValue)
+                    if preset == .default && size.width == 1440 {
+                        let missions = try XCTUnwrap(workspace.modules[.missions])
+                        XCTAssertTrue(Self.pressAccessibilityButton("Ocean", in: missions.content))
+                        try await settle(window)
+                        XCTAssertTrue(Self.visibleText(in: window, roots: [missions]).contains("selected"))
+                        try await capture(window, surface: "missions-answer-selected", size: size,
+                            fixture: "Native accessibility press chooses Ocean; radio selected; Send answer enabled; no submission")
+                    }
                     modules.hide(.slack)
                     try await settle(window)
                     try await capture(window, surface: "modules-native-preset-" + slug(preset.rawValue), size: size,
@@ -598,6 +618,13 @@ final class UISnapshotHarness: XCTestCase {
                     dispose(window)
                 }
             }
+            modules.apply(.default)
+            let questionSize = CGSize(width: 1280, height: 800)
+            let question = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
+                inboxAskID: "sample-ask-8"), size: questionSize, titled: true)
+            try await capture(question, surface: "missions-question-full", size: questionSize,
+                fixture: "Last decision shown inline; complete question, radio choices and Send action; normal 1280 workspace")
+            dispose(question)
             modules.apply(.default); modules.hide(.slack)
             let size = CGSize(width: 1280, height: 800)
             let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
@@ -624,6 +651,8 @@ final class UISnapshotHarness: XCTestCase {
                 try await capture(window, surface: "cast-decisions-end", size: size,
                     fixture: "Independent Missions scroll at bottom while Cast stays expanded; keyboard test answers every ask")
             }
+            NotificationCenter.default.post(name: AnswerInboxView.focusWaiting, object: "sample-ask-1")
+            try await settle(window)
             let originalSessions = LiveSessionStore.shared.snapshot
             var wrappedSessions = originalSessions
             if let index = wrappedSessions.sessions.firstIndex(where: { $0.parentId == nil }) {
@@ -639,6 +668,12 @@ final class UISnapshotHarness: XCTestCase {
                 try await capture(window, surface: "theme-\(theme.rawValue)", size: size,
                     fixture: "\(theme.name); retained native workspace + cast; isolated sample inbox; web modules hidden")
                 XCTAssertEqual(workspaceBefore.modules.mapValues { ObjectIdentifier($0.content) }, hostsBefore)
+                modules.expand(.map)
+                try await settle(window)
+                try await capture(window, surface: "map-theme-\(theme.rawValue)", size: size,
+                    fixture: "Same live scene; \(theme.name); opaque connectors, names and status at Fit")
+                modules.expand(nil)
+                try await settle(window)
             }
             ThemeStore.shared.selected = .dusk
             try await settle(window)
@@ -776,12 +811,12 @@ final class UISnapshotHarness: XCTestCase {
             let status = try await mount(MenuBarLabel(viewModel: vm, store: store, meeting: meeting), size: statusSize)
             try await capture(status, surface: "meeting-muted-menubar", size: statusSize, fixture: "Generic microphone-in-use signal; no device inspection")
             dispose(status)
-            modules.apply(.default); modules.reveal(.cast); modules.hide(.slack)
+            modules.apply(.default); modules.reveal(.cast); modules.hide(.slack); modules.hide(.missions)
             vm.playback.recordMeetingLine(id: "sample-muted-line", text: "The sample review is ready in text while you are in a meeting.",
                 category: "nova", session: "Garden planner", sessionRef: "fixture-0")
             let stage = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm, meeting: meeting), size: size, titled: true)
             try await capture(stage, surface: "meeting-muted-cast", size: size,
-                fixture: "Same injected meeting controller as menu bar; Cast stage muted status and text transcript")
+                fixture: "Same injected meeting controller as menu bar; Missions hidden to give Cast its full column; muted status and text transcript")
             dispose(stage)
         }
     }
@@ -806,14 +841,20 @@ final class UISnapshotHarness: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
         let runner = FailedResumeRunner()
         let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: home, path: binary.deletingLastPathComponent().path), runner: runner)
-        let engine = StallRecovery(home: home, cli: cli, timeout: 2, enabled: { true }, table: { [] }, terminate: { _ in
+        let engine = StallRecovery(home: home, cli: cli, timeout: 2, eligibilityWindow: 3600, enabled: { true },
+            table: { [RecoveryProcess(pid: 100, parent: 1, identity: "sample-cli", cpu: 0)] }, terminate: { _ in
             XCTFail("Fixture must never terminate a process"); return false
         })
         let now = Date(), id = "11111111-2222-4333-8444-555555555555"
         var evidence = SessionRecoveryEvidence(); evidence.unfinishedPlan = true; evidence.turnEnded = true
+        evidence.openTools = ["sample-pending-tool"]; evidence.cwd = home.path
+        evidence.lastGrowthAt = now.addingTimeInterval(-1000)
         var session = LiveSession(id: id, cliSessionId: id, title: "Sample archive export",
             startedAt: now.addingTimeInterval(-2000), lastActivityAt: now.addingTimeInterval(-1000))
-        session.recoveryEvidence = evidence
+        session.state = .thinking; session.cliPID = 100; session.recoveryEvidence = evidence
+        // Establish an unchanged CPU sample before testing the idle timeout.
+        await engine.tick(sessions: [session], launched: [id], now: now.addingTimeInterval(-3))
+        await engine.waitForRecoveries()
         for offset in [0.0, 900, 1800, 2700] {
             await engine.tick(sessions: [session], launched: [id], now: now.addingTimeInterval(offset))
             await engine.waitForRecoveries()
@@ -1369,6 +1410,19 @@ final class UISnapshotHarness: XCTestCase {
             pixels: CGSize(width: decoded.pixelsWide, height: decoded.pixelsHigh), appearance: appearance, fixture: fixture, bytes: data.count))
     }
 
+    private static func pressAccessibilityButton(_ label: String, in root: NSView) -> Bool {
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        func press(_ object: AnyObject, depth: Int = 0) -> Bool {
+            guard depth < 40 else { return false }
+            if object.accessibilityLabel?() == label, object.accessibilityPerformPress?() == true { return true }
+            return (object.accessibilityChildren?() ?? []).contains { press($0 as AnyObject, depth: depth + 1) }
+        }
+        return press(root)
+    }
+
     /// Query the shipping accessibility tree, excluding hidden tabs and off-viewport rows.
     /// This works in the restricted runner without Vision's external model services.
     static func visibleText(in window: OffscreenTestWindow, roots suppliedRoots: [AnyObject]? = nil) -> String {
@@ -1452,6 +1506,7 @@ final class UISnapshotHarness: XCTestCase {
             if ["missions-recovery", "missions-model-watch-apply", "missions-permission-waiting"].contains(surface), text.contains("nothing needs you") || text.contains("needs you · 0") {
                 throw ContentError(message: "Actionable card contradicts attention total: " + text)
             }
+            if surface == "missions-question-full" { expected += ["before proceeding", "free docking labels", "all labels visible", "send answer", "ocean", "forest"] }
             if surface == "missions-empty" { expected += ["nothing needs you"] }
             if surface == "missions-sent" { expected += ["sent · waiting for the session", "which sample palette", "waiting on others · 1", "done today · 0"] }
             if surface == "missions-delivered" { expected += ["delivered · the session has it", "which sample palette", "waiting on others · 1", "done today · 0"] }
@@ -1509,6 +1564,7 @@ final class UISnapshotHarness: XCTestCase {
             }
         }
         else if surface.hasPrefix("system-health") { expected = ["system health", "pulsar", "footprint", "the mac", "memory pressure", "agent processes"] }
+        else if surface == "onboarding-opened-live-work" { expected = ["missions", "orchestrator", "live map", "which sample palette"] }
         else if surface.hasPrefix("onboarding-") { expected = ["set up pulsar", "step"] }
         else if surface.hasPrefix("agent-bar") { expected = ["agents"] }
         else if surface == "about" { expected = ["pulsar"] }

@@ -11,6 +11,8 @@ struct CastStageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var presenceTime = Date()
+    @State private var hovered: String?
+    @FocusState private var focusedRole: String?
     @Namespace private var heads
     private var stage: String { viewModel.playback.stage.category }
     private var presence: CastPresence { viewModel.castPresence(at: presenceTime) }
@@ -50,17 +52,24 @@ struct CastStageView: View {
                         .position(CastStageGeometry.point(category: drone.category, stage: stage, width: width))
                         .opacity(centre || presence.present.contains(drone.category) ? 1 : presence.queued.contains(drone.category) ? 0.9 : 0.65)
                         .zIndex(centre ? 2 : 1)
-                        .help("\(drone.name) · Hear about recent work")
-                        .accessibilityLabel(drone.name)
+                        .help("\(drone.role) · Hear about recent work")
+                        .focused($focusedRole, equals: drone.category)
+                        .onHover { inside in hovered = inside ? drone.category : nil }
+                        .accessibilityLabel(AgentPresentation.shared.personasEnabled ? drone.name : drone.role)
                         .accessibilityValue(speaking ? "Speaking" : presence.queued.first == drone.category ? "Next to speak" : centre ? "Last speaker" : "Home slot \(index + 1)")
                         .accessibilityIdentifier("cast-head-" + drone.category)
                     }
                     VStack(spacing: 2) {
-                        Text(DroneRegistry.speaker(for: stage).name).font(.system(size: 13, weight: .semibold))
+                        Text(AgentPresentation.shared.personasEnabled ? DroneRegistry.speaker(for: stage).name : "Selected · " + DroneRegistry.role(for: stage)).font(.system(size: 13, weight: .semibold))
                         if AgentPresentation.shared.personasEnabled {
                             Text(DroneRegistry.role(for: stage)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         }
                     }.frame(width: width).position(x: width / 2, y: 150)
+                    if !AgentPresentation.shared.personasEnabled, let role = hovered ?? focusedRole {
+                        Text(DroneRegistry.role(for: role)).font(.system(size: 12, weight: .semibold))
+                            .padding(4).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 4))
+                            .frame(width: width).position(x: width / 2, y: 172)
+                    }
                 }
                 .id(reduceMotion ? stage : "cast")
                 .transition(.opacity)

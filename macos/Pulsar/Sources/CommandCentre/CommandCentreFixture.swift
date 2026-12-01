@@ -69,7 +69,12 @@ enum CommandCentreFixture {
     }
 
     static func flow(_ fixture: AgentMapSnapshot, environment: [String: String] = ProcessInfo.processInfo.environment) async -> RoutingFlowSnapshot {
-        let sources = fixture.requestNodes.map { SessionSource(id: $0.id, title: $0.title, isRunning: true, status: "Running") }
+        var sources: [SessionSource] = []
+        func append(_ node: AgentNode, parent: String?) {
+            sources.append(SessionSource(id: node.id, title: node.title, isRunning: true, status: "Running", parentID: parent))
+            for child in node.children { append(child, parent: node.id) }
+        }
+        for root in fixture.workloadNodes { append(root, parent: nil) }
         var snapshot = RoutingFlowSnapshot(sources: Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) }))
         if (environment["PULSAR_CC_FIXTURE"] ?? environment["PULSAR_MAP_FIXTURE"]) == "traffic" {
             snapshot.hops = await RoutingFlowReader().parseFixture(trafficTranscript())

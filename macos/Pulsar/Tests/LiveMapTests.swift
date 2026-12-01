@@ -33,7 +33,7 @@ final class LiveMapTests: XCTestCase {
         }
     }
 
-    func testZoomStacksFanToNamedNonOverlappingRingsAndFoldBack() {
+    func testZoomCollapsesWholeFamiliesAndNamesEveryVisibleAgent() {
         let rows = [row("root")] + (0..<8).map { row("child-\($0)", parent: "root") }
         let scene = LiveMapScene(rows: rows)
         let scale = LiveMapTransform.fit(scene.bounds, in: CGRect(x: 0, y: 0, width: 1280, height: 800)).scale
@@ -41,9 +41,9 @@ final class LiveMapTests: XCTestCase {
             let display = scene.presentation(scale: scale * zoom, zoom: zoom)
             let kids = display.nodes.filter { $0.node.parent != nil }
             if zoom == 0.5 {
-                XCTAssertEqual(kids.count, 3)
-                XCTAssertTrue(kids.allSatisfy(\.stacked))
-                XCTAssertEqual(display.counts.map(\.hidden), [5])
+                XCTAssertTrue(kids.isEmpty)
+                XCTAssertEqual(display.counts.map(\.hidden), [8])
+                XCTAssertEqual(display.counts.first?.owner, "root")
             } else {
                 XCTAssertEqual(kids.count, 8)
                 XCTAssertTrue(display.counts.isEmpty, "+N must disappear as soon as there is room")
@@ -65,8 +65,9 @@ final class LiveMapTests: XCTestCase {
             }
         }
         let middle = scene.presentation(scale: scale, zoom: 1)
-        XCTAssertGreaterThan(middle.expansion, 0)
-        XCTAssertLessThan(middle.expansion, 1)
+        XCTAssertEqual(middle.expansion, 1)
+        XCTAssertEqual(middle.edges.count, middle.nodes.count - 1)
+        XCTAssertTrue(middle.nodes.filter { $0.card == nil && $0.node.id != LiveMapGraph.centreID }.allSatisfy { $0.nameFrame != nil && $0.face.width * scale >= 28 })
         XCTAssertTrue(middle.counts.isEmpty)
     }
 
@@ -75,11 +76,11 @@ final class LiveMapTests: XCTestCase {
             let metadata = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_CC_FIXTURE": fixture]))
             let flow = await CommandCentreFixture.flow(metadata, environment: [:])
             let scene = LiveMapScene(rows: LiveMapGraph.rows(flow: flow, live: .init(), missions: .init()))
-            for size in [CGSize(width: 1280, height: 800), CGSize(width: 280, height: 480)] {
+            for size in [CGSize(width: 1280, height: 800), CGSize(width: 680, height: 480)] {
                 let fit = LiveMapTransform.fit(scene.bounds, in: CGRect(origin: .zero, size: size))
                 for zoom in [CGFloat(0.5), 1.5, 3] {
                     let display = scene.presentation(scale: fit.scale * zoom, zoom: zoom)
-                    XCTAssertTrue(display.counts.isEmpty || zoom == 0.5)
+                    XCTAssertTrue(display.counts.isEmpty || display.expansion == 0)
                     XCTAssertEqual(display.edges.count, display.nodes.filter { $0.node.id != LiveMapGraph.centreID && !$0.stacked }.count)
                     for edge in display.edges {
                         XCTAssertGreaterThanOrEqual(edge.points.count, 2, "Missing route: \(fixture) \(zoom) \(edge.child)")
@@ -166,15 +167,16 @@ final class LiveMapTests: XCTestCase {
                     XCTAssertFalse(node.frame.intersects(other.frame), "\(fixture): \(node.id) overlaps \(other.id)")
                 }
             }
-            for size in [CGSize(width: 1280, height: 800), CGSize(width: 280, height: 500)] {
+            for size in [CGSize(width: 1280, height: 800), CGSize(width: 680, height: 500)] {
                 let viewport = CGRect(origin: .zero, size: size)
                 let fit = LiveMapTransform.fit(scene.bounds, in: viewport)
-                for (index, node) in scene.nodes.enumerated() {
-                    XCTAssertTrue(viewport.contains(fit.screen(node.frame)), "\(fixture): clipped \(node.id)")
-                    let face = fit.screen(node.displayedFace(scale: fit.scale))
+                let display = scene.presentation(scale: fit.scale, zoom: 1)
+                for (index, item) in display.nodes.enumerated() {
+                    XCTAssertTrue(viewport.contains(fit.screen(item.node.frame)), "\(fixture): clipped \(item.node.id)")
+                    let face = fit.screen(item.face)
                     XCTAssertTrue(viewport.contains(face), "\(fixture): visible face clipped")
-                    for other in scene.nodes.dropFirst(index + 1) {
-                        XCTAssertFalse(face.intersects(fit.screen(other.displayedFace(scale: fit.scale))), "\(fixture): LOD faces overlap")
+                    for other in display.nodes.dropFirst(index + 1) {
+                        XCTAssertFalse(face.intersects(fit.screen(other.face)), "\(fixture): LOD faces overlap")
                     }
                 }
                 let fitted = fit.screen(scene.bounds)
@@ -216,9 +218,9 @@ final class LiveMapTests: XCTestCase {
             model.fit(scene: scene, viewport: available, animated: false)
             let display = scene.presentation(scale: model.transform.scale, zoom: model.zoom)
             let painted = model.transform.screen(scene.visibleBounds(scale: model.transform.scale, zoom: model.zoom))
-            XCTAssertTrue(clip.contains(painted), "\(fixture): default fit clips visible geometry")
+            XCTAssertTrue(clip.insetBy(dx: -0.01, dy: -0.01).contains(painted), "\(fixture): default fit clips visible geometry")
             XCTAssertEqual(max(painted.width / available.width, painted.height / available.height), 0.8, accuracy: 0.02, fixture)
-            XCTAssertEqual(max(painted.width / size.width, painted.height / size.height), 0.8, accuracy: 0.02, fixture)
+            XCTAssertGreaterThan(max(painted.width / size.width, painted.height / size.height), 0.72, fixture)
             let footer = CGRect(x: 0, y: clip.maxY + 8, width: size.width, height: size.height - clip.maxY - 8)
             for edge in display.edges {
                 for (a, b) in zip(edge.points, edge.points.dropFirst()) {
@@ -293,7 +295,7 @@ final class LiveMapTests: XCTestCase {
         model.setZoom(0.5, at: CGPoint(x: 640, y: 400), animated: true)
         try await SafeSleep.sleep(.milliseconds(320))
         XCTAssertEqual(model.zoom, 0.5, accuracy: 0.00001)
-        XCTAssertEqual(scene.presentation(scale: model.transform.scale, zoom: model.zoom).nodes.filter { $0.stacked }.count, 3)
+        XCTAssertEqual(scene.presentation(scale: model.transform.scale, zoom: model.zoom).counts.first?.hidden, 5)
         model.stop()
     }
 

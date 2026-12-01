@@ -194,6 +194,7 @@ struct OnboardingView: View {
                         }.buttonStyle(PrimaryButtonStyle()).disabled(!complete)
                     }
                 }
+                .padding(.top, model.current == .slack ? 20 : 0)
                 if model.current == .slack && !complete {
                     Text("Required: " + OnboardingStep.allCases.filter { !$0.optional && !done($0) }.map(\.title).joined(separator: ", "))
                         .font(.caption).foregroundStyle(DesignTokens.textSecondary)
@@ -232,7 +233,7 @@ struct OnboardingView: View {
             HStack {
                 Text("\(step.rawValue + 1). \(step.title)").font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
                 Spacer()
-                Text(done(step) ? "Done" : model.skipped.contains(step) ? "Skipped" : failure(step) != nil ? "Failed — fix below" : "To do")
+                Text(step == .slack ? (done(step) ? "Connected" : "Not connected · optional") : done(step) ? "Done" : model.skipped.contains(step) ? "Skipped" : failure(step) != nil ? "Failed — fix below" : "To do")
                     .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 if settings {
                     Button("Redo") {
@@ -247,7 +248,7 @@ struct OnboardingView: View {
             }
             actions(step)
             if !done(step) { Text(blockedReason(step)).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
-            if step.optional {
+            if step.optional && step != .slack && !done(step) {
                 Button("Skip") { model.skip(step) }.buttonStyle(GhostButtonStyle())
                     .disabled(model.requesting.contains(step))
             }
@@ -284,7 +285,7 @@ struct OnboardingView: View {
         case .team:
             return "Open the Orchestrator tab and sign in to claude.ai. The connection is detected automatically."
         case .slack:
-            return "Show the Slack panel and sign in to your own workspace. The connection is detected automatically. You can skip this. Slack and claude.ai appear as their normal web apps; for dark mode in Slack, turn on Slack → Preferences → Themes → Sync with OS setting."
+            return "Slack is optional. Connect your workspace now or open live work and add it later in Settings."
         }
     }
 
@@ -385,7 +386,7 @@ struct OnboardingView: View {
         case .voice: return "Finish the voice download to continue."
         case .notifications, .microphone: return "Allow access or choose Skip. Permissions are checked automatically."
         case .team: return "Sign in to the Claude app panel to continue."
-        case .slack: return "Sign in to Slack or choose Skip."
+        case .slack: return "You can add Slack later in Settings."
         }
     }
 
@@ -402,7 +403,7 @@ struct OnboardingView: View {
                 case .notifications: model.failures[step] = "Allow Pulsar in System Settings → Notifications, or Skip."
                 case .microphone: model.failures[step] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, or Skip."
                 case .team: model.failures[step] = "Open the Claude app panel and finish signing in. Pulsar checks automatically."
-                case .slack: model.failures[step] = "Show the Slack panel and finish signing in, or choose Skip."
+                case .slack: model.failures[step] = "Connect Slack now or add it later in Settings."
                 case .voice: model.failures[step] = "Download voice to continue."
                 case .welcome: break
                 }

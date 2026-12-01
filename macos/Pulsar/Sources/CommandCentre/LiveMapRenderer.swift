@@ -4,7 +4,7 @@ import SwiftUI
 /// are resolved once; no SwiftUI hierarchy, image decode or text IO per agent/frame.
 struct LiveMapRenderer {
     enum Detail { case face, title, card }
-    static func detail(scale: CGFloat) -> Detail { scale < 0.12 ? .face : scale < 0.65 ? .title : .card }
+    static func detail(scale: CGFloat) -> Detail { scale < 0.12 ? .face : scale < 0.85 ? .title : .card }
     let scene: LiveMapScene
     let rows: [String: LiveSession]
     let portraits: [String: Image]
@@ -30,9 +30,7 @@ struct LiveMapRenderer {
         // Explicit painter order: every connector below every card, then ALL heads,
         // then ALL labels. No later session card can cover an earlier agent.
         for edge in display.edges where edge.visible(in: world, stroke: width(LiveMapScene.satelliteSize)) {
-            let active = rows[edge.child].map { activity($0) == .working } == true
-            let pulse = animate && active ? (sin(time * 2) + 1) * 0.06 : 0
-            context.stroke(edge.path, with: .color(DesignTokens.textSecondary.opacity(active ? 0.22 + pulse : 0.08)),
+            context.stroke(edge.path, with: .color(DesignTokens.textSecondary),
                            lineWidth: width(LiveMapScene.satelliteSize))
         }
         for item in visible {
@@ -83,12 +81,12 @@ struct LiveMapRenderer {
         for sector in scene.sectors {
             let unit = 1 / transform.scale
             let label = CGRect(x: sector.label.x - 144 * unit, y: sector.label.y - 24 * unit, width: 288 * unit, height: 20 * unit)
-            if label.intersects(world) { text(sector.title, in: label, font: .system(size: 12 * unit, weight: .medium), color: DesignTokens.textSecondary, context: &context) }
+            if label.intersects(world) { text(sector.title, in: label, font: .system(size: 10 * unit, weight: .bold), color: DesignTokens.accentText, context: &context) }
         }
         for item in visible { labels(item, context: &context) }
         for count in display.counts where count.frame.intersects(world) {
             context.fill(Path(roundedRect: count.frame, cornerRadius: count.frame.height / 2), with: .color(DesignTokens.raised))
-            text("+\(count.hidden)", in: count.frame, font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, context: &context)
+            text("+\(count.hidden) agents", in: count.frame, font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, context: &context)
         }
     }
     private func width(_ size: CGFloat) -> CGFloat { LiveMapScene.keyline(size: size, scale: transform.scale) }
@@ -100,27 +98,30 @@ struct LiveMapRenderer {
         let core = node.id == LiveMapGraph.centreID, unit = 1 / transform.scale
         let state = row.map(activity) ?? .idle
         if core {
-            if transform.scale >= 0.12 {
-                text(node.title, in: CGRect(x: face.midX - 112 * unit, y: face.maxY + 8 * unit, width: 224 * unit, height: 24 * unit),
-                     font: .system(size: 14 * unit, weight: .semibold), color: DesignTokens.text, context: &context)
-            }
+            text(node.title, in: CGRect(x: face.midX - 112 * unit, y: face.maxY + 8 * unit, width: 224 * unit, height: 24 * unit),
+                 font: .system(size: 14 * unit, weight: .semibold), color: DesignTokens.text, context: &context)
+            status(stale ? .stale : .working, in: CGRect(x: face.midX - 80 * unit, y: face.maxY + 32 * unit, width: 160 * unit, height: 18 * unit), context: &context)
         } else if let frame = item.card {
             text(node.title, in: CGRect(x: frame.minX + 64, y: frame.minY + 16, width: 220, height: frame.height - 88),
-                 font: .system(size: 15, weight: .semibold), color: DesignTokens.text, context: &context)
+                 font: .system(size: max(15, 12 * unit), weight: .semibold), color: DesignTokens.text, context: &context)
             if let row {
                 text(SessionStatusSentence.shortened(row.status, limit: 80), in: CGRect(x: frame.minX + 16, y: frame.maxY - 64, width: 268, height: 24),
                      font: .system(size: 12), color: DesignTokens.textSecondary, context: &context)
-                let pill = CGRect(x: frame.minX + 16, y: frame.maxY - 32, width: state == .waiting ? 120 : 72, height: 20)
+                let pill = CGRect(x: frame.minX + 16, y: frame.maxY - 32, width: min(frame.width - 32, (state == .waiting ? 132 : 80) * unit), height: 20 * unit)
                 context.fill(Path(roundedRect: pill, cornerRadius: 8), with: .color(state == .waiting ? DesignTokens.warningTint : DesignTokens.fill))
-                text(state.rawValue, in: pill.insetBy(dx: 6, dy: 2), font: .system(size: 10, weight: .medium), color: state == .waiting ? DesignTokens.warning : DesignTokens.textSecondary, context: &context)
+                status(state, in: pill, context: &context)
                 let duration = row.state == .ended ? max(0, row.lastActivityAt.timeIntervalSince(row.startedAt)) : max(0, now.timeIntervalSince(row.startedAt))
                 let age = state == .stale ? SessionActivityPresentation(activity: state, lastActivityAt: row.lastActivityAt).timeLabel(now: now) : "\(Int(duration / 60))m"
                 text(age, in: CGRect(x: pill.maxX + 8, y: pill.minY, width: max(1, frame.maxX - pill.maxX - 24), height: 20), font: .system(size: 11), color: DesignTokens.textSecondary, context: &context)
             }
         } else if let label = item.nameFrame {
-            text(node.title, in: label, font: .system(size: max(12, 12 * unit), weight: .medium),
+            text(node.title, in: CGRect(x: label.minX, y: label.minY, width: label.width, height: label.height - 20 * unit), font: .system(size: max(12, 12 * unit), weight: .medium),
                  color: DesignTokens.text, context: &context)
+            status(state, in: CGRect(x: label.minX, y: label.maxY - 18 * unit, width: label.width, height: 18 * unit), context: &context)
         }
+    }
+    private func status(_ state: LiveSession.Activity, in rect: CGRect, context: inout GraphicsContext) {
+        context.draw((Text(Image(systemName: state.symbol)) + Text(" " + state.rawValue)).font(.system(size: 10 / transform.scale, weight: .medium)).foregroundColor(state == .waiting ? DesignTokens.warning : DesignTokens.textSecondary), in: rect)
     }
     private func activity(_ row: LiveSession) -> LiveSession.Activity {
         row.activity(now: now, stale: stale).resolving(waitingOnYou: waiting.contains(row.id))
@@ -132,11 +133,12 @@ struct LiveMapRenderer {
 
 struct LiveCapsule: View {
     let count: Int
+    let agents: Int
     var body: some View {
-        Text("LIVE · \(count)").font(.system(size: 10, weight: .bold)).monospacedDigit()
+        Text("\(count) sessions · \(agents) agents").font(.system(size: 10, weight: .bold)).monospacedDigit()
             .foregroundStyle(DesignTokens.success).padding(.horizontal, 8).padding(.vertical, 4)
             .background(DesignTokens.successTint, in: Capsule())
-            .accessibilityLabel("\(count) live sessions")
+            .accessibilityLabel("\(count) sessions · \(agents) agents")
     }
 }
 

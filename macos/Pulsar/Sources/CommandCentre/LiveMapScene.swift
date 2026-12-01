@@ -119,7 +119,7 @@ struct LiveMapScene {
             if parent == nil && !core && scale < 0.65 {
                 result = CGRect(x: centre.x - 16, y: frame.minY, width: 32, height: 32)
             }
-            let minimum: CGFloat = core ? (scale < 0.12 ? 24 : 48) : (scale < 0.12 ? 6 : 16)
+            let minimum: CGFloat = core ? 48 : 28
             if result.width * scale < minimum {
                 let diameter = minimum / scale
                 result = CGRect(x: result.midX - diameter / 2, y: result.midY - diameter / 2, width: diameter, height: diameter)
@@ -228,9 +228,26 @@ struct LiveMapScene {
             let own = hypot(s.width / 2, s.height / 2)
             let orbit = max(own + childExtent + 48, kids.count > 1 ? (childExtent + 24) / sin(.pi / CGFloat(kids.count)) : 0)
             for (index, child) in kids.enumerated() {
-                let angle = -Double.pi / 2 + Double(index) * 2 * .pi / Double(kids.count)
+                let angle = kids.count == 1 ? -Double.pi / 4 : -Double.pi / 2 + Double(index) * 2 * .pi / Double(kids.count)
                 place(child, at: CGPoint(x: p.x + cos(angle) * orbit, y: p.y + sin(angle) * orbit))
             }
+        }
+        // Pack actual family rectangles, rather than an enclosing orbit disk.
+        // Deep, sparse families otherwise force their parent far from the centre.
+        var footprints: [String: CGRect] = [:]
+        func footprint(_ row: LiveSession) -> CGRect {
+            if let cached = footprints[row.id] { return cached }
+            let s = size(row), kids = children[row.id] ?? []
+            var bounds = CGRect(x: -s.width / 2, y: -s.height / 2, width: s.width, height: s.height)
+            let childExtent = kids.map(extent).max() ?? 0
+            let own = hypot(s.width / 2, s.height / 2)
+            let orbit = max(own + childExtent + 48, kids.count > 1 ? (childExtent + 24) / sin(.pi / CGFloat(kids.count)) : 0)
+            for (index, child) in kids.enumerated() {
+                let angle = kids.count == 1 ? -Double.pi / 4 : -Double.pi / 2 + Double(index) * 2 * .pi / Double(kids.count)
+                bounds = bounds.union(footprint(child).offsetBy(dx: cos(angle) * orbit, dy: sin(angle) * orbit))
+            }
+            footprints[row.id] = bounds
+            return bounds
         }
         let roots = rows.filter { parent[$0.id] == nil }
         let grouped = Dictionary(grouping: roots, by: { $0.mission ?? "unassigned" })
@@ -247,10 +264,10 @@ struct LiveMapScene {
             for root in group {
                 let weight = itemCount(root)
                 let angle = start + sweep * (Double(used) + Double(weight) / 2) / Double(count)
-                let radius = extent(root)
-                var distance: CGFloat = 224 + radius
+                let rootSize = size(root)
+                var distance: CGFloat = 104 + hypot(rootSize.width / 2, rootSize.height / 2)
                 var p = CGPoint(x: cos(angle) * distance, y: sin(angle) * distance)
-                func disk(_ p: CGPoint) -> CGRect { CGRect(x: p.x - radius, y: p.y - radius, width: 2 * radius, height: 2 * radius).insetBy(dx: -24, dy: -24) }
+                func disk(_ p: CGPoint) -> CGRect { footprint(root).offsetBy(dx: p.x, dy: p.y).insetBy(dx: -24, dy: -24) }
                 while occupied.contains(where: { $0.intersects(disk(p)) }) {
                     distance += 64; p = CGPoint(x: cos(angle) * distance, y: sin(angle) * distance)
                 }
@@ -259,7 +276,7 @@ struct LiveMapScene {
             }
             let title = missions.missions.first { $0.id == key || $0.history.contains { $0.id == key || $0.mission == key } }?.title ?? (key == "unassigned" ? "Live work" : key)
             let groupBounds = result.dropFirst(groupStart).map(\.frame).reduce(CGRect.null) { $0.union($1) }
-            sectorList.append(Sector(id: key, title: SessionTitle.plain(title), start: start, sweep: sweep, count: count,
+            sectorList.append(Sector(id: key, title: (key == "unassigned" ? "LIVE WORK" : (group.contains { LiveMapGraph.title($0) == SessionTitle.plain(title) } ? "MISSION GROUP" : SessionTitle.plain(title).uppercased())) + " · \(count) " + (count == 1 ? "NODE" : "NODES"), start: start, sweep: sweep, count: count,
                 label: CGPoint(x: groupBounds.midX, y: groupBounds.minY - 40)))
             start += sweep
         }
@@ -273,104 +290,103 @@ struct LiveMapScene {
         max(size * 0.08, 1 / max(scale, 0.0001))
     }
 
-    /// All input methods feed the same relative zoom. Positions interpolate continuously
-    /// from a maximum of three stacked heads to the canonical, individually named rings.
+    /// All input methods share aggregation and geometry. At overview scale, complete
+    /// families collapse into a count on their parent; visible children stay named.
     func presentation(scale: CGFloat, zoom: CGFloat, routing: Bool = true) -> Presentation {
         if !routing, presentationCache.scale == scale, presentationCache.zoom == zoom,
            let value = presentationCache.value { return value }
         let cache = routing ? presentationCache : geometryCache
         if cache.scale == scale, cache.zoom == zoom, let value = cache.value { return value }
-        let t = min(1, max(0, (zoom - 0.65) / 0.65))
-        let expansion = t * t * (3 - 2 * t)
+        // Collapse whole families deliberately. Every individually painted agent has
+        // its canonical position, readable name and parent route, even during zoom.
+        let expansion: CGFloat = zoom <= 0.65 || (nodes.count > 12 && (zoom < 1.3 || scale < 0.12)) ? 0 : 1
         let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
         func root(_ node: Node) -> String {
             var current = node
             while let parent = current.parent, let next = byID[parent] { current = next }
             return current.id
         }
-        let families = Dictionary(grouping: nodes.filter { $0.parent != nil }, by: root).mapValues { $0.sorted { $0.id < $1.id } }
+        let families = Dictionary(grouping: nodes.filter { $0.parent != nil }, by: root)
         var displayed: [DisplayNode] = [], counts: [StackCount] = []
-        for node in nodes {
+        let cards = nodes.filter { $0.parent == nil && $0.id != LiveMapGraph.centreID && LiveMapRenderer.detail(scale: scale) == .card }.map(\.frame)
+        for node in nodes.filter({ $0.parent == nil }) + nodes.filter({ $0.parent != nil }) {
             let core = node.id == LiveMapGraph.centreID
+            if node.parent != nil && expansion == 0 { continue }
             var face = node.displayedFace(scale: scale)
-            var stacked = false
-            if node.parent != nil {
-                let ownerID = root(node), family = families[ownerID]!
-                let index = family.firstIndex { $0.id == node.id }!
-                if expansion == 0 && index >= 3 { continue }
-                let owner = byID[ownerID]!, anchor = owner.displayedFace(scale: scale)
-                let diameter = face.width
-                let pile = CGPoint(x: anchor.maxX + diameter * (0.8 + CGFloat(index) * 0.72),
-                                   y: anchor.midY + diameter * 0.3)
-                // Fan around the parent's head rather than cutting through it on
-                // a straight interpolation from the pile to the far side of the ring.
-                let origin = CGPoint(x: anchor.midX, y: anchor.midY)
-                let angle = atan2(pile.y - origin.y, pile.x - origin.x)
-                var destination = atan2(face.midY - origin.y, face.midX - origin.x)
-                while destination - angle > .pi { destination -= 2 * .pi }
-                while destination - angle < -.pi { destination += 2 * .pi }
-                let fromRadius = hypot(pile.x - origin.x, pile.y - origin.y)
-                let toRadius = hypot(face.midX - origin.x, face.midY - origin.y)
-                let radius = fromRadius + (toRadius - fromRadius) * expansion
-                let direction = angle + (destination - angle) * expansion
-                let centre = CGPoint(x: origin.x + cos(direction) * radius, y: origin.y + sin(direction) * radius)
-                face.origin = CGPoint(x: centre.x - diameter / 2, y: centre.y - diameter / 2)
-                if LiveMapRenderer.detail(scale: scale) == .card {
-                    // Once the parent card appears, keep fanning heads outside its
-                    // tile as well as outside its portrait throughout the animation.
-                    let padding = diameter / 2 + Self.keyline(size: diameter, scale: scale)
-                    let exclusion = owner.frame.insetBy(dx: -padding, dy: -padding)
-                    if exclusion.contains(CGPoint(x: face.midX, y: face.midY)) {
-                        let dx = face.midX - owner.centre.x, dy = face.midY - owner.centre.y
-                        let distance = min(abs(dx) < 0.000001 ? .infinity : exclusion.width / 2 / abs(dx),
-                                           abs(dy) < 0.000001 ? .infinity : exclusion.height / 2 / abs(dy))
-                        face.origin = CGPoint(x: owner.centre.x + dx * distance - diameter / 2,
-                                              y: owner.centre.y + dy * distance - diameter / 2)
-                    }
+            let card = node.parent == nil && !core && LiveMapRenderer.detail(scale: scale) == .card ? node.frame : nil
+            if card == nil {
+                let initial = face, gap = 12 / scale
+                func blocked(_ rect: CGRect) -> Bool {
+                    displayed.contains { $0.bounds.insetBy(dx: -gap, dy: -gap).intersects(rect) }
+                        || cards.contains { $0.insetBy(dx: -gap, dy: -gap).intersects(rect) }
                 }
-                stacked = expansion < 1
-                if index == 0 && zoom <= 0.65 && family.count > 3 {
-                    let unit = 1 / scale
-                    counts.append(StackCount(owner: ownerID, hidden: family.count - 3,
-                        frame: CGRect(x: anchor.maxX + diameter * 3.1, y: anchor.midY - 8 * unit,
-                                      width: 32 * unit, height: 18 * unit)))
+                var ring = 0
+                while blocked(face) {
+                    ring += 1
+                    let step = initial.width + gap
+                    let candidates = [(0, -1), (1, 0), (0, 1), (-1, 0), (1, -1), (1, 1), (-1, 1), (-1, -1)]
+                        .map { initial.offsetBy(dx: CGFloat($0.0 * ring) * step, dy: CGFloat($0.1 * ring) * step) }
+                    if let free = candidates.first(where: { !blocked($0) }) { face = free }
                 }
             }
-            let card = node.parent == nil && !core && LiveMapRenderer.detail(scale: scale) == .card ? node.frame : nil
-            let extra = node.parent != nil && (families[root(node)]!.firstIndex { $0.id == node.id } ?? 0) >= 3
-            displayed.append(DisplayNode(node: node, face: face, card: card, stacked: stacked,
-                opacity: extra ? Double(min(1, expansion * 2)) : 1))
+            displayed.append(DisplayNode(node: node, face: face, card: card, stacked: false))
+        }
+        if expansion == 0 {
+            for item in displayed {
+                guard let family = families[item.node.id] else { continue }
+                let unit = 1 / scale, anchor = item.card ?? item.face
+                var badge = CGRect(x: anchor.midX - 50 * unit, y: anchor.maxY + 8 * unit,
+                                   width: 100 * unit, height: 22 * unit)
+                while displayed.contains(where: { $0.bounds.insetBy(dx: -4 * unit, dy: -4 * unit).intersects(badge) }) || counts.contains(where: { $0.frame.intersects(badge) }) {
+                    badge.origin.y += 26 * unit
+                }
+                counts.append(StackCount(owner: item.node.id, hidden: family.count, frame: badge))
+            }
         }
         // Reserve readable name rectangles after all heads/cards are known. Keep
         // names near their head, choosing the first free slot if neighbouring labels
         // would collide. The renderer and tests use these exact rectangles.
-        var labels: [CGRect] = []
+        let unit = 1 / scale
+        var labels: [CGRect] = displayed.filter { $0.node.id == LiveMapGraph.centreID }.map {
+            CGRect(x: $0.face.midX - 112 * unit, y: $0.face.maxY + 8 * unit, width: 224 * unit, height: 44 * unit)
+        } + counts.map(\.frame)
         for i in displayed.indices {
             let item = displayed[i]
-            guard item.node.id != LiveMapGraph.centreID, item.card == nil, !item.stacked,
-                  LiveMapRenderer.detail(scale: scale) != .face || zoom >= 1.3 else { continue }
+            guard item.node.id != LiveMapGraph.centreID, item.card == nil else { continue }
             let font = NSFont.systemFont(ofSize: max(12, 12 / scale), weight: .medium)
             let naturalWidth = (item.node.title as NSString).size(withAttributes: [.font: font]).width
-            let width = max(item.node.frame.width, min(224 / scale, naturalWidth + 8 / scale))
+            let width = max(132 / scale, max(item.node.frame.width, min(224 / scale, naturalWidth + 8 / scale)))
             let measured = (item.node.title as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
-            let height = max(20 / scale, ceil(measured.height) + 4 / scale)
+            let height = max(20 / scale, ceil(measured.height) + 24 / scale)
             var label = CGRect(x: item.face.midX - width / 2, y: item.face.maxY + 8 / scale, width: width, height: height)
             func blocked(_ frame: CGRect) -> Bool {
                 labels.contains { $0.intersects(frame) } || displayed.contains { $0.bounds.insetBy(dx: -2 / scale, dy: -2 / scale).intersects(frame) }
             }
             let initial = label
-            var step = 0
-            while blocked(label) {
-                step += 1
-                label.origin.y = initial.minY + CGFloat(step) * (height + 4 / scale)
+            let gap = 8 / scale
+            let near = [initial,
+                CGRect(x: item.face.maxX + gap, y: item.face.midY - height / 2, width: width, height: height),
+                CGRect(x: item.face.minX - gap - width, y: item.face.midY - height / 2, width: width, height: height),
+                CGRect(x: item.face.midX - width / 2, y: item.face.minY - gap - height, width: width, height: height)]
+            if let free = near.first(where: { !blocked($0) }) { label = free }
+            else {
+                var step = 0
+                while blocked(label) {
+                    step += 1
+                    let candidates = [initial.offsetBy(dx: 0, dy: CGFloat(step) * (height + gap)),
+                                      initial.offsetBy(dx: 0, dy: -CGFloat(step) * (height + gap)),
+                                      initial.offsetBy(dx: CGFloat(step) * (width + gap), dy: 0),
+                                      initial.offsetBy(dx: -CGFloat(step) * (width + gap), dy: 0)]
+                    if let free = candidates.first(where: { !blocked($0) }) { label = free }
+                }
             }
             displayed[i].nameFrame = label; labels.append(label)
         }
         let obstacles = displayed.map { item -> CGRect in
             let width = Self.keyline(size: item.face.width, scale: scale)
             return item.bounds.insetBy(dx: -width / 2, dy: -width / 2)
-        } + counts.map(\.frame)
+        } + labels
         let positions = Dictionary(uniqueKeysWithValues: displayed.map { ($0.node.id, $0) })
         var routes: [Edge] = []
         for item in displayed where routing && item.node.id != LiveMapGraph.centreID && !item.stacked {
@@ -391,8 +407,8 @@ struct LiveMapScene {
         frames += display.counts.map(\.frame)
         let unit = 1 / scale
         frames += sectors.map { CGRect(x: $0.label.x - 144 * unit, y: $0.label.y - 24 * unit, width: 288 * unit, height: 20 * unit) }
-        if scale >= 0.12, let core = display.nodes.first(where: { $0.node.id == LiveMapGraph.centreID }) {
-            frames.append(CGRect(x: core.face.midX - 112 * unit, y: core.face.maxY + 8 * unit, width: 224 * unit, height: 24 * unit))
+        if let core = display.nodes.first(where: { $0.node.id == LiveMapGraph.centreID }) {
+            frames.append(CGRect(x: core.face.midX - 112 * unit, y: core.face.maxY + 8 * unit, width: 224 * unit, height: 44 * unit))
         }
         return frames.reduce(CGRect.null) { $0.union($1) }
     }

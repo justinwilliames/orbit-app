@@ -136,7 +136,7 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     }
     var sessionCount: Int { live.filter { $0.parentId == nil }.count }
     var agentCount: Int { live.filter { $0.parentId != nil }.count }
-    var countLabel: String { plural(sessionCount, "session") + " · " + plural(agentCount, "agent") }
+    var countLabel: String { "\(sessionCount) sessions · \(agentCount) agents" }
     /// Ids of live sessions that have live children, for O(1) lookups in long lists.
     var parentIDs: Set<String> { Set(live.compactMap(\.parentId)) }
     var rows: [LiveSession] { rows(collapsed: []) }

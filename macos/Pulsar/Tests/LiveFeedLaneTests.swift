@@ -290,7 +290,7 @@ final class LiveFeedLaneTests: XCTestCase {
         var child = working; child.id = "child"; child.parentId = working.id
         let snapshot = LiveSessionsSnapshot(sessions: [idle, child, working, row])
         XCTAssertEqual(snapshot.rows.map(\.id), ["work", "newest", "child", "idle"])
-        XCTAssertEqual(snapshot.countLabel, "3 sessions · 1 agent")
+        XCTAssertEqual(snapshot.countLabel, "3 sessions · 1 agents")
         XCTAssertEqual(snapshot.applying(to: RoutingFlowSnapshot()).countLabel, snapshot.countLabel)
     }
     @MainActor func testWatchdogCapturesActualStalledMainThreadOnce() throws {

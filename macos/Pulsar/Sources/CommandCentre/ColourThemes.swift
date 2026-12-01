@@ -19,14 +19,14 @@ enum ColourTheme: String, CaseIterable, Identifiable {
             paper: dark ? 0x0A0A0B : 0xFFFFFF, alternate: dark ? 0x111113 : 0xFAFAFA,
             raised: dark ? 0x14141A : 0xFFFFFF, hue: 0)
         case .tide: return ThemePalette(dark: dark, accent: dark ? 0x65D5DE : 0x087782,
-            paper: dark ? 0x091719 : 0xF8FEFF, alternate: dark ? 0x102124 : 0xEEF8FA,
+            paper: dark ? 0x091719 : 0xF1FBF8, alternate: dark ? 0x102124 : 0xDCEFEA,
             raised: dark ? 0x17292D : 0xFFFFFF, hue: 1)
         case .grove: return ThemePalette(dark: dark, accent: dark ? 0x86D9A5 : 0x236B46,
             paper: dark ? 0x0D1711 : 0xFAFDF9, alternate: dark ? 0x16221A : 0xF0F6EF,
             raised: dark ? 0x1C2A20 : 0xFFFFFF, hue: 2)
         case .ember: return ThemePalette(dark: dark, accent: dark ? 0xFFB08A : 0xA44420,
-            paper: dark ? 0x1B100D : 0xFFFBF8, alternate: dark ? 0x281A16 : 0xFBF1E9,
-            raised: dark ? 0x30211C : 0xFFFFFF, hue: 3)
+            paper: dark ? 0x111112 : 0xFFFCFA, alternate: dark ? 0x1B1919 : 0xF6F1EE,
+            raised: dark ? 0x252122 : 0xFFFFFF, hue: 3)
         case .violet: return ThemePalette(dark: dark, accent: dark ? 0xC5ADFF : 0x7042B5,
             paper: dark ? 0x15101E : 0xFCFAFF, alternate: dark ? 0x201A2C : 0xF3EFFA,
             raised: dark ? 0x282136 : 0xFFFFFF, hue: 4)
@@ -40,7 +40,7 @@ enum ColourTheme: String, CaseIterable, Identifiable {
             paper: dark ? 0x1C1016 : 0xFFFAFC, alternate: dark ? 0x2A1921 : 0xFAEEF3,
             raised: dark ? 0x32202A : 0xFFFFFF, hue: 7)
         case .glacier: return ThemePalette(dark: dark, accent: dark ? 0x91D1FF : 0x246899,
-            paper: dark ? 0x0B1620 : 0xF8FCFF, alternate: dark ? 0x142330 : 0xEDF5FC,
+            paper: dark ? 0x0B1620 : 0xF5F8FF, alternate: dark ? 0x142330 : 0xE2EBFF,
             raised: dark ? 0x1B2B3A : 0xFFFFFF, hue: 8)
         case .moss: return ThemePalette(dark: dark, accent: dark ? 0xBDD48C : 0x566B26,
             paper: dark ? 0x14180E : 0xFCFDF7, alternate: dark ? 0x202619 : 0xF2F5E7,

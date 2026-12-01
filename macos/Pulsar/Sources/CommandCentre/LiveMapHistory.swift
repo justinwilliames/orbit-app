@@ -62,7 +62,7 @@ actor LiveMapHistory {
     }
     struct Summary: Equatable {
         let sessions: Int; let agents: Int; let peak: Int; let peakAt: Date
-        var label: String { "Today: \(sessions) sessions · \(agents) sub-agents · peak \(peak) at once (\(peakAt.formatted(date: .omitted, time: .shortened)))" }
+        var label: String { "Today: \(sessions) sessions · \(agents) agents · peak \(peak) at once (\(peakAt.formatted(date: .omitted, time: .shortened)))" }
     }
     static func summary(_ events: [Event], now: Date, calendar: Calendar = .current) -> Summary {
         let rows = rows(events, at: now), start = calendar.startOfDay(for: now)

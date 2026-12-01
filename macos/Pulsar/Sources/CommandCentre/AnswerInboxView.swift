@@ -69,7 +69,7 @@ struct AnswerInboxView: View {
                 if inbox.unavailable {
                     Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption)
                 } else {
-                    Text("Running sessions · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                    Text(sessions.snapshot.countLabel).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 }
             }
             if let message = inbox.unavailableMessage {
@@ -81,6 +81,10 @@ struct AnswerInboxView: View {
                 Text(connection.connected ? "Answers are disabled until the inbox refreshes." : "Reconnect Claude Code to answer; your last readable asks remain available.")
                     .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }
+            if !connection.connected && !inbox.unavailable {
+                Button(connection.checking ? "Checking…" : "Check again") { Task { await connection.check() } }
+                    .buttonStyle(GhostButtonStyle()).disabled(connection.checking)
+            }
             if !connection.connected && !inbox.unavailable && !compact {
                 ClaudeConnectionView(connection: connection, blocking: true)
                     .frame(maxWidth: 560).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 8))
@@ -90,6 +94,7 @@ struct AnswerInboxView: View {
             if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(DesignTokens.danger).accessibilityLabel("Answer refused: " + error) }
             if !inbox.unavailable || !permissionPrompts.isEmpty || !waitingSessions.isEmpty || !recovery.cards.isEmpty || !health.snapshot.alerts.isEmpty || watch.proposal != nil {
                 ScrollViewReader { proxy in
+                    GeometryReader { bounds in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
                             if scopedAskID == nil { RoutingProposalCard() }
@@ -165,23 +170,30 @@ struct AnswerInboxView: View {
                             }
                         }
                     }
-                    .frame(minHeight: 0, maxHeight: .infinity).clipped()
+                    .scrollIndicators(.visible)
+                    .frame(height: bounds.size.height).clipped()
                     .onReceive(NotificationCenter.default.publisher(for: Self.focusWaiting)) { note in
                         if let id = note.object as? String { DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) } }
                     }
                     .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
                     .onChange(of: group) { _, value in proxy.scrollTo(value, anchor: .top) }
+                    }
                 }
             } else {
                 Spacer(minLength: 0)
             }
+            if !compact && needsCount > 0 {
+                Divider()
+                Label("Scroll for more requests", systemImage: "arrow.up.arrow.down")
+                    .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+            }
             if !compact && !sessions.snapshot.live.isEmpty {
                 HStack {
-                    Text("Running sessions").font(.caption)
+                    Text("Live work").font(.caption)
                     ForEach(Array(sessions.snapshot.live.prefix(6))) { row in
                         DroneFace(category: row.castCategory, size: 24).help(row.displayTitle)
                     }
-                }
+                }.fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(compact ? 10 : 16)
@@ -269,7 +281,7 @@ struct AnswerInboxView: View {
                     .buttonStyle(GhostButtonStyle()).help("Open full answer panel")
             }
             Button { select(ask) } label: {
-                Text(ask.question).font(.headline).lineLimit(expanded == ask.id ? nil : 2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                Text(ask.question).font(.headline).lineLimit(nil).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(GhostButtonStyle())
             if snapshot.requiresReview(ask) {
                 HStack {
@@ -294,16 +306,17 @@ struct AnswerInboxView: View {
                     }.buttonStyle(InboxActionButtonStyle()).disabled(locked)
                 }
                 if ask.kind == .decision, mode == .read {
-                    Button("Send answer") { send(ask, kind: .answer, answer: draft) }
+                    Button { send(ask, kind: .answer, answer: draft) } label: { Label("Send answer", systemImage: "paperplane.fill") }
                         .buttonStyle(PrimaryButtonStyle()).disabled(locked || draft.isEmpty)
                 }
-                Menu("More") {
+                Menu {
                     if ask.kind != .info {
                         Button("Write a reply") { select(ask); begin(.reply) }.disabled(locked)
                         Button("Edit") { select(ask); begin(.edit) }.disabled(locked || ask.preview?.text == nil)
                     }
                     openAndSnooze(ask)
-                }.font(.caption)
+                } label: { Text("More").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+                .menuStyle(.borderlessButton).fixedSize()
             }
             if expanded == ask.id {
                 if let action = ask.action { Text("Action: " + action.label).font(.subheadline).textSelection(.enabled) }
@@ -355,7 +368,14 @@ struct AnswerInboxView: View {
     }
     @ViewBuilder private func optionButtons(_ ask: InboxAsk, locked: Bool) -> some View {
         ForEach(Array(ask.options.enumerated()), id: \.offset) { _, option in
-            Button(option) { select(ask); draft = option }.buttonStyle(SecondaryButtonStyle(selected: selected == ask.id && draft == option)).disabled(locked)
+            Button { select(ask); draft = option } label: {
+                Label(option, systemImage: selected == ask.id && draft == option ? "largecircle.fill.circle" : "circle")
+            }
+            .buttonStyle(SecondaryButtonStyle(selected: selected == ask.id && draft == option))
+            .accessibilityLabel(option)
+            .accessibilityValue(selected == ask.id && draft == option ? "Selected" : "Not selected")
+            .accessibilityAddTraits(selected == ask.id && draft == option ? .isSelected : [])
+            .disabled(locked)
         }
     }
     private func canOpen(_ ask: InboxAsk) -> Bool {

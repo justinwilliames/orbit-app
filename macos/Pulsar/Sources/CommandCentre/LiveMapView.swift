@@ -57,7 +57,7 @@ struct LiveMapView: View {
                     visible: visible, replayDate: today ? Date(timeIntervalSince1970: cursor) : nil,
                     viewModel: viewModel, zoom: viewport.zoom)
                 .clipShape(Path(Self.graphViewport(proxy.size, today: today, topInset: 48 + bannerHeight)))
-                .accessibilityLabel("Live map. \(current.count) agents. Use Tab to move between agents and Enter for details.")
+                .accessibilityLabel("Live map. \(current.filter { $0.parentId == nil }.count) sessions · \(current.filter { $0.parentId != nil }.count) agents. Use Tab to move between agents and Enter for details.")
                 .accessibilityChildren {
                     ForEach(scene.nodes) { node in
                         Button { selected = node.id } label: {
@@ -76,7 +76,7 @@ struct LiveMapView: View {
                 if !listOnly { zoomControls(available).padding(.leading, 8).frame(maxHeight: .infinity, alignment: .center) }
                 if searching { searchPanel(available).padding(.top, 48 + bannerHeight).padding(.leading, 56) }
                 if listOnly {
-                    list(current).padding(.top, 48 + bannerHeight).padding(.bottom, today ? 104 : 76).padding(.horizontal, 8)
+                    list(current).padding(.top, 48 + bannerHeight).padding(.bottom, today ? 128 : 100).padding(.horizontal, 8)
                 } else if showsList { list(current).frame(width: min(304, max(160, proxy.size.width - 64)), height: max(80, min(400, proxy.size.height - 104)))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, 48 + bannerHeight).padding(.trailing, 8) }
                 if let id = selected, let node = scene.nodes.first(where: { $0.id == id }) {
@@ -85,10 +85,16 @@ struct LiveMapView: View {
                 VStack(spacing: 4) {
                     Spacer()
                     if current.isEmpty { Text(today ? "No recorded activity today" : "No live work").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+                    if !listOnly {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) { mapLegend }
+                            VStack(alignment: .leading, spacing: 2) { mapLegend }
+                        }.font(.system(size: 10)).foregroundStyle(DesignTokens.textSecondary)
+                    }
                     if today { todayControls }
                     else {
-                        LiveCapsule(count: current.filter { $0.parentId == nil }.count)
-                        Text(plural(current.filter { $0.parentId == nil }.count, "session") + " · " + plural(current.filter { $0.parentId != nil }.count, "agent") + " · " + (metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
+                        LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
+                        Text((metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
                     }
                 }.padding(.leading, listOnly ? 8 : 56).padding(.trailing, 8)
             }
@@ -131,13 +137,23 @@ struct LiveMapView: View {
                 .buttonStyle(GhostButtonStyle()).hidden().accessibilityHidden(true)
         }
     }
+    @ViewBuilder private var mapLegend: some View {
+        Text("Status").bold()
+        ForEach([LiveSession.Activity.working, .waiting, .idle, .done, .stale], id: \.rawValue) { state in
+            Label(state.rawValue, systemImage: state.symbol)
+        }
+    }
     private func topControls(listOnly: Bool) -> some View {
         HStack(spacing: 4) {
             Picker("Time range", selection: $today) { Text("Live").tag(false); Text("Today").tag(true) }
                 .pickerStyle(.segmented).frame(width: 128).labelsHidden()
                 
             Spacer(minLength: 0)
-            CommandCentreListControl(expanded: listOnly || showsList) { showsList.toggle() }.disabled(listOnly)
+            if listOnly {
+                Text("List view").font(.caption).foregroundStyle(DesignTokens.textSecondary).padding(.horizontal, 8)
+            } else {
+                CommandCentreListControl(expanded: showsList) { showsList.toggle() }
+            }
         }
     }
     private func zoomControls(_ available: CGRect) -> some View {
@@ -218,7 +234,7 @@ struct LiveMapView: View {
     }
     static func requiresList(_ size: CGSize) -> Bool { size.width < 680 || size.height < 360 }
     static func graphViewport(_ size: CGSize, today: Bool, topInset: CGFloat = 48) -> CGRect {
-        CGRect(x: 56, y: topInset, width: max(1, size.width - 64), height: max(1, size.height - (today ? 104 : 76) - topInset))
+        CGRect(x: 56, y: topInset, width: max(1, size.width - 64), height: max(1, size.height - (today ? 128 : 100) - topInset))
     }
     static func fitViewport(_ size: CGSize, today: Bool, topInset: CGFloat = 48) -> CGRect {
         // Target ten percent of the whole module, while respecting control

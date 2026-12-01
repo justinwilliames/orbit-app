@@ -85,7 +85,7 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
     }
     var countLabel: String {
         let active = sources.values.filter { !$0.excludedFromFlow && $0.isActive() }
-        return plural(active.filter { $0.parentID == nil }.count, "session") + " · " + plural(active.filter { $0.parentID != nil }.count, "agent")
+        return "\(active.filter { $0.parentID == nil }.count) sessions · \(active.filter { $0.parentID != nil }.count) agents"
     }
 
     /// Live registered work is also evidence of an active session, even before

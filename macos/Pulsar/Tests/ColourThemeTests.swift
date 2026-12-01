@@ -49,6 +49,9 @@ final class ColourThemeTests: XCTestCase {
                         pairs += 1
                     }
                 }
+                // Essential map links are opaque secondary ink on the real canvas.
+                XCTAssertGreaterThanOrEqual(contrast(palette[.textSecondary].nsColor, palette[.surfaceAlt].nsColor), 3,
+                    "\(label): essential map connector on canvas")
                 let button = palette[.primaryButtonFill]
                 let hovered = NSColor(srgbRed: button.red * 0.94 + 0.06, green: button.green * 0.94 + 0.06,
                     blue: button.blue * 0.94 + 0.06, alpha: 1)

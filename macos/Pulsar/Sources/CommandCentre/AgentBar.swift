@@ -48,7 +48,7 @@ struct AgentBar: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
-                    if embedded || expanded { Text("Agents").font(.headline); LiveCapsule(count: sessions.snapshot.sessionCount); Spacer() }
+                    if embedded || expanded { Text("Agents").font(.headline); LiveCapsule(count: sessions.snapshot.sessionCount, agents: sessions.snapshot.agentCount); Spacer() }
                     if !embedded {
                     Button { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
                         .buttonStyle(GhostButtonStyle())
