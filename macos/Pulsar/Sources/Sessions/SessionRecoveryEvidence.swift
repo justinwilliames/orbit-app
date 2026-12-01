@@ -20,9 +20,10 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     var lastGrowthAt: Date?
     var cwd: String?
     var permissionMode: String?
+    var loop: SessionLoopEvidence?
 
     var needsMonitoring: Bool {
-        !openTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true
+        !openTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true || loop.map { !$0.signals(now: $0.lastObservedAt ?? .distantPast).isEmpty } == true
     }
 
     mutating func tool(_ name: String, id: String, input: [String: Any]) {
@@ -37,7 +38,11 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
         }
     }
 
-    mutating func observe(_ raw: [String: Any], at: Date) {
+    mutating func observe(_ raw: [String: Any], at: Date, includeLoop: Bool = true) {
+        if includeLoop {
+            var evidence = loop ?? SessionLoopEvidence()
+            evidence.observe(raw, at: at); loop = evidence
+        }
         cwd = raw["cwd"] as? String ?? cwd
         let mode = raw["permissionMode"] as? String ?? raw["permission_mode"] as? String
         if let mode { permissionMode = mode }

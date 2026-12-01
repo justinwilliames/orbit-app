@@ -239,6 +239,7 @@ actor LiveSessions {
     private var managedProcessIDs = Set<String>()
     private var transcriptTitles: [String: String] = [:]
     private var promptSummaries: [String: String] = [:]
+    private var firstBriefs: [String: String] = [:]
     private var desktopTitles: [String: String] = [:]
     private var launchTitles: [String: String] = [:]
     private var launchRequests: [String: String] = [:]
@@ -301,7 +302,13 @@ actor LiveSessions {
         if promptSummaries[id] == nil, type == "user" || message["role"] as? String == "user" {
             let blocks = message["content"] as? [[String: Any]] ?? []
             let text = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
-            if !text.isEmpty { promptSummaries[id] = SessionTitle.promptSummary(text) }
+            if !text.isEmpty {
+                promptSummaries[id] = SessionTitle.promptSummary(text)
+                firstBriefs[id] = SessionLoopEvidence.clip(text, bytes: 20_480)
+                if sessions[id]?.recoveryEvidence == nil { sessions[id]?.recoveryEvidence = SessionRecoveryEvidence() }
+                if sessions[id]?.recoveryEvidence?.loop == nil { sessions[id]?.recoveryEvidence?.loop = SessionLoopEvidence() }
+                if sessions[id]?.recoveryEvidence?.loop?.brief == nil { sessions[id]?.recoveryEvidence?.loop?.setBrief(text) }
+            }
         }
         let resolved = title(for: id, cli: sessions[id]?.cliSessionId)
         sessions[id]?.title = resolved
@@ -327,7 +334,7 @@ actor LiveSessions {
                     readTitle(raw, id: id); readAgentOwnership(raw, id: id)
                     if recoveryLine, sessions[id] != nil {
                         var evidence = sessions[id]?.recoveryEvidence ?? SessionRecoveryEvidence()
-                        evidence.observe(raw, at: date(raw["timestamp"]) ?? .distantPast)
+                        evidence.observe(raw, at: date(raw["timestamp"]) ?? .distantPast, includeLoop: false)
                         sessions[id]?.recoveryEvidence = evidence
                     }
                 }
@@ -899,6 +906,10 @@ actor LiveSessions {
         if sessions[id] != nil {
             var recovery = sessions[id]?.recoveryEvidence ?? SessionRecoveryEvidence()
             recovery.lastGrowthAt = min(attrs[.modificationDate] as? Date ?? now, now)
+            if let brief = firstBriefs.removeValue(forKey: id) {
+                if recovery.loop == nil { recovery.loop = SessionLoopEvidence() }
+                if recovery.loop?.brief == nil { recovery.loop?.setBrief(brief) }
+            }
             sessions[id]?.recoveryEvidence = recovery
         }
         guard let handle = try? FileHandle(forReadingFrom: url) else {

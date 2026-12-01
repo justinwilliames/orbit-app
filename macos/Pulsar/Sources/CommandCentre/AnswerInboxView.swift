@@ -88,12 +88,21 @@ struct AnswerInboxView: View {
                                         HStack {
                                             Text(card.title).font(.headline)
                                             Spacer()
-                                            if card.stuck { Label("Stuck", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.warning) }
+                                            if card.cause == .spinning { Label("Spinning", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(DesignTokens.warning) }
+                                            else if card.stuck { Label("Stuck", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.warning) }
                                         }
                                         WaitingOnYou()
                                         Text(card.detail).font(.caption).foregroundStyle(DesignTokens.warning)
+                                        if !card.history.isEmpty {
+                                            DisclosureGroup("Recovery history") {
+                                                ForEach(Array(card.history.enumerated()), id: \.offset) { _, line in Text(line).font(.caption2) }
+                                            }.font(.caption)
+                                        }
                                         HStack {
-                                            if card.cause != .permission {
+                                            if card.cause == .spinning {
+                                                Button("Let it continue") { Task { await recovery.letContinue(card.id) } }
+                                                Button("Stop it") { Task { await recovery.stopSpinning(card.id) } }.disabled(!card.canStop)
+                                            } else if card.cause != .permission {
                                                 Button("Resume") { Task { await recovery.refresh(manualID: card.id) } }.disabled(!card.canResume)
                                             }
                                             Button("Open session") { SessionLink.open(card.id) }

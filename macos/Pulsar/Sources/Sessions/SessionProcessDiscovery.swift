@@ -103,6 +103,12 @@ actor SessionProcessProbe {
         return parts.reduce(0) { $0 * 60 + $1 }
     }
     func recoveryProcesses(fresh: Bool = false) -> [RecoveryProcess] { if fresh { lastScan = .distantPast }; _ = processes(); return readError == nil ? recoveryTable : [] }
+    func interruptRecoveryProcess(_ process: RecoveryProcess) -> Bool {
+        let raw = CodexProbe.output("/bin/ps", ["-p", String(process.pid), "-o", "lstart="])
+        let identity = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard process.pid > 1, identity == process.identity else { return false }
+        return Darwin.kill(Int32(process.pid), SIGINT) == 0
+    }
     func terminateRecoveryProcess(_ process: RecoveryProcess) -> Bool {
         // Bypass cache for PID-reuse protection immediately before signalling.
         let raw = CodexProbe.output("/bin/ps", ["-p", String(process.pid), "-o", "lstart="])
