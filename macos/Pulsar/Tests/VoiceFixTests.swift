@@ -192,12 +192,15 @@ final class VoiceFixTests: XCTestCase {
         XCTAssertEqual(paired, preambles)
     }
 
-    func testWhatsNewShowsOncePerBuildAndShips() throws {
-        let note = WhatsNewBar.Note(id: "b1", summary: "New things")
-        XCTAssertTrue(WhatsNewBar.shouldShow(note, dismissedID: ""))
-        XCTAssertFalse(WhatsNewBar.shouldShow(note, dismissedID: "b1"))
-        XCTAssertTrue(WhatsNewBar.shouldShow(WhatsNewBar.Note(id: "b2", summary: "More"), dismissedID: "b1"))
-        XCTAssertFalse(WhatsNewBar.shouldShow(nil, dismissedID: ""))
-        XCTAssertNotNil(WhatsNewBar.bundled(), "whats-new.json must ship in the bundle")
+    func testNoWhatsNewBannerAnywhere() throws {
+        // The owner asked for the What's new banner to go (1 Dec 2026). Nothing renders it.
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)!
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        for file in files {
+            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("WhatsNewBar"), file.lastPathComponent)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sources.appendingPathComponent("Resources/whats-new.json").path))
     }
 }

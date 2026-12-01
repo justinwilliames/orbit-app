@@ -1,4 +1,0 @@
-{
-  "id": "2026-12-01-missions-live-faces",
-  "summary": "Fixed: Missions cards show only the agents working on that mission right now. The Orchestrator's own helpers no longer appear on every card it routed."
-}

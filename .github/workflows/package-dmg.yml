@@ -191,7 +191,6 @@ jobs:
             # Flat on older SwiftPM, Contents/Resources/ on newer.
             [ -d "$RES_BUNDLE/Contents/Resources" ] && RES_BUNDLE="$RES_BUNDLE/Contents/Resources"
             cp "$RES_BUNDLE/cast.json" "$APP_PATH/Contents/Resources/cast.json"
-            cp "$RES_BUNDLE/whats-new.json" "$APP_PATH/Contents/Resources/whats-new.json"
             cp "$RES_BUNDLE/pronunciations.default.json" "$APP_PATH/Contents/Resources/pronunciations.default.json"
             find "$RES_BUNDLE" -maxdepth 1 -name "*.png" -exec cp {} "$APP_PATH/Contents/Resources/" \;
             PNG_COUNT=$(ls "$APP_PATH/Contents/Resources/"*.png 2>/dev/null | wc -l | tr -d ' ')

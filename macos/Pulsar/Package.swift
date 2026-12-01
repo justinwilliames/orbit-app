@@ -53,7 +53,6 @@ let package = Package(
             path: "Sources",
             resources: [
                 .copy("Resources/cast.json"),
-                .copy("Resources/whats-new.json"),
                 .copy("Resources/pronunciations.default.json"),
                 .copy("Resources/Icons"),
                 .copy("Resources/Brand"),

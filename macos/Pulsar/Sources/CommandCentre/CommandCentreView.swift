@@ -69,7 +69,6 @@ struct CommandCentreView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            WhatsNewBar()
             if onboarding {
                 HStack {
                     if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
