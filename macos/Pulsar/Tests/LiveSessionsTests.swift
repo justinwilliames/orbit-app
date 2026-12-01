@@ -189,7 +189,8 @@ final class LiveSessionsTests: XCTestCase {
         try writer.append(tool: "Read")
         let engine = LiveSessions(home: writer.home)
         await engine.start()
-        try await Task.sleep(nanoseconds: 200_000_000)
+        // Let start-up file events settle past one coalescing interval before measuring idle.
+        try await Task.sleep(nanoseconds: 800_000_000)
         let before = await engine.bytesRead
         let reads = await engine.refreshCount
         func cpu() -> Double {
@@ -341,5 +342,8 @@ final class LiveLayerAudit: XCTestCase {
         print("LAUDIT refresh_s", String(format: "%.2f", Date().timeIntervalSince(start)), "all", snapshot.sessions.count, "live", snapshot.live.count,
               "live_top", snapshot.live.filter { $0.parentId == nil }.count, "live_sub", snapshot.live.filter { $0.parentId != nil }.count)
         for row in snapshot.live.prefix(20) { print("LAUDIT  -", row.parentId == nil ? "S" : "  sub", row.title.prefix(40), row.state) }
+        let warmStart = Date()
+        for _ in 0..<5 { await engine.refresh() }
+        print("LAUDIT warm_refresh_ms", String(format: "%.1f", Date().timeIntervalSince(warmStart) * 1000 / 5))
     }
 }

@@ -158,11 +158,22 @@ actor LiveSessions {
         var tools = Set<String>()
     }
     private var castEvidence: [String: CastEvidence] = [:]
+    private struct CategoryKey: Hashable {
+        let id: String, title: String, type: String?, description: String?, tools: Set<String>, explicit: String?
+    }
+    /// Keyword matching is pure; refreshes repeat it for every record, so cache by input.
+    private var categoryCache: [CategoryKey: String] = [:]
     private func category(for row: LiveSession, explicit: String? = nil) -> String {
         let evidence = castEvidence[row.id] ?? CastEvidence()
-        return DroneRegistry.assignedCategory(id: row.id, title: row.title,
+        let key = CategoryKey(id: row.id, title: row.title, type: evidence.type, description: evidence.description,
+                              tools: evidence.tools, explicit: explicit ?? evidence.explicit)
+        if let hit = categoryCache[key] { return hit }
+        let value = DroneRegistry.assignedCategory(id: row.id, title: row.title,
             type: evidence.type, description: evidence.description,
             toolMix: evidence.tools.sorted(), explicit: explicit ?? evidence.explicit)
+        if categoryCache.count >= 4096 { categoryCache.removeAll(keepingCapacity: true) }
+        categoryCache[key] = value
+        return value
     }
     private var watcher: SessionFileEvents?
     private var debounce: Task<Void, Never>?
@@ -172,11 +183,17 @@ actor LiveSessions {
     private var broadcaster: SSEBroadcaster?
     private var refreshing = false
     private var refreshAgain = false
+    /// Event-driven refreshes are coalesced: at most one per interval, plus one trailing
+    /// run so the last change is never lost. A busy feed must not pin a CPU core.
+    private let minRefreshInterval: TimeInterval
+    private var lastRefreshStart = Date.distantPast
     private(set) var bytesRead: UInt64 = 0
     private(set) var refreshCount = 0
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, reader: RoutingFlowReader? = nil, tailRetention: TimeInterval = 600) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, reader: RoutingFlowReader? = nil, tailRetention: TimeInterval = 600,
+         minRefreshInterval: TimeInterval = 0.5) {
         self.tailRetention = tailRetention
+        self.minRefreshInterval = minRefreshInterval
         self.home = home.resolvingSymlinksInPath()
         self.reader = reader ?? RoutingFlowReader(home: home.resolvingSymlinksInPath(), minimumPollInterval: 0)
     }
@@ -223,9 +240,15 @@ actor LiveSessions {
     private func filesChanged(_ paths: [String]) async {
         watcher?.update(roots: watchRoots)
         await reader.filesChanged(paths)
+        scheduleRefresh()
+    }
+    /// Runs a refresh soon: after a short settle when idle, otherwise once the interval since
+    /// the previous refresh has passed. Repeated calls while one is scheduled are free.
+    private func scheduleRefresh(now: Date = Date()) {
         guard debounce == nil else { return }
+        let wait = max(0.03, minRefreshInterval - now.timeIntervalSince(lastRefreshStart))
         debounce = Task { [weak self] in
-            try? await SafeSleep.sleep(nanoseconds: 30_000_000)
+            try? await SafeSleep.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await self?.refreshFromEvent()
         }
@@ -263,6 +286,7 @@ actor LiveSessions {
         guard !refreshing else { refreshAgain = true; return }
         refreshing = true
         refreshCount += 1
+        lastRefreshStart = Date()
         repeat {
             refreshAgain = false
             let records = await reader.desktopRecords()
@@ -506,13 +530,16 @@ actor LiveSessions {
 
     /// Hook payloads are the same local JSON objects already used by lifecycle routes.
     func hook(_ event: String, body: [String: Any], now: Date = Date()) async {
-        await refresh(now: now)
         let ref = body["session_ref"] as? String ?? body["session_id"] as? String ?? body["sessionId"] as? String
+        // A known session takes the hook signal immediately; disk reconciliation is coalesced.
+        // Only a session not seen yet needs a synchronous refresh to resolve its desktop id.
+        if let ref, Self.resolve(ref, in: sessions) != nil { scheduleRefresh(now: now) }
+        else { await refresh(now: now) }
         let existingAgent = (body["agent_id"] as? String).flatMap { agent in
             sessions.values.first { $0.id.hasSuffix("/" + (agent.hasPrefix("agent-") ? agent : "agent-" + agent)) }
         }
         guard let ref = ref ?? existingAgent?.parentId, SessionLink.canOpen(ref) else { return }
-        let owner = sessions.values.first { $0.id == ref || $0.id == "local_" + ref || ($0.parentId == nil && $0.cliSessionId == ref) }?.id ?? ref
+        let owner = Self.resolve(ref, in: sessions) ?? ref
         let agent = (body["agent_id"] as? String).map { $0.hasPrefix("agent-") ? String($0.dropFirst(6)) : $0 }
         let id = event.hasPrefix("Subagent") ? owner + "/agent-" + (agent ?? "unknown") : owner
         var row = sessions[id] ?? LiveSession(id: id, cliSessionId: ref, parentId: event.hasPrefix("Subagent") ? owner : nil,
@@ -556,6 +583,12 @@ actor LiveSessions {
         }
         signalAt[id] = now
         await publish(now: now)
+    }
+
+    private static func resolve(_ ref: String, in sessions: [String: LiveSession]) -> String? {
+        if sessions[ref] != nil { return ref }
+        if sessions["local_" + ref] != nil { return "local_" + ref }
+        return sessions.values.first { $0.parentId == nil && $0.cliSessionId == ref }?.id
     }
 
     private func publish(now: Date) async {
