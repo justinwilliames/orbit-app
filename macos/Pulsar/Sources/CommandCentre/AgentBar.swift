@@ -44,7 +44,7 @@ struct AgentBar: View {
                 HStack {
                     if expanded { Text("Agents").font(.headline); Spacer() }
                     Button { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
-                        .buttonStyle(.plain)
+                        .buttonStyle(GhostButtonStyle())
                         .help("Toggle agent bar (⌘⇧A)")
                         .accessibilityLabel(expanded ? "Collapse agent bar" : "Expand agent bar")
                         .keyboardShortcut("a", modifiers: [.command, .shift])
@@ -101,7 +101,7 @@ struct AgentBar: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         Color.clear.frame(height: 1).id("newest")
                         if viewModel.playback.recentLines.isEmpty {
-                            Text("No spoken lines yet").font(.caption).foregroundStyle(.secondary)
+                            Text("No spoken lines yet").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                         }
                         ForEach(Array(viewModel.playback.recentLines.enumerated()), id: \.element.id) { index, line in
                             if SpokenHistory.startsDay(line.timestamp, after: index > 0 ? viewModel.playback.recentLines[index - 1].timestamp : nil) {
@@ -109,16 +109,16 @@ struct AgentBar: View {
                                     Rectangle().frame(height: 1)
                                     Text(line.timestamp.formatted(date: .abbreviated, time: .omitted)).font(.caption2)
                                     Rectangle().frame(height: 1)
-                                }.foregroundStyle(.secondary)
+                                }.foregroundStyle(DesignTokens.textSecondary)
                             }
                             HStack(alignment: .top, spacing: 8) {
-                                DroneFace(category: line.category, size: 28)
+                                DroneFace(category: line.category, size: 24)
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack {
                                         Text(sessions.title(sessionRef: line.sessionRef, fallback: line.sessionTitle) ?? DroneRegistry.speaker(for: line.category).name)
                                             .font(.caption.bold()).foregroundStyle(droneColor(for: line.category))
                                         Text(SpokenHistory.timeLabel(line.timestamp, now: clock.date))
-                                            .font(.caption2).foregroundStyle(.secondary)
+                                            .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                     }
                                     Text(viewModel.playback.isPlaying && line.id == viewModel.playback.currentId
                                          ? viewModel.playback.revealedText : line.text)
@@ -143,9 +143,9 @@ struct AgentBar: View {
 
     private var liveRows: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(sessions.snapshot.countLabel).font(.caption.bold()).foregroundStyle(.secondary)
+            Text(sessions.snapshot.countLabel).font(.caption.bold()).foregroundStyle(DesignTokens.textSecondary)
                 .padding(.horizontal, 12)
-            Text(sessions.freshnessLabel).font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 12)
+            Text(sessions.freshnessLabel).font(.caption2).foregroundStyle(DesignTokens.textSecondary).padding(.horizontal, 12)
             if let error = sessions.readerError {
                 LiveReaderBanner(error: error, freshness: sessions.freshnessLabel) { sessions.retry() }
             }
@@ -154,7 +154,7 @@ struct AgentBar: View {
                 TimelineView(VisibilityTimelineSchedule(active: windowVisible)) { clock in
                     // Lazy, so only on-screen rows are built however many sessions are live.
                     LazyVStack(alignment: .leading, spacing: 8) {
-                        if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(.secondary) }
+                        if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
                         ForEach(sessions.snapshot.rows(collapsed: collapsedSessions)) { row in
                             let state = activity(row, now: clock.date)
                             let depth = sessions.snapshot.depth(of: row)
@@ -166,12 +166,12 @@ struct AgentBar: View {
                                     } label: {
                                         Image(systemName: collapsedSessions.contains(row.id) ? "chevron.right" : "chevron.down")
                                             .font(.system(size: 9)).frame(width: 12)
-                                    }.buttonStyle(.plain)
+                                    }.buttonStyle(GhostButtonStyle())
                                         .accessibilityLabel((collapsedSessions.contains(row.id) ? "Expand " : "Collapse ") + row.displayTitle)
                                 }
                                 Button { SessionLink.open(row.openSessionId) } label: {
                                     HStack(alignment: .top, spacing: 8) {
-                                        FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 28 : 32)
+                                        FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 6) {
                                                 Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
@@ -184,12 +184,12 @@ struct AgentBar: View {
                                                 }
                                             }
                                             if state != .waiting {
-                                                Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                                Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                                             }
-                                            Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.secondary)
+                                            Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                         }
                                     }.contentShape(Rectangle())
-                                }.buttonStyle(.plain).help("Open session in Pulsar")
+                                }.buttonStyle(GhostButtonStyle()).help("Open session in Pulsar")
                                 if row.parentId == nil, UUID(uuidString: row.cliSessionId ?? row.id) != nil {
                                     VStack(alignment: .trailing, spacing: 4) {
                                         if stoppingID == row.id {
@@ -236,10 +236,10 @@ struct AgentBar: View {
 
     private var rail: some View {
         VStack(spacing: 10) {
-            DroneFace(category: category, size: 30)
+            DroneFace(category: category, size: 32)
                 .modifier(AgentBarPulse(active: windowVisible && viewModel.playback.isPlaying, reduceMotion: reduceMotion))
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
-                FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 28 : 32)
+                FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                     .modifier(AgentBarPulse(active: windowVisible && sessions.snapshot.live.contains { $0.state == .waiting_on_user }, reduceMotion: reduceMotion))
                     .help(row.displayTitle + ": " + row.status)
                     .onTapGesture { SessionLink.open(row.openSessionId) }

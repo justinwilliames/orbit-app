@@ -80,7 +80,7 @@ final class LiveArtifactFrameTests: XCTestCase, WKNavigationDelegate {
             web.navigationDelegate = self
             web.load(URLRequest(url: URL(string: String(raw))!))
             for _ in 0..<150 where !allowedFrames.contains(where: { $0.hasSuffix(".frame.claudeusercontent.com") }) {
-                try await Task.sleep(for: .milliseconds(100))
+                try await SafeSleep.sleep( .milliseconds(100))
             }
             print("ARTIFACT", raw.suffix(6), "allowed:", Set(allowedFrames.map { $0.split(separator: ".").dropFirst().joined(separator: ".") }).sorted(),
                   "cancelled:", Set(cancelledFrames).sorted())

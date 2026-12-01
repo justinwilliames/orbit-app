@@ -112,7 +112,7 @@ struct WorkloadCard<Actions: View>: View {
                         Text(section).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).help("Show mission details")
+            }.buttonStyle(GhostButtonStyle()).help("Show mission details")
                 .modifier(CardFocus(binding: focus, id: item.id))
                 .accessibilityLabel("Details for " + item.node.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])

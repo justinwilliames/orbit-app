@@ -23,7 +23,7 @@ struct SessionSourceChip: View {
             .background(DesignTokens.raised, in: Capsule())
             .overlay(Capsule().strokeBorder(DesignTokens.border, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GhostButtonStyle())
         .disabled(!SessionLink.canOpen(source.openRef))
         .help(source.section.map { "\($0) · \(source.label)" } ?? source.label)
         .accessibilityLabel(source.section.map { "\($0), \(source.label)" } ?? source.label)
@@ -33,7 +33,7 @@ struct SessionSourceChip: View {
 /// Text remains readable by VoiceOver as well as visually on both live surfaces.
 struct HeadlessSessionTag: View {
     var body: some View {
-        Text("headless").font(.caption2).foregroundStyle(.secondary)
+        Text("headless").font(.caption2).foregroundStyle(DesignTokens.textSecondary)
             .accessibilityLabel("headless")
     }
 }

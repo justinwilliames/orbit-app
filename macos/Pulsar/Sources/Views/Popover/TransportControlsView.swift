@@ -67,12 +67,12 @@ struct TransportControlsView: View {
             HStack {
                 Text(formatTime(elapsed))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .monospacedDigit()
                 Spacer()
                 Text("-\(formatTime(remaining))")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .monospacedDigit()
             }
 

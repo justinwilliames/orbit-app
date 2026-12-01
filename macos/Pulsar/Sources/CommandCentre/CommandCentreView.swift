@@ -1,382 +1,164 @@
 import AppKit
 import SwiftUI
 
+/// The window has one workspace; Tab remains a route identifier for existing links.
 struct CommandCentreView: View {
     enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Missions", commandCentre = "Command Centre" }
-
-    @ObservedObject private var inbox = AnswerInbox.shared
-    @State private var initialLandingChosen = false
-    @ObservedObject private var headlessLogs = HeadlessSessionLogs.shared
-    @ObservedObject private var connection = ClaudeConnection.shared
-    @ObservedObject private var liveSessions = LiveSessionStore.shared
+    static let showWaiting = Notification.Name("Pulsar.showWaiting")
+    static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
+    static let navigate = Notification.Name("Pulsar.commandCentreNavigate")
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var setup: SetupModel
     let viewModel: DashboardViewModel
-
-    // Dev-only screenshot aid (unset in normal use): PULSAR_CC_TAB selects a Tab rawValue
-    // when the Command Centre window opens; the selection is never persisted.
-    static let showWaiting = Notification.Name("Pulsar.showWaiting")
-    static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
-    @StateObject private var selection: CommandCentreSelection
+    private let modules = ModuleLayoutStore.shared
+    @ObservedObject private var headlessLogs = HeadlessSessionLogs.shared
+    @Environment(\.openSettings) private var openSettings
+    @State private var savePreset = false
+    @State private var presetName = ""
+    @AppStorage("onboarding.complete") private var onboardingComplete = false
+    @AppStorage("onboarding.skipped") private var onboardingSkipped = false
+    @State private var onboardingPanel: OnboardingPanel?
+    @State private var checked = false
+    private let initialTab: Tab?
 
     init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
          viewModel: DashboardViewModel, initialTab: Tab? = nil, presentation: WorkloadPresentation? = nil) {
-        self.store = store; self.slack = slack; self.setup = setup; self.viewModel = viewModel
-        _workload = StateObject(wrappedValue: presentation ?? WorkloadPresentation())
-        _selection = StateObject(wrappedValue: initialTab.map { CommandCentreSelection(tab: $0) } ?? CommandCentreSelection())
+        self.store = store; self.slack = slack; self.setup = setup; self.viewModel = viewModel; self.initialTab = initialTab
     }
-    private var tab: Tab {
-        get { selection.tab }
-        nonmutating set { selection.tab = newValue }
-    }
-    @State private var showsSettings = false
-    @State private var waitingRequest = 0
-    @StateObject private var workload: WorkloadPresentation
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("agentBar.expanded") private var agentBarExpanded = true
-    @AppStorage("agentBar.width") private var agentBarWidth = 300.0
-    private var barWidth: CGFloat { agentBarExpanded ? AgentBar.clampedWidth(agentBarWidth) + 4 : 44 }
-    @AppStorage(NativeChatSettings.key) private var useNativeChat = NativeChatSettings.defaultEnabled
-    @AppStorage("commandCentre.showSlack") private var showSlack = true
-    @AppStorage("onboarding.complete") private var onboardingComplete = false
-    @AppStorage("onboarding.skipped") private var onboardingSkipped = false
-    @State private var onboardingChecked = false
-    @State private var onboardingPanel: OnboardingPanel?
-
-    /// Slack's share of the window (0.5 = 50/50), so the split holds as the window resizes.
-    @AppStorage("commandCentre.slackRatio") private var slackRatio = 0.5
-    @State private var windowWidth: CGFloat = DesignTokens.Layout.windowWidth
-    @State private var dragStartWidth: CGFloat?
-    @State private var dividerHovered = false
-
-    private var currentSlackWidth: CGFloat {
-        Self.clampSplit(panesWidth * slackRatio, window: panesWidth)
-    }
-
-    private var panesWidth: CGFloat {
-        windowWidth - barWidth - (sideInspector ? DesignTokens.Layout.inspector + DesignTokens.Space.sm : 0)
-            - (slackVisible && !onboarding ? DesignTokens.Layout.dividerHitArea : 0)
-    }
-
-    /// Either side can be the big one; each keeps at least 320pt.
-    private func clampedSlackWidth(_ w: CGFloat) -> CGFloat {
-        Self.clampSplit(w, window: panesWidth)
-    }
-
     static func clampSplit(_ w: CGFloat, window: CGFloat) -> CGFloat {
         min(max(DesignTokens.Layout.minimumPane, w), max(DesignTokens.Layout.minimumPane, window - DesignTokens.Layout.minimumPane))
     }
-
-    private var onboarding: Bool { !onboardingComplete && !onboardingSkipped }
-    private var chiefVisible: Bool { onboarding ? onboardingPanel == .team : tab == .chief }
-    private var inspectorVisible: Bool { connection.connected && !onboarding && tab == .programs && workload.selection != nil }
-    private var sideInspector: Bool { inspectorVisible && windowWidth >= DesignTokens.Layout.inspectorBreakpoint }
-    private var compactDetail: Bool { inspectorVisible && !sideInspector }
-    private var compactSlack: Bool { !onboarding && showSlack && !inspectorVisible && windowWidth < 972 }
-    private var slackVisible: Bool {
-        if onboarding { return onboardingPanel == .slack }
-        return showSlack && !inspectorVisible && (windowWidth >= 972 || compactSlack)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             DaemonRecoveryBanner()
-            if onboarding {
+            if !onboardingComplete && !onboardingSkipped && onboardingPanel != nil {
                 HStack {
-                    if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
+                    Button("Back to setup") { onboardingPanel = nil }
                     Spacer()
-                    Button("Skip optional setup for now") { onboardingSkipped = true }
-                        .disabled(!connection.connected)
-                }.padding(.horizontal, DesignTokens.Space.twenty)
+                }.buttonStyle(SecondaryButtonStyle()).padding(8)
             }
-            if compactSlack {
-                HStack {
-                    Button("Back to " + tab.rawValue) { showSlack = false }.buttonStyle(SecondaryButtonStyle())
-                    Text("Slack").pulsarText(.title)
-                    Spacer()
-                }.padding(.horizontal, 16)
-            }
-            Divider()
-            GeometryReader { geometry in
-                HStack(spacing: 0) {
-                    AgentBar(viewModel: viewModel, sessions: liveSessions)
-                    ZStack {
-                        RetainedTabStack(selection: onboarding ? .chief : tab, orchestratorVisible: chiefVisible,
-                            orchestrator: OrchestratorChatSlot()
-                                .environment(\.webPanelVisible, chiefVisible && !compactSlack && !compactDetail),
-                            missions: ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest)
-                                .onAppear { PulsarPerformance.preloadFinished("Missions") },
-                            centre: RoutingFlowView(store: store, open: openMission))
-                            .opacity(onboarding && !chiefVisible ? 0 : 1)
-                            .allowsHitTesting(!onboarding || chiefVisible)
-                            .accessibilityHidden(onboarding && !chiefVisible)
-                        // Setup overlays the retained tabs instead of replacing them.
-                        if onboarding {
-                            mainContent
-                        }
-                    }
-                    .frame(minWidth: DesignTokens.Layout.minimumPane, maxWidth: .infinity, maxHeight: .infinity)
-                    .frame(width: (onboarding && slackVisible) || compactDetail || compactSlack ? 0 : nil)
-                    .clipped()
-                    if slackVisible && !onboarding && !compactSlack { slackDivider }
-                    SlackPanel(model: slack)
-                        .overlay(TabFrameProbe(tab: "Slack").allowsHitTesting(false))
-                        .environment(\.webPanelVisible, slackVisible)
-                        // Keep a usable WebKit viewport even when the outer slot collapses.
-                        .frame(width: slackVisible ? (onboarding || compactSlack ? max(0, geometry.size.width - barWidth) : currentSlackWidth) : 0)
-                        .opacity(slackVisible ? 1 : 0)
-                        .allowsHitTesting(slackVisible)
-                        .accessibilityHidden(!slackVisible)
-                        .clipped()
-                    if let item = workload.selection {
-                        WorkloadInspector(item: item, store: store, presentation: workload)
-                            .frame(width: sideInspector ? DesignTokens.Layout.inspector : geometry.size.width - barWidth - 16)
-                            .padding(.vertical, DesignTokens.Space.sm)
-                            .padding(.trailing, DesignTokens.Space.sm)
-                            .frame(width: inspectorVisible ? nil : 0)
-                            .opacity(inspectorVisible ? 1 : 0)
-                            .allowsHitTesting(inspectorVisible)
-                            .disabled(!inspectorVisible)
-                            .accessibilityHidden(!inspectorVisible)
-                            .clipped()
-                    }
-                }
-                .coordinateSpace(name: "commandCentre")
-                .onAppear { windowWidth = geometry.size.width }
-                .onChange(of: geometry.size.width) { _, width in windowWidth = width }
+            ModuleWorkspace(store: modules) { id, visibility in
+                NSHostingView(rootView: ModuleHostedContent(visibility: visibility, content: moduleContent(id).environment(viewModel).defaultAppStorage(UISnapshotMode.defaults)))
             }
         }
-        .background {
-            Button("Reload panel") { reloadPanel()
-            }.keyboardShortcut("r", modifiers: .command).hidden()
+        .overlay {
+            if !onboardingComplete && !onboardingSkipped && onboardingPanel == nil {
+                VStack {
+                    if checked {
+                        ScrollView {
+                            OnboardingView(setup: setup, slack: slack, store: store,
+                                openPulsarTeam: { modules.reveal(.chat); onboardingPanel = .team },
+                                openSlack: { modules.reveal(.slack); onboardingPanel = .slack })
+                                .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
+                        }
+                    } else { SkeletonLayout(text: "Checking setup…") }
+                }.background(.regularMaterial)
+            }
+        }
+        .background(ModuleToolbar(store: modules, openSettings: showSettings, toggleVoice: { Task { await viewModel.toggleMute() } }))
+        .alert("Save current as preset", isPresented: $savePreset) {
+            TextField("Preset name", text: $presetName)
+            Button("Save") { modules.savePreset(presetName); presetName = "" }
+                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || ModulePreset.allCases.contains { $0.rawValue == presetName.trimmingCharacters(in: .whitespacesAndNewlines) })
+            Button("Cancel", role: .cancel) { presetName = "" }
         }
         .sheet(item: $headlessLogs.selected, onDismiss: { headlessLogs.close() }) { row in
             HeadlessSessionLogPane(model: headlessLogs, row: row)
         }
-        .background(UnifiedToolbar(title: tab.rawValue,
-            // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses
-            // for flexible SwiftUI content and clipped the tabs.
-            navigation: AnyView(SegmentedNav(selection: $selection.tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Missions", inbox.snapshot.needsYou.count), (.commandCentre, "Command Centre", 0)
-            ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
-        .background {
-            Group {
-                Button("Orchestrator") { tab = .chief }.keyboardShortcut("1", modifiers: [.command, .option])
-                Button("Missions") { tab = .programs }.keyboardShortcut("2", modifiers: [.command, .option])
-                Button("Command Centre") { tab = .commandCentre }.keyboardShortcut("3", modifiers: [.command, .option])
-                Button("Toggle Slack", action: toggleSlack).keyboardShortcut("\\", modifiers: .command)
-                Button("Settings") { showsSettings = true }.keyboardShortcut(",", modifiers: .command)
-            }.hidden()
-        }
-        .sheet(isPresented: $showsSettings) {
-            CommandCentreSettingsSheet(setup: setup, store: store, slack: slack,
-                done: { showsSettings = false },
-                openPulsarTeam: { showsSettings = false; tab = .chief },
-                openSlack: { showsSettings = false; showSlack = true })
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Self.navigate)) { notification in
-            guard let route = notification.object as? String else { return }
-            if let area = Tab(rawValue: route) { tab = area }
-            else if route == "Slack" { toggleSlack() }
-            else if route == "Settings" { showsSettings = true }
-            else if route == "Voice" { Task { await viewModel.saveSettings(muted: !viewModel.isMuted) } }
-            else if route == "Reload" { reloadPanel() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Self.showWaiting)) { _ in
-            tab = .programs
-            waitingRequest += 1
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("Pulsar.showNeedsYou"))) { _ in
-            tab = .programs
-            waitingRequest += 1
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Self.windowOpened)) { _ in
-            let route = ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? ""
-            if route == "Needs you" { tab = .programs; waitingRequest += 1 }
-            else if let selected = Tab(rawValue: route) { tab = selected }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: SessionLink.showOrchestrator)) { _ in
-            tab = .chief
-            if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }
-        }
-        .onChange(of: useNativeChat) { _, _ in transferFocus() }
-        .onChange(of: tab) { _, _ in transferFocus() }
-        .onChange(of: slackVisible) { _, visible in
-            if visible { PulsarPerformance.beginSwitch("Slack") }
-            transferFocus()
-        }
-        .onChange(of: compactDetail) { _, _ in transferFocus() }
-        .environment(viewModel)
-        .task(id: true) {
-            await inbox.refresh()
-            if !initialLandingChosen {
-                initialLandingChosen = true
-                let route = ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? ""
-                tab = route == "Needs you" ? .programs : Tab(rawValue: route) ?? (inbox.snapshot.needsYou.isEmpty ? .chief : .programs)
+        .onReceive(NotificationCenter.default.publisher(for: ModuleMenu.saveRequested)) { _ in savePreset = true }
+        .onReceive(NotificationCenter.default.publisher(for: Self.navigate)) { note in
+            guard let route = note.object as? String else { return }
+            switch route {
+            case "Settings": showSettings()
+            case "Reload": reloadFocused()
+            case "Orchestrator": modules.reveal(.chat)
+            case "Missions", "Needs you": modules.reveal(.missions)
+            case "Command Centre", "Live map": modules.reveal(.map)
+            case "Slack": modules.reveal(.slack)
+            default: break
             }
-            let status = await setup.recheck(slack: slack)
-            if status.requiredDone { onboardingComplete = true }
-            onboardingChecked = true
         }
-        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
-            guard !onboardingComplete && !onboardingSkipped else { return }
+        .onReceive(NotificationCenter.default.publisher(for: Self.showWaiting)) { _ in modules.reveal(.missions) }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("Pulsar.showNeedsYou"))) { _ in modules.reveal(.missions) }
+        .onReceive(NotificationCenter.default.publisher(for: SessionLink.showOrchestrator)) { _ in modules.reveal(.chat) }
+        .environment(viewModel)
+        .onReceive(NotificationCenter.default.publisher(for: ClaudeConnection.changed)) { _ in
+            guard !onboardingComplete else { return }
             Task {
                 let status = await setup.recheck(slack: slack)
                 if status.requiredDone { onboardingComplete = true }
             }
         }
-        .frame(minWidth: DesignTokens.Layout.minimumWindow, minHeight: DesignTokens.Layout.minimumHeight)
-        .background(DesignTokens.surface)
-        .foregroundStyle(DesignTokens.textPrimary)
-        .tint(DesignTokens.accent)
-    }
-
-    @ViewBuilder private var mainContent: some View {
-        if onboarding {
-            if !onboardingChecked {
-                SkeletonLayout(text: "Checking setup…")
-            } else if onboardingPanel == nil {
-                ScrollView {
-                    OnboardingView(setup: setup, slack: slack, store: store,
-                        openPulsarTeam: { tab = .chief; onboardingPanel = .team },
-                        openSlack: { onboardingPanel = .slack })
-                        .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
-                }
+        .task {
+            if let initialTab { modules.reveal(initialTab == .chief ? .chat : initialTab == .programs ? .missions : .map) }
+            await AnswerInbox.shared.refresh()
+            if !UISnapshotMode.enabled {
+                let status = await setup.recheck(slack: slack)
+                if status.requiredDone { onboardingComplete = true }
             }
+            checked = true
         }
-
+        .frame(minWidth: 900, minHeight: DesignTokens.Layout.minimumHeight)
     }
-
-
-    private func openMission(_ node: AgentNode) {
-        if inbox.snapshot.waiting(local: node.id, cli: node.cliIds.first) {
-            tab = .programs; waitingRequest += 1
-        } else { SessionLink.open(node) }
+    @ViewBuilder private func moduleContent(_ id: ModuleID) -> some View {
+        switch id {
+        case .missions: AnswerInboxView(compact: true)
+        case .chat: OrchestratorChatSlot()
+        case .slack: SlackPanel(model: slack)
+        case .map: RoutingFlowView(store: store, open: { node in
+            if AnswerInbox.shared.snapshot.waiting(local: node.id, cli: node.cliIds.first) { modules.reveal(.missions) }
+            else { SessionLink.open(node) }
+        })
+        case .cast: CastTranscriptModule(viewModel: viewModel)
+        }
     }
-
-    private var slackDivider: some View {
-        let accent = DesignTokens.accent
-        return Color.clear
-            .frame(width: DesignTokens.Layout.dividerHitArea)
-            .overlay {
-                ZStack {
-                    Rectangle()
-                        .fill(dividerHovered || dragStartWidth != nil ? accent : DesignTokens.border)
-                        .frame(width: dividerHovered || dragStartWidth != nil ? DesignTokens.Layout.dividerActive : DesignTokens.Layout.border)
-                    if dividerHovered || dragStartWidth != nil {
-                        Icon(.gripVertical)
-                        .foregroundStyle(DesignTokens.surface)
-                        .padding(.vertical, DesignTokens.Space.xs).padding(.horizontal, DesignTokens.Space.xxs)
-                        .background(accent, in: Capsule())
-                        .transition(reduceMotion ? .identity : .opacity)
-                    }
-                }
-                .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: dividerHovered)
-            }
-            .contentShape(Rectangle())
-            .accessibilityLabel("Slack split width")
-            .accessibilityAdjustableAction { direction in
-                slackRatio = min(0.75, max(0.25, slackRatio + (direction == .increment ? 0.1 : -0.1)))
-            }
-            .contextMenu {
-                Button("Equal panes") { slackRatio = 0.5 }
-                Button("Wider Missions") { slackRatio = 0.33 }
-                Button("Wider Slack") { slackRatio = 0.67 }
-            }
-            .help("Drag to resize Slack, double-click for 50/50")
-            .onHover { hovering in
-                guard hovering != dividerHovered else { return }
-                dividerHovered = hovering
-                if hovering { NSCursor.resizeLeftRight.push() }
-                else { NSCursor.pop() }
-            }
-            .onDisappear {
-                if dividerHovered { NSCursor.pop(); dividerHovered = false }
-            }
-            .gesture(DragGesture(minimumDistance: DesignTokens.Layout.selection, coordinateSpace: .named("commandCentre"))
-                .onChanged { value in
-                    if dragStartWidth == nil { dragStartWidth = currentSlackWidth }
-                    let w = clampedSlackWidth(dragStartWidth! - value.translation.width)
-                    slackRatio = panesWidth > 0 ? Double(w / panesWidth) : 0.5
-                }
-                .onEnded { _ in dragStartWidth = nil })
-            // Simultaneous so the drag recogniser never swallows the double-click.
-            .simultaneousGesture(TapGesture(count: 2).onEnded { slackRatio = 0.5 })
+    private func showSettings() {
+        if !SettingsWindowAction.shared.open() { openSettings() }
     }
-
-    static let navigate = Notification.Name("Pulsar.navigate")
-
-    private func transferFocus() {
-        (ChiefOfStaffWebModel.shared.webView as? PanelWebView)?.setPanelVisible(!useNativeChat && chiefVisible && !compactSlack && !compactDetail)
-        (slack.webView as? PanelWebView)?.setPanelVisible(slackVisible)
-    }
-    /// Reloads the web pane that has focus. ⌘R only acts on a focused pane; the header button
-    /// (`fallback`) reloads the visible Orchestrator pane, else Slack, when neither has focus.
-    private func reloadPanel(fallback: Bool = false) {
+    private func reloadFocused() {
         let responder = NSApp.keyWindow?.firstResponder as? NSView
         let chief = ChiefOfStaffWebModel.shared.webView
-        let chiefShown = !useNativeChat && chiefVisible && !compactSlack && chief != nil
-        if slackVisible, let responder, responder === slack.webView || responder.isDescendant(of: slack.webView) {
-            slack.webView.reload()
-        } else if chiefShown, let responder, let chief, responder === chief || responder.isDescendant(of: chief) {
-            ChiefOfStaffWebModel.shared.reloadPreservingDraft()
-        } else if fallback {
-            if chiefShown { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
-            else if slackVisible { slack.webView.reload() }
-        }
-    }
-
-    private func reloadBothPanels() {
-        if !useNativeChat, ChiefOfStaffWebModel.shared.webView != nil { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
-        slack.webView.reload()
-    }
-
-    private func toggleSlack() {
-        showSlack.toggle()
-        AppLedger.panel(surface: "slack", visible: showSlack)
-    }
-
-    private var headerControls: some View {
-        HStack(spacing: DesignTokens.Space.xs) {
-            Button {
-                Task { await viewModel.saveSettings(muted: !viewModel.isMuted) }
-            } label: {
-                HStack(spacing: DesignTokens.Space.xs) {
-                    Icon(viewModel.isMuted ? .volumeX : .volume2, size: .medium)
-                    Text("Voice")
-                }
-            }
-            .buttonStyle(SecondaryButtonStyle(selected: !viewModel.isMuted))
-            .help("Toggle voice").accessibilityLabel("Voice")
-            .accessibilityValue(viewModel.isMuted ? "Off" : "On")
-            Button(action: toggleSlack) {
-                HStack(spacing: DesignTokens.Space.xs) {
-                    SlackAppIcon(size: DesignTokens.Layout.inlineIcon)
-                    if slack.unread > 0 { Text("\(slack.unread)").pulsarText(.mono) }
-                    else if slack.hasUnread { StatusDot(color: DesignTokens.accent) }
-                }
-            }
-            .buttonStyle(SecondaryButtonStyle(selected: showSlack))
-            .contextMenu {
-                Button("Go to Slack home") { slack.goHome() }
-                Button("Equal panes") { slackRatio = 0.5 }
-                Button("Wider Missions") { slackRatio = 0.33 }
-                Button("Wider Slack") { slackRatio = 0.67 }
-            }
-            .help("Toggle Slack (⌘\\)")
-            .accessibilityLabel("Slack")
-            .accessibilityValue(slack.unread > 0 ? "\(slack.unread) unread" : slack.hasUnread ? "Unread messages" : "No unread messages")
-            HeaderReloadButton(orchestrator: .shared, slack: slack,
-                               reloadFocused: { reloadPanel(fallback: true) }, reloadBoth: reloadBothPanels)
-            Button { showsSettings = true } label: { Icon(.settings, size: .medium) }
-                .buttonStyle(GhostButtonStyle())
-                .help("Settings (⌘,)").accessibilityLabel("Settings")
-        }
+        if let chief, let responder, responder === chief || responder.isDescendant(of: chief) { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
+        else if let responder, responder === slack.webView || responder.isDescendant(of: slack.webView) { slack.webView.reload() }
     }
 }
 
-/// Shared by the app sheet and offscreen review captures, including its header and sizing.
+struct CastTranscriptModule: View {
+    let viewModel: DashboardViewModel
+    @Environment(\.webPanelVisible) private var visible
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var category: String { AgentBar.speakerCategory(isSpeaking: viewModel.playback.isPlaying, agent: viewModel.playback.currentAgentCategory) }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    FaceView(category: category, size: 56, amplitude: visible && !reduceMotion ? viewModel.lipSync.amplitude : 0,
+                        portraitManager: viewModel.portraitManager, animated: visible && viewModel.playback.isPlaying)
+                    VStack(alignment: .leading) {
+                        Text(DroneRegistry.speaker(for: category).name).font(.headline)
+                        Text(viewModel.playback.isPlaying ? "Speaking" : "Quiet").foregroundStyle(DesignTokens.textSecondary)
+                    }
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 32))]) {
+                    ForEach(DroneRegistry.drones, id: \.category) { drone in FaceView(category: drone.category, size: 32) }
+                }
+                Divider()
+                Text("Transcript · newest first").font(.headline)
+                if viewModel.playback.recentLines.isEmpty { Text("No spoken lines yet").foregroundStyle(DesignTokens.textSecondary) }
+                ForEach(viewModel.playback.recentLines) { line in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text([line.sessionTitle, DroneRegistry.speaker(for: line.category).name].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.textSecondary)
+                        Text(line.text).textSelection(.enabled)
+                    }
+                }
+            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        }.font(.system(size: 13)).background(DesignTokens.surface)
+    }
+}
+
+/// Legacy setup fixture for offscreen review captures. Live Settings has a single scene in PulsarApp.
 struct CommandCentreSettingsSheet: View {
     @ObservedObject var setup: SetupModel
     @ObservedObject var store: AgentMapStore
@@ -596,7 +378,7 @@ struct AgentRow: View {
             .opacity(node.state == .idle || node.state == .done ? DesignTokens.Opacity.subdued : 1)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GhostButtonStyle())
         .help("Open “\(node.title)” in Pulsar")
     }
 }
@@ -611,6 +393,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     private let viewModel: DashboardViewModel
     private let slack = SlackWebModel.shared
     private let setup = SetupModel()
+    private let moduleMenu = ModuleMenu(store: .shared)
 
     init(store: AgentMapStore, viewModel: DashboardViewModel) {
         self.store = store
@@ -679,9 +462,10 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         w.title = "Orchestrator"
+        w.tabbingMode = .disallowed
         w.toolbarStyle = .unified
         w.titlebarAppearsTransparent = true
-        w.minSize = NSSize(width: DesignTokens.Layout.minimumWindow, height: DesignTokens.Layout.minimumHeight)
+        w.minSize = NSSize(width: 900, height: DesignTokens.Layout.minimumHeight)
         installNavigationMenu()
         w.collectionBehavior = [.fullScreenPrimary, .managed]
         w.isReleasedWhenClosed = false
@@ -697,17 +481,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     private func installNavigationMenu() {
         let menu = NSApp.mainMenu ?? NSMenu()
         NSApp.mainMenu = menu
-        guard menu.item(withTitle: "View") == nil else { return }
-        let item = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "View")
-        for (title, key) in [("Orchestrator", "1"), ("Missions", "2"), ("Command Centre", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r")] {
-            let command = NSMenuItem(title: title, action: #selector(navigate(_:)), keyEquivalent: key)
-            command.keyEquivalentModifierMask = .command
-            command.target = self
-            submenu.addItem(command)
-        }
-        item.submenu = submenu
-        menu.addItem(item)
+        moduleMenu.installViewMenu(in: menu)
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {

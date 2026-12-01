@@ -50,14 +50,14 @@ struct AnswerInboxView: View {
             HStack {
                 Text("Missions").font(.headline)
                 Spacer()
-                Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(.secondary)
+                Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }
             if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Answer refused: " + error) }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if rows(.needs).isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(.vertical, 8) }
+                        if rows(.needs).isEmpty { Text("Nothing needs you").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 8) }
                         section(.needs)
                         section(.others)
                         DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)
@@ -67,7 +67,7 @@ struct AnswerInboxView: View {
                                 ForEach(snapshot.history) { row in
                                     VStack(alignment: .leading) {
                                         Text(row.title)
-                                        Text(row.statusLine).font(.caption).foregroundStyle(.secondary)
+                                        Text(row.statusLine).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                                         Text("time unknown · Read-only history").font(.caption2)
                                     }.padding(.vertical, 4)
                                 }
@@ -86,9 +86,9 @@ struct AnswerInboxView: View {
                             Text(row.displayTitle).font(.caption).lineLimit(1)
                             Spacer()
                             if snapshot.waiting(local: row.id, cli: row.cliSessionId) { WaitingOnYou() }
-                            else { Text(row.status).font(.caption2).lineLimit(1).foregroundStyle(.secondary) }
+                            else { Text(row.status).font(.caption2).lineLimit(1).foregroundStyle(DesignTokens.textSecondary) }
                         }
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(GhostButtonStyle())
                 }
             }
             if !compact && !sessions.snapshot.live.isEmpty {
@@ -155,17 +155,17 @@ struct AnswerInboxView: View {
         let locked = reason != nil || inbox.busy.contains(ask.id)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(ask.mission).font(.caption).foregroundStyle(.secondary)
+                Text(ask.mission).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Spacer()
-                Text(ask.age(now: now)).font(.caption).foregroundStyle(.secondary)
+                Text(ask.age(now: now)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Button { fullPanel = ask } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
-                    .buttonStyle(.plain).help("Open full answer panel")
+                    .buttonStyle(GhostButtonStyle()).help("Open full answer panel")
             }
             Button { select(ask) } label: {
                 Text(ask.question).font(.headline).lineLimit(expanded == ask.id ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(GhostButtonStyle())
             if ask.needsYou && snapshot.answer(for: ask) == nil { WaitingOnYou() }
-            else if !AskOwner.isUser(ask.waiting_on) { Text("Waiting on " + ask.waiting_on).font(.caption).foregroundStyle(.secondary) }
+            else if !AskOwner.isUser(ask.waiting_on) { Text("Waiting on " + ask.waiting_on).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
             if let status = snapshot.status(for: ask, now: now) { Text(status).font(.caption.bold()) }
             if ask.kind == .decision {
                 ViewThatFits(in: .horizontal) {
@@ -198,7 +198,7 @@ struct AnswerInboxView: View {
                 }
                 if mode == .reply || mode == .edit {
                     Text(mode == .edit ? "Edit draft — saving requests a new version; it does not approve." : "Reply to the owning session")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                     TextEditor(text: $draft).frame(minHeight: 90).focused($editorFocused).accessibilityLabel(mode == .edit ? "Edit preview" : "Reply text")
                     Button(mode == .edit ? "Save edit" : "Send reply") { primary() }.disabled(locked || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else if mode == .confirm, let preview = ask.preview, let action = ask.action {
@@ -209,7 +209,7 @@ struct AnswerInboxView: View {
                     Button("Cancel") { mode = .read }
                 }
             }
-            if let reason, ask.needsYou { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if let reason, ask.needsYou { Text(reason).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -289,16 +289,7 @@ struct AnswerInboxView: View {
 
 /// A native-control palette with a flexible height: exact action targets must never truncate.
 private struct InboxActionButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-            .foregroundStyle(enabled ? Color.primary : Color.secondary)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .separatorColor)))
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 5))
-            .focusEffectDisabled(false)
+        SecondaryButtonStyle().makeBody(configuration: configuration)
     }
 }

@@ -12,8 +12,14 @@ struct PulsarApp: App {
             )
         } label: {
             MenuBarLabel(viewModel: appDelegate.viewModel, store: appDelegate.agentStore)
+                .background(SettingsActionBridge())
         }
         .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView(viewModel: appDelegate.viewModel, updater: appDelegate.updaterController.updater, store: appDelegate.agentStore)
+                .frame(width: 620, height: 680)
+        }
     }
 }
 

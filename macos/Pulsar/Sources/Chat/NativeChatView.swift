@@ -30,7 +30,7 @@ struct NativeChatView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             if model.entries.isEmpty {
-                                Text("Start a conversation").foregroundStyle(.secondary).padding(.vertical, 12)
+                                Text("Start a conversation").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 12)
                             }
                             ForEach(model.entries) { entry in row(entry).id(entry.id) }
                             Color.clear.frame(height: 1).id("chat-bottom")
@@ -45,9 +45,10 @@ struct NativeChatView: View {
                         .accessibilityLabel("Message Orchestrator")
                     HStack {
                         Text(model.status + (model.queued.isEmpty ? "" : " · \(model.queued.count) queued"))
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                         Button(model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
+                            .buttonStyle(PrimaryButtonStyle())
                             .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }.padding(12)
@@ -73,7 +74,7 @@ struct NativeChatView: View {
         switch entry.kind {
         case .user:
             VStack(alignment: .leading, spacing: 4) {
-                Text("You").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Text("You").font(.system(size: 11, weight: .medium)).foregroundStyle(DesignTokens.textSecondary)
                 Text(entry.text).textSelection(.enabled)
             }
         case .assistant:
@@ -87,8 +88,8 @@ struct NativeChatView: View {
                         Image(systemName: expanded.contains(entry.id) ? "chevron.down" : "chevron.right")
                         Text(entry.text).lineLimit(1)
                         Spacer()
-                    }.font(.system(size: 12)).foregroundStyle(.secondary)
-                }.buttonStyle(.plain)
+                    }.font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary)
+                }.buttonStyle(GhostButtonStyle())
                 if expanded.contains(entry.id) { Text(entry.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled) }
             }
         case .permission:
@@ -99,24 +100,24 @@ struct NativeChatView: View {
                     HStack {
                         Button("Allow once") { model.answer(prompt.requestID, allow: true) }
                         Button("Deny") { model.answer(prompt.requestID, allow: false) }
-                        Text("Defaults to Deny after 60 seconds").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text("Defaults to Deny after 60 seconds").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     }
                 }
             }.padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
         case .artifact:
             Button { artifact = entry.url } label: {
                 Label(entry.text, systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading).padding(8)
-            }.buttonStyle(.plain).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            }.buttonStyle(GhostButtonStyle()).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
         case .mission:
             HStack {
                 Image(systemName: "flag")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.text).fontWeight(.medium)
-                    Text(entry.detail).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(entry.detail).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 }
                 Spacer()
             }.padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-        case .notice: Text(entry.text).foregroundStyle(.secondary)
+        case .notice: Text(entry.text).foregroundStyle(DesignTokens.textSecondary)
         }
     }
     private func toggle(_ id: String) {

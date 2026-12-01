@@ -16,7 +16,7 @@ final class HardeningR2Tests: XCTestCase {
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<500 {
             if condition() { return }
-            try await Task.sleep(for: .milliseconds(2))
+            try await SafeSleep.sleep( .milliseconds(2))
         }
         XCTFail("Timed out waiting for state")
     }

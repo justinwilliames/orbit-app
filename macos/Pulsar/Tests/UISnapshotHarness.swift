@@ -57,6 +57,7 @@ final class UISnapshotHarness: XCTestCase {
         let updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
         let vm = DashboardViewModel()
         vm.connectionStatus = .connected
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))
         vm.settings = try JSONDecoder().decode(DaemonSettings.self, from: Data("{\"voices\":\"all\",\"muted\":false,\"expletives_enabled\":false}".utf8))
         let slack = SlackWebModel()
         let setup = SetupModel()
@@ -72,11 +73,6 @@ final class UISnapshotHarness: XCTestCase {
                         viewModel: vm, initialTab: tab), size: size, titled: true)
                     try await capture(window, surface: slug(tab.rawValue), size: size,
                         fixture: tab == .chief ? "live-nested + six timed lines + speaking; local Claude/Slack HTML" : "CC=3 + mixed asks (waiting/active/prioritised/done)")
-                    if tab == .programs {
-                        try await scrollHorizontalToEnd(window)
-                        try await capture(window, surface: "missions-columns-end", size: size,
-                            fixture: "mixed asks; horizontal scroll to Prioritised/Done")
-                    }
                     dispose(window)
                 }
                 for fixture in ["1", "8x3"] {
@@ -184,6 +180,75 @@ final class UISnapshotHarness: XCTestCase {
         for entry in entries { print("UI_SNAPSHOT \(entry.name) \(entry.bytes) bytes") }
     }
 
+    /// Native assembled-module capture remains available when the host cannot start
+    /// WebKit helpers. Web modules are explicitly hidden; no replacement HTML is drawn.
+    func testNativeModuleWorkspace() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_UI_SNAPSHOTS to capture the assembled native modules")
+        }
+        destination = URL(fileURLWithPath: path).appendingPathComponent("native-modules")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")
+            try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
+        }
+        _ = NSApplication.shared
+        defaults.set(true, forKey: "onboarding.complete")
+        defaults.set(true, forKey: "orchestrator.sidebarHintDismissed")
+        SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))
+        let inboxHome = await AnswerInbox.shared.outbox.home
+        guard inboxHome.resolvingSymlinksInPath() == UISnapshotMode.isolatedHome.resolvingSymlinksInPath() else {
+            XCTFail("Snapshot inbox must use the isolated fixture home"); return
+        }
+        let inboxDirectory = inboxHome.appendingPathComponent(".claude/pulsar")
+        try FileManager.default.createDirectory(at: inboxDirectory, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let ask = InboxAsk(id: "sample-ui-question", version: 1, mission: "Sample mission", question: "Which sample palette should we use?",
+            kind: .decision, options: ["Use ocean", "Use forest"], target: .init(session_local_id: "fixture-0"), waiting_on: "user",
+            since: stamp, state: .open, updatedAt: stamp)
+        try JSONEncoder().encode(InboxDocument(schema: 2, updatedAt: stamp, asks: [ask]))
+            .write(to: inboxDirectory.appendingPathComponent("asks.json"))
+        await AnswerInbox.shared.refresh()
+        guard AnswerInbox.shared.snapshot.asks.map(\.id) == [ask.id] else {
+            XCTFail("Only the declared public inbox fixture may be rendered"); return
+        }
+        let sent = await AnswerInbox.shared.send(ask, kind: .answer, answer: ask.options[0])
+        XCTAssertFalse(sent, "Snapshot clicks must never send a real answer")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inboxDirectory.appendingPathComponent("outbox").path))
+        AnswerInbox.shared.actionError = nil
+        let vm = DashboardViewModel()
+        vm.playback.recentLines = [.init(category: "pulsar", text: "The sample layout is ready.")]
+        let store = try makeStore(fixture: "3", missions: true)
+        let slack = SlackWebModel(), setup = SetupModel()
+        let modules = ModuleLayoutStore.shared
+        for isDark in [false, true] {
+            dark = isDark
+            modules.apply(.default); modules.hide(.chat); modules.hide(.slack)
+            let size = CGSize(width: 1280, height: 800)
+            let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+            try await capture(window, surface: "modules-native-default", size: size, fixture: "Default; web modules explicitly hidden; native Missions + map")
+            modules.toggleCollapse(.cast)
+            try await settle(window)
+            try await capture(window, surface: "modules-native-cast", size: size, fixture: "Cast + transcript opened in its existing column")
+            modules.expand(.map)
+            try await settle(window)
+            let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
+            XCTAssertEqual(workspace.modules[.map]?.frame, workspace.bounds.insetBy(dx: 8, dy: 8))
+            try await capture(window, surface: "modules-native-expanded-map", size: size, fixture: "Same retained native map expanded")
+            modules.expand(nil)
+            dispose(window)
+            let updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
+            let settingsSize = CGSize(width: 620, height: 680)
+            let settings = try await mount(SettingsView(viewModel: vm, updater: updater, store: store), size: settingsSize)
+            try await capture(settings, surface: "settings-native-general", size: settingsSize, fixture: "Single Settings content; generic connected fixture")
+            dispose(settings)
+        }
+        XCTAssertEqual(entries.count, 8)
+        print("NATIVE_MODULE_SNAPSHOTS: \(entries.count) at \(destination.path)")
+    }
+
     /// This branch has Connect to Claude, not a separate CLI connection wizard.
     /// The fake runner supplies the result of the CLI probe; no Process is launched.
     private struct FakeCLIRunner {
@@ -285,7 +350,7 @@ final class UISnapshotHarness: XCTestCase {
         if titled { window.setFrame(CGRect(origin: OffscreenTestWindow.origin, size: size), display: true) }
         else { window.setContentSize(size) }
         try await settle(window)
-        for web in descendants(host).compactMap({ $0 as? WKWebView }) {
+        for web in descendants(host).compactMap({ $0 as? WKWebView }) where !web.isHiddenOrHasHiddenAncestor {
             XCTAssertFalse(web.configuration.websiteDataStore.isPersistent)
             guard checkedWebViews.insert(ObjectIdentifier(web)).inserted else { continue }
             let deadline = Date().addingTimeInterval(10)

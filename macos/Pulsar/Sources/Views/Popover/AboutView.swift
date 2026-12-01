@@ -17,33 +17,33 @@ struct AboutView: View {
 
                 Text("by Orbit AI")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
 
                 Text("Menu-bar voice narrator for macOS")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
 
                 Text(versionLabel)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
             }
 
             VStack(spacing: 10) {
                 Text("Pulsar speaks completion updates from Claude Code and Codex using Kokoro, an on-device neural voice. Speech stays on this Mac; model downloads and update links use the network.")
                     .font(.callout)
                     .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
 
                 Link(destination: repositoryURL) {
                     Label("GitHub Repository", systemImage: "link")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryButtonStyle())
 
                 HStack(spacing: 6) {
                     orbitLogoImage
                         .frame(width: 14, height: 14)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.textSecondary)
                     Link("yourorbit.team", destination: orbitURL)
                         .font(.callout)
                 }
@@ -51,7 +51,7 @@ struct AboutView: View {
                 HStack(spacing: 4) {
                     Text("Forked from")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.textSecondary)
                     Link("speak", destination: upstreamURL)
                         .font(.caption)
                 }
@@ -61,7 +61,7 @@ struct AboutView: View {
 
             Text(copyrightLabel)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.textSecondary)
                 .multilineTextAlignment(.center)
         }
         .padding(24)

@@ -333,7 +333,7 @@ final class HotfixTests: XCTestCase {
         XCTAssertFalse(bar.contains("recentLines.reversed()"))
         XCTAssertFalse(bar.contains("Button(\"Latest\")"))
         XCTAssertTrue(bar.contains(".move(edge: .top)"))
-        XCTAssertTrue(bar.contains("? 28 : 32"))
+        XCTAssertTrue(bar.contains("? 24 : 32"))
         XCTAssertTrue(bar.contains("rows(collapsed: collapsedSessions)"))
         XCTAssertTrue(bar.contains(".task { await viewModel.playback.loadSpokenHistory() }"))
     }

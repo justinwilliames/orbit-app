@@ -15,13 +15,13 @@ struct SegmentedNav<Selection: Hashable>: View {
                 Button { selection = item.0 } label: {
                     HStack(spacing: DesignTokens.Space.xs) {
                         Text(item.1)
-                        if item.2 > 0 { Chip(text: "\(item.2)") }
+                        Chip(text: "\(item.2)").frame(width: 36).opacity(item.2 > 0 ? 1 : 0)
                     }
-                    .pulsarText(.label)
+                    .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, DesignTokens.Space.sm)
-                    .frame(height: DesignTokens.Layout.controlHeight)
+                    .frame(width: 148, height: DesignTokens.Layout.controlHeight)
                     .background(selected ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
                     .overlay {
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
@@ -29,12 +29,12 @@ struct SegmentedNav<Selection: Hashable>: View {
                     }
                     .overlay(alignment: .bottom) {
                         // Selection remains distinct from AppKit's keyboard focus ring.
-                        Rectangle().fill(selected && colorScheme == .dark ? DesignTokens.accent : .clear)
+                        Rectangle().fill(selected ? DesignTokens.accent : .clear)
                             .frame(height: DesignTokens.Layout.selection)
                             .padding(.horizontal, DesignTokens.Space.sm)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GhostButtonStyle())
                 .focused($focused, equals: item.0)
                 .onKeyPress(.leftArrow) { move(-1); return .handled }
                 .onKeyPress(.rightArrow) { move(1); return .handled }
@@ -65,20 +65,27 @@ private struct ControlButton: View {
     var selected = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
 
     var body: some View {
         configuration.label
-            .pulsarText(.label)
+            .font(.system(size: 12, weight: .medium))
             .padding(.horizontal, DesignTokens.Space.sm)
-            .frame(height: 28)
+            .frame(minWidth: 28, minHeight: 28)
             .foregroundStyle(kind == .primary ? .white : selected ? DesignTokens.accentText : DesignTokens.text)
-            .background(kind == .primary ? DesignTokens.primaryButtonFill : selected ? DesignTokens.accentTint : kind == .secondary ? DesignTokens.fill : .clear,
+            .background(kind == .primary ? DesignTokens.primaryButtonFill : selected ? DesignTokens.accentTint : kind == .secondary || hovered ? DesignTokens.fill : .clear,
                         in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
             .overlay {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
                     .strokeBorder(selected ? DesignTokens.accent : kind == .secondary ? DesignTokens.border : .clear,
                                   lineWidth: selected ? 2 : 1)
             }
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
+                    .fill((kind == .primary ? Color.white : DesignTokens.text).opacity(hovered && enabled ? 0.06 : 0))
+                    .allowsHitTesting(false)
+            }
+            .onHover { hovered = $0 }
             .focusEffectDisabled(false)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(enabled ? 1 : 0.5)
@@ -93,9 +100,12 @@ struct SecondaryButtonStyle: ButtonStyle {
     var selected = false
     func makeBody(configuration: Configuration) -> some View { ControlButton(configuration: configuration, kind: .secondary, selected: selected) }
 }
-struct GhostButtonStyle: ButtonStyle {
+struct IconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { ControlButton(configuration: configuration, kind: .ghost) }
 }
+
+/// Compatibility name for existing quiet actions; all use the icon/quiet role.
+typealias GhostButtonStyle = IconButtonStyle
 
 struct StatusDot: View {
     let color: Color

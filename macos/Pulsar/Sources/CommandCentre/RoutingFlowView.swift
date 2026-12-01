@@ -9,10 +9,11 @@ struct RoutingFlowView: View {
     @ObservedObject var store: AgentMapStore
     var open: (AgentNode) -> Void = { SessionLink.open($0) }
     @State private var snapshot = RoutingFlowSnapshot()
+    @Environment(\.webPanelVisible) private var moduleVisible
     @State private var mounted = false
     @State private var windowVisible = false
 
-    private var visible: Bool { mounted && windowVisible }
+    private var visible: Bool { mounted && windowVisible && moduleVisible }
 
     var body: some View {
         ClaudeConnectionGate(connection: connection, feature: .commandCentre) { connectedContent }

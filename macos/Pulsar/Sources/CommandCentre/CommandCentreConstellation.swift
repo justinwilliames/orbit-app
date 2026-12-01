@@ -242,7 +242,7 @@ struct CommandCentreConstellation: View {
                         }
                         .accessibilityHidden(true).allowsHitTesting(false)
                         ForEach(swarm.sprites, id: \.flight.drone.id) { sprite in
-                            FaceView(category: DroneRegistry.assignedCategory(id: sprite.flight.drone.id, explicit: sprite.flight.drone.category), size: max(40, sprite.diameter))
+                            FaceView(category: DroneRegistry.assignedCategory(id: sprite.flight.drone.id, explicit: sprite.flight.drone.category), size: DesignTokens.FaceSize.nearest(sprite.diameter))
                                 .position(sprite.position(at: playback.time(at: timeline.date), reduceMotion: reduceMotion))
                                 .opacity(sprite.opacity(at: playback.time(at: timeline.date), reduceMotion: reduceMotion))
                                 .allowsHitTesting(false)
@@ -255,7 +255,7 @@ struct CommandCentreConstellation: View {
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         CommandCentreSessionCard(source: cardSource(source), status: source.status ?? status(details[source.id]),
                                        size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight), displayTitle: titles[source.id])
-                    }.buttonStyle(.plain).position(geometry.points[index]).zIndex(2)
+                    }.buttonStyle(GhostButtonStyle()).position(geometry.points[index]).zIndex(2)
                         .accessibilityLabel(accessibilityLabel(source))
                 }
                 seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator).zIndex(10)
@@ -315,9 +315,9 @@ struct CommandCentreConstellation: View {
                 else if let node = details[satellite.source.id] { open(node) }
                 else { SessionLink.open(satellite.source.openRef) }
             } label: {
-                FaceView(category: satellite.source.droneCategory ?? DroneRegistry.assignedCategory(id: satellite.source.id, title: satellite.source.label), size: 40)
+                FaceView(category: satellite.source.droneCategory ?? DroneRegistry.assignedCategory(id: satellite.source.id, title: satellite.source.label), size: 32)
                     .overlay { if satellite.overflow > 0 { Text("+\(satellite.overflow)").font(.system(size: 9, weight: .semibold)).padding(2).background(DesignTokens.cardSurface, in: Capsule()) } }
-            }.buttonStyle(.plain).position(satellite.position(at: time, reduceMotion: reduceMotion))
+            }.buttonStyle(GhostButtonStyle()).position(satellite.position(at: time, reduceMotion: reduceMotion))
                 .help(satellite.title).accessibilityLabel(satellite.title + ". " + droneNames(sessionID: satellite.source.id))
         }
     }
@@ -373,7 +373,7 @@ struct CommandCentreConstellation: View {
                                 Text("Last activity " + Date(timeIntervalSince1970: node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened)).pulsarText(.label)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(accessibilityLabel(source))
+                    }.buttonStyle(GhostButtonStyle()).accessibilityLabel(accessibilityLabel(source))
                 }
             }.padding(16)
         }.background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12))
@@ -427,7 +427,7 @@ struct CommandCentreSessionCard: View {
     }
     var body: some View {
         HStack(spacing: 6) {
-            FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 40 : 32)
+            FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 24 : 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).truncationMode(.tail)
                 if source.isHeadless { HeadlessSessionTag() }

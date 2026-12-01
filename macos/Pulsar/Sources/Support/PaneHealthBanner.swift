@@ -18,7 +18,7 @@ struct PaneHealthBanner: View {
             }
             Spacer()
             if let updatedAt { Text(LiveFreshness.label(updatedAt)) }
-        }.font(.caption).foregroundStyle(.secondary).padding(6)
+        }.font(.caption).foregroundStyle(DesignTokens.textSecondary).padding(6)
     }
 }
 

@@ -50,6 +50,21 @@ final class PulsarSpawnTests: XCTestCase {
         """
         try script.write(to: fixture.cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.cli.path)
+        if resumeFails {
+            // The production probe catches immediate failures. A shell fixture exits
+            // immediately even when starting a Python interpreter takes over 100 ms.
+            let python = home.appendingPathComponent("bin/fake-claude.py")
+            try script.write(to: python, atomically: true, encoding: .utf8)
+            let wrapper = """
+            #!/bin/sh
+            if [ "$1" = "-p" ] && [ "$2" = "--resume" ]; then
+                printf '%s\\n' '["-p","--resume","--permission-mode","acceptEdits"]' >> "\(home.path)/argv.jsonl"
+                exit 1
+            fi
+            exec /usr/bin/python3 "\(python.path)" "$@"
+            """
+            try wrapper.write(to: fixture.cli, atomically: true, encoding: .utf8)
+        }
         let open = home.appendingPathComponent("bin/open")
         try "#!/bin/sh\necho unexpected-open >> \"\(home.path)/open-calls\"\nexit 1\n".write(to: open, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: open.path)
@@ -60,9 +75,14 @@ final class PulsarSpawnTests: XCTestCase {
         var stdout: Pipe
         var stderr: Pipe
         func finish() async throws -> (Int32, String, String) {
-            await Task.detached {
-                process.waitUntilExit()
-                return (process.terminationStatus,
+            let deadline = Date().addingTimeInterval(40)
+            while process.isRunning && Date() < deadline { try await SafeSleep.sleep(.milliseconds(5)) }
+            guard !process.isRunning else {
+                process.terminate()
+                throw NSError(domain: "PulsarTests.fixture-process-timeout", code: 1)
+            }
+            return await Task.detached {
+                (process.terminationStatus,
                         String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self),
                         String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
             }.value
@@ -100,6 +120,21 @@ final class PulsarSpawnTests: XCTestCase {
     private func calls(_ fixture: Fixture) throws -> [[String]] {
         try String(contentsOf: fixture.home.appendingPathComponent("argv.jsonl"), encoding: .utf8)
             .split(separator: "\n").map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+    }
+    /// Headless launch acknowledges process creation; the fake child may not have
+    /// written its argv yet. Wait for that evidence before asserting or indexing it.
+    private func waitForCalls(_ fixture: Fixture, count: Int) async throws -> [[String]] {
+        let deadline = Date().addingTimeInterval(3)
+        repeat {
+            if let observed = try? calls(fixture), observed.count >= count { return observed }
+            try await SafeSleep.sleep(.milliseconds(5))
+        } while Date() < deadline
+        let observed = (try? calls(fixture)) ?? []
+        guard observed.count >= count else {
+            XCTFail("Fake CLI recorded \(observed.count) calls; expected \(count)")
+            throw NSError(domain: "PulsarTests.fixture", code: 1)
+        }
+        return observed
     }
     private func records(_ fixture: Fixture) throws -> [LaunchedSession] {
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
@@ -144,7 +179,7 @@ final class PulsarSpawnTests: XCTestCase {
         let deadline = modified.addingTimeInterval(2)
         repeat {
             let snapshot = await live.snapshot()
-            if snapshot.live.contains(where: { $0.cliSessionId == id && $0.title == "Repair routing" }) {
+            if snapshot.live.contains(where: { $0.cliSessionId == id && $0.title == "Repair routing" && $0.parentId == "parent-session" && $0.mission != nil }) {
                 XCTAssertLessThan(Date().timeIntervalSince(modified), 2)
                 return snapshot
             }
@@ -160,7 +195,7 @@ final class PulsarSpawnTests: XCTestCase {
         let running = try spawn(fixture, mission: "new", worktree: "no")
         let reply = try await response(running)
         try verify(fixture, reply: reply, route: "headless")
-        let calls = try calls(fixture)
+        let calls = try await waitForCalls(fixture, count: 2)
         XCTAssertEqual(calls.map { $0[0] }, ["-p", "-p"])
         XCTAssertEqual(Array(calls[0].prefix(4)), ["-p", "Reply with exactly: READY", "--output-format", "json"])
         XCTAssertEqual(calls[1][1], "--resume")
@@ -245,7 +280,8 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertEqual(result["status"] as? String, "started")
         await launcher.processPending(enabled: false)
         let queued = await launcher.queuedRequests(); XCTAssertEqual(queued.count, 1)
-        XCTAssertEqual(try calls(fixture).count, 2)
+        let recorded = try await waitForCalls(fixture, count: 2)
+        XCTAssertEqual(recorded.count, 2)
     }
     func testOfflineRollingHourCapAndInvalidInputNeverInvokeCLI() async throws {
         let fixture = try fixture()
@@ -267,7 +303,8 @@ final class PulsarSpawnTests: XCTestCase {
         let replies = try await [response(first), response(second)]
         XCTAssertEqual(replies.compactMap { $0["route"] as? String }.sorted(), ["headless", "queued"])
         XCTAssertEqual(try records(fixture).count, 1)
-        XCTAssertEqual(try calls(fixture).count, 2)
+        let recorded = try await waitForCalls(fixture, count: 2)
+        XCTAssertEqual(recorded.count, 2)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.queue.path).filter { $0.hasSuffix(".result.json") }.count, 2)
     }
     func testMissingCLIReportsAppCannotLaunchAndAcknowledgesFailure() async throws {
@@ -351,7 +388,8 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertTrue(reason.contains("Headless resume failed"), reason)
         let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: fixture.home, path: fixture.cli.deletingLastPathComponent().path))
         await SessionLauncher(home: fixture.home, cli: cli).processPending(enabled: true)
-        XCTAssertEqual(try calls(fixture).count, 2)
+        let recorded = try await waitForCalls(fixture, count: 2)
+        XCTAssertEqual(recorded.count, 2)
         XCTAssertEqual(try records(fixture).first?.confirmed, false)
     }
 }

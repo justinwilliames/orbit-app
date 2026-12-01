@@ -208,7 +208,7 @@ struct OnboardingView: View {
                     Button("Run again") {
                         model.runAgain(step)
                         check(step)
-                    }.buttonStyle(.borderless)
+                    }.buttonStyle(GhostButtonStyle())
                 }
             }
             Text(detail(step)).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
@@ -218,7 +218,7 @@ struct OnboardingView: View {
             }
             actions(step)
             if step.optional {
-                Button("Skip") { model.skip(step) }.buttonStyle(.borderless)
+                Button("Skip") { model.skip(step) }.buttonStyle(GhostButtonStyle())
                     .disabled(model.requesting.contains(step))
             }
         }
