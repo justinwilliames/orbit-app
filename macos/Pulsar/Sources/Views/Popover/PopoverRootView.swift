@@ -70,6 +70,7 @@ struct PopoverRootView: View {
             header
             DaemonRecoveryBanner()
             commandCentreButton
+            VoiceChatMenuItem().padding(.horizontal, 16).padding(.bottom, 4)
             tabPicker
             tabContent
             orbitFooter

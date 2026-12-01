@@ -12,6 +12,8 @@ struct AgentBar: View {
     let viewModel: DashboardViewModel
     @ObservedObject var sessions: LiveSessionStore
     @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var talk = VoiceChatService.shared.talk
+    @ObservedObject private var meeting = MeetingAutoMute.shared
     @ObservedObject private var connection = ClaudeConnection.shared
     @AppStorage("agentBar.expanded") private var expanded = true
     @AppStorage("agentBar.width") private var width = 300.0
@@ -89,6 +91,9 @@ struct AgentBar: View {
                 amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
                 portraitManager: viewModel.portraitManager, animated: windowVisible && viewModel.playback.isPlaying)
             Text(speakerName).font(.headline).foregroundStyle(color)
+            if talk.isListening { Label("Listening", systemImage: "mic.fill").font(.caption) }
+            if meeting.isMuted { Text("Muted · in a meeting").font(.caption) }
+            if let notice = talk.notice { Text(notice).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled) }
             Text(category == "command-centre" ? "Router" : DroneRegistry.role(for: category))
                 .font(.caption).foregroundStyle(color)
         }.padding(12)
@@ -120,6 +125,7 @@ struct AgentBar: View {
                                         Text(SpokenHistory.timeLabel(line.timestamp, now: clock.date))
                                             .font(.caption2).foregroundStyle(.secondary)
                                     }
+                                    if let status = line.status { Text(status).font(.caption2).foregroundStyle(.secondary) }
                                     Text(viewModel.playback.isPlaying && line.id == viewModel.playback.currentId
                                          ? viewModel.playback.revealedText : line.text)
                                         .font(.system(size: 13)).textSelection(.enabled)

@@ -30,6 +30,7 @@ struct SettingsView: View {
                 Divider()
                 recoveryBanners
                 voiceSection
+                VoiceChatSettingsView()
                 // Apple-Silicon-only: on Intel the whole section is absent, not
                 // greyed out — see KokoroVoiceClient.isSupported.
                 if KokoroVoiceClient.isSupported {

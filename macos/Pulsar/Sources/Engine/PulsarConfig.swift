@@ -35,10 +35,15 @@ final class PulsarConfig: @unchecked Sendable {
 
     private let lock = NSLock()
     private var _config: [String: String] = [:]
+    private var meetingMuted = false
+    var isMeetingMuted: Bool { lock.withLock { meetingMuted } }
+    func setMeetingMuted(_ value: Bool) { lock.withLock { meetingMuted = value } }
 
     // MARK: - Init
 
-    private init() {
+    private let fixedStorageRoot: URL?
+    init(storageRoot: URL? = nil) {
+        fixedStorageRoot = storageRoot
         reload()
     }
 
@@ -72,6 +77,10 @@ final class PulsarConfig: @unchecked Sendable {
     ///
     /// Directory is created on first access (best-effort).
     var storageRoot: URL {
+        if let fixedStorageRoot {
+            try? FileManager.default.createDirectory(at: fixedStorageRoot, withIntermediateDirectories: true)
+            return fixedStorageRoot
+        }
         if UISnapshotMode.enabled { return UISnapshotMode.isolatedHome }
         // Dev override wins.
         if let env = ProcessInfo.processInfo.environment["PULSAR_STORAGE"],
@@ -125,7 +134,7 @@ final class PulsarConfig: @unchecked Sendable {
 
     var isMuted: Bool {
         let val = lock.withLock { _config["PULSAR_MUTED"] } ?? "0"
-        return voiceScope == .mute || ["1", "true", "yes", "on"].contains(val.lowercased())
+        return isMeetingMuted || voiceScope == .mute || ["1", "true", "yes", "on"].contains(val.lowercased())
     }
 
     /// Whether Potty Mouth mode is on. Default OFF (Polite). When ON, canon

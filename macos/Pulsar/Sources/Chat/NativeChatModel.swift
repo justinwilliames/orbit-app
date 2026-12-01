@@ -51,6 +51,9 @@ final class NativeChatModel: ObservableObject {
     private var connected = false
     private var generation = UUID()
     private var assistantIndex: Int?
+    private var turnStart = 0
+    private var voiceReply: ((String) -> Void)?
+    private var queuedVoiceReplies: [((String) -> Void)?] = []
     private var blockTools: [Int: String] = [:]
     private var submittedAt: UInt64?
     private var eventAt: UInt64?
@@ -72,11 +75,17 @@ final class NativeChatModel: ObservableObject {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         draft = ""
-        if busy { queued.append(text); return }
+        if busy { queued.append(text); queuedVoiceReplies.append(nil); return }
         submit(text)
     }
-    private func submit(_ text: String) {
-        guard let executable = resolve() else { status = "Install Claude Code in Settings."; draft = text; return }
+    func sendVoiceText(_ text: String, reply: @escaping (String) -> Void) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if busy { queued.append(text); queuedVoiceReplies.append(reply); return }
+        submit(text, voiceReply: reply)
+    }
+    private func submit(_ text: String, voiceReply: ((String) -> Void)? = nil) {
+        guard let executable = resolve() else { status = "Install Claude Code in Settings."; stage(text); return }
+        self.voiceReply = voiceReply; turnStart = entries.count
         entries.append(ChatEntry(kind: .user, text: text))
         busy = true; status = "Working · Esc to interrupt"
         assistantIndex = nil; blockTools = [:]
@@ -164,11 +173,15 @@ final class NativeChatModel: ObservableObject {
             cancelPermission(id)
         } else if type == "result" {
             sessionID = object["session_id"] as? String ?? sessionID
+            guard busy else { return } // A duplicate result must not speak twice.
+            let completedReply = entries.dropFirst(turnStart).last { $0.kind == .assistant }?.text ?? ""
+            let completion = voiceReply; voiceReply = nil
             denyPending()
             busy = false
+            if object["is_error"] as? Bool != true, !completedReply.isEmpty { completion?(completedReply) }
             status = object["is_error"] as? Bool == true ? "Claude ended the turn with an error." : "Ready"
             assistantIndex = nil
-            if !queued.isEmpty { submit(queued.removeFirst()) }
+            if !queued.isEmpty { submit(queued.removeFirst(), voiceReply: queuedVoiceReplies.removeFirst()) }
         }
     }
     private func appendText(_ text: String) {
@@ -243,13 +256,13 @@ final class NativeChatModel: ObservableObject {
     }
     func interrupt() {
         guard busy else { return }
-        queued = []; denyPending()
+        queued = []; queuedVoiceReplies = []; voiceReply = nil; denyPending()
         do { try transport.interrupt(); status = "Interrupt requested" }
         catch { fail("Claude was stopped. Send a message to resume.") }
     }
     func disconnect() {
         denyPending(); transport.stop(); reader?.cancel(); reader = nil
-        generation = UUID(); connected = false; busy = false; queued = []; status = "Paused · send to resume"
+        generation = UUID(); connected = false; busy = false; queued = []; queuedVoiceReplies = []; voiceReply = nil; status = "Paused · send to resume"
     }
     func newConversation() {
         disconnect(); sessionID = nil; entries = []; draft = ""; status = "Ready"
@@ -263,6 +276,6 @@ final class NativeChatModel: ObservableObject {
         // Closing the pipe denies any unanswered request; never retry an approval.
         for id in Array(permissionTasks.keys) { cancelPermission(id) }
         transport.stop(); reader?.cancel(); reader = nil; generation = UUID()
-        connected = false; busy = false; queued = []; status = message
+        connected = false; busy = false; queued = []; queuedVoiceReplies = []; voiceReply = nil; status = message
     }
 }

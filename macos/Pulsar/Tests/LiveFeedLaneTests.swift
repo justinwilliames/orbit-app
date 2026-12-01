@@ -242,8 +242,14 @@ final class LiveFeedLaneTests: XCTestCase {
         watchdog.start(); defer { watchdog.stop() }
         // Deliberately block this test process's main thread; the sampler must
         // interrupt it and report the test stack, not its own background stack.
-        Thread.sleep(forTimeInterval: 6.3)
         let folder = root.appendingPathComponent(".claude/pulsar/crashes")
+        let deadline = Date().addingTimeInterval(12)
+        // Keep the main thread stalled until the utility timer has actually captured
+        // it. A fixed delay can finish before the sampler runs on a busy build host.
+        while Date() < deadline {
+            if let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil), !files.isEmpty { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         XCTAssertEqual(files.count, 1)
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601

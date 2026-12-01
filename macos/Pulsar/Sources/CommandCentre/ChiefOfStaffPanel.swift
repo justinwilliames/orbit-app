@@ -53,6 +53,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published private(set) var pasteNotice: String?
     @Published private(set) var contextSessionId: String?
     private var pendingContext: String?
+    @Published private(set) var pendingVoiceDraft: String?
+    private var voiceReplyTask: Task<Void, Never>?
     private(set) var documentGeneration = 0
 
     func openSession(_ url: URL) {
@@ -97,6 +99,44 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     private var chatActivityID = UUID().uuidString
     private var chatTitle = "Session"
+
+    /// Insert only, without activating a window, changing accounts or clicking Send.
+    func stageVoiceText(_ text: String, reply: @escaping (String) -> Void) async -> String? {
+        do { try await ComposerCoordinator.shared.acquire() } catch { return "Voice draft wasn't inserted. Try again." }
+        defer { ComposerCoordinator.shared.release() }
+        guard let webView, !webView.isLoading, let url = webView.url, url == sessionURL, Self.isClaude(url),
+              !Self.isSignInPage(url) else {
+            pendingVoiceDraft = [pendingVoiceDraft, text].compactMap { $0 }.joined(separator: "\n")
+            return "Voice draft retained — open Orchestrator, then choose Insert voice draft."
+        }
+        let generation = documentGeneration
+        let baseline = WebVoiceReply.Snapshot(try? await webView.evaluateJavaScript(WebVoiceReply.snapshotScript))
+        let inserted = try? await webView.evaluateJavaScript(OrchestratorComposer.insertion(text)) as? String
+        guard inserted == "inserted", generation == documentGeneration, webView.url == url else {
+            pendingVoiceDraft = [pendingVoiceDraft, text].compactMap { $0 }.joined(separator: "\n")
+            return "Voice draft retained — check the composer, then choose Insert voice draft."
+        }
+        // Replacing an unsent voice draft's watch prevents two spoken summaries for one turn.
+        voiceReplyTask?.cancel()
+        if let baseline {
+            voiceReplyTask = Task { [weak self, weak webView] in
+                var watch = WebVoiceReply(text: text, baseline: baseline)
+                while !Task.isCancelled {
+                    do { try await SafeSleep.sleep(.seconds(1)) } catch { return }
+                    guard let self, let webView, self.webView === webView,
+                          self.documentGeneration == generation, webView.url == url, self.sessionURL == url else { return }
+                    guard let snapshot = WebVoiceReply.Snapshot(try? await webView.evaluateJavaScript(WebVoiceReply.snapshotScript)) else { continue }
+                    if let text = watch.update(snapshot, now: Date()) { reply(text); return }
+                }
+            }
+        }
+        return "Voice draft inserted — review and send in Orchestrator chat."
+    }
+    func insertPendingVoiceDraft() {
+        guard let text = pendingVoiceDraft else { return }
+        pendingVoiceDraft = nil
+        Task { pasteNotice = await stageVoiceText(text) { VoiceChatService.shared.enqueueReply($0) } }
+    }
 
     func accept(_ context: String, sessionId: String, title: String = "Session") {
         if NativeChatSettings.enabled() {
@@ -392,6 +432,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     /// Clears only this panel's store; Slack's sign-in is untouched.
     func signOut() {
+        voiceReplyTask?.cancel(); voiceReplyTask = nil
         guard !signingOut else { return }
         signingOut = true
         signInGeneration += 1
@@ -711,6 +752,12 @@ struct ChiefOfStaffPanel: View {
         VStack(spacing: 0) {
             PaneHealthBanner(pane: "Claude", signedIn: model.signedIn, failed: model.needsReconnect,
                 offline: model.offline, updatedAt: model.lastSuccessfulLoad) { model.goHome() }
+            if let draft = model.pendingVoiceDraft {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(draft).pulsarText(.label).textSelection(.enabled)
+                    Button("Insert voice draft") { model.insertPendingVoiceDraft() }
+                }.padding(10)
+            }
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)

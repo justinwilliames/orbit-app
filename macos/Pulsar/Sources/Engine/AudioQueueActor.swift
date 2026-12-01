@@ -201,6 +201,7 @@ struct HistoryItem: Sendable {
     /// through history so a replayed line still knows where it came from.
     let session: String?
     let sessionRef: String?
+    var status: String? = nil
 }
 
 struct QueueStatusSnapshot: Encodable, Sendable {
@@ -249,6 +250,7 @@ struct QueueStatusHistorySnapshot: Encodable, Sendable {
     let failed: Bool
     /// Session name the line was spoken from (nil = unattributed).
     let session: String?
+    var status: String? = nil
 }
 
 /// Single-resume guard for a process-wait continuation. `Process.termination-
@@ -319,6 +321,13 @@ actor AudioQueueActor {
     private var currentPlayer: ClockedAudioPlayer?
     private var playbackGeneration = 0
     private var currentEntry: AudioEntry?
+    private var meetingRecorded = Set<String>()
+    private let meetingTranscript: @Sendable (AudioEntry) -> Void
+    init(meetingTranscript: @escaping @Sendable (AudioEntry) -> Void = { entry in
+        DaemonAuth.appendSpeechRecord(text: entry.fullText.isEmpty ? entry.text : entry.fullText,
+            rawCategory: entry.agentCategory, resolvedCategory: DroneRegistry.resolvedCategory(entry.agentCategory),
+            coerced: false, voice: VoiceEngine.voice(forAgent: entry.agentCategory), id: entry.id, status: "muted (meeting)")
+    }) { self.meetingTranscript = meetingTranscript }
 
     // Keyed by entry ID. Populated for nil-audioURL entries on enqueue;
     // resumed by markReady/markFailed.
@@ -825,6 +834,10 @@ actor AudioQueueActor {
     /// appending — making the long-documented `--priority` flag actually true.
     /// Never touches `currentEntry`; a playing line is never pre-empted.
     func enqueue(_ entry: AudioEntry) -> Int? {
+        if PulsarConfig.shared.isMeetingMuted {
+            Task { await recordMeetingMuted(entry) }
+            return nil
+        }
         // Self-clear before the cap check: drop any waiting entries that have
         // sat unplayed too long, so a stuck/backed-up queue never permanently
         // blocks future lines.
@@ -980,6 +993,32 @@ actor AudioQueueActor {
         }
     }
 
+    /// Consume meeting-muted lines into text history. Never synthesize or replay them later.
+    func recordMeetingMuted(_ entry: AudioEntry) async {
+        guard meetingRecorded.insert(entry.id).inserted else { return }
+        var item = recordHistory(entry: entry, duration: nil, failed: false)
+        item.status = "muted (meeting)"
+        if let index = history.lastIndex(where: { $0.id == entry.id }) { history[index].status = item.status }
+        meetingTranscript(entry)
+        if meetingRecorded.count > maxHistory * 2 { meetingRecorded = Set(history.map(\.id)) }
+        var payload = historyPayload(for: item, type: "speak"); payload["status"] = item.status
+        await broadcaster.broadcast(event: "history_update", json: jsonString(payload))
+    }
+    func muteForMeeting() async {
+        guard PulsarConfig.shared.isMeetingMuted else { return }
+        let player = currentPlayer
+        player?.fadeOut()
+        let pending = queue; queue.removeAll()
+        if let currentEntry { await recordMeetingMuted(currentEntry) }
+        for entry in pending { discardResolved(id: entry.id); await recordMeetingMuted(entry) }
+        // Wake an in-flight synthesis wait so it can retire without holding the worker.
+        for (id, continuation) in readyContinuations { readyContinuations.removeValue(forKey: id); continuation.resume() }
+        if player != nil { try? await SafeSleep.sleep(.milliseconds(150)) }
+        player?.stop()
+        // Invalidate work that was probing or waiting before the meeting arrived.
+        playbackGeneration += 1
+    }
+
     /// Re-arm the worker after an unmute if lines were held through the mute.
     func resumeAfterUnmute() {
         guard !queue.isEmpty, !workerRunning else { return }
@@ -1055,7 +1094,8 @@ actor AudioQueueActor {
                 duration: $0.duration,
                 type: "speak",
                 failed: $0.failed,
-                session: $0.session
+                session: $0.session,
+                status: $0.status
             )
         }
 
@@ -1239,6 +1279,9 @@ actor AudioQueueActor {
     /// the staleness window must still self-clear via the progress-gated purge
     /// rather than replay a stale backlog after lunch (see `muteNow`).
     private func holdIfMuted(_ entry: AudioEntry, stage: String) -> Bool {
+        if PulsarConfig.shared.isMeetingMuted {
+            Task { await recordMeetingMuted(entry) }; return true
+        }
         guard PulsarConfig.shared.isMuted else { return false }
         queue.insert(entry, at: 0)
         NSLog("[AudioQueue] ⏸ \(stage) \(entry.id) HELD for unmute — muted, \(queue.count) line(s) waiting")
@@ -1369,7 +1412,7 @@ actor AudioQueueActor {
         // so /history/replay works for EVERY played line — not just the
         // cache-eligible canon that lands in the phrase cache. Reaching here
         // means playback succeeded (the failed branch returned above).
-        retainHistoryAudio(id: entry.id, sourceURL: audioURL)
+        if !meetingRecorded.contains(entry.id) { retainHistoryAudio(id: entry.id, sourceURL: audioURL) }
 
         // Clean up temp files only — leave phrase-cache files intact.
         let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory()).standardized.path
@@ -1378,6 +1421,7 @@ actor AudioQueueActor {
         }
 
         await broadcastIdleIfQueueEmpty()
+        if meetingRecorded.contains(entry.id) { return }
         let historyItem = recordHistory(entry: entry, duration: effectiveDuration, failed: failed)
         await broadcaster.broadcast(
             event: "history_update",
@@ -1442,6 +1486,7 @@ actor AudioQueueActor {
             "agent": item.agent as Any,
             "session": item.session as Any,
             "session_ref": item.sessionRef as Any,
+            "status": item.status as Any,
         ]
     }
 

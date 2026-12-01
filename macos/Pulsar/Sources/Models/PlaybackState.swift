@@ -10,6 +10,7 @@ final class PlaybackState {
         let text: String
         var sessionRef: String? = nil
         var sessionTitle: String? = nil
+        var status: String? = nil
     }
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
@@ -34,15 +35,22 @@ final class PlaybackState {
         for line in history {
             if let index = merged.firstIndex(where: { $0.id == line.id }) {
                 merged[index].timestamp = line.timestamp
+                if let status = line.status { merged[index].status = status }
                 continue
             }
-            merged.append(SpokenLine(id: line.id, timestamp: line.timestamp, category: line.category, text: line.text, sessionRef: line.sessionRef, sessionTitle: line.sessionTitle))
+            merged.append(SpokenLine(id: line.id, timestamp: line.timestamp, category: line.category, text: line.text, sessionRef: line.sessionRef, sessionTitle: line.sessionTitle, status: line.status))
         }
         // Stable ordering preserves legacy log order when old records have no timestamp.
         recentLines = Array(merged.enumerated().sorted {
             if $0.element.timestamp != $1.element.timestamp { return $0.element.timestamp > $1.element.timestamp }
             return $0.offset < $1.offset
         }.prefix(50).map(\.element))
+    }
+    func recordMeetingLine(id: String, text: String, category: String?, session: String?, sessionRef: String?) {
+        recentLines.removeAll { $0.id == id }
+        recentLines.insert(SpokenLine(id: id, timestamp: Date(), category: Self.resolvedCategory(category), text: text,
+            sessionRef: sessionRef, sessionTitle: session, status: "muted (meeting)"), at: 0)
+        recentLines = Array(recentLines.prefix(50))
     }
     var isPlaying = false
     var currentVoice: String?

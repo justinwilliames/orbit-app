@@ -14,6 +14,11 @@ struct PulsarApp: App {
             MenuBarLabel(viewModel: appDelegate.viewModel, store: appDelegate.agentStore)
         }
         .menuBarExtraStyle(.window)
+        .commands {
+            CommandMenu("Voice") {
+                VoiceChatMenuItem()
+            }
+        }
     }
 }
 
@@ -24,11 +29,18 @@ private struct MenuBarLabel: View {
     let viewModel: DashboardViewModel
     @ObservedObject var store: AgentMapStore
     @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var talk = VoiceChatService.shared.talk
+    @ObservedObject private var meeting = MeetingAutoMute.shared
 
     var body: some View {
         let needs = inbox.snapshot.needsYou.count
         HStack(spacing: 3) {
-            if viewModel.playback.isPlaying {
+            if talk.isListening {
+                Image(systemName: "mic.fill").accessibilityLabel("Listening")
+            }
+            if meeting.isMuted {
+                Text("Muted · in a meeting").font(.caption)
+            } else if viewModel.playback.isPlaying {
                 Image(systemName: "waveform")
                     .accessibilityLabel("Pulsar speaking")
             } else {
@@ -36,5 +48,16 @@ private struct MenuBarLabel: View {
             }
             if needs > 0 { Label("\(needs)", systemImage: "hand.raised.fill").monospacedDigit().foregroundStyle(DesignTokens.warning).accessibilityLabel("Waiting on you: \(needs)") }
         }
+    }
+}
+
+struct VoiceChatMenuItem: View {
+    @ObservedObject private var talk = VoiceChatService.shared.talk
+    var body: some View {
+        Button(talk.state == .listening || talk.state == .preparing ? "Finish talking and send" : "Talk to Orchestrator") {
+            VoiceChatService.shared.toggleFromMenu()
+        }
+        .disabled(talk.state == .finishing)
+        .help("Hold \(VoiceChatService.shared.shortcutDescription) to talk; release to send")
     }
 }

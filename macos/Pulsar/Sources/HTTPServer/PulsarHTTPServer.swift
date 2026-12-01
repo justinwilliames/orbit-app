@@ -929,11 +929,20 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.json(["status": "test-accepted"])
         }
         let sessionRef = Self.sanitizedSessionRef(body["session_ref"])
+        if PulsarConfig.shared.isMeetingMuted {
+            let entry = AudioEntry(id: Self.nextEntryId(), text: String(text.prefix(100)), voiceId: "kokoro",
+                voiceLabel: "Pulsar", createdAt: Date(), channel: body["channel"] as? String,
+                priority: false, fullText: text, isReplay: false, audioURL: nil, engine: "kokoro",
+                agentCategory: body["agent"] as? String, sessionName: Self.sanitizedSessionName(body["session"]), sessionRef: sessionRef)
+            await audioQueue.recordMeetingMuted(entry)
+            return try Self.json(["status": "muted (meeting)"])
+        }
         // An authenticated Settings audition is an explicit user action. Keep it
         // on the regular queue while allowing the fixed preview outside a seat.
         let settingsPreview = body["source"] as? String == "settings-preview" &&
             text == "The build is ready. Here is a quick voice preview."
-        if !settingsPreview, let source = DaemonAuth.speechDropSource(sessionRef: sessionRef, source: body["source"] as? String) {
+        let voiceChat = body["source"] as? String == "voice-chat" && text.count <= 200
+        if !settingsPreview, !voiceChat, let source = DaemonAuth.speechDropSource(sessionRef: sessionRef, source: body["source"] as? String) {
             DaemonAuth.appendMutedSpeechRecord(sessionRef: sessionRef, source: source)
             return try Self.json(["status": "muted", "reason": "voices-setting", "source": source])
         }
@@ -1083,6 +1092,11 @@ final class PulsarHTTPServer: @unchecked Sendable {
         return try JSONDecoder().decode(T.self, from: Data(buffer: buffer))
     }
 
+    nonisolated static func broadcastRuntimeSettings(on broadcaster: SSEBroadcaster) async {
+        guard let payload = try? jsonString(currentSettings()) else { return }
+        await broadcaster.broadcast(event: "settings", json: payload)
+    }
+
     nonisolated private static func currentSettings() -> SettingsResponse {
         let config = PulsarConfig.shared
         return SettingsResponse(
@@ -1224,6 +1238,7 @@ private struct HistoryResponseItem: Encodable, Sendable {
     let timestamp: Double
     let duration: Double?
     let failed: Bool
+    let status: String?
 
     init(_ item: HistoryItem) {
         self.id = item.id
@@ -1233,6 +1248,7 @@ private struct HistoryResponseItem: Encodable, Sendable {
         self.timestamp = item.timestamp.timeIntervalSince1970
         self.duration = item.duration
         self.failed = item.failed
+        self.status = item.status
     }
 }
 

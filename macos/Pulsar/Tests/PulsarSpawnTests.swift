@@ -50,6 +50,25 @@ final class PulsarSpawnTests: XCTestCase {
         """
         try script.write(to: fixture.cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.cli.path)
+        if resumeFails {
+            // Simulate an immediate launch failure. Python startup itself can exceed
+            // the launcher's 100 ms observation window on a busy build machine.
+            // Keep a resume invocation in the log so the no-second-seed assertion holds.
+            let worker = home.appendingPathComponent("bin/claude-fixture")
+            try script.write(to: worker, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: worker.path)
+            let wrapper = """
+            #!/bin/sh
+            for arg in "$@"; do
+                if [ "$arg" = "--resume" ]; then
+                    printf '%s\\n' '["--resume"]' >> "\(home.path)/argv.jsonl"
+                    exit 1
+                fi
+            done
+            exec "\(worker.path)" "$@"
+            """
+            try wrapper.write(to: fixture.cli, atomically: true, encoding: .utf8)
+        }
         let open = home.appendingPathComponent("bin/open")
         try "#!/bin/sh\necho unexpected-open >> \"\(home.path)/open-calls\"\nexit 1\n".write(to: open, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: open.path)
@@ -95,7 +114,20 @@ final class PulsarSpawnTests: XCTestCase {
         let (status, out, err) = try await running.finish()
         XCTAssertEqual(status, 0, err)
         XCTAssertEqual(out.split(separator: "\n").count, 1, out)
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any])
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any])
+        if reply["route"] as? String == "headless", let path = running.process.environment?["HOME"] {
+            _ = try await waitForCalls(Fixture(home: URL(fileURLWithPath: path)), count: 2)
+        }
+        return reply
+    }
+    private func waitForCalls(_ fixture: Fixture, count: Int) async throws -> [[String]] {
+        let deadline = Date().addingTimeInterval(3)
+        repeat {
+            if let logged = try? calls(fixture), logged.count >= count { return logged }
+            try await SafeSleep.sleep(.milliseconds(10))
+        } while Date() < deadline
+        XCTFail("Fixture did not log \(count) CLI invocations")
+        return try calls(fixture)
     }
     private func calls(_ fixture: Fixture) throws -> [[String]] {
         try String(contentsOf: fixture.home.appendingPathComponent("argv.jsonl"), encoding: .utf8)
@@ -163,10 +195,11 @@ final class PulsarSpawnTests: XCTestCase {
         let calls = try calls(fixture)
         XCTAssertEqual(calls.map { $0[0] }, ["-p", "-p"])
         XCTAssertEqual(Array(calls[0].prefix(4)), ["-p", "Reply with exactly: READY", "--output-format", "json"])
-        XCTAssertEqual(calls[1][1], "--resume")
-        XCTAssertEqual(calls[1][2], reply["session_id"] as? String)
+        let resume = try XCTUnwrap(calls.first { $0.contains("--resume") })
+        XCTAssertEqual(resume[1], "--resume")
+        XCTAssertEqual(resume[2], reply["session_id"] as? String)
         XCTAssertFalse(calls[0].contains { $0.contains("Repair routing.") })
-        XCTAssertTrue(calls[1].last?.contains("Repair routing.") == true)
+        XCTAssertTrue(resume.last?.contains("Repair routing.") == true)
         XCTAssertFalse(calls.flatMap { $0 }.contains("-w"))
         let sid = try XCTUnwrap(reply["session_id"] as? String)
         let snapshot = try await waitForLive(live, id: sid, transcript: try XCTUnwrap(reply["transcript"] as? String))
@@ -244,6 +277,7 @@ final class PulsarSpawnTests: XCTestCase {
         let result = try json(fixture.queue.appendingPathComponent(request.id + ".result.json"))
         XCTAssertEqual(result["status"] as? String, "started")
         await launcher.processPending(enabled: false)
+        _ = try await waitForCalls(fixture, count: 2)
         let queued = await launcher.queuedRequests(); XCTAssertEqual(queued.count, 1)
         XCTAssertEqual(try calls(fixture).count, 2)
     }

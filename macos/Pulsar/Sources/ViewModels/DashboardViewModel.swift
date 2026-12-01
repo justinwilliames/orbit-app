@@ -214,6 +214,11 @@ final class DashboardViewModel {
 
     private func handleHistoryUpdateEvent(_ data: Data) {
         guard let entry = try? decoder.decode(HistoryEntry.self, from: data) else { return }
+        if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any], raw["status"] as? String == "muted (meeting)",
+           let id = raw["id"] as? String, let text = raw["text"] as? String {
+            playback.recordMeetingLine(id: id, text: text, category: raw["agent"] as? String,
+                session: raw["session"] as? String, sessionRef: raw["session_ref"] as? String)
+        }
         historyEntries.insert(entry, at: 0)
         if historyEntries.count > 200 {
             historyEntries = Array(historyEntries.prefix(200))

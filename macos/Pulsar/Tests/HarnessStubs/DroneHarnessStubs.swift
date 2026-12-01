@@ -11,7 +11,7 @@ enum DroneRegistry {
 
 enum DaemonAuth {
     static func appendSpeechRecord(text: String, rawCategory: String?, resolvedCategory: String,
-                                   coerced: Bool, voice: String, id: String? = nil, timestamp: String? = nil) {}
+                                   coerced: Bool, voice: String, id: String? = nil, timestamp: String? = nil, status: String? = nil) {}
 }
 
 enum VoiceEngine {

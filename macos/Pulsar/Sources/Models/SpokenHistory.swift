@@ -8,6 +8,7 @@ struct LoggedSpokenLine: Sendable {
     let text: String
     var sessionRef: String? = nil
     var sessionTitle: String? = nil
+    var status: String? = nil
 }
 
 enum SpokenHistory {
@@ -38,7 +39,7 @@ enum SpokenHistory {
         let data = (try? file.readToEnd()) ?? Data()
         let lines = data.split(separator: 10, omittingEmptySubsequences: false)
         var position = offset
-        return lines.enumerated().compactMap { index, line -> LoggedSpokenLine? in
+        let records = lines.enumerated().compactMap { index, line -> LoggedSpokenLine? in
             let lineOffset = position
             position += UInt64(line.count + 1)
             guard !(offset > 0 && index == 0), let raw = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
@@ -46,7 +47,9 @@ enum SpokenHistory {
                   !["muted", "test", "test-accepted"].contains(raw["status"] as? String ?? ""),
                   let text = raw["text"] as? String, !text.isEmpty else { return nil }
             return LoggedSpokenLine(id: raw["id"] as? String ?? "log-\(lineOffset)-\(SHA256.hash(data: Data(line)))",
-                timestamp: timestamp(raw["ts"] as? String ?? raw["timestamp"] as? String), category: DroneRegistry.resolvedCategory(raw["resolved_category"] as? String ?? raw["agent"] as? String), text: text, sessionRef: raw["session_ref"] as? String, sessionTitle: raw["session"] as? String)
-        }.suffix(limit).reversed()
+                timestamp: timestamp(raw["ts"] as? String ?? raw["timestamp"] as? String), category: DroneRegistry.resolvedCategory(raw["resolved_category"] as? String ?? raw["agent"] as? String), text: text, sessionRef: raw["session_ref"] as? String, sessionTitle: raw["session"] as? String, status: raw["status"] as? String)
+        }
+        var seen = Set<String>()
+        return Array(records.reversed().filter { seen.insert($0.id).inserted }.prefix(limit))
     }
 }

@@ -30,7 +30,11 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Pulsar opens Terminal to let you sign in to Claude Code when you choose Open in Terminal.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Slack huddles in the Command Centre use the microphone.</string>
+	<string>Pulsar uses your microphone when you choose push-to-talk or a Slack huddle. Push-to-talk turns speech into text on this Mac and never saves microphone audio.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Pulsar recognises push-to-talk speech on this Mac to write your Orchestrator message. It never uses server recognition or saves microphone audio.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>When you enable calendar meeting detection, Pulsar checks current events with attendees to mute its voice during meetings.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Slack huddles in the Command Centre use the camera.</string>
 	<key>NSHumanReadableCopyright</key>
