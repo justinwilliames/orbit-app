@@ -20,7 +20,10 @@ jobs:
     # compiling on the real target OS is a truth-telling failure, not a
     # convenience. If the runner drops below macOS 26 the precheck below
     # fails the job outright rather than skipping to green.
-    runs-on: macos-26
+    # 2 Dec 2026: the macos-26 label went unassigned twice ("not acquired by Runner of type
+    # hosted"), so the gate ran nothing. macos-latest is assigned reliably; the precheck below
+    # still fails the job on anything older than macOS 26, so this is not a soft fallback.
+    runs-on: macos-latest
 
     steps:
       - name: Checkout
