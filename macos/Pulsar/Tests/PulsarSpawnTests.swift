@@ -201,7 +201,7 @@ final class PulsarSpawnTests: XCTestCase {
     }
     private func requestURL(_ fixture: Fixture) throws -> URL? {
         try FileManager.default.contentsOfDirectory(at: fixture.queue, includingPropertiesForKeys: nil)
-            .first { $0.pathExtension == "json" && $0.lastPathComponent != "launches.json" && !$0.lastPathComponent.hasSuffix(".result.json") && !$0.lastPathComponent.hasSuffix(".cli.log.exit.json") }
+            .first { $0.lastPathComponent.range(of: #"^[A-Za-z0-9_-]+\.json$"#, options: .regularExpression) != nil && $0.lastPathComponent != "launches.json" }
     }
     private func verify(_ fixture: Fixture, reply: [String: Any], route: String) throws {
         XCTAssertEqual(reply["route"] as? String, route)
@@ -365,11 +365,18 @@ final class PulsarSpawnTests: XCTestCase {
         let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: fixture.home, path: fixture.cli.deletingLastPathComponent().path))
         let launcher = SessionLauncher(home: fixture.home, cli: cli)
         let running = try spawn(fixture, healthUp: true)
-        for _ in 0..<200 {
-            if FileManager.default.fileExists(atPath: fixture.queue.path), try requestURL(fixture) != nil { break }
-            try await SafeSleep.sleep(.milliseconds(10))
+        // Keep consuming the queue until the spawn script has its answer: a single early pass
+        // races the script under load (the request may land after it) and hangs the script.
+        let pump = Task {
+            let deadline = Date().addingTimeInterval(60)
+            while !Task.isCancelled, Date() < deadline {
+                if FileManager.default.fileExists(atPath: fixture.queue.path), (try? requestURL(fixture)) != nil {
+                    await launcher.processPending(enabled: true)
+                }
+                try? await SafeSleep.sleep(.milliseconds(100))
+            }
         }
-        await launcher.processPending(enabled: true)
+        defer { pump.cancel() }
         let reply = try await response(running)
         try verify(fixture, reply: reply, route: "headless")
         XCTAssertTrue(try calls(fixture).first!.contains("-w"))
