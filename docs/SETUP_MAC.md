@@ -171,6 +171,8 @@ profiles. The model is shared by Claude Code and Codex:
 | Vector | Product management |
 | Meridian | Counsel (optional review lens) |
 
+Slack and claude.ai appear as their normal web apps; for dark mode in Slack, turn on Slack → Preferences → Themes → Sync with OS setting.
+
 ## Next Steps
 
 - **The drone swarm:** the marquee feature — see `README.md` for how sub-agents
@@ -185,5 +187,4 @@ Leave these environment variables unset in normal use. They are temporary proces
 - `PULSAR_CC_TAB=Map` (or `Workload` / `Orchestrator`) selects the initial Command Centre tab.
 - `PULSAR_MAP_FIXTURE=8` substitutes fake active sessions in debug builds, with titles `Session 1` through `Session 8` and status `Working`. Accepts 0–100; useful values are 1, 3 and 8. The Map, Workload and speaking strip share these fixtures. Release builds ignore this flag.
 - `PULSAR_APPEARANCE=light` or `dark` overrides appearance.
-- Debug builds also accept the distributed notification `team.yourorbit.Pulsar.debugAppearance`, with object `light`, `dark` or `system`, to switch the running app and both web panels live. `system` clears the app override. For example: `swift -e 'import Foundation; DistributedNotificationCenter.default().postNotificationName(Notification.Name("team.yourorbit.Pulsar.debugAppearance"), object: "dark", userInfo: nil, deliverImmediately: true)'`. Each page logs `[Pulsar] slack page appearance dark` or `[Pulsar] claude page appearance dark` (and `light` on switching back); no reload is needed.
-- `PULSAR_SLACK_ZOOM`, `PULSAR_SLACK_UA` and `PULSAR_SLACK_TOUCH=1` support Slack layout experiments; `PULSAR_SKIN_DIAG=1` enables panel skin diagnostics.
+- Debug builds also accept the distributed notification `team.yourorbit.Pulsar.debugAppearance`, with object `light`, `dark` or `system`, to switch the running app and both web panels live. `system` clears the app override. For example: `swift -e 'import Foundation; DistributedNotificationCenter.default().postNotificationName(Notification.Name("team.yourorbit.Pulsar.debugAppearance"), object: "dark", userInfo: nil, deliverImmediately: true)'`. No reload is needed.

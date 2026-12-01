@@ -20,7 +20,6 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         completionHandler(WebCryptoMasterKey.key())
     }
 
-    let skin = PanelSkinController(panel: .slack)
     static let home = URL(string: "https://app.slack.com/client")!
     // The identifier keeps login stable across rebuilds and separate from future panels (claude.ai).
     private static let storeID = UUID(uuidString: "9C02598D-D743-48B3-ACB5-3CF4D20AE9B7")!
@@ -76,8 +75,6 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private static var pageZoom: Double {
-        if let zoom = ProcessInfo.processInfo.environment["PULSAR_SLACK_ZOOM"].flatMap(Double.init),
-           zoom > 0.3, zoom < 2 { return zoom }
         let zoom = (UserDefaults.standard.object(forKey: "commandCentre.slackZoom") as? NSNumber)?.doubleValue ?? 0.85
         return min(1, max(0.7, zoom))
     }
@@ -86,28 +83,9 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: SlackWebModel.storeID)
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        // Dev-only layout experiments (unset in normal use): PULSAR_SLACK_UA replaces the
-        // user agent; PULSAR_SLACK_ZOOM sets page zoom; PULSAR_SLACK_TOUCH=1 emulates touch.
-        let env = ProcessInfo.processInfo.environment
-        if env["PULSAR_SLACK_TOUCH"] == "1" {
-            config.userContentController.addUserScript(WKUserScript(source: """
-                Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 });
-                window.ontouchstart = null;
-                const originalMatchMedia = window.matchMedia.bind(window);
-                window.matchMedia = query => {
-                    const result = originalMatchMedia(query);
-                    if (query === '(pointer: coarse)' || query === '(hover: none)') {
-                        Object.defineProperty(result, 'matches', { get: () => true });
-                    }
-                    return result;
-                };
-                """, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        }
-        skin.install(in: config)
+        // Inherit the app's appearance; Slack controls its own theme.
         let wv = PanelWebView(frame: .zero, configuration: config)
-        skin.attach(wv)
         wv.customUserAgent = Self.userAgent
-        if let ua = env["PULSAR_SLACK_UA"], !ua.isEmpty { wv.customUserAgent = ua }
         wv.pageZoom = Self.pageZoom
         loadedWebView = wv
         wv.navigationDelegate = self
@@ -124,7 +102,6 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.showSignInHint = self.webView.url.map(Self.isSignInPage) ?? false
-                self.skin.navigated(to: self.webView.url)
             }
         }
         wv.load(URLRequest(url: start))
@@ -518,28 +495,10 @@ struct SlackWebView: NSViewRepresentable {
 
 struct SlackPanel: View {
     @ObservedObject var model: SlackWebModel
-    @ObservedObject private var skin: PanelSkinController
-
-    init(model: SlackWebModel) {
-        self.model = model
-        self.skin = model.skin
-    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                if skin.pane != .stock {
-                    Button { skin.toggle() } label: {
-                        HStack(spacing: DesignTokens.Space.xs) {
-                            Icon(.panelLeft)
-                            Text("Channels").pulsarText(.label)
-                        }
-                    }
-                        .buttonStyle(SecondaryButtonStyle(selected: skin.pane == .sidebar))
-                        .help(skin.pane == .sidebar ? "Hide channels and DMs (Esc)" : "Show channels and DMs")
-                        .accessibilityLabel("Toggle channels and direct messages")
-                        .accessibilityValue(skin.pane == .sidebar ? "Open" : "Closed")
-                }
                 SlackAppIcon(size: 14)
                 Text("Slack").pulsarText(.label)
                 if let workspace = model.workspaceName {
@@ -589,12 +548,6 @@ struct SlackPanel: View {
                     } else if !model.hasFinishedInitialLoad { SkeletonLayout(text: "Loading Slack…") }
                 }
         }
-        .onExitCommand { skin.closeSidebar() }
-        .background(GeometryReader { geometry in
-            Color.clear
-                .onAppear { skin.resize(geometry.size.width) }
-                .onChange(of: geometry.size.width) { _, width in skin.resize(width) }
-        })
         .background(DesignTokens.surface)
     }
 }

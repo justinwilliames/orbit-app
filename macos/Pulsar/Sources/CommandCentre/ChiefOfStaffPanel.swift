@@ -20,7 +20,6 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         completionHandler(WebCryptoMasterKey.key())
     }
 
-    let skin = PanelSkinController(panel: .claude)
     /// The main web view survives for the app lifetime.
     static let shared = ChiefOfStaffWebModel()
     static let home = URL(string: "https://claude.ai/code")!
@@ -248,10 +247,9 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        skin.install(in: config)
+        // Inherit the app's appearance; claude.ai controls its own theme.
         let wv = PanelWebView(frame: .zero, configuration: config)
         wv.onReload = { [weak self] in self?.reloadPreservingDraft() }
-        skin.attach(wv)
         wv.customUserAgent = Self.userAgent
         wv.navigationDelegate = self
         wv.uiDelegate = self

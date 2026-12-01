@@ -6,9 +6,6 @@ struct SettingsView: View {
     let viewModel: DashboardViewModel
     let updater: SPUUpdater
 
-    @AppStorage("commandCentre.restyleSlack") private var restyleSlack = true
-    @AppStorage("commandCentre.restyleClaude") private var restyleClaude = true
-
     @State private var statusMessage: String?
     @State private var statusKind: StatusKind = .info
 
@@ -20,9 +17,6 @@ struct SettingsView: View {
                 UserPhotoSection()
                 Divider()
                 recoveryBanners
-                Toggle("Restyle Slack", isOn: $restyleSlack)
-                Toggle("Restyle Claude", isOn: $restyleClaude)
-                Divider()
                 voiceSection
                 // Apple-Silicon-only: on Intel the whole section is absent, not
                 // greyed out — see KokoroVoiceClient.isSupported.

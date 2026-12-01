@@ -64,11 +64,11 @@ Window minimum 640pt. Content inset 20pt. The Slack panel is a right column (def
 - **Icons:** Lucide at stroke 1.5 (re-exported to match Orbit's 1.5, icons.tsx:1), 16pt in controls, 14pt inline.
 
 ## Screens
-- **Orchestrator:** the claude.ai panel fills the content area; skinned to the tokens (fonts, surface, border). It stays mounted across area switches.
+- **Orchestrator:** the claude.ai panel fills the content area using its normal web app appearance. It stays mounted across area switches.
 - **Workload:** the kanban columns are Waiting on you · Moving · Stalled · Idle, then folded Done / Gone quiet / Tucked away. Column header: eyebrow plus count. Card: section eyebrow, title (title style), one-line "now" summary, and actions (Chat, Accept) as secondary buttons that appear on hover or focus and are always visible on Waiting on you. Click opens the detail sheet.
 - **Map:** a live constellation (extends Orbit, see Motion). Only active sessions: isRunning, or a hop in the last 10 minutes.
 - **Settings:** a sheet with grouped sections (Voice, Panels, Setup, About), on the macOS Form style with tokens.
-- **Slack panel:** a header strip using the same toolbar language; the Channels toggle is a secondary button; the skin maps Slack's top bar to surface tokens; the one-pane overlay keeps Slack's own theme colour.
+- **Slack panel:** a header strip with Reload and account controls; Slack uses its normal web app appearance. The split defaults to 50/50 and drags both ways; page zoom defaults to 0.85 with a Text size setting.
 
 ## Motion
 - Curve `ease-out-expo` = cubic-bezier(0.16, 1, 0.3, 1). Durations: 200ms controls, 250ms sheets, 500ms reveals, 30ms stagger (globals.css:154-238, stripo-compose-animation.tsx:253).
