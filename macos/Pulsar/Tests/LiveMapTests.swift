@@ -14,6 +14,56 @@ final class LiveMapTests: XCTestCase {
         LiveSession(id: id, parentId: parent, mission: mission, title: title ?? "Session \(id)", state: .tool,
             status: "Reviewing the changes", startedAt: now.addingTimeInterval(-300), lastActivityAt: now, isRunning: true, live: true)
     }
+    func testListViewportFillsSpaceAndExplainsOverflow() async throws {
+        _ = NSApplication.shared
+        for height: CGFloat in [280, 500] {
+            for count in [1, 12] {
+                let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 260, height: height),
+                    styleMask: [.borderless], backing: .buffered, defer: false)
+                defer { window.orderOut(nil); window.contentView = nil; window.close() }
+                let host = NSHostingView.frameSized(rootView: VStack(spacing: 8) {
+                    LiveMapListViewport {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(0..<count, id: \.self) { index in
+                                Text("Session \(index): review the complete sample layout and contrast")
+                                    .fixedSize(horizontal: false, vertical: true).padding(8)
+                            }
+                        }
+                    }
+                    Text("Live footer").frame(height: 40)
+                })
+                window.contentView = host; window.orderFront(nil)
+                try await SafeSleep.sleep(.milliseconds(120))
+                host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+                func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+                let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
+                let document = try XCTUnwrap(scroll.documentView)
+                let overflowing = document.bounds.height > scroll.contentView.bounds.height
+                XCTAssertEqual(overflowing, count > 1)
+                let text = UISnapshotHarness.visibleText(in: window)
+                XCTAssertEqual(text.contains("scroll for more"), overflowing, text)
+                XCTAssertTrue(text.contains("live footer"), text)
+                XCTAssertEqual(scroll.scrollerStyle, .overlay)
+                XCTAssertFalse(scroll.hasVerticalScroller)
+                XCTAssertEqual(text.contains("scroll live work"), overflowing, text)
+                // The footer consumes 40 points plus the stack's 8-point gap;
+                // only the continuation strip may reduce the row viewport further.
+                let viewportHeight = height - 48
+                let scrollHeight = scroll.convert(scroll.bounds, to: host).height
+                if overflowing {
+                    XCTAssertGreaterThan(scrollHeight, viewportHeight - 40)
+                    XCTAssertLessThan(scrollHeight, viewportHeight - 15)
+                    document.scroll(CGPoint(x: 0, y: document.bounds.maxY))
+                    XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0)
+                } else {
+                    XCTAssertEqual(scrollHeight, viewportHeight, accuracy: 1)
+                }
+                XCTAssertFalse(window.isOnAnyScreen)
+                XCTAssertEqual(window.frame.origin, OffscreenTestWindow.origin)
+            }
+        }
+    }
+
     func testProportionalKeylinesAtThreeZoomLevels() throws {
         for scale in [CGFloat(0.05), 0.3, 1.5] {
             for size in [CGFloat(6), 30, 56, 120, 300] {

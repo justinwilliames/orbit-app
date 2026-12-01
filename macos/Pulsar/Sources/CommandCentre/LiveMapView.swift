@@ -73,32 +73,26 @@ struct LiveMapView: View {
                    focusChanged: { inputFocused = $0 })
                     .accessibilityHidden(true)
                 }
-                topControls(listOnly: listOnly)
-                    .padding(8).padding(.top, bannerHeight)
+                if !listOnly {
+                    topControls(listOnly: false).padding(8).padding(.top, bannerHeight)
+                }
                 if !listOnly { zoomControls(available).padding(.leading, 8).frame(maxHeight: .infinity, alignment: .center) }
                 if searching { searchPanel(available).padding(.top, 48 + bannerHeight).padding(.leading, 56) }
                 if listOnly {
-                    list(current).padding(.top, 48 + bannerHeight).padding(.bottom, today ? 128 : 100).padding(.horizontal, 8)
+                    VStack(spacing: 8) {
+                        topControls(listOnly: true).padding(.top, 8)
+                        list(current).frame(maxHeight: .infinity)
+                        footer(current, listOnly: true)
+                    }.padding(.horizontal, 8).padding(.top, bannerHeight)
                 } else if showsList { list(current).frame(width: min(304, max(160, proxy.size.width - 64)), height: max(80, min(400, proxy.size.height - 104)))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, 48 + bannerHeight).padding(.trailing, 8) }
                 if let id = selected, let node = scene.nodes.first(where: { $0.id == id }) {
                     detail(node, row: byID[id] ?? (id == LiveMapGraph.centreID ? live.snapshot.sessions.first { $0.id == flow.team?.id } : nil), size: proxy.size)
                 }
-                VStack(spacing: 4) {
-                    Spacer()
-                    if current.isEmpty { Text(today ? "No recorded activity today" : "No live work").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
-                    if !listOnly {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 12) { mapLegend }
-                            VStack(alignment: .leading, spacing: 2) { mapLegend }
-                        }.font(.system(size: 10)).foregroundStyle(DesignTokens.textSecondary)
-                    }
-                    if today { todayControls }
-                    else {
-                        LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
-                        Text((metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
-                    }
-                }.padding(.leading, listOnly ? 8 : 56).padding(.trailing, 8)
+                if !listOnly {
+                    VStack { Spacer(minLength: 0); footer(current, listOnly: false) }
+                        .padding(.leading, 56).padding(.trailing, 8)
+                }
             }
             .background(DesignTokens.surfaceAlt).clipped()
             .onAppear { rebuild(current, viewport: available, animated: false) }
@@ -137,6 +131,22 @@ struct LiveMapView: View {
         .background {
             Button("Search live map") { searching = true; searchFocus = true }.keyboardShortcut("f", modifiers: .command)
                 .buttonStyle(GhostButtonStyle()).hidden().accessibilityHidden(true)
+        }
+    }
+    private func footer(_ current: [LiveSession], listOnly: Bool) -> some View {
+        VStack(spacing: 4) {
+            if current.isEmpty { Text(today ? "No recorded activity today" : "No live work").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if !listOnly {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { mapLegend }
+                    VStack(alignment: .leading, spacing: 2) { mapLegend }
+                }.font(.system(size: 10)).foregroundStyle(DesignTokens.textSecondary)
+            }
+            if today { todayControls }
+            else {
+                LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
+                Text((metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
+            }
         }
     }
     @ViewBuilder private var mapLegend: some View {
@@ -195,8 +205,8 @@ struct LiveMapView: View {
         if let node = metadata.requestNodes.first(where: { $0.id == ref }) { open(node) } else { SessionLink.open(ref) }
     }
     private func list(_ rows: [LiveSession]) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
+        LiveMapListViewport {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(rows.sorted { $0.sortRank == $1.sortRank ? $0.id < $1.id : $0.sortRank < $1.sortRank }) { row in
                     Button { selected = row.id } label: {
                         HStack(spacing: 8) {
@@ -210,7 +220,7 @@ struct LiveMapView: View {
                     }.buttonStyle(GhostButtonStyle())
                 }
             }.padding(8)
-        }.background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
     }
     private func age(_ row: LiveSession) -> some View {
         MinuteTimelineText(active: visible && !today) { tick in
@@ -340,6 +350,64 @@ enum LiveMapActivity {
 }
 
 private struct LiveMapBannerHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Fill the allocated space and keep the continuation cue outside the clipped rows.
+struct LiveMapListViewport<Content: View>: View {
+    @ViewBuilder var content: Content
+    @State private var contentHeight: CGFloat = 0
+    @StateObject private var scroll = OverlayScrollState()
+
+    var body: some View {
+        GeometryReader { bounds in
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    content
+                        .padding(.trailing, 12)
+                        .background(OverlayScrollProbe(state: scroll))
+                        .background(GeometryReader { geometry in
+                            Color.clear.preference(key: LiveMapListContentHeight.self, value: geometry.size.height)
+                        })
+                }
+                .scrollIndicators(.hidden)
+                .frame(maxHeight: .infinity).clipped()
+                .overlay(alignment: .topTrailing) {
+                    GeometryReader { geometry in
+                        let thumb = scroll.thumb(in: geometry.size.height)
+                        if thumb.height > 0 {
+                            Capsule().fill(DesignTokens.border)
+                                .frame(width: 6, height: max(0, geometry.size.height - 4))
+                                .offset(x: geometry.size.width - 8, y: 2)
+                                .allowsHitTesting(false)
+                            Capsule().fill(DesignTokens.textSecondary)
+                                .frame(width: 6, height: thumb.height)
+                                .contentShape(Rectangle())
+                                .offset(x: geometry.size.width - 8, y: thumb.minY)
+                                .gesture(DragGesture(minimumDistance: 0)
+                                    .onChanged { scroll.drag(translation: $0.translation.height, height: geometry.size.height) }
+                                    .onEnded { _ in scroll.endDrag() })
+                                .accessibilityLabel("Scroll live work")
+                                .accessibilityValue("\(Int(scroll.fraction * 100)) percent")
+                                .accessibilityAdjustableAction { scroll.scroll(to: scroll.fraction + ($0 == .increment ? 0.1 : -0.1)) }
+                        }
+                    }
+                }
+                if contentHeight > bounds.size.height {
+                    Divider()
+                    Label("Scroll for more", systemImage: "arrow.up.arrow.down")
+                        .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                        .padding(8)
+                }
+            }
+            .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onPreferenceChange(LiveMapListContentHeight.self) { contentHeight = $0 }
+        }
+    }
+}
+
+private struct LiveMapListContentHeight: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

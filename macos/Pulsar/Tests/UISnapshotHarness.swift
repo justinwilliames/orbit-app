@@ -270,6 +270,56 @@ final class UISnapshotHarness: XCTestCase {
         }
     }
 
+    func testLiveListContinuationProof() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_UI_SNAPSHOTS for live-list continuation proofs")
+        }
+        destination = URL(fileURLWithPath: path).appendingPathComponent("visual")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
+        let previousTheme = ThemeStore.shared.selected
+        defer {
+            for window in mountedWindows.reversed() { dispose(window) }
+            ModuleLayoutStore.shared.apply(.default)
+            ThemeStore.shared.selected = previousTheme
+            LiveSessionStore.shared.installUISnapshot(LiveSessionsSnapshot())
+            defaults.removePersistentDomain(forName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")
+            try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
+        }
+        _ = NSApplication.shared
+        ThemeStore.shared.selected = .dusk
+        defaults.set(true, forKey: "onboarding.complete")
+        defaults.set(true, forKey: "orchestrator.sidebarHintDismissed")
+        defaults.set(false, forKey: NativeChatSettings.fallbackKey)
+        SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
+        ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
+        let vm = DashboardViewModel(), slack = SlackWebModel(), setup = SetupModel()
+        for (surface, fixture, isDark, size) in [
+            ("command-centre-8x3", "8x3", false, CGSize(width: 1280, height: 800)),
+            ("modules-default", "3", false, CGSize(width: 1280, height: 800)),
+            ("missions-answer-selected", "3", true, CGSize(width: 1440, height: 900))
+        ] {
+            dark = isDark
+            ModuleLayoutStore.shared.apply(.default)
+            let store = try makeStore(fixture: fixture, missions: fixture == "3")
+            let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+            let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
+            let map = try XCTUnwrap(workspace.modules[.map])
+            let scroll = try XCTUnwrap(descendants(map.content).compactMap { $0 as? NSScrollView }.first)
+            let overflow = try XCTUnwrap(scroll.documentView).bounds.height > scroll.contentView.bounds.height
+            let mapText = Self.visibleText(in: window, roots: [map])
+            XCTAssertEqual(mapText.contains("scroll for more"), overflow, mapText)
+            XCTAssertEqual(mapText.contains("scroll live work"), overflow, mapText)
+            print("LIVE_LIST_PROOF surface=\(surface) overflow=\(overflow) viewport=\(scroll.contentView.bounds.height) content=\(scroll.documentView!.bounds.height)")
+            if surface == "missions-answer-selected" {
+                XCTAssertTrue(Self.pressAccessibilityButton("Ocean", in: try XCTUnwrap(workspace.modules[.missions]).content))
+                try await settle(window)
+            }
+            try await capture(window, surface: surface, size: size, fixture: "Native live-list continuation; public \(fixture) fixture; shipping Default layout")
+            dispose(window)
+        }
+    }
+
     func testAllSurfaces() async throws {
         defer { for window in mountedWindows.reversed() { dispose(window) } }
         if ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOT_SURFACE"] == "map" { throw XCTSkip("Map-only native review requested") }
