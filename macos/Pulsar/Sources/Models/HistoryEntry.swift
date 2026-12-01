@@ -1,6 +1,6 @@
 import Foundation
 
-struct HistoryEntry: Codable, Identifiable {
+struct HistoryEntry: Codable, Equatable, Identifiable {
     let id: String
     let voice: String
     let text: String

@@ -3,15 +3,63 @@ import Combine
 import QuartzCore
 import SwiftUI
 
+/// AppKit owns these frames. Asking SwiftUI for min/ideal/max sizes on every child
+/// invalidation re-enters the enclosing native workspace's layout and size negotiation.
+extension NSHostingView {
+    static func frameSized(rootView: Content) -> NSHostingView<Content> {
+        let host = FrameSizedHostingView(rootView: rootView)
+        host.sizingOptions = []
+        return host
+    }
+}
+
+/// SwiftUI keeps invalidating a hidden NSHostingView even when native drawing is
+/// suppressed. Defer its expensive render/layout entry until the owning window can
+/// display it. The graph and native children stay retained; the latest model wins.
+private final class FrameSizedHostingView<Content: View>: NSHostingView<Content> {
+    private var renderedOnce = false
+    private var observers: [NSObjectProtocol] = []
+    private var canRender: Bool {
+        guard let window else { return false }
+        return !isHiddenOrHasHiddenAncestor && !NSApp.isHidden && window.isVisible
+            && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    }
+    override func layout() {
+        // One initial pass preserves ordered-out preload and offscreen sizing.
+        guard !renderedOnce || canRender else { return }
+        renderedOnce = true
+        super.layout()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observers.forEach(NotificationCenter.default.removeObserver); observers = []
+        guard let window else { return }
+        for (name, object) in [(NSWindow.didChangeOcclusionStateNotification, window as AnyObject),
+                               (NSWindow.didDeminiaturizeNotification, window as AnyObject),
+                               (NSApplication.didUnhideNotification, NSApp as AnyObject)] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.canRender else { return }
+                    self.needsLayout = true
+                }
+            })
+        }
+    }
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+}
+
 @MainActor
 final class ModuleVisibility: ObservableObject { @Published var visible = true }
 
 struct ModuleHostedContent<Content: View>: View {
     @ObservedObject var visibility: ModuleVisibility
     let content: Content
+    @State private var windowVisible = false
     var body: some View {
         content.buttonStyle(SecondaryButtonStyle()).environment(\.webPanelVisible, visibility.visible)
             .allowsHitTesting(visibility.visible).accessibilityHidden(!visibility.visible)
+            .background(FlowWindowVisibility { windowVisible = $0 })
+            .transaction { if !windowVisible || !visibility.visible { $0.animation = nil; $0.disablesAnimations = true } }
     }
 }
 
@@ -20,6 +68,11 @@ struct ModuleWorkspace: NSViewRepresentable {
     let content: (ModuleID, ModuleVisibility) -> NSView
     func makeNSView(context: Context) -> ModuleWorkspaceView { ModuleWorkspaceView(store: store, content: content) }
     func updateNSView(_ view: ModuleWorkspaceView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ModuleWorkspaceView, context: Context) -> CGSize? {
+        // The native layout fills its proposal. Measuring the fitted sizes of its
+        // independently hosted children feeds content changes back into window sizing.
+        proposal.replacingUnspecifiedDimensions()
+    }
 }
 
 /// The same native hosts remain mounted for the window lifetime. Moving a module changes
@@ -68,7 +121,7 @@ final class ModuleWorkspaceView: NSView {
     deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
     override func layout() { super.layout(); arrange(animated: false) }
     func refresh() {
-        let animate = lastExpanded != store.expanded && window?.isVisible == true && (window?.alphaValue ?? 0) > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let animate = lastExpanded != store.expanded && window?.isVisible == true && window?.occlusionState.contains(.visible) == true && (window?.alphaValue ?? 0) > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         lastExpanded = store.expanded
         arrange(animated: animate)
     }
@@ -103,7 +156,7 @@ final class ModuleWorkspaceView: NSView {
         let full = bounds.insetBy(dx: 8, dy: 8)
         for (id, module) in modules {
             let shown = !store.layout.hidden.contains(id) && (store.expanded == nil || store.expanded == id)
-            module.isHidden = !shown
+            if module.isHidden == shown { module.isHidden = !shown }
             let collapsed = store.expanded == nil && store.layout.collapsed.contains(id)
             module.setContentVisible(shown && !collapsed)
             module.header.update(collapsed: collapsed, expanded: store.expanded == id)
@@ -114,7 +167,7 @@ final class ModuleWorkspaceView: NSView {
                         context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                         module.animator().frame = destination
                     }
-                } else { module.frame = destination }
+                } else if module.frame != destination { module.frame = destination }
             }
         }
         rebuildDividers(geometry.modules)
@@ -142,7 +195,10 @@ final class ModuleWorkspaceView: NSView {
         }
         for (index, divider) in dividers.enumerated() {
             divider.isHidden = index >= specs.count
-            if index < specs.count { divider.frame = specs[index].0; divider.kind = specs[index].1; divider.needsDisplay = true }
+            if index < specs.count {
+                if divider.frame != specs[index].0 { divider.frame = specs[index].0 }
+                divider.kind = specs[index].1
+            }
         }
     }
     func resizeColumns(_ boundary: Int, delta: Double, initial: [Double]) {
@@ -213,6 +269,8 @@ final class ModuleFrameView: NSView {
     let content: NSView
     let header: ModuleHeaderView
     let visibility: ModuleVisibility
+    private var windowShown = true
+    private let windowVisibility = FlowWindowVisibility.Probe(changed: { _ in })
     override var isFlipped: Bool { true }
     init(id: ModuleID, visibility: ModuleVisibility, content: NSView, store: ModuleLayoutStore) {
         self.visibility = visibility; self.content = content
@@ -220,6 +278,12 @@ final class ModuleFrameView: NSView {
         super.init(frame: .zero)
         wantsLayer = true; layer?.cornerRadius = 8; layer?.borderWidth = 1; layer?.masksToBounds = true
         addSubview(content); addSubview(header)
+        windowVisibility.changed = { [weak self] visible in
+            guard let self, self.windowShown != visible else { return }
+            self.windowShown = visible
+            self.updateContentHidden()
+        }
+        addSubview(windowVisibility)
         setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { nil }
@@ -227,13 +291,21 @@ final class ModuleFrameView: NSView {
     override func draw(_ dirtyRect: NSRect) { layer?.borderColor = NSColor.separatorColor.cgColor }
     override func layout() {
         super.layout()
-        header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: ModuleWorkspaceView.headerHeight)
-        content.frame = CGRect(x: 0, y: ModuleWorkspaceView.headerHeight, width: bounds.width, height: max(0, bounds.height - ModuleWorkspaceView.headerHeight))
+        let headerFrame = CGRect(x: 0, y: 0, width: bounds.width, height: ModuleWorkspaceView.headerHeight)
+        let contentFrame = CGRect(x: 0, y: ModuleWorkspaceView.headerHeight, width: bounds.width, height: max(0, bounds.height - ModuleWorkspaceView.headerHeight))
+        if header.frame != headerFrame { header.frame = headerFrame }
+        if content.frame != contentFrame { content.frame = contentFrame }
+    }
+    /// Native hiding suspends SwiftUI layout while preserving hosts, drafts, selection
+    /// and subscriptions. Incoming models stay current and render when shown again.
+    private func updateContentHidden() {
+        let hidden = !visibility.visible || !windowShown
+        if content.isHidden != hidden { content.isHidden = hidden }
     }
     func setContentVisible(_ visible: Bool) {
-        guard visibility.visible != visible || content.isHidden == visible else { return }
-        if visibility.visible != visible { visibility.visible = visible }
-        content.isHidden = !visible
+        guard visibility.visible != visible else { updateContentHidden(); return }
+        visibility.visible = visible
+        updateContentHidden()
         // Propagate immediately so hidden web views cannot keep keyboard focus or evade
         // memory-pressure release while their SwiftUI environment catches up.
         func visit(_ view: NSView) {
@@ -278,7 +350,10 @@ final class ModuleHeaderView: NSVisualEffectView, NSDraggingSource {
         titleLabel.frame = CGRect(x: 28, y: 8, width: max(0, bounds.width - 116), height: 18)
         for (index, button) in controls.enumerated() { button.frame = CGRect(x: bounds.width - CGFloat(3 - index) * 28 - 2, y: 2, width: 28, height: 28) }
     }
+    private var lastState: (collapsed: Bool, expanded: Bool)?
     func update(collapsed: Bool, expanded: Bool) {
+        guard lastState?.collapsed != collapsed || lastState?.expanded != expanded else { return }
+        lastState = (collapsed, expanded)
         controls[0].image = NSImage(systemSymbolName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", accessibilityDescription: expanded ? "Return to columns" : "Expand")
         controls[0].setAccessibilityLabel(expanded ? "Return \(id.title) to columns" : "Expand \(id.title)")
         controls[1].image = NSImage(systemSymbolName: collapsed ? "chevron.right" : "chevron.down", accessibilityDescription: collapsed ? "Unshrink" : "Shrink to header")

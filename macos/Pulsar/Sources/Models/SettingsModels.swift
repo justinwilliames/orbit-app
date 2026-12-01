@@ -5,7 +5,7 @@ import Foundation
 // described a path the app can no longer take — and the UI was still rendering a
 // nudge from them, pointing users at System Settings to install a voice nothing
 // would ever use.
-struct DaemonSettings: Codable, Sendable {
+struct DaemonSettings: Codable, Equatable, Sendable {
     let voices: String?
     let muted: Bool?
     /// Whether Potty Mouth mode is on (true) or Polite (false, default).

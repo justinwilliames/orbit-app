@@ -6,6 +6,7 @@ struct OverlayScrollView<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @StateObject private var scroll = OverlayScrollState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var windowVisible = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
@@ -26,6 +27,8 @@ struct OverlayScrollView<Content: View>: View {
                         .contentShape(Rectangle())
                         .offset(x: geometry.size.width - thumb.width - 2, y: thumb.minY)
                         .opacity(scroll.visible ? 1 : 0)
+                        .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: DesignTokens.Motion.fast), value: scroll.visible)
+                        .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: DesignTokens.Motion.fast), value: scroll.hovering)
                         .allowsHitTesting(scroll.visible)
                         .gesture(DragGesture(minimumDistance: 0)
                             .onChanged { scroll.drag(translation: $0.translation.height, height: geometry.size.height) }
@@ -36,8 +39,7 @@ struct OverlayScrollView<Content: View>: View {
                 }
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: DesignTokens.Motion.fast), value: scroll.visible)
-        .animation(reduceMotion ? nil : .easeOut(duration: DesignTokens.Motion.fast), value: scroll.hovering)
+        .background(FlowWindowVisibility { windowVisible = $0 })
     }
 }
 
@@ -109,7 +111,7 @@ final class OverlayScrollState: ObservableObject {
     }
 
     private func reveal() {
-        active = true
+        if !active { active = true }
         hideTimer?.invalidate()
         hideTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.active = false }
@@ -127,7 +129,7 @@ final class OverlayScrollState: ObservableObject {
 
     func drag(translation: CGFloat, height: CGFloat) {
         if dragStart == nil { dragStart = fraction }
-        dragging = true
+        if !dragging { dragging = true }
         let travel = height - 4 - thumb(in: height).height
         guard travel > 0 else { return }
         scroll(to: (dragStart ?? fraction) + translation / travel)

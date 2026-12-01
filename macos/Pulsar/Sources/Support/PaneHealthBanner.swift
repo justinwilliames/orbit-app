@@ -23,9 +23,12 @@ struct PaneHealthBanner: View {
 }
 
 enum LiveFreshness {
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
     static func label(_ date: Date?) -> String {
         guard let date else { return "Waiting for updates" }
-        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"
         return "Updated " + formatter.string(from: date)
     }
 }

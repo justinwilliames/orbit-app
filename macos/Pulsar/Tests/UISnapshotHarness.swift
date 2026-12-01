@@ -688,6 +688,7 @@ final class UISnapshotHarness: XCTestCase {
         let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size),
             styleMask: titled ? [.titled, .closable, .miniaturizable, .resizable] : [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.simulatedOcclusion = .visible
         let host = NSHostingView(rootView: view
             .defaultAppStorage(defaults)
             .environment(\.colorScheme, dark ? .dark : .light)

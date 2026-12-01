@@ -7,7 +7,7 @@ struct CommandCentreView: View {
     static let showWaiting = Notification.Name("Pulsar.showWaiting")
     static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
     static let navigate = Notification.Name("Pulsar.commandCentreNavigate")
-    @ObservedObject var store: AgentMapStore
+    let store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var setup: SetupModel
     let viewModel: DashboardViewModel
@@ -43,7 +43,7 @@ struct CommandCentreView: View {
                 }.buttonStyle(SecondaryButtonStyle()).padding(8)
             }
             ModuleWorkspace(store: modules) { id, visibility in
-                NSHostingView(rootView: ModuleHostedContent(visibility: visibility, content: moduleContent(id).environment(viewModel).defaultAppStorage(UISnapshotMode.defaults)))
+                NSHostingView.frameSized(rootView: ModuleHostedContent(visibility: visibility, content: moduleContent(id).environment(viewModel).defaultAppStorage(UISnapshotMode.defaults)))
             }
         }
         .overlay {
@@ -470,7 +470,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.setFrameAutosaveName("PulsarCommandCentre")
-        w.contentView = NSHostingView(rootView: CommandCentreView(
+        w.contentView = NSHostingView.frameSized(rootView: CommandCentreView(
             store: store, slack: slack, setup: setup, viewModel: viewModel))
         if let frame = savedWindow.frame { w.setFrame(frame, display: false) }
         else if !w.setFrameUsingName("PulsarCommandCentre") { w.center() }

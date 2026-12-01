@@ -10,140 +10,185 @@ enum ConnectionStatus: Equatable {
     var label: String { switch self { case .connected: "Connected"; case .connecting: "Connecting"; case .disconnected: "Disconnected" } }
 }
 
+/// Decode on the serial network queue; the main actor only applies ready-to-render values.
+enum SSEEvent {
+    struct MeetingLine {
+        let id: String
+        let text: String
+        let category: String?
+        let session: String?
+        let sessionRef: String?
+    }
+    case state(QueueStatusResponse)
+    case voiceActive(VoiceActiveEvent)
+    case pause(PauseStateEvent)
+    case history(HistoryEntry, MeetingLine?)
+    case settings(DaemonSettings)
+    case drones([String: String])
+
+    static func decode(name: String, data: Data) -> SSEEvent? {
+        let decoder = JSONDecoder()
+        switch name {
+        case "state": return (try? decoder.decode(QueueStatusResponse.self, from: data)).map(Self.state)
+        case "voice_active": return (try? decoder.decode(VoiceActiveEvent.self, from: data)).map(Self.voiceActive)
+        case "pause_state": return (try? decoder.decode(PauseStateEvent.self, from: data)).map(Self.pause)
+        case "settings": return (try? decoder.decode(DaemonSettings.self, from: data)).map(Self.settings)
+        case "drones_in_flight": return (try? decoder.decode(DronesInFlightEvent.self, from: data)).map { .drones($0.drones) }
+        case "history_update":
+            guard let entry = try? decoder.decode(HistoryEntry.self, from: data) else { return nil }
+            var meeting: MeetingLine?
+            if entry.status == "muted (meeting)", let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                meeting = MeetingLine(id: entry.id, text: entry.text, category: raw["agent"] as? String,
+                    session: raw["session"] as? String, sessionRef: raw["session_ref"] as? String)
+            }
+            return .history(entry, meeting)
+        default: return nil
+        }
+    }
+
+    /// Superseded snapshots may be replaced. Speech transitions and history remain ordered
+    /// and lossless, including a speak+idle pair arriving within the same 250ms batch.
+    var coalescingKey: String? {
+        switch self {
+        case .state: return "state"
+        case .pause: return "pause"
+        case .settings: return "settings"
+        case .drones: return "drones"
+        case .voiceActive, .history: return nil
+        }
+    }
+}
+
 final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    typealias EventHandler = (String, Data) -> Void
-
+    typealias UpdateHandler = @MainActor ([SSEEvent], ConnectionStatus?) -> Void
     private let url: URL
-    private let onEvent: EventHandler
-    private let onStatusChange: (ConnectionStatus) -> Void
-
+    private let onUpdate: UpdateHandler
+    // Every mutable transport field belongs to this queue, including connect/disconnect,
+    // reconnects, delegate callbacks, parser state and batch cancellation.
+    private let queue = DispatchQueue(label: "team.yourorbit.pulsar.sse", qos: .utility)
     private var session: URLSession?
     private var task: URLSessionDataTask?
     private var buffer = Data()
     private var retryCount = 0
     private var isRunning = false
+    private var generation = UUID()
+    private var pending: [SSEEvent] = []
+    private var pendingStatus: ConnectionStatus?
+    private var delivery: DispatchWorkItem?
     private let maxBackoff: TimeInterval = 30
 
-    init(url: URL, onEvent: @escaping EventHandler, onStatusChange: @escaping (ConnectionStatus) -> Void) {
-        self.url = url
-        self.onEvent = onEvent
-        self.onStatusChange = onStatusChange
+    init(url: URL, onUpdate: @escaping UpdateHandler) {
+        self.url = url; self.onUpdate = onUpdate
         super.init()
     }
 
     func connect() {
-        guard !isRunning else { return }
-        isRunning = true
-        startConnection()
+        queue.async { [self] in
+            guard !isRunning else { return }
+            isRunning = true
+            startConnection()
+        }
     }
-
     func disconnect() {
-        isRunning = false
-        task?.cancel()
-        task = nil
-        session?.invalidateAndCancel()
-        session = nil
-        buffer = Data()
-        onStatusChange(.disconnected)
+        queue.async { [self] in
+            isRunning = false
+            generation = UUID()
+            task?.cancel(); task = nil
+            session?.invalidateAndCancel(); session = nil
+            buffer.removeAll(); pending.removeAll()
+            delivery?.cancel(); delivery = nil
+            pendingStatus = .disconnected
+            scheduleDelivery()
+        }
     }
-
     private func startConnection() {
         guard isRunning else { return }
-        onStatusChange(.connecting)
-
+        pendingStatus = .connecting; scheduleDelivery()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = .infinity
         config.timeoutIntervalForResource = .infinity
-        session = URLSession(configuration: config, delegate: self, delegateQueue: .main)
-
-        // /events is token-gated (DaemonAuth) — read on every connect, not
-        // captured at init, so a reconnect after the server minted its token
-        // picks it up rather than looping on 401.
+        let delegates = OperationQueue()
+        delegates.maxConcurrentOperationCount = 1
+        delegates.underlyingQueue = queue
+        session = URLSession(configuration: config, delegate: self, delegateQueue: delegates)
+        // Re-read the token after reconnects, including a daemon that just minted it.
         var request = DaemonAPI.authorized(url)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         task = session?.dataTask(with: request)
         task?.resume()
     }
-
     private func scheduleReconnect() {
         guard isRunning else { return }
-        onStatusChange(.disconnected)
+        // A rejected response and didComplete may both report the same disconnect.
+        task?.cancel(); task = nil
+        session?.invalidateAndCancel(); session = nil
+        pendingStatus = .disconnected; scheduleDelivery()
         let delay = min(pow(2.0, Double(retryCount)), maxBackoff)
         retryCount += 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.isRunning else { return }
-            self.buffer = Data()
+        generation = UUID()
+        let expected = generation
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.isRunning, self.generation == expected else { return }
+            self.buffer.removeAll()
             self.startConnection()
         }
     }
-
-    // MARK: - URLSessionDataDelegate
-
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard session === self.session else { completionHandler(.cancel); return }
         if let http = response as? HTTPURLResponse, http.statusCode == 200 {
-            onStatusChange(.connected)
+            pendingStatus = .connected; scheduleDelivery()
             completionHandler(.allow)
         } else {
-            completionHandler(.cancel)
-            scheduleReconnect()
+            completionHandler(.cancel); scheduleReconnect()
         }
     }
-
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        buffer.append(data)
-        processBuffer()
+        guard session === self.session else { return }
+        receive(data)
     }
-
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if isRunning {
-            scheduleReconnect()
-        }
+        guard session === self.session else { return }
+        scheduleReconnect()
     }
 
-    // MARK: - SSE Parsing
-
+    /// The transport and fixture driver share the exact framing/decoding/batching path.
+    func receive(_ data: Data) {
+        queue.async { [self] in
+            buffer.append(data)
+            processBuffer()
+        }
+    }
     private func processBuffer() {
-        guard let text = String(data: buffer, encoding: .utf8) else { return }
-
-        // Split on double newline to find complete messages
-        let parts = text.components(separatedBy: "\n\n")
-        guard parts.count > 1 else { return }
-
-        // Keep the last incomplete part in the buffer
-        let lastPart = parts.last ?? ""
-        buffer = Data(lastPart.utf8)
-
-        // Process all complete messages
-        for i in 0..<(parts.count - 1) {
-            let message = parts[i]
-            parseSSEMessage(message)
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        // Work on bytes so a chunk ending midway through a UTF-8 scalar is retained.
+        while let boundary = buffer.range(of: Data([10, 10])) {
+            let message = String(decoding: buffer[..<boundary.lowerBound], as: UTF8.self)
+            buffer.removeSubrange(..<boundary.upperBound)
+            var name = "message"
+            var lines: [String] = []
+            for line in message.split(separator: "\n", omittingEmptySubsequences: false) {
+                if line.hasPrefix("event:") { name = line.dropFirst(6).trimmingCharacters(in: .whitespaces) }
+                else if line.hasPrefix("data:") { lines.append(String(line.dropFirst(5)).trimmingCharacters(in: .init(charactersIn: " "))) }
+            }
+            guard !lines.isEmpty, let event = SSEEvent.decode(name: name, data: Data(lines.joined(separator: "\n").utf8)) else { continue }
+            if name == "state" { retryCount = 0 }
+            if let key = event.coalescingKey { pending.removeAll { $0.coalescingKey == key } }
+            pending.append(event)
+            scheduleDelivery()
         }
     }
-
-    private func parseSSEMessage(_ message: String) {
-        var eventName = "message"
-        var dataLines: [String] = []
-
-        for line in message.split(separator: "\n", omittingEmptySubsequences: false) {
-            let lineStr = String(line)
-            if lineStr.hasPrefix("event:") {
-                eventName = lineStr.dropFirst(6).trimmingCharacters(in: .whitespaces)
-            } else if lineStr.hasPrefix("data:") {
-                dataLines.append(String(lineStr.dropFirst(5)).trimmingCharacters(in: .init(charactersIn: " ")))
-            }
+    private func scheduleDelivery() {
+        guard delivery == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let events = self.pending, status = self.pendingStatus
+            self.pending.removeAll(keepingCapacity: true); self.pendingStatus = nil; self.delivery = nil
+            let update = self.onUpdate
+            DispatchQueue.main.async { update(events, status) }
         }
-
-        guard !dataLines.isEmpty else { return }
-        let joined = dataLines.joined(separator: "\n")
-        guard let data = joined.data(using: .utf8) else { return }
-
-        // Reset backoff on successful state event (initial handshake)
-        if eventName == "state" {
-            retryCount = 0
-        }
-
-        onEvent(eventName, data)
+        delivery = work
+        queue.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
     }
 }

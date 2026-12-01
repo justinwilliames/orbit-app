@@ -85,45 +85,53 @@ struct PortraitView: View {
     private var squircle: AvatarShape { AvatarShape() }
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion || !animated || !windowVisible)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let blink = reduceMotion || !animated || !windowVisible ? 0 : blinkAmount(now: t)            // 0…1 overlay opacity
-
-            ZStack {
-                if frames.count == 5 {
-                    frameStack(at: reduceMotion || !animated || !windowVisible ? 0 : smoothedAmp)
-
-                    // Blink overlay — the eyes-closed frame faded in briefly over
-                    // the (closed) mouth frame during a pause.
-                    // Blink overlay — the eyes-closed frame faded in briefly over
-                    // the (closed) mouth frame during a pause.
-                    if let blinkFrame, blink > 0 {
-                        Image(nsImage: blinkFrame)
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fill)
-                            .opacity(blink)
-                    }
-                } else {
-                    fallback
+        Group {
+            if animated && windowVisible && !reduceMotion {
+                TimelineView(VisibilityTimelineSchedule(active: true, interval: 1.0 / 12)) { clock in
+                    portrait(at: clock.date)
                 }
-            }
-            .frame(width: size, height: size)
-            .clipShape(squircle)
-            .onChange(of: timeline.date) { _, _ in
-                if !reduceMotion && animated && windowVisible { advance(now: t) }
-            }
-            .onChange(of: droneName) { _, _ in
-                // Reset blink state so an in-flight blink from the previous face
-                // doesn't fire over the incoming portrait. Defer the next blink
-                // past the swap window (~0.5s) so the eye-open frame settles first.
-                blinkStart = -1
-                let now = Date().timeIntervalSinceReferenceDate
-                nextBlinkAt = now + 0.5 + Double.random(in: 3.5...5.0)
+            } else {
+                portrait(at: nil)
             }
         }
         .background(FlowWindowVisibility { windowVisible = $0 })
     }
+
+    @ViewBuilder private func portrait(at date: Date?) -> some View {
+        let t = date?.timeIntervalSinceReferenceDate ?? 0
+        let blink = date == nil ? 0 : blinkAmount(now: t)
+
+        ZStack {
+            if frames.count == 5 {
+                frameStack(at: reduceMotion || !animated || !windowVisible ? 0 : smoothedAmp)
+
+                // Fade the blink frame over the closed mouth during a pause.
+                if let blinkFrame, blink > 0 {
+                    Image(nsImage: blinkFrame)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .opacity(blink)
+                }
+            } else {
+                fallback
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(squircle)
+        .onChange(of: date) { _, _ in
+            if date != nil { advance(now: t) }
+        }
+        .onChange(of: droneName) { _, _ in
+            // Reset blink state so an in-flight blink from the previous face
+            // doesn't fire over the incoming portrait. Defer the next blink
+            // past the swap window (~0.5s) so the eye-open frame settles first.
+            blinkStart = -1
+            let now = Date().timeIntervalSinceReferenceDate
+            nextBlinkAt = now + 0.5 + Double.random(in: 3.5...5.0)
+        }
+    }
+
 
     // MARK: - Frame crossfade
 

@@ -64,7 +64,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     }
     func updatedLabel(now: Date) -> String {
         let minutes = max(0, Int(now.timeIntervalSince(lastActivityAt) / 60))
-        return minutes == 0 ? "updated \(max(0, Int(now.timeIntervalSince(lastActivityAt))))s ago" : "updated \(minutes)m ago"
+        return minutes == 0 ? "updated just now" : "updated \(minutes)m ago"
     }
     var sortRank: Int {
         if state == .waiting_on_user { return 0 }
@@ -1249,7 +1249,14 @@ final class LiveSessionStore: ObservableObject {
     }
     func installUISnapshot(_ value: LiveSessionsSnapshot) {
         precondition(UISnapshotMode.enabled)
-        snapshot = value; readerError = value.readerError; updatedAt = Date()
+        apply(value)
+    }
+    /// Transport latency stamps are diagnostic, not presentation state. A duplicate
+    /// snapshot must not invalidate every session/map/inbox subscriber.
+    func apply(_ value: LiveSessionsSnapshot, now: Date = Date()) {
+        if snapshot.sessions != value.sessions || snapshot.readerError != value.readerError { snapshot = value }
+        if readerError != value.readerError { readerError = value.readerError }
+        if updatedAt.map({ Int($0.timeIntervalSince1970 / 60) }) != Int(now.timeIntervalSince1970 / 60) { updatedAt = now }
     }
     func start() {
         guard !UISnapshotMode.enabled else { return }
@@ -1261,7 +1268,7 @@ final class LiveSessionStore: ObservableObject {
             startup = Task { await engine.start() }
             for await next in stream {
                 guard !Task.isCancelled else { return }
-                snapshot = next; updatedAt = Date(); readerError = next.readerError
+                apply(next)
                 PermissionCenter.shared.observe(next)
                 if ProcessInfo.processInfo.environment["PULSAR_LIVE_LAYER_AUDIT"] == "1", let observed = next.eventObservedAt {
                     NSLog("[LiveLatency] event_to_ui_ms=%.1f", max(0, Date().timeIntervalSince(observed) * 1000))

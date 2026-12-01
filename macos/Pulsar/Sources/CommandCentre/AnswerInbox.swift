@@ -386,8 +386,13 @@ final class AnswerInbox: ObservableObject {
         self.outbox = outbox; self.connection = connection
     }
     func apply(_ next: InboxSnapshot, now: Date = Date()) {
-        if let error = next.error { snapshot.error = error }
-        else if connection.connected || !hasReadableCache { snapshot = next; lastUpdated = next.updatedAt ?? now }
+        if let error = next.error {
+            if snapshot.error != error { snapshot.error = error }
+        } else if connection.connected || !hasReadableCache {
+            if snapshot != next { snapshot = next }
+            let updated = next.updatedAt ?? now
+            if lastUpdated.map({ Int($0.timeIntervalSince1970 / 60) }) != Int(updated.timeIntervalSince1970 / 60) { lastUpdated = updated }
+        }
     }
     func installUISnapshot(_ next: InboxSnapshot) {
         precondition(UISnapshotMode.enabled)

@@ -679,7 +679,8 @@ final class CommandCentreMarkTests: XCTestCase {
         let map = try String(contentsOf: sources.appendingPathComponent("CommandCentreConstellation.swift"), encoding: .utf8)
         let shell = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
         let strip = try String(contentsOf: sources.appendingPathComponent("AgentBar.swift"), encoding: .utf8)
-        XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible && !reduceMotion)"))
+        // The neutral core stays static; live traffic owns the finite animation clock.
+        XCTAssertTrue(map.contains("CommandCentreMark(size: 96)"))
         XCTAssertTrue(map.contains("seat(\"Orchestrator\", drone: \"pulsar\")"))
         XCTAssertFalse(map.contains("\"atlas\""))
         XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation

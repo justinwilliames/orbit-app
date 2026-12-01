@@ -95,9 +95,7 @@ struct AgentBar: View {
 
     private var head: some View {
         VStack(spacing: 6) {
-            FaceView(category: category, size: 56,
-                amplitude: windowVisible && moduleVisible && viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-                portraitManager: viewModel.portraitManager, animated: windowVisible && moduleVisible && viewModel.playback.isPlaying)
+            AgentBarPortrait(viewModel: viewModel, category: category, visible: windowVisible && moduleVisible)
             Text(speakerName).font(.headline).foregroundStyle(color)
             if talk.isListening { Label("Listening", systemImage: "mic.fill").font(.caption) }
             if meeting.isMuted { Text("Muted · in a meeting").font(.caption) }
@@ -115,39 +113,37 @@ struct AgentBar: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             OverlayScrollView {
-                TimelineView(VisibilityTimelineSchedule(active: windowVisible && moduleVisible)) { clock in
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        Color.clear.frame(height: 1).id("newest")
-                        if viewModel.playback.recentLines.isEmpty {
-                            Text("No spoken lines yet").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    Color.clear.frame(height: 1).id("newest")
+                    if viewModel.playback.recentLines.isEmpty {
+                        Text("No spoken lines yet").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                    }
+                    ForEach(Array(viewModel.playback.recentLines.enumerated()), id: \.element.id) { index, line in
+                        if SpokenHistory.startsDay(line.timestamp, after: index > 0 ? viewModel.playback.recentLines[index - 1].timestamp : nil) {
+                            HStack {
+                                Rectangle().frame(height: 1)
+                                Text(line.timestamp.formatted(date: .abbreviated, time: .omitted)).font(.caption2)
+                                Rectangle().frame(height: 1)
+                            }.foregroundStyle(DesignTokens.textSecondary)
                         }
-                        ForEach(Array(viewModel.playback.recentLines.enumerated()), id: \.element.id) { index, line in
-                            if SpokenHistory.startsDay(line.timestamp, after: index > 0 ? viewModel.playback.recentLines[index - 1].timestamp : nil) {
+                        HStack(alignment: .top, spacing: 8) {
+                            DroneFace(category: line.category, size: 24)
+                            VStack(alignment: .leading, spacing: 3) {
                                 HStack {
-                                    Rectangle().frame(height: 1)
-                                    Text(line.timestamp.formatted(date: .abbreviated, time: .omitted)).font(.caption2)
-                                    Rectangle().frame(height: 1)
-                                }.foregroundStyle(DesignTokens.textSecondary)
-                            }
-                            HStack(alignment: .top, spacing: 8) {
-                                DroneFace(category: line.category, size: 24)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
-                                        Text(sessions.title(sessionRef: line.sessionRef, fallback: line.sessionTitle) ?? DroneRegistry.speaker(for: line.category).name)
-                                            .font(.caption.bold()).foregroundStyle(droneColor(for: line.category))
-                                        Text(SpokenHistory.timeLabel(line.timestamp, now: clock.date))
-                                            .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
-                                    }
-                                    if let status = line.status { Text(status).font(.caption2).foregroundStyle(.secondary) }
-                                    Text(viewModel.playback.isPlaying && line.id == viewModel.playback.currentId
-                                         ? viewModel.playback.revealedText : line.text)
-                                        .font(.system(size: 13)).textSelection(.enabled)
+                                    Text(sessions.title(sessionRef: line.sessionRef, fallback: line.sessionTitle) ?? DroneRegistry.speaker(for: line.category).name)
+                                        .font(.caption.bold()).foregroundStyle(droneColor(for: line.category))
+                                    MinuteTimelineText(active: windowVisible && moduleVisible) { SpokenHistory.timeLabel(line.timestamp, now: $0) }
+                                        .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                 }
-                            }.id(line.id)
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-                    }.padding(12)
-                }
+                                if let status = line.status { Text(status).font(.caption2).foregroundStyle(.secondary) }
+                                Text(viewModel.playback.isPlaying && line.id == viewModel.playback.currentId
+                                     ? viewModel.playback.revealedText : line.text)
+                                    .font(.system(size: 13)).textSelection(.enabled)
+                            }
+                        }.id(line.id)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }.padding(12)
             }
             .background(TranscriptScrollObserver { followingTranscript = false })
             .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { _ in followingTranscript = false })
@@ -170,93 +166,94 @@ struct AgentBar: View {
             }
             if let stopError { Text(stopError).font(.caption).padding(.horizontal, 12) }
             OverlayScrollView {
-                TimelineView(VisibilityTimelineSchedule(active: windowVisible && moduleVisible)) { clock in
-                    // Lazy, so only on-screen rows are built however many sessions are live.
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
-                        ForEach(sessions.snapshot.rows(collapsed: collapsedSessions)) { row in
-                            let state = activity(row, now: clock.date)
-                            let depth = sessions.snapshot.depth(of: row)
-                            let hasChildren = sessions.snapshot.parentIDs.contains(row.id)
-                            HStack(alignment: .center, spacing: 4) {
-                                if hasChildren {
-                                    Button {
-                                        if !collapsedSessions.insert(row.id).inserted { collapsedSessions.remove(row.id) }
-                                    } label: {
-                                        Image(systemName: collapsedSessions.contains(row.id) ? "chevron.right" : "chevron.down")
-                                            .font(.system(size: 9)).frame(width: 12)
-                                    }.buttonStyle(GhostButtonStyle())
-                                        .accessibilityLabel((collapsedSessions.contains(row.id) ? "Expand " : "Collapse ") + row.displayTitle)
-                                }
-                                Button { SessionLink.open(row.openSessionId) } label: {
-                                    HStack(alignment: .top, spacing: 8) {
-                                        FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
-                                                AccountNameTag(name: row.account)
-                                                if row.isHeadless { HeadlessSessionTag() }
-                                                Spacer(minLength: 0)
-                                                if state == .waiting { WaitingOnYou() } else {
-                                                    Label(state.rawValue, systemImage: state.symbol)
-                                                        .font(.caption2).foregroundStyle(stateColor(state))
-                                                        .accessibilityLabel(state.rawValue)
+                // Lazy, so only on-screen rows are built however many sessions are live.
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+                    ForEach(sessions.snapshot.rows(collapsed: collapsedSessions)) { row in
+                        let state = activity(row, now: Date())
+                        let depth = sessions.snapshot.depth(of: row)
+                        let hasChildren = sessions.snapshot.parentIDs.contains(row.id)
+                        HStack(alignment: .center, spacing: 4) {
+                            if hasChildren {
+                                Button {
+                                    if !collapsedSessions.insert(row.id).inserted { collapsedSessions.remove(row.id) }
+                                } label: {
+                                    Image(systemName: collapsedSessions.contains(row.id) ? "chevron.right" : "chevron.down")
+                                        .font(.system(size: 9)).frame(width: 12)
+                                }.buttonStyle(GhostButtonStyle())
+                                    .accessibilityLabel((collapsedSessions.contains(row.id) ? "Expand " : "Collapse ") + row.displayTitle)
+                            }
+                            Button { SessionLink.open(row.openSessionId) } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
+                                            AccountNameTag(name: row.account)
+                                            if row.isHeadless { HeadlessSessionTag() }
+                                            Spacer(minLength: 0)
+                                            if state == .waiting { WaitingOnYou() } else {
+                                                Label(state.rawValue, systemImage: state.symbol)
+                                                    .font(.caption2).foregroundStyle(stateColor(state))
+                                                    .accessibilityLabel(state.rawValue)
+                                            }
+                                        }
+                                        if state != .waiting && state != .stale {
+                                            Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                                        }
+                                        Text(row.routeLine).font(.caption2).foregroundStyle(.secondary).lineLimit(1).help(row.routeLine)
+                                        if let label = recovery.labels[row.cliSessionId ?? row.id] {
+                                            Text(label).font(.caption2).foregroundStyle(DesignTokens.warning)
+                                        }
+                                        MinuteTimelineText(active: windowVisible && moduleVisible) { now in
+                                            state == .stale ? sessions.presentation(for: row, now: now).timeLabel(now: now) : row.updatedLabel(now: now)
+                                        }.font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                                    }
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(GhostButtonStyle()).help("Open session in Pulsar")
+                            if row.parentId == nil, UUID(uuidString: row.cliSessionId ?? row.id) != nil {
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    if stoppingID == row.id {
+                                        Text("Stop this session?").font(.caption2)
+                                        HStack {
+                                            Button(stopBusy ? "Stopping…" : "Stop") {
+                                                stopBusy = true
+                                                Task {
+                                                    defer { stopBusy = false }
+                                                    stopError = await SessionLauncherService.shared.stop(row)
+                                                    stoppingID = nil
                                                 }
                                             }
-                                            if state != .waiting && state != .stale {
-                                                Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
-                                            }
-                                            Text(row.routeLine).font(.caption2).foregroundStyle(.secondary).lineLimit(1).help(row.routeLine)
-                                                                                        if let label = recovery.labels[row.cliSessionId ?? row.id] {
-                                                Text(label).font(.caption2).foregroundStyle(DesignTokens.warning)
-                                            }
-                                            Text(state == .stale ? sessions.presentation(for: row, now: clock.date).timeLabel(now: clock.date) : row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
-                                        }
-                                    }.contentShape(Rectangle())
-                                }.buttonStyle(GhostButtonStyle()).help("Open session in Pulsar")
-                                if row.parentId == nil, UUID(uuidString: row.cliSessionId ?? row.id) != nil {
-                                    VStack(alignment: .trailing, spacing: 4) {
-                                        if stoppingID == row.id {
-                                            Text("Stop this session?").font(.caption2)
-                                            HStack {
-                                                Button(stopBusy ? "Stopping…" : "Stop") {
-                                                    stopBusy = true
-                                                    Task {
-                                                        defer { stopBusy = false }
-                                                        stopError = await SessionLauncherService.shared.stop(row)
-                                                        stoppingID = nil
-                                                    }
-                                                }
-                                                .disabled(stopBusy)
-                                                Button("Cancel") { stoppingID = nil }.disabled(stopBusy)
-                                            }.font(.caption2)
-                                        } else {
-                                            Button("Stop") { stoppingID = row.id; stopError = nil }.font(.caption2)
-                                        }
+                                            .disabled(stopBusy)
+                                            Button("Cancel") { stoppingID = nil }.disabled(stopBusy)
+                                        }.font(.caption2)
+                                    } else {
+                                        Button("Stop") { stoppingID = row.id; stopError = nil }.font(.caption2)
                                     }
                                 }
                             }
-                            .overlay(alignment: .leading) {
-                                if depth > 0 {
-                                    Path { path in
-                                        path.move(to: CGPoint(x: -10, y: -8))
-                                        path.addLine(to: CGPoint(x: -10, y: 18))
-                                        path.addLine(to: CGPoint(x: -2, y: 18))
-                                    }.stroke(DesignTokens.border, lineWidth: 1).allowsHitTesting(false)
-                                }
-                            }
-                            .padding(.leading, CGFloat(depth) * 20)
-                            .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
-                                removal: WorkloadPoof.transition(color: droneColor(for: row.droneCategory), reduceMotion: reduceMotion || !windowVisible)))
                         }
+                        .overlay(alignment: .leading) {
+                            if depth > 0 {
+                                Path { path in
+                                    path.move(to: CGPoint(x: -10, y: -8))
+                                    path.addLine(to: CGPoint(x: -10, y: 18))
+                                    path.addLine(to: CGPoint(x: -2, y: 18))
+                                }.stroke(DesignTokens.border, lineWidth: 1).allowsHitTesting(false)
+                            }
+                        }
+                        .padding(.leading, CGFloat(depth) * 20)
+                        .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                            removal: WorkloadPoof.transition(color: droneColor(for: row.droneCategory), reduceMotion: reduceMotion || !windowVisible)))
                     }
-                    .padding(.horizontal, 12)
-                    .animation(WorkloadPoof.animation(reduceMotion: reduceMotion || !windowVisible), value: sessions.snapshot.visibleRows)
-                    .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2), value: collapsedSessions)
                 }
+                .padding(.horizontal, 12)
+                .animation(WorkloadPoof.animation(reduceMotion: reduceMotion || !windowVisible), value: Set(sessions.snapshot.visibleRows.map(\.id)))
+                .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2), value: collapsedSessions)
             }.frame(maxHeight: 300)
         }.padding(.vertical, 12)
     }
+
 
     private var rail: some View {
         VStack(spacing: 10) {
@@ -284,6 +281,19 @@ struct AgentBar: View {
     }
     static func titleEmoji(_ title: String) -> String {
         title.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || ($0.properties.isEmoji && $0.value > 127) } }).map(String.init) ?? ""
+    }
+}
+
+/// Lip-sync samples invalidate only the face, never the transcript/session lists.
+private struct AgentBarPortrait: View {
+    let viewModel: DashboardViewModel
+    let category: String
+    let visible: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        FaceView(category: category, size: 56,
+            amplitude: visible && viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
+            portraitManager: viewModel.portraitManager, animated: visible && viewModel.playback.isPlaying)
     }
 }
 
@@ -334,11 +344,33 @@ private struct TranscriptScrollObserver: NSViewRepresentable {
     }
 }
 
-/// Hidden windows get one static timestamp and schedule no subsequent ticks.
+/// Time-dependent text owns its clock; ticking never rebuilds the surrounding list.
+struct MinuteTimelineText: View {
+    let active: Bool
+    let text: (Date) -> String
+    var body: some View {
+        TimelineView(VisibilityTimelineSchedule(active: active, interval: 60)) { clock in
+            Text(text(clock.date))
+        }
+    }
+}
+
+/// Hidden windows get one static timestamp and schedule no subsequent ticks. A finite
+/// deadline lets live effects stop themselves, including one final frame at expiry.
 struct VisibilityTimelineSchedule: TimelineSchedule {
     var active: Bool
+    var interval: TimeInterval = 30
+    var until: Date? = nil
     func entries(from startDate: Date, mode: Mode) -> AnySequence<Date> {
-        if !active { return AnySequence([startDate]) }
-        return AnySequence(PeriodicTimelineSchedule(from: startDate, by: 30).entries(from: startDate, mode: mode))
+        guard active else { return AnySequence([startDate]) }
+        return AnySequence {
+            var next: Date? = startDate
+            return AnyIterator<Date> {
+                guard let date = next else { return nil }
+                if let until, date >= until { next = nil }
+                else { next = min(date.addingTimeInterval(interval), until ?? .distantFuture) }
+                return date
+            }
+        }
     }
 }

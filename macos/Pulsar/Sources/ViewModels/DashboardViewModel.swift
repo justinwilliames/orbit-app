@@ -30,7 +30,6 @@ final class DashboardViewModel {
 
     private var sseClient: SSEClient?
     private let api = DaemonAPI()
-    private let decoder = JSONDecoder()
     private var isQueueRefreshInFlight = false
     private var queueRefreshPending = false
     private var queuePollTimer: Timer?
@@ -52,20 +51,9 @@ final class DashboardViewModel {
         guard !UISnapshotMode.enabled else { return }
         let port = DaemonAPI.defaultPort
         let url = URL(string: "http://127.0.0.1:\(port)/events")!
-        sseClient = SSEClient(url: url, onEvent: { [weak self] event, data in
-            guard let self else { return }
-            Task { @MainActor in
-                self.handleSSEEvent(event: event, data: data)
-            }
-        }, onStatusChange: { [weak self] status in
-            guard let self else { return }
-            Task { @MainActor in
-                self.connectionStatus = status
-                if status == .connected {
-                    await self.loadVoices()
-                }
-            }
-        })
+        sseClient = SSEClient(url: url) { [weak self] events, status in
+            self?.applySSEUpdate(events, status: status)
+        }
         sseClient?.connect()
     }
 
@@ -75,51 +63,28 @@ final class DashboardViewModel {
 
     // MARK: - SSE Event Handling
 
-    private func handleSSEEvent(event: String, data: Data) {
-        switch event {
-        case "state":
-            handleStateEvent(data)
-        case "voice_active":
-            handleVoiceActiveEvent(data)
-        case "pause_state":
-            handlePauseStateEvent(data)
-        case "history_update":
-            handleHistoryUpdateEvent(data)
-        case "settings":
-            handleSettingsEvent(data)
-        case "drones_in_flight":
-            handleDronesInFlightEvent(data)
-        default:
-            break
+    func applySSEUpdate(_ events: [SSEEvent], status: ConnectionStatus? = nil) {
+        if let status, connectionStatus != status {
+            connectionStatus = status
+            if status == .connected { Task { await loadVoices() } }
         }
+        var historyChanged = false
+        for event in events {
+            switch event {
+            case .state(let state): applyQueueStatus(state)
+            case .voiceActive(let voice): handleVoiceActiveEvent(voice)
+            case .pause(let pause): handlePauseStateEvent(pause)
+            case .history(let entry, let meeting):
+                handleHistoryUpdateEvent(entry, meeting: meeting); historyChanged = true
+            case .settings(let updated): if settings != updated { settings = updated }
+            case .drones(let drones):
+                if inFlightDrones != drones { inFlightDrones = drones; onDronesChanged?() }
+            }
+        }
+        if historyChanged && !UISnapshotMode.enabled { Task { await loadCachedPhrases() } }
     }
 
-    /// A change to the set of in-flight sub-agent drones, pushed whenever a
-    /// sub-agent starts or stops. Decodes {"drones": {agentId: category}}.
-    /// Drives the panel directly: a silently-running sub-agent must show its
-    /// drone even with nothing speaking (and the last despawn lets it hide).
-    private func handleDronesInFlightEvent(_ data: Data) {
-        guard let payload = try? decoder.decode(DronesInFlightEvent.self, from: data) else { return }
-        inFlightDrones = payload.drones
-        onDronesChanged?()
-    }
-
-    /// A settings change pushed from the daemon (e.g. mute toggled via the API,
-    /// the Stop hook, or say.sh). Refreshes `settings` so `isMuted` — and the
-    /// menubar glyph that reads it — update immediately, not just on the next
-    /// popover toggle or reconnect.
-    private func handleSettingsEvent(_ data: Data) {
-        guard let updated = try? decoder.decode(DaemonSettings.self, from: data) else { return }
-        settings = updated
-    }
-
-    private func handleStateEvent(_ data: Data) {
-        guard let state = try? decoder.decode(QueueStatusResponse.self, from: data) else { return }
-        applyQueueStatus(state)
-    }
-
-    private func handleVoiceActiveEvent(_ data: Data) {
-        guard let event = try? decoder.decode(VoiceActiveEvent.self, from: data) else { return }
+    private func handleVoiceActiveEvent(_ event: VoiceActiveEvent) {
         let previousQueuedCount = playback.queuedCount
         let previousCurrentId = playback.currentId
         playback.updateFromVoiceActive(event)
@@ -167,11 +132,11 @@ final class DashboardViewModel {
     }
 
     private func applyQueueStatus(_ state: QueueStatusResponse) {
-        queueItems = state.items
-        playback.queuedCount = state.queued
-        playback.globalPaused = state.paused
-        playback.channelPaused = state.channelPaused
-        if let history = state.recentHistory {
+        if queueItems != state.items { queueItems = state.items }
+        if playback.queuedCount != state.queued { playback.queuedCount = state.queued }
+        if playback.globalPaused != state.paused { playback.globalPaused = state.paused }
+        if playback.channelPaused != state.channelPaused { playback.channelPaused = state.channelPaused }
+        if let history = state.recentHistory, historyEntries != history {
             historyEntries = history
         }
     }
@@ -201,8 +166,7 @@ final class DashboardViewModel {
         applyQueueStatus(state)
     }
 
-    private func handlePauseStateEvent(_ data: Data) {
-        guard let event = try? decoder.decode(PauseStateEvent.self, from: data) else { return }
+    private func handlePauseStateEvent(_ event: PauseStateEvent) {
         playback.updateFromPauseState(event)
 
         if event.globalPaused {
@@ -212,19 +176,17 @@ final class DashboardViewModel {
         }
     }
 
-    private func handleHistoryUpdateEvent(_ data: Data) {
-        guard let entry = try? decoder.decode(HistoryEntry.self, from: data) else { return }
-        if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any], raw["status"] as? String == "muted (meeting)",
-           let id = raw["id"] as? String, let text = raw["text"] as? String {
-            playback.recordMeetingLine(id: id, text: text, category: raw["agent"] as? String,
-                session: raw["session"] as? String, sessionRef: raw["session_ref"] as? String)
+    private func handleHistoryUpdateEvent(_ entry: HistoryEntry, meeting: SSEEvent.MeetingLine?) {
+        guard !historyEntries.contains(where: { $0 == entry }) else { return }
+        if let meeting {
+            playback.recordMeetingLine(id: meeting.id, text: meeting.text, category: meeting.category,
+                session: meeting.session, sessionRef: meeting.sessionRef)
         }
+        historyEntries.removeAll { $0.id == entry.id }
         historyEntries.insert(entry, at: 0)
         if historyEntries.count > 200 {
             historyEntries = Array(historyEntries.prefix(200))
         }
-        // Refresh cached index so the new entry's cached-badge shows immediately.
-        Task { await loadCachedPhrases() }
     }
 
     // MARK: - Actions

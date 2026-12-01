@@ -720,7 +720,8 @@ final class AgentMapStore: ObservableObject {
         let config = UISnapshotMode.enabled ? CommandCentreConfig() : CommandCentreConfig.load().0
         let excluded = Set(config.retiredSessionIds + [config.commandCentreSessionId, config.chiefOfStaffSessionId].compactMap { $0 }
             + snapshot.seatNodes.map(\.id) + snapshot.requestNodes.filter { $0.scheduledTaskId != nil }.map(\.id))
-        missions = MissionEngine.reconcile(missionSource, live: live, excludedIDs: excluded, now: now)
+        let next = MissionEngine.reconcile(missionSource, live: live, excludedIDs: excluded, now: now)
+        if missions != next { missions = next }
     }
 
     @Published private(set) var snapshot = AgentMapSnapshot()
@@ -1088,7 +1089,7 @@ final class AgentMapStore: ObservableObject {
                 snapshot = next
             }
         }
-        loading = false
+        if loading { loading = false }
         if previousReason != snapshot.staleReason || wasLoading {
             let message = snapshot.staleReason ?? (snapshot.requestNodes.isEmpty ? "No sessions found" : "Missions updated")
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,

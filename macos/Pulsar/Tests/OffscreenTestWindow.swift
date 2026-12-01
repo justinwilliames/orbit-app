@@ -19,6 +19,10 @@ final class OffscreenTestWindow: NSWindow {
         collectionBehavior = [.transient, .ignoresCycle]
     }
 
+    /// Exercise visible/occluded scheduling without ever putting pixels on a display.
+    var simulatedOcclusion: NSWindow.OcclusionState?
+    override var occlusionState: NSWindow.OcclusionState { simulatedOcclusion ?? super.occlusionState }
+
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         NSRect(origin: Self.origin, size: frameRect.size)
     }

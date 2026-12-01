@@ -183,8 +183,8 @@ final class PlaybackState {
     }
 
     func updateFromPauseState(_ data: PauseStateEvent) {
-        globalPaused = data.globalPaused
-        channelPaused = data.channelPaused
+        if globalPaused != data.globalPaused { globalPaused = data.globalPaused }
+        if channelPaused != data.channelPaused { channelPaused = data.channelPaused }
     }
 }
 

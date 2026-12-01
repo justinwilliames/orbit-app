@@ -55,6 +55,7 @@ struct FlowWindowVisibility: NSViewRepresentable {
     final class Probe: NSView {
         var changed: (Bool) -> Void
         private var observers: [NSObjectProtocol] = []
+        private var reportedVisibility: Bool?
 
         init(changed: @escaping (Bool) -> Void) {
             self.changed = changed
@@ -65,7 +66,7 @@ struct FlowWindowVisibility: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
-            guard let window else { return }
+            guard let window else { report(false); return }
             let names: [Notification.Name] = [NSWindow.didChangeOcclusionStateNotification,
                                               NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
                                               NSWindow.willCloseNotification]
@@ -73,22 +74,27 @@ struct FlowWindowVisibility: NSViewRepresentable {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] note in
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        self.changed(note.name != NSWindow.willCloseNotification && self.isShown)
+                        self.report(note.name != NSWindow.willCloseNotification && self.isShown)
                     }
                 })
             }
             for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: NSApp, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { guard let self else { return }; self.changed(self.isShown) }
+                    MainActor.assumeIsolated { guard let self else { return }; self.report(self.isShown) }
                 })
             }
             // Don't publish SwiftUI state synchronously during view mounting.
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.changed(self.isShown)
+                self.report(self.isShown)
             }
         }
 
+        private func report(_ visible: Bool) {
+            guard reportedVisibility != visible else { return }
+            reportedVisibility = visible
+            changed(visible)
+        }
         private var isShown: Bool {
             guard let window else { return false }
             return !NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)

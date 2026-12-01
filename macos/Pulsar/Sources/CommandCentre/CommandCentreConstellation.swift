@@ -209,7 +209,13 @@ struct CommandCentreConstellation: View {
                             real: !geometry.routedIDs.isDisjoint(with: satellite.sessionIDs))
                     }
                 }.accessibilityHidden(true)
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible || (reduceMotion && !highlighting))) { timeline in
+                let now = Date()
+                let time = playback.time(at: now)
+                let remaining = max(playback.events.map { $0.started + 1.2 - time }.max() ?? 0,
+                    playback.flights.values.filter(\.returning).map { $0.started + CommandCentrePlayback.flightDuration - time }.max() ?? 0)
+                let active = visible && (!reduceMotion || highlighting) && (!metadata.drones.isEmpty || remaining > 0)
+                TimelineView(VisibilityTimelineSchedule(active: active, interval: 1.0 / 12,
+                    until: metadata.drones.isEmpty ? now.addingTimeInterval(max(0, remaining)) : nil)) { timeline in
                     ZStack {
                         satelliteNodes(geometry, details: details, time: playback.time(at: timeline.date))
                         Canvas { context, _ in
@@ -249,12 +255,12 @@ struct CommandCentreConstellation: View {
                         }
                     }
                 }.zIndex(1)
-                CommandCentreMark(size: 96, animated: visible && !reduceMotion)
+                CommandCentreMark(size: 96)
                     .position(geometry.centre).zIndex(2)
                 ForEach(Array(targets.prefix(geometry.points.count).enumerated()), id: \.element.id) { index, source in
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         CommandCentreSessionCard(source: cardSource(source), status: source.status ?? status(details[source.id]),
-                                       size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight), displayTitle: titles[source.id])
+                                       size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight), displayTitle: titles[source.id], clockActive: visible)
                     }.buttonStyle(GhostButtonStyle()).position(geometry.points[index]).zIndex(2)
                         .accessibilityLabel(accessibilityLabel(source))
                 }
@@ -370,7 +376,7 @@ struct CommandCentreConstellation: View {
                             if sessionActivity(source) == .waiting { WaitingOnYou() }
                             else { Text(sessionActivity(source) == .stale ? "Stale" : source.status ?? status(details[source.id])).pulsarText(.body) }
                             if sessionActivity(source) == .stale {
-                                Text(inboxSessions.presentation(for: source, now: Date()).timeLabel(now: Date())).pulsarText(.label)
+                                MinuteTimelineText(active: visible) { now in inboxSessions.presentation(for: source, now: now).timeLabel(now: now) }.pulsarText(.label)
                             }
                             Text(droneNames(sessionID: source.id)).pulsarText(.label)
                             if let hop = snapshot.hops.first(where: { $0.partyID == source.id }) {
@@ -406,6 +412,7 @@ struct CommandCentreSessionCard: View {
     let status: String
     let size: CGSize
     var displayTitle: String? = nil
+    var clockActive = false
 
     private var activity: LiveSession.Activity {
         inboxSessions.presentation(for: source, now: Date(), waitingOnYou: inbox.snapshot.waiting(local: source.id,
@@ -446,7 +453,7 @@ struct CommandCentreSessionCard: View {
                         .accessibilityLabel(activity.rawValue)
                         .help(status)
                 }
-                Text(inboxSessions.presentation(for: source, now: Date()).timeLabel(now: Date()))
+                MinuteTimelineText(active: clockActive) { now in inboxSessions.presentation(for: source, now: now).timeLabel(now: now) }
                     .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

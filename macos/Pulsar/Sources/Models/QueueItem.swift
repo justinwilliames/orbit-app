@@ -1,6 +1,6 @@
 import Foundation
 
-struct QueueItem: Codable, Identifiable {
+struct QueueItem: Codable, Equatable, Identifiable {
     let id: String
     let position: Int
     let status: String
