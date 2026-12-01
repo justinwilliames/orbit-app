@@ -209,7 +209,11 @@ struct CommandCentreConstellation: View {
                             real: !geometry.routedIDs.isDisjoint(with: satellite.sessionIDs))
                     }
                 }.accessibilityHidden(true)
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible || (reduceMotion && !highlighting))) { timeline in
+                // Animate only while something real moves (drones in flight, live traffic or a
+                // highlight), at 12 fps: an always-on 30 fps clock re-laid out the whole window every
+                // frame and held the main thread near 70% even with nothing happening.
+                let moving = !playback.activeFlights(at: playback.time(at: Date())).isEmpty || traffic.activeCount(at: playback.time(at: Date())) > 0 || highlighting
+                TimelineView(.animation(minimumInterval: 1.0 / 12, paused: !visible || !moving || (reduceMotion && !highlighting))) { timeline in
                     ZStack {
                         satelliteNodes(geometry, details: details, time: playback.time(at: timeline.date))
                         Canvas { context, _ in
@@ -249,7 +253,7 @@ struct CommandCentreConstellation: View {
                         }
                     }
                 }.zIndex(1)
-                CommandCentreMark(size: 96, animated: visible && !reduceMotion)
+                CommandCentreMark(size: 96, animated: visible && moving && !reduceMotion)
                     .position(geometry.centre).zIndex(2)
                 ForEach(Array(targets.prefix(geometry.points.count).enumerated()), id: \.element.id) { index, source in
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {

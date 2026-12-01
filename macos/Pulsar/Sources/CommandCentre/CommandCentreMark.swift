@@ -29,7 +29,7 @@ struct CommandCentreMark: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animated || reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 12, paused: !animated || reduceMotion)) { timeline in
             let time = animated && !reduceMotion ? timeline.date.timeIntervalSinceReferenceDate : 0
             ZStack {
                 Circle()
