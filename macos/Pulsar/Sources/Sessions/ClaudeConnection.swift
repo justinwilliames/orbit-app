@@ -121,6 +121,7 @@ struct SessionLauncherSettings: View {
     @AppStorage("sessionLauncher.hourlyCap") private var cap = 5
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            NativeChatSettingsView()
             Toggle("Let the Orchestrator start sessions automatically", isOn: $enabled)
             Text("Standing approval for the Orchestrator to start sessions without asking each time. Starts are capped and every request and outcome is logged.")
                 .font(.caption).foregroundStyle(.secondary)

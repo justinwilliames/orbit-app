@@ -27,6 +27,7 @@ struct CommandCentreView: View {
     @AppStorage("agentBar.expanded") private var agentBarExpanded = true
     @AppStorage("agentBar.width") private var agentBarWidth = 300.0
     private var barWidth: CGFloat { agentBarExpanded ? AgentBar.clampedWidth(agentBarWidth) + 4 : 44 }
+    @AppStorage(NativeChatSettings.key) private var useNativeChat = NativeChatSettings.defaultEnabled
     @AppStorage("commandCentre.showSlack") private var showSlack = true
     @AppStorage("onboarding.complete") private var onboardingComplete = false
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
@@ -91,7 +92,7 @@ struct CommandCentreView: View {
                     AgentBar(viewModel: viewModel, sessions: liveSessions)
                     ZStack {
                         RetainedTabStack(selection: onboarding ? .chief : tab, orchestratorVisible: chiefVisible,
-                            orchestrator: ChiefOfStaffPanel(model: .shared)
+                            orchestrator: OrchestratorChatSlot()
                                 .environment(\.webPanelVisible, chiefVisible && !compactSlack && !compactDetail),
                             missions: ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest)
                                 .onAppear { PulsarPerformance.preloadFinished("Missions") },
@@ -195,6 +196,7 @@ struct CommandCentreView: View {
             tab = .chief
             if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }
         }
+        .onChange(of: useNativeChat) { _, _ in transferFocus() }
         .onChange(of: tab) { _, _ in transferFocus() }
         .onChange(of: slackVisible) { _, visible in
             if visible { PulsarPerformance.beginSwitch("Slack") }
@@ -300,7 +302,7 @@ struct CommandCentreView: View {
     static let navigate = Notification.Name("Pulsar.navigate")
 
     private func transferFocus() {
-        (ChiefOfStaffWebModel.shared.webView as? PanelWebView)?.setPanelVisible(chiefVisible && !compactSlack && !compactDetail)
+        (ChiefOfStaffWebModel.shared.webView as? PanelWebView)?.setPanelVisible(!useNativeChat && chiefVisible && !compactSlack && !compactDetail)
         (slack.webView as? PanelWebView)?.setPanelVisible(slackVisible)
     }
     /// Reloads the web pane that has focus. ⌘R only acts on a focused pane; the header button
@@ -308,7 +310,7 @@ struct CommandCentreView: View {
     private func reloadPanel(fallback: Bool = false) {
         let responder = NSApp.keyWindow?.firstResponder as? NSView
         let chief = ChiefOfStaffWebModel.shared.webView
-        let chiefShown = chiefVisible && !compactSlack && chief != nil
+        let chiefShown = !useNativeChat && chiefVisible && !compactSlack && chief != nil
         if slackVisible, let responder, responder === slack.webView || responder.isDescendant(of: slack.webView) {
             slack.webView.reload()
         } else if chiefShown, let responder, let chief, responder === chief || responder.isDescendant(of: chief) {
@@ -320,7 +322,7 @@ struct CommandCentreView: View {
     }
 
     private func reloadBothPanels() {
-        if ChiefOfStaffWebModel.shared.webView != nil { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
+        if !useNativeChat, ChiefOfStaffWebModel.shared.webView != nil { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
         slack.webView.reload()
     }
 
