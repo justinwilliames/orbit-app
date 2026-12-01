@@ -1,0 +1,327 @@
+{
+  "version": 1,
+  "provenance": "Ported from intelligent-delegation triage, routing tiers and codex_bridge; explicit Pulsar fit-first overrides.",
+  "models": {
+    "opus": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Opus",
+      "effort": "xhigh"
+    },
+    "sonnet": {
+      "provider": "claude",
+      "model": "claude-sonnet-5-5",
+      "label": "Sonnet",
+      "effort": "medium"
+    },
+    "haiku": {
+      "provider": "claude",
+      "model": "claude-haiku-5-5",
+      "label": "Haiku",
+      "effort": "low"
+    },
+    "fable": {
+      "provider": "claude",
+      "model": "claude-fable-5-1",
+      "label": "Fable",
+      "effort": "high",
+      "explicitOnly": true
+    },
+    "opus1m": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Opus 1M",
+      "effort": "xhigh",
+      "largeContext": true
+    },
+    "sol": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "label": "Codex Sol",
+      "effort": "medium"
+    },
+    "astra": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "label": "Codex Astra",
+      "effort": "high"
+    },
+    "luna": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "label": "Codex Luna",
+      "effort": "high"
+    },
+    "ollama": {
+      "provider": "ollama",
+      "model": "*",
+      "label": "Ollama",
+      "effort": "low"
+    },
+    "lmstudio": {
+      "provider": "lmstudio",
+      "model": "*",
+      "label": "LM Studio",
+      "effort": "low"
+    },
+    "oss": {
+      "provider": "codexOSS",
+      "model": "*",
+      "label": "Codex OSS",
+      "effort": "low"
+    }
+  },
+  "tasks": {
+    "reasoning": {
+      "why": "deep reasoning needs Claude judgment",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ]
+    },
+    "architecture": {
+      "why": "architecture and tradeoffs need Claude judgment",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ]
+    },
+    "ambiguous": {
+      "why": "ambiguous specifications need Claude synthesis",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ]
+    },
+    "build": {
+      "why": "multi-file builds need project-aware judgment",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ]
+    },
+    "integration": {
+      "why": "cross-cutting integration needs Claude context",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ]
+    },
+    "copy": {
+      "why": "user-facing voice and nuance need Claude",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ],
+      "claudeOnly": true
+    },
+    "outward": {
+      "why": "outward and connector-bound work stays on Claude",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ],
+      "claudeOnly": true
+    },
+    "browser": {
+      "why": "live browser work stays on Claude",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ],
+      "claudeOnly": true
+    },
+    "messaging": {
+      "why": "posting and messaging stay on Claude",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ],
+      "claudeOnly": true
+    },
+    "crm": {
+      "why": "live CRM work stays on Claude",
+      "tiers": [
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ],
+      "claudeOnly": true
+    },
+    "coding": {
+      "why": "precise coding fits Codex",
+      "tiers": [
+        [
+          "sol"
+        ],
+        [
+          "sonnet"
+        ],
+        [
+          "opus"
+        ]
+      ]
+    },
+    "tests": {
+      "why": "test implementation fits Codex",
+      "tiers": [
+        [
+          "sol"
+        ],
+        [
+          "sonnet"
+        ],
+        [
+          "opus"
+        ]
+      ]
+    },
+    "review": {
+      "why": "adversarial code review benefits from a different model family",
+      "tiers": [
+        [
+          "astra"
+        ],
+        [
+          "opus"
+        ],
+        [
+          "sonnet"
+        ]
+      ]
+    },
+    "large-surface": {
+      "why": "irreducible read surface needs a fresh Claude 1M window",
+      "tiers": [
+        [
+          "opus1m"
+        ]
+      ],
+      "claudeOnly": true
+    },
+    "mechanical": {
+      "why": "low-risk mechanical work can run locally",
+      "tiers": [
+        [
+          "oss",
+          "sonnet"
+        ],
+        [
+          "opus"
+        ]
+      ],
+      "localEligible": true
+    },
+    "lint": {
+      "why": "diagnosed lint work is mechanically verifiable",
+      "tiers": [
+        [
+          "oss",
+          "sonnet"
+        ],
+        [
+          "opus"
+        ]
+      ],
+      "localEligible": true
+    },
+    "rename": {
+      "why": "a scoped rename is mechanically verifiable",
+      "tiers": [
+        [
+          "oss",
+          "sonnet"
+        ],
+        [
+          "opus"
+        ]
+      ],
+      "localEligible": true
+    },
+    "summary": {
+      "why": "short non-sensitive summaries can run locally",
+      "tiers": [
+        [
+          "oss",
+          "ollama",
+          "lmstudio",
+          "sonnet"
+        ],
+        [
+          "opus"
+        ]
+      ],
+      "localEligible": true
+    },
+    "lookup": {
+      "why": "narrow lookups fit the latency tier",
+      "tiers": [
+        [
+          "haiku"
+        ],
+        [
+          "sonnet"
+        ],
+        [
+          "opus"
+        ]
+      ]
+    },
+    "classify": {
+      "why": "high-volume trivial text classification fits the latency tier",
+      "tiers": [
+        [
+          "haiku"
+        ],
+        [
+          "luna"
+        ],
+        [
+          "sonnet"
+        ],
+        [
+          "opus"
+        ]
+      ]
+    }
+  }
+}

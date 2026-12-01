@@ -72,6 +72,17 @@ final class StallRecoveryTests: XCTestCase {
         }
     }
 
+    func testProviderWorkerCannotBeResumedAsClaudeSession() async throws {
+        let home = try home(), runner = RecoveryRunner(), engine = try engine(home, runner: runner)
+        var worker = row(plan())
+        worker.modelRoute = ModelRoute(provider: .codex, model: "gpt-6.1-sol", label: "Sol", effort: "medium", why: "precise coding")
+        XCTAssertFalse(StallRecovery.canResume(worker, sessions: [worker], launched: [id], now: now))
+        await tick(engine, rows: [worker], at: now, manual: id)
+        await assertOnlyResumes(runner, count: 0)
+        let cards = await engine.cards
+        XCTAssertTrue(cards.isEmpty)
+    }
+
     func testRecoveryRetainsOwningAccountAfterSelectionChanges() async throws {
         let home = try home(), runner = RecoveryRunner(), engine = try engine(home, runner: runner)
         let accounts = ClaudeAccounts(home: home)

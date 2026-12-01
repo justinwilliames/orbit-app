@@ -13,7 +13,7 @@ trap 'rm -rf "$STAGE_PARENT"' EXIT
 "$SCRIPT_DIR/stage-codex-integration.sh" "$CODEX_PAYLOAD" >/dev/null
 
 shared_scripts=(
-  say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh
+  pulsar-routing.py pulsar-worker.py codex_bridge.sh say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh
   statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh
 )
 
@@ -24,7 +24,9 @@ for name in "${shared_scripts[@]}"; do
 done
 
 for payload in "$CLAUDE_PAYLOAD" "$CODEX_PAYLOAD"; do
-  test -s "$payload/skills/pulsar-team/SKILL.md"
+  cmp "$REPO_ROOT/pulsar-team/SKILL.md" "$payload/skills/pulsar-team/SKILL.md"
+  cmp "$REPO_ROOT/skills/pulsar-delegation/SKILL.md" "$payload/skills/pulsar-delegation/SKILL.md"
+  cmp "$REPO_ROOT/skills/pulsar-delegation/policy.json" "$payload/skills/pulsar-delegation/policy.json"
   test -x "$payload/skills/pulsar-team/scripts/drone-liveness.sh"
 done
 test -s "$CLAUDE_PAYLOAD/SKILL.md"
@@ -57,5 +59,7 @@ done
 cmp "$REPO_ROOT/pulsar-spawn/SKILL.md" "$CLAUDE_PAYLOAD/skills/pulsar-spawn/SKILL.md"
 grep -q '^Version: 2 ' "$REPO_ROOT/ORCHESTRATOR.md"
 grep -q 'lsregister -f' "$REPO_ROOT/scripts/install-pulsar-app.sh"
+
+PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/test-routing.py"
 
 echo "Integration parity checks passed."

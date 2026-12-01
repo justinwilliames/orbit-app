@@ -245,13 +245,19 @@ jobs:
           mkdir -p "$CI_STAGE/scripts"
           cp SKILL.md    "$CI_STAGE/SKILL.md"
           cp CANON.md    "$CI_STAGE/CANON.md"
+          cp ORCHESTRATOR.md "$CI_STAGE/ORCHESTRATOR.md"
+          cp scripts/cast-data.py "$CI_STAGE/scripts/cast-data.py"
           cp voices.json "$CI_STAGE/voices.json"
-          for f in say.sh session-start-voice.sh stop-hook.sh chime.sh \
+          for f in pulsar-spawn pulsar-permissions pulsar-permissions.py pulsar-routing.py pulsar-worker.py codex_bridge.sh \
+                   say.sh live-hook.sh codex.sh session-ref.sh session-start-voice.sh stop-hook.sh chime.sh \
                    turn-start.sh statusline.sh subagent-start.sh subagent-stop.sh \
                    runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
             cp "scripts/$f" "$CI_STAGE/scripts/$f"
           done
-          chmod +x "$CI_STAGE/scripts/"*.sh 2>/dev/null || true
+          chmod +x "$CI_STAGE/scripts/"* 2>/dev/null || true
+          mkdir -p "$CI_STAGE/skills/pulsar-spawn" "$CI_STAGE/skills/pulsar-delegation"
+          cp pulsar-spawn/SKILL.md "$CI_STAGE/skills/pulsar-spawn/SKILL.md"
+          cp skills/pulsar-delegation/* "$CI_STAGE/skills/pulsar-delegation/"
 
           # The pulsar-team skill (the 9-drone review team). The Swift installer
           # copies this into ~/.claude/skills/pulsar-team, but only if the payload

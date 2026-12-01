@@ -62,6 +62,7 @@ struct AnswerInboxView: View {
                 Spacer()
                 Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }
+            if !compact && initialAskID == nil { RoutingProposalCard() }
             if let message = inbox.unavailableMessage {
                 Text(message).font(.callout).foregroundStyle(DesignTokens.textSecondary)
             } else if let freshness = inbox.freshness {

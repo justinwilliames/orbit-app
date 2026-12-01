@@ -3,6 +3,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/runtime-python.sh"
+export PULSAR_SCRIPT_DIR="$SCRIPT_DIR"
 PULSAR_SPAWN_SCRIPT_DIR="$SCRIPT_DIR" python3 - "$@" <<'PY'
 import argparse
 import datetime
@@ -22,6 +23,10 @@ import time
 import unicodedata
 import urllib.request
 import uuid
+import importlib.util
+routing_spec = importlib.util.spec_from_file_location('pulsar_routing', Path(os.environ['PULSAR_SCRIPT_DIR']) / 'pulsar-routing.py')
+routing = importlib.util.module_from_spec(routing_spec)
+routing_spec.loader.exec_module(routing)
 
 
 def atomic(path, value):
@@ -83,15 +88,26 @@ def app_up():
         return False
 
 
-def output(route, session_id=None, transcript=None, reason=None, completion=None):
+def output(route, session_id=None, transcript=None, reason=None, model_route=None, completion=None):
     print(json.dumps(dict(session_id=session_id, route=route, name=name,
-                          mission=mission, transcript=str(transcript) if transcript else None, reason=reason, account=account_name, completion=completion)))
+                          mission=mission, transcript=str(transcript) if transcript else None, reason=reason, account=account_name, completion=completion, modelRoute=model_route)))
 
 
 def transcript_for(session_id):
     if not session_id:
         return None
     return next((p for p in (config_root / 'projects').glob('*/' + session_id + '.jsonl') if p.is_file()), None)
+
+
+def startup_status(child):
+    # Observe early exits even when a cold interpreter/CLI takes over 100 ms.
+    # A real task that stays alive is acknowledged without waiting for its result.
+    for _ in range(60):
+        status = child.poll()
+        if status is not None:
+            return status
+        time.sleep(0.05)
+    return child.poll()
 
 
 def preferences():
@@ -185,10 +201,38 @@ def overflow(executable, env, auth):
     if state.get('limitAction') != 'useOverflow':
         return None
     for source in order:
-        # Codex/local stay unavailable until a model router adapter is supplied by the app.
-        if source != 'cliAPI' or str(auth.get('authMethod', '')).lower() not in ['api_key', 'api-key', 'apikey']:
+        if source != 'cliAPI':
+            health = routing.discover(home, executable, environment=env, claude_connected=False)
+            health = [p for p in health if (p['id'] == 'codex' if source == 'codex'
+                      else p['id'] in ['ollama', 'lmstudio', 'codexOSS'])]
+            try:
+                selected = routing.resolve(args.task_kind, health, triage=request['triage'], outward=args.outward)
+            except ValueError:
+                continue
+            brief_path = queue / (request_id + '.overflow.txt')
+            try:
+                brief_path.write_text(brief)
+                brief_path.chmod(0o600)
+                argv = [str(Path(os.environ['PULSAR_SCRIPT_DIR']) / 'pulsar-worker.py'),
+                        '--provider', selected['provider'], '--model', selected['model'], '--effort', selected['effort'],
+                        '--brief-file', str(brief_path), '--cwd', str(cwd), '--id', str(uuid.uuid4()),
+                        '--home', str(home), '--permission-mode', args.permission_mode, '--name', name,
+                        '--kind', 'outward' if args.outward else args.task_kind]
+                provider = next(p for p in health if p['id'] == selected['provider'])
+                if provider.get('localProvider'):
+                    argv += ['--local-provider', provider['localProvider']]
+                if provider.get('executable'):
+                    argv += ['--executable', provider['executable']]
+                result = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=max(0.1, deadline-time.monotonic()))
+                return dict(status='completed' if result.returncode == 0 else 'failed', route=source,
+                    account=account_name, reason='Overflow: ' + selected['label'] + ': ' + selected['why'],
+                    modelRoute=selected, output=result.stdout.decode('utf-8', errors='replace'))
+            finally:
+                brief_path.unlink(missing_ok=True)
+        if str(auth.get('authMethod', '')).lower() not in ['api_key', 'api-key', 'apikey']:
             continue
-        result = subprocess.run([executable, '-p', brief, '--output-format', 'json', '--permission-mode', 'default'],
+        result = subprocess.run([executable, '-p', brief, '--output-format', 'json'] + permission_args + permission_bridge(str(uuid.uuid4()), cwd),
             cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             timeout=max(0.1, deadline-time.monotonic()))
         text = result.stdout.decode('utf-8', errors='replace')
@@ -250,22 +294,60 @@ def offline_launch():
             audit('outcome', result)
             atomic(result_path, result)
             return
+        health = routing.discover(home, executable, args.model, environment=env, claude_connected=connected)
+        selected = routing.resolve(args.task_kind, health, args.model, request['triage'], args.outward)
+        selected_model = selected['model']
+        aliases = {'opus': 'claude-opus-5-5', 'sonnet': 'claude-sonnet-5-5', 'haiku': 'claude-haiku-5-5', 'fable': 'claude-fable-5-1', 'opus[1m]': 'claude-opus-5-5', 'sonnet[1m]': 'claude-sonnet-5-5'}
+        if args.model in aliases and aliases[args.model] == selected_model:
+            selected_model = args.model
         session_id = str(uuid.uuid4())
         record = dict(requestId=request_id, sessionId=session_id, title=name, startedAt=stamp(),
-                      ended=False, confirmed=False, mission=mission, parent=args.parent, account=account_name)
+                      ended=False, confirmed=False, mission=mission, parent=args.parent, account=account_name, modelRoute=selected, permissionMode=args.permission_mode)
         records.append(record)
         result = dict(status='launching', sessionId=session_id,
                       reason='Launch interrupted. Check Claude before submitting a new request.')
         atomic(queue / 'launches.json', records)
         atomic(result_path, result)
         audit('launch_intent', result)
+        if selected['provider'] != 'claude':
+            brief_path = queue / (request_id + '.brief.txt')
+            brief_path.write_text(brief)
+            brief_path.chmod(0o600)
+            argv = [str(Path(os.environ['PULSAR_SCRIPT_DIR']) / 'pulsar-worker.py'),
+                    '--provider', selected['provider'], '--model', selected['model'], '--effort', selected['effort'],
+                    '--brief-file', str(brief_path), '--cwd', str(cwd), '--id', session_id,
+                    '--permission-mode', args.permission_mode, '--name', name,
+                    '--kind', 'outward' if args.outward else args.task_kind]
+            if args.worktree == 'yes':
+                argv.append('--worktree')
+            provider = next(p for p in health if p['id'] == selected['provider'])
+            if provider.get('localProvider'):
+                argv += ['--local-provider', provider['localProvider']]
+            if provider.get('executable'):
+                argv += ['--executable', provider['executable']]
+            log_path = queue / (request_id + '.cli.log')
+            with log_path.open('w') as log:
+                log_path.chmod(0o600)
+                child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
+                                         start_new_session=True)
+            status = startup_status(child)
+            if status is not None and status != 0:
+                raise ValueError('Model worker failed; see ' + str(log_path))
+            record.update(confirmed=True, pid=child.pid)
+            atomic(queue / 'launches.json', records)
+            result = dict(status='started', sessionId=session_id, route=selected['provider'], pid=child.pid, account=account_name,
+                          reason=selected['label'] + ': ' + selected['why'], modelRoute=selected)
+            audit('outcome', result)
+            atomic(result_path, result)
+            return
         argv = ['-p', 'Reply with exactly: READY', '--output-format', 'json',
                 '--name', name, '--session-id', session_id] + permission_args + permission_bridge(session_id, cwd)
         if args.worktree == 'yes':
             slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:48]
             argv += ['-w', slug + '-' + session_id[:8]]
-        if args.model:
-            argv += ['--model', args.model]
+        if not args.model:
+            argv += ['--effort', selected['effort']]
+        argv += ['--model', selected_model]
         log_path = queue / (request_id + '.cli.log')
         with log_path.open('w') as log:
             os.chmod(log_path, 0o600)
@@ -299,7 +381,7 @@ def offline_launch():
             # open-url handler calls show()/focus() even with open -g. Do not
             # invoke it or --desktop: neither preserves focus. Resume headlessly.
             while time.monotonic() < deadline:
-                transcript = transcript_for(session_id)
+                transcript = transcript_for(session_id) if result.get('route', 'headless') == 'headless' else queue / (request_id + '.cli.log')
                 if transcript:
                     break
                 time.sleep(0.1)
@@ -321,14 +403,20 @@ def offline_launch():
                             raise ValueError('Seed transcript cwd must be an existing directory inside your home')
                         break
             resume = ['-p', '--resume', session_id] + permission_args + permission_bridge(session_id, resume_cwd)
-            if args.model:
-                resume += ['--model', args.model]
-            child = subprocess.Popen([executable] + resume + ['--', brief],
+            if not args.model:
+                resume += ['--effort', selected['effort']]
+            if selected_model:
+                resume += ['--model', selected_model]
+            worker = str(Path(os.environ['PULSAR_SCRIPT_DIR']) / 'pulsar-worker.py')
+            child = subprocess.Popen([worker, '--provider', 'claude', '--model', selected['model'],
+                '--effort', selected['effort'], '--cwd', str(resume_cwd), '--id', session_id,
+                '--home', str(home), '--kind', 'outward' if args.outward else args.task_kind, '--executable', executable,
+                '--command-json', json.dumps(resume + ['--output-format', 'json', '--', brief])],
                 cwd=resume_cwd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                 stderr=log, start_new_session=True)
             # Catch immediate CLI failures without waiting for the real task.
-            time.sleep(0.1)
-            if child.poll() is not None and child.returncode != 0:
+            status = startup_status(child)
+            if status is not None and status != 0:
                 log.flush()
                 if usage_limit(log_path.read_text(errors='replace')):
                     completion = overflow(executable, env, auth_status)
@@ -343,7 +431,7 @@ def offline_launch():
             record['confirmed'] = True
             atomic(queue / 'launches.json', records)
             result = dict(status='started', sessionId=session_id, route='headless', pid=child.pid, account=account_name,
-                reason='Desktop handoff disabled: Claude deep links activate the app; resumed headlessly to preserve focus.',
+                reason='Desktop handoff disabled: Claude deep links activate the app; resumed headlessly to preserve focus.', modelRoute=selected,
                 open=dict(attach='claude attach ' + session_id,
                           desktop='claude --desktop --resume ' + session_id))
             audit('outcome', result)
@@ -358,6 +446,13 @@ try:
     parser.add_argument('--worktree', choices=['yes', 'no'], required=True)
     parser.add_argument('--model')
     parser.add_argument('--permission-mode', choices=['default', 'acceptEdits', 'plan'], default='acceptEdits')
+    parser.add_argument('--task-kind', choices=sorted(routing.policy()['tasks']), default='reasoning')
+    parser.add_argument('--outward', action='store_true', help='Force Claude for any live or connector work')
+    parser.add_argument('--read-tokens', type=int, default=0)
+    parser.add_argument('--independent-units', type=int, default=1)
+    parser.add_argument('--parallel-units', type=int, default=1)
+    parser.add_argument('--context-fraction', type=float, default=0)
+    parser.add_argument('--fresh-window', action='store_true')
     args = parser.parse_args()
     home = Path(os.environ['HOME']).resolve()
     cwd = Path(args.cwd).resolve(strict=True)
@@ -382,8 +477,8 @@ try:
     for link in [args.mission, args.parent]:
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', link):
             raise ValueError('Mission and parent must be safe identifiers')
-    models = {'sonnet', 'opus', 'haiku', 'sonnet[1m]', 'opus[1m]', 'claude-sonnet-4-6',
-              'claude-opus-4-6', 'claude-opus-4-5', 'claude-sonnet-4-5', 'claude-haiku-4-5'}
+    models = {m['model'] for m in routing.policy()['models'].values()} - {'*'}
+    models |= {'sonnet', 'opus', 'haiku', 'fable', 'sonnet[1m]', 'opus[1m]'}
     if args.model and args.model not in models:
         raise ValueError('Model is not in the allowed list')
     # Embed the brief, so later edits or a file outside HOME cannot change the approved request.
@@ -399,7 +494,12 @@ try:
     request_id = str(uuid.uuid4())
     mission = request_id if args.mission == 'new' else args.mission
     request = dict(id=request_id, title=name, brief=brief, cwd=str(cwd), worktree=args.worktree == 'yes',
-                   requested_by=args.parent, mission=mission, parent=args.parent, permissionMode=args.permission_mode, account=account_name)
+                   requested_by=args.parent, mission=mission, parent=args.parent, permissionMode=args.permission_mode, account=account_name,
+                   taskKind=args.task_kind, outward=args.outward,
+                   triage=dict(independentUnits=args.independent_units, expectedContextFraction=args.context_fraction,
+                               needsFreshWindow=args.fresh_window, parallelUnits=args.parallel_units,
+                               requiredReadTokens=args.read_tokens, needsOpusReasoning=args.task_kind in ['reasoning', 'architecture', 'ambiguous'],
+                               irreducibleReadSurface=True))
     if args.model:
         request['model'] = args.model
     result_path = queue / (request_id + '.result.json')
@@ -421,14 +521,21 @@ try:
                 output(result.get('route', 'overflow'), reason=result.get('reason'), completion=result.get('output'))
                 sys.exit(0)
             session_id = result.get('sessionId')
-            transcript = transcript_for(session_id)
+            transcript = transcript_for(session_id) if result.get('route', 'headless') == 'headless' else queue / (request_id + '.cli.log')
             if status == 'started' and transcript:
-                output(result.get('route', 'headless'), session_id, transcript, result.get('reason'))
+                output(result.get('route', 'headless'), session_id, transcript, result.get('reason'), result.get('modelRoute'))
                 sys.exit(0)
         time.sleep(0.1)
     raise ValueError('No session transcript or queue acknowledgement within 30 seconds')
 except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
     if offline_owned:
+        try:
+            record = next((r for r in read(queue / 'launches.json', []) if r['requestId'] == request_id), None)
+            if record and record.get('modelRoute'):
+                routing.record_outcome(home, 'outward' if args.outward else args.task_kind,
+                    record['modelRoute']['model'], 'fail', 0, session=record['sessionId'])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         failure = dict(status='failed', reason=str(error), account=account_name)
         previous = read(result_path, {})
         if previous.get('sessionId'):

@@ -206,7 +206,8 @@ struct AgentBar: View {
                                             if state != .waiting && state != .stale {
                                                 Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                                             }
-                                            if let label = recovery.labels[row.cliSessionId ?? row.id] {
+                                            Text(row.routeLine).font(.caption2).foregroundStyle(.secondary).lineLimit(1).help(row.routeLine)
+                                                                                        if let label = recovery.labels[row.cliSessionId ?? row.id] {
                                                 Text(label).font(.caption2).foregroundStyle(DesignTokens.warning)
                                             }
                                             Text(state == .stale ? sessions.presentation(for: row, now: clock.date).timeLabel(now: clock.date) : row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(DesignTokens.textSecondary)

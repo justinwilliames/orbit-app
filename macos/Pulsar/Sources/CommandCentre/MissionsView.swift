@@ -23,7 +23,11 @@ struct ProgramsBoard: View {
                 // Sessions waiting for one click because automatic starts are off.
                 ForEach(launcher.queued, id: \.id) { request in
                     HStack {
-                        Text(SessionTitle.plain(request.title)).pulsarText(.body)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(SessionTitle.plain(request.title)).pulsarText(.body)
+                            Text("Pending: \(request.taskKind?.rawValue ?? "reasoning") route checked after approval").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            if let triage = request.triage { Text(triage.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                        }
                         AccountNameTag(name: request.account)
                         Spacer()
                         Button("Start session") { Task { await launcher.approve(request.id) } }.disabled(!connection.connected)

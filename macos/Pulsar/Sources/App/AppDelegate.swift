@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         ClaudeConnection.shared.start()
         SessionLauncherService.shared.start()
+        ModelWatchService.shared.start()
         AnswerInbox.shared.start()
         StallRecoveryService.shared.start()
         agentStore.start()

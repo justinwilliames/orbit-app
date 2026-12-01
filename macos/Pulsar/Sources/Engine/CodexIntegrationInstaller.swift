@@ -164,6 +164,7 @@ struct CodexIntegrationInstaller {
         let required = [
             ".codex-plugin/plugin.json", "hooks/hooks.json",
             "skills/pulsar/SKILL.md", "skills/pulsar-team/SKILL.md",
+            "skills/pulsar-delegation/SKILL.md", "skills/pulsar-delegation/policy.json",
             "skills/pulsar-team/scripts/drone-liveness.sh",
             "scripts/runtime-python.sh", "scripts/session-ref.sh",
         ]

@@ -36,9 +36,11 @@ struct HeadlessSessionLogPane: View {
                 Text(row.displayTitle).font(.headline)
                 AccountNameTag(name: row.account)
                 Spacer()
+                if row.modelRoute?.provider == nil || row.modelRoute?.provider == .claude {
                 Button("Copy resume command") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString("claude --resume \(row.cliSessionId ?? row.id)", forType: .string)
+                }
                 }
                 Button("Close") { model.close() }
             }

@@ -22,6 +22,7 @@ struct SettingsView: View {
                 UserPhotoSection()
                 ClaudeAccountsView()
                 ClaudeConnectionView()
+                ProviderSettingsView()
                 SessionLauncherSettings()
                 CheckForUpdatesView(updater: updater)
             }.formStyle(.grouped).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsSection.general)

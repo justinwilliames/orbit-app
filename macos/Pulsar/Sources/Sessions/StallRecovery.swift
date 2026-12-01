@@ -113,7 +113,8 @@ actor StallRecovery {
     }
 
     static func canResume(_ row: LiveSession, sessions: [LiveSession], launched: Set<String>, now: Date) -> Bool {
-        guard let cliID = row.cliSessionId, UUID(uuidString: cliID) != nil else { return false }
+        guard row.modelRoute == nil || row.modelRoute?.provider == .claude,
+              let cliID = row.cliSessionId, UUID(uuidString: cliID) != nil else { return false }
         return InboxOutbox.canResume(cliID: cliID, localID: !row.isHeadless || row.id.hasPrefix("local_") ? row.id : nil,
             sessions: sessions, launched: launched, now: now)
     }
@@ -140,7 +141,8 @@ actor StallRecovery {
             let processes = await table()
             var next: [RecoveryCard] = []
             // Workers share their owner's CLI ID; only the owning transcript can resume it.
-            for row in sessions where !row.isAgent && !row.isArchived && !row.isExcluded {
+            for row in sessions where !row.isAgent && !row.isArchived && !row.isExcluded
+                && (row.modelRoute == nil || row.modelRoute?.provider == .claude) {
                 guard let id = row.cliSessionId, UUID(uuidString: id) != nil else { continue }
                 var e = row.recoveryEvidence ?? SessionRecoveryEvidence()
                 if let last = budgets[id]?.lastResume,

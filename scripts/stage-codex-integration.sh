@@ -34,13 +34,15 @@ cp "$REPO_ROOT/.agents/plugins/marketplace.json" "$DEST/.agents/plugins/marketpl
 cp "$REPO_ROOT/.codex-plugin/plugin.json" "$DEST/.codex-plugin/plugin.json"
 cp "$REPO_ROOT/hooks/hooks.json" "$DEST/hooks/hooks.json"
 cp "$REPO_ROOT/skills/pulsar/SKILL.md" "$DEST/skills/pulsar/SKILL.md"
-cp "$REPO_ROOT/skills/pulsar-team/SKILL.md" "$DEST/skills/pulsar-team/SKILL.md"
-cp "$REPO_ROOT/skills/pulsar-team/scripts/drone-liveness.sh" \
+cp "$REPO_ROOT/pulsar-team/SKILL.md" "$DEST/skills/pulsar-team/SKILL.md"
+cp "$REPO_ROOT/pulsar-team/scripts/drone-liveness.sh" \
   "$DEST/skills/pulsar-team/scripts/drone-liveness.sh"
+mkdir -p "$DEST/skills/pulsar-delegation"
+cp "$REPO_ROOT/skills/pulsar-delegation/"* "$DEST/skills/pulsar-delegation/"
 cp "$REPO_ROOT/CANON.md" "$DEST/CANON.md"
 cp "$REPO_ROOT/voices.json" "$DEST/voices.json"
 
-for name in say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh \
+for name in pulsar-routing.py pulsar-worker.py codex_bridge.sh say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh \
             statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh; do
   cp "$REPO_ROOT/scripts/$name" "$DEST/scripts/$name"
 done

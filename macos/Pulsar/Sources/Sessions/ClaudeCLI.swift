@@ -41,6 +41,8 @@ struct ClaudeCLIOutput: Sendable {
 protocol ClaudeCLIRunning: Sendable {
     func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput
     func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput
+    func startRouted(executable: URL, arguments: [String], cwd: URL, log: URL, home: URL,
+                     kind: RoutingTaskKind, route: ModelRoute, session: String, environment: [String: String]) async -> ClaudeCLIOutput
 }
 
 extension ClaudeCLIRunning {
@@ -52,7 +54,27 @@ extension ClaudeCLIRunning {
     }
 }
 
+extension ClaudeCLIRunning {
+    func startRouted(executable: URL, arguments: [String], cwd: URL, log: URL, home: URL,
+                     kind: RoutingTaskKind, route: ModelRoute, session: String, environment: [String: String]) async -> ClaudeCLIOutput {
+        await start(executable: executable, arguments: arguments, cwd: cwd, log: log, environment: environment)
+    }
+}
+
 struct ClaudeProcessRunner: ClaudeCLIRunning {
+    func startRouted(executable: URL, arguments: [String], cwd: URL, log: URL, home: URL,
+                     kind: RoutingTaskKind, route: ModelRoute, session: String, environment: [String: String]) async -> ClaudeCLIOutput {
+        let worker = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-worker.py")
+        var measured = arguments
+        if let separator = measured.firstIndex(of: "--") { measured.insert(contentsOf: ["--output-format", "json"], at: separator) }
+        guard FileManager.default.isExecutableFile(atPath: worker.path),
+              let encoded = try? JSONEncoder().encode(measured) else {
+            return ClaudeCLIOutput(status: 126, output: "Run Pulsar Setup to install the outcome observer.")
+        }
+        return await start(executable: worker, arguments: ["--provider", "claude", "--model", route.model,
+            "--effort", route.effort, "--cwd", cwd.path, "--id", session, "--kind", kind.rawValue, "--home", home.path,
+            "--executable", executable.path, "--command-json", String(decoding: encoded, as: UTF8.self)], cwd: cwd, log: log, environment: environment)
+    }
     /// Start the real brief without tying its lifetime to a queue scan or a pipe.
     func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput {
         await Task.detached(priority: .utility) {
@@ -165,7 +187,7 @@ struct ClaudeCLI: Sendable {
             try ClaudeAccounts(home: resolver.home).prepare(account)
         } catch { return ClaudeCLIStatus(verifiedAt: now, reason: "Cannot load workspace account: " + error.localizedDescription) }
         let environment = account.environment(home: resolver.home)
-        guard let path = resolver.resolve() else {
+        guard let path = resolver.resolveBundled() ?? resolver.resolve() else {
             return ClaudeCLIStatus(verifiedAt: now, reason: "Install Claude desktop or Claude Code to continue.")
         }
         let auth = await runner.run(executable: path, arguments: ["auth", "status"], cwd: nil, timeout: 15, environment: environment)

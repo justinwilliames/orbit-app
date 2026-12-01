@@ -109,6 +109,10 @@ struct WorkloadCard<Actions: View>: View {
                     } else {
                         AccountNameTag(name: sessions.snapshot.accountName(local: item.node.id, cli: item.node.id))
                     }
+                    let route = item.mission?.liveSessions.compactMap(\.modelRoute).first?.line
+                        ?? sessions.snapshot.sessions.first { $0.id == item.node.id || item.node.cliIds.contains($0.cliSessionId ?? $0.id) }?.routeLine
+                        ?? "Model unknown: route not recorded"
+                    Text(route).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(route)
                     if !item.summary.isEmpty {
                         Text(item.summary).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }
