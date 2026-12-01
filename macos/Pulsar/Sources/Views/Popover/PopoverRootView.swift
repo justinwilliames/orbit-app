@@ -53,17 +53,21 @@ struct CarouselTransition: Transition {
 struct PopoverRootView: View {
     let viewModel: DashboardViewModel
     let updater: SPUUpdater
+    let initialAskID: String?
+    let previewInitiallyExpanded: Bool
 
     @ObservedObject private var daemonHealth = DaemonHealth.shared
     // Every glance starts with work that needs an answer and current running work.
     // (The snapshot harness passes another tab explicitly.)
     @State private var selectedTab: DashboardTab
 
-    init(viewModel: DashboardViewModel, updater: SPUUpdater, initialTab: DashboardTab = .inbox) {
+    init(viewModel: DashboardViewModel, updater: SPUUpdater, initialTab: DashboardTab = .inbox, initialAskID: String? = nil, previewInitiallyExpanded: Bool = false) {
+        self.initialAskID = initialAskID; self.previewInitiallyExpanded = previewInitiallyExpanded
         self.viewModel = viewModel; self.updater = updater
         _selectedTab = State(initialValue: initialTab)
     }
     @State private var navigatingForward = true
+    @State private var voiceSettings = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -74,35 +78,41 @@ struct PopoverRootView: View {
             tabContent
             orbitFooter
         }
-        .frame(width: 360, height: 540)
-        .onAppear { selectedTab = .inbox }
+        .frame(width: 360, height: 600)
+
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            // Small Orbit-indigo squircle hosting the white waveform.path glyph —
-            // mirrors how Comet renders CometMark, gives the popover a clear
-            // brand anchor before the title.
-            PulsarMark(size: 34)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                // Small Orbit-indigo squircle hosting the white waveform.path glyph —
+                // mirrors how Comet renders CometMark, gives the popover a clear
+                // brand anchor before the title.
+                PulsarMark(size: 34)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Pulsar")
-                    .font(.title3.weight(.semibold))
-                Text("Your AI tells you when it's done — stop watching the screen.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pulsar")
+                        .font(.title3.weight(.semibold))
+                    Text("Your AI tells you when it's done — stop watching the screen.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer()
+
+                muteToggle
+                quitButton
             }
-
-            Spacer()
-
-            muteToggle
-
-            ConnectionStatusView(status: viewModel.connectionStatus)
-
-            quitButton
+            HStack {
+                ConnectionStatusView(status: viewModel.connectionStatus)
+                Spacer()
+                if KokoroModelManager.shared.phase != .installed || !VoiceEngine.isReady {
+                    Text(voiceCause + " · open Settings to repair").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -174,14 +184,22 @@ struct PopoverRootView: View {
         appDelegate.showAbout()
     }
 
+    private var voiceCause: String {
+        switch KokoroModelManager.shared.phase {
+        case .notInstalled: return "Voice model not installed"
+        case .downloading: return "Voice model is downloading"
+        case .failed: return "Voice model download failed"
+        case .installed: return "Voice engine is not ready"
+        }
+    }
+
     private var muteToggle: some View {
         let muted = viewModel.isMuted
         let modelReady = KokoroModelManager.shared.phase == .installed && VoiceEngine.isReady
         let label = VoiceReadiness.label(muted: muted, modelReady: modelReady,
             connected: viewModel.connectionStatus == .connected && daemonHealth.failure == nil)
         return Button {
-            if !modelReady { selectedTab = .settings }
-            else if daemonHealth.failure != nil { daemonHealth.recover() }
+            if !modelReady || daemonHealth.failure != nil || viewModel.connectionStatus != .connected { voiceSettings = true; selectedTab = .settings }
             else { Task { await viewModel.toggleMute() } }
         } label: {
             HStack(spacing: 4) {
@@ -225,8 +243,8 @@ struct PopoverRootView: View {
                         selectedTab = tab
                     }
                 } label: {
-                    Image(systemName: tab.icon)
-                        .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                    Label(tab.rawValue, systemImage: tab.icon)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
                         .symbolEffect(.bounce, value: isSelected)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -260,11 +278,11 @@ struct PopoverRootView: View {
     private func tabView(for tab: DashboardTab) -> some View {
         switch tab {
         case .inbox:
-            AnswerInboxView(compact: true)
+            AnswerInboxView(compact: true, initialAskID: initialAskID, previewInitiallyExpanded: previewInitiallyExpanded)
         case .roster:
             RosterView()
         case .settings:
-            SettingsView(viewModel: viewModel, updater: updater)
+            SettingsView(viewModel: viewModel, updater: updater, startAtVoice: voiceSettings)
         }
     }
 }

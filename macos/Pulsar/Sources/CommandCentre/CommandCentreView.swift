@@ -13,6 +13,8 @@ struct CommandCentreView: View {
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var setup: SetupModel
     let viewModel: DashboardViewModel
+    let inboxAskID: String?
+    let inboxShowCompleted: Bool
 
     // Dev-only screenshot aid (unset in normal use): PULSAR_CC_TAB selects a Tab rawValue
     // when the Command Centre window opens; the selection is never persisted.
@@ -21,9 +23,12 @@ struct CommandCentreView: View {
     @StateObject private var selection: CommandCentreSelection
 
     init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
-         viewModel: DashboardViewModel, initialTab: Tab? = nil, presentation: WorkloadPresentation? = nil) {
+         viewModel: DashboardViewModel, initialTab: Tab? = nil, presentation: WorkloadPresentation? = nil,
+         inboxAskID: String? = nil, inboxShowCompleted: Bool = false) {
+        self.inboxAskID = inboxAskID; self.inboxShowCompleted = inboxShowCompleted
         self.store = store; self.slack = slack; self.setup = setup; self.viewModel = viewModel
         _workload = StateObject(wrappedValue: presentation ?? WorkloadPresentation())
+        _initialLandingChosen = State(initialValue: initialTab != nil)
         _selection = StateObject(wrappedValue: initialTab.map { CommandCentreSelection(tab: $0) } ?? CommandCentreSelection())
     }
     private var tab: Tab {
@@ -105,7 +110,7 @@ struct CommandCentreView: View {
                         RetainedTabStack(selection: onboarding ? .chief : tab, orchestratorVisible: chiefVisible,
                             orchestrator: OrchestratorChatSlot()
                                 .environment(\.webPanelVisible, chiefVisible && !compactSlack && !compactDetail),
-                            missions: ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest)
+                            missions: ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest, initialAskID: inboxAskID, showCompleted: inboxShowCompleted)
                                 .onAppear { PulsarPerformance.preloadFinished("Missions") },
                             centre: RoutingFlowView(store: store, open: openMission))
                             .opacity(onboarding && !chiefVisible ? 0 : 1)
@@ -158,7 +163,7 @@ struct CommandCentreView: View {
             // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses
             // for flexible SwiftUI content and clipped the tabs.
             navigation: AnyView(SegmentedNav(selection: $selection.tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Missions", inbox.snapshot.needsYou.count), (.commandCentre, "Command Centre", 0)
+                (.chief, "Orchestrator", 0), (.programs, "Missions", inbox.unavailable ? -1 : inbox.snapshot.needsYou.count), (.commandCentre, "Command Centre", 0)
             ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
         .background {
             Group {

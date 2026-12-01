@@ -109,13 +109,14 @@ struct InboxSnapshot: Equatable, Sendable {
     var answers: [InboxAnswer] = []
     var acks: [String: InboxAck] = [:]
     var error: String?
+    var updatedAt: Date?
     func answer(for ask: InboxAsk) -> InboxAnswer? {
         answers.filter { $0.ask_id == ask.id && $0.ask_version == ask.version }.sorted { $0.created_at > $1.created_at }.first
     }
     func status(for ask: InboxAsk, now: Date) -> String? {
         guard let answer = answer(for: ask) else { return nil }
         if let ack = acks[answer.id] {
-            let label = ack.status.rawValue.capitalized
+            let label = ack.status == .stale ? "Refused (stale)" : ack.status.rawValue.capitalized
             return label + (ack.reason.map { ": " + $0 } ?? "")
         }
         if let date = MissionParser.date(answer.created_at), now.timeIntervalSince(date) >= 600 { return "Not picked up" }
@@ -185,6 +186,7 @@ actor InboxOutbox {
                 let document = try read(InboxDocument.self, asksURL)
                 guard document.schema == 2 else { throw Failure("Expected asks.json schema 2") }
                 result.asks = document.asks
+                result.updatedAt = MissionParser.date(document.updatedAt)
             } else {
                 // Markdown is history only. No state inference or action routing from prose.
                 let path = settings.asksLog.hasPrefix("~/") ? home.appendingPathComponent(String(settings.asksLog.dropFirst(2))) : URL(fileURLWithPath: settings.asksLog)
@@ -297,15 +299,37 @@ actor InboxOutbox {
 
 @MainActor
 final class AnswerInbox: ObservableObject {
-    static let shared = AnswerInbox()
+    static let shared = AnswerInbox(outbox: InboxOutbox(home: UISnapshotMode.enabled
+        ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser))
     @Published private(set) var snapshot = InboxSnapshot()
     @Published var actionError: String?
     @Published private(set) var busy = Set<String>()
     @Published var snoozed: [String: Date] = [:]
+    @Published private(set) var lastUpdated: Date?
+    let connection: ClaudeConnection
+    var hasReadableCache: Bool { !snapshot.asks.isEmpty || !snapshot.history.isEmpty }
+    var unavailable: Bool { !connection.connected && !hasReadableCache }
+    var freshness: String? {
+        guard !connection.connected || snapshot.error != nil else { return nil }
+        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"
+        let time = lastUpdated.map { formatter.string(from: $0) } ?? "unknown"
+        return (connection.connected ? "Stale data" : "Disconnected") + " · last updated " + time
+    }
     let outbox: InboxOutbox
     private var task: Task<Void, Never>?
-    init(outbox: InboxOutbox = InboxOutbox()) { self.outbox = outbox }
+    init(outbox: InboxOutbox = InboxOutbox(), connection: ClaudeConnection = .shared) {
+        self.outbox = outbox; self.connection = connection
+    }
+    func apply(_ next: InboxSnapshot, now: Date = Date()) {
+        if let error = next.error { snapshot.error = error }
+        else if connection.connected || !hasReadableCache { snapshot = next; lastUpdated = next.updatedAt ?? now }
+    }
+    func installUISnapshot(_ next: InboxSnapshot) {
+        precondition(UISnapshotMode.enabled)
+        snapshot = next; lastUpdated = Date(); actionError = nil; snoozed = [:]
+    }
     func start() {
+        guard !UISnapshotMode.enabled else { return }
         guard task == nil else { return }
         task = Task { [weak self] in
             while !Task.isCancelled {
@@ -315,8 +339,15 @@ final class AnswerInbox: ObservableObject {
             }
         }
     }
-    func refresh() async { snapshot = await outbox.load() }
+    func refresh() async {
+        guard !UISnapshotMode.enabled else { return }
+        apply(await outbox.load())
+    }
     func send(_ ask: InboxAsk, kind: InboxAnswer.Kind, answer: String, editedText: String? = nil, shownHash: String? = nil) async -> Bool {
+        guard connection.connected else {
+            actionError = "Reconnect Claude Code to answer. Your last readable asks are kept here."
+            return false
+        }
         guard busy.insert(ask.id).inserted else { return false }
         defer { busy.remove(ask.id) }
         do {
@@ -329,6 +360,7 @@ final class AnswerInbox: ObservableObject {
         } catch { actionError = error.localizedDescription; await refresh(); return false }
     }
     func open(_ ask: InboxAsk) {
+        guard connection.connected else { return }
         guard snapshot.routeDisabledReason(ask, sessions: LiveSessionStore.shared.snapshot.sessions) == nil else { return }
         if let local = ask.target.session_local_id, SessionLink.canOpen(local) { SessionLink.openInClaudeApp(local) }
         else if let id = ask.target.cli_session_id, SessionLink.canOpen(id), let executable = ClaudeCLIResolver().resolve() {

@@ -244,19 +244,24 @@ struct SetupView: View {
 
     private var slackSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
-            Text("Slack").pulsarText(.body)
             HStack {
+                Text("Slack").pulsarText(.body)
                 Text(slack.signedIn ? "Signed in to Slack" + (slack.workspaceName.map { " · \($0)" } ?? "") : "Not signed in")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: DesignTokens.Space.sm)
-                Button("Sign out of Slack") { slack.signOut() }.disabled(!slack.signedIn)
+                Button(slack.signedIn ? "Sign out" : "Sign in") {
+                    if slack.signedIn { slack.signOut() } else { panel = .slack }
+                }
                     .buttonStyle(GhostButtonStyle()).disabled(slack.signingOut)
             }
             HStack {
-                Text(orchestrator.signedIn ? "Signed in to claude.ai" : "Not signed in to claude.ai")
+                Text("Claude").pulsarText(.body)
+                Text(orchestrator.signedIn ? "Signed in to claude.ai" : "Not signed in")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: DesignTokens.Space.sm)
-                Button("Sign out of claude.ai") { orchestrator.signOut() }.disabled(!orchestrator.signedIn)
+                Button(orchestrator.signedIn ? "Sign out" : "Sign in") {
+                    if orchestrator.signedIn { orchestrator.signOut() } else { panel = .team }
+                }
                     .buttonStyle(GhostButtonStyle()).disabled(orchestrator.signingOut)
             }
             HStack {

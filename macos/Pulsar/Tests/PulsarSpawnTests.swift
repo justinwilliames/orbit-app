@@ -60,12 +60,11 @@ final class PulsarSpawnTests: XCTestCase {
         var stdout: Pipe
         var stderr: Pipe
         func finish() async throws -> (Int32, String, String) {
-            await Task.detached {
-                process.waitUntilExit()
-                return (process.terminationStatus,
-                        String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self),
-                        String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
-            }.value
+            // Drain both streams while the process runs; failures must not block on a full pipe.
+            async let output = Task.detached { stdout.fileHandleForReading.readDataToEndOfFile() }.value
+            async let error = Task.detached { stderr.fileHandleForReading.readDataToEndOfFile() }.value
+            let status = await Task.detached { process.waitUntilExit(); return process.terminationStatus }.value
+            return await (status, String(decoding: output, as: UTF8.self), String(decoding: error, as: UTF8.self))
         }
     }
     private func spawn(_ fixture: Fixture, healthUp: Bool = false, mission: String = "ask-routing", worktree: String = "yes") throws -> Running {
@@ -100,6 +99,15 @@ final class PulsarSpawnTests: XCTestCase {
     private func calls(_ fixture: Fixture) throws -> [[String]] {
         try String(contentsOf: fixture.home.appendingPathComponent("argv.jsonl"), encoding: .utf8)
             .split(separator: "\n").map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+    }
+    private func waitForCalls(_ fixture: Fixture, count: Int) async throws -> [[String]] {
+        let deadline = Date().addingTimeInterval(3)
+        repeat {
+            if let recorded = try? calls(fixture), recorded.count >= count { return recorded }
+            try await SafeSleep.sleep(.milliseconds(20))
+        } while Date() < deadline
+        throw NSError(domain: "PulsarSpawnTests", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Fake CLI did not record \(count) calls before the deadline"])
     }
     private func records(_ fixture: Fixture) throws -> [LaunchedSession] {
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
@@ -160,7 +168,7 @@ final class PulsarSpawnTests: XCTestCase {
         let running = try spawn(fixture, mission: "new", worktree: "no")
         let reply = try await response(running)
         try verify(fixture, reply: reply, route: "headless")
-        let calls = try calls(fixture)
+        let calls = try await waitForCalls(fixture, count: 2)
         XCTAssertEqual(calls.map { $0[0] }, ["-p", "-p"])
         XCTAssertEqual(Array(calls[0].prefix(4)), ["-p", "Reply with exactly: READY", "--output-format", "json"])
         XCTAssertEqual(calls[1][1], "--resume")

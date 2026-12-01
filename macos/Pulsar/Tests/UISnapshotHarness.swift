@@ -48,6 +48,7 @@ final class UISnapshotHarness: XCTestCase {
         PulsarAppInfo.snapshotMetadata["NSHumanReadableCopyright"] = "© 2026 Pulsar contributors. Forked from speak (MIT)."
         _ = NSApplication.shared
         NSAnimationContext.current.duration = 0
+        defaults.set(true, forKey: NativeChatSettings.key)
         defaults.set(true, forKey: "agentBar.expanded")
         defaults.set(300.0, forKey: "agentBar.width")
         defaults.set(true, forKey: "onboarding.complete")
@@ -63,11 +64,12 @@ final class UISnapshotHarness: XCTestCase {
 
         for isDark in [false, true] {
             dark = isDark
+            ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
             for size in sizes {
                 seedSpeech(vm)
                 for tab in CommandCentreView.Tab.allCases {
                     let store = try makeStore(fixture: "3", missions: true)
-                    defaults.set(tab == .chief, forKey: "commandCentre.showSlack")
+                    defaults.set(false, forKey: "commandCentre.showSlack")
                     let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup,
                         viewModel: vm, initialTab: tab), size: size, titled: true)
                     try await capture(window, surface: slug(tab.rawValue), size: size,
@@ -88,13 +90,11 @@ final class UISnapshotHarness: XCTestCase {
                     dispose(window)
                 }
                 let store = try makeStore(fixture: "3", missions: true)
-                let presentation = WorkloadPresentation()
-                let mission = try XCTUnwrap(store.missions.cards(.waiting).first)
-                presentation.open(.mission(mission), in: store.missions.visible.map { .mission($0) })
-                let inspector = try await mount(CommandCentreView(store: store, slack: slack, setup: setup,
-                    viewModel: vm, initialTab: .programs, presentation: presentation), size: size, titled: true)
+                let ask = try XCTUnwrap(AnswerInbox.shared.snapshot.needsYou.first)
+                let inspector = try await mount(FullAnswerPanel(inbox: .shared, ask: ask), size: size, titled: true)
                 try await capture(inspector, surface: "mission-detail", size: size, fixture: "mixed asks; waiting mission inspector")
                 dispose(inspector)
+                try await captureInboxStates(store: store, slack: slack, setup: setup, vm: vm, size: size)
 
                 for tab in [CommandCentreView.Tab.chief, .programs, .commandCentre] {
                     let empty = try makeStore(fixture: "0")
@@ -126,6 +126,7 @@ final class UISnapshotHarness: XCTestCase {
                 defaults.set(step.rawValue, forKey: "onboarding.currentStep")
                 defaults.set(false, forKey: "onboarding.welcomed")
                 SetupStatus.snapshotValue = try await FakeCLIRunner(connected: false).readStatus()
+                ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus(connected: false))
                 defaults.set(false, forKey: "onboarding.complete")
                 defaults.set(false, forKey: "onboarding.skipped")
                 let view = CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm, initialTab: .chief)
@@ -136,19 +137,40 @@ final class UISnapshotHarness: XCTestCase {
                 dispose(window)
                 if step == .claude {
                     SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
+                    ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
                     let connected = try await mount(view, size: size, titled: true)
                     try await capture(connected, surface: "onboarding-1-connect-to-claude-connected", size: size,
                         fixture: "Connect to Claude; fake CLI available, desktop found")
                     dispose(connected)
                 }
             }
+            vm.playback.isPlaying = false
+            for unavailable in [false, true] {
+                ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus(connected: !unavailable))
+                AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: unavailable ? [] : fixtureAsks()))
+                let size = CGSize(width: 360, height: 44)
+                let label = try await mount(MenuBarLabel(viewModel: vm, store: store), size: size)
+                try await capture(label, surface: unavailable ? "menubar-badge-unavailable" : "menubar-badge-count", size: size,
+                    fixture: unavailable ? "disconnected with no cache" : "eight waiting asks; actual MenuBarExtra label")
+                dispose(label)
+            }
+            AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: fixtureAsks()))
             defaults.set(true, forKey: "onboarding.complete")
+            ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
             SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
             for tab in DashboardTab.allCases {
-                let size = CGSize(width: 360, height: 540)
+                let size = CGSize(width: 360, height: 600)
                 let window = try await mount(PopoverRootView(viewModel: vm, updater: updater, initialTab: tab), size: size)
                 try await captureVerticalSegments(window, surface: "menubar-\(slug(tab.rawValue))", size: size,
                     fixture: tab == .roster ? "bundled cast roster" : "generic settings; no history/photo/integrations")
+                dispose(window)
+            }
+            for ask in fixtureAsks() {
+                let size = CGSize(width: 360, height: 600)
+                let window = try await mount(PopoverRootView(viewModel: vm, updater: updater, initialAskID: ask.id,
+                    previewInitiallyExpanded: ask.kind == .approve_outward), size: size)
+                try await captureVerticalSegments(window, surface: "menubar-review-" + ask.id, size: size,
+                    fixture: "expanded full question and controls; " + ask.id)
                 dispose(window)
             }
             let aboutSize = framedSize(content: CGSize(width: 360, height: 420))
@@ -241,7 +263,85 @@ final class UISnapshotHarness: XCTestCase {
                 XCTAssertFalse(store.missions.cards(column).isEmpty, "Missing \(column) fixture")
             }
         }
+        AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: missions ? fixtureAsks() : []))
+        NativeChatModel.shared.installUISnapshot(fixture == "0" ? [] : [
+            ChatEntry(kind: .user, text: "Review the sample plan."),
+            ChatEntry(kind: .assistant, text: "The sample plan is ready. Two questions need your review in Missions.")
+        ])
         return store
+    }
+
+    private func fixtureAsks() -> [InboxAsk] {
+        let time = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-420))
+        return (1...8).map { index in
+            var ask = InboxAsk(id: "sample-ask-\(index)", version: 1, mission: "Sample project \(index)",
+                question: index == 1 ? "Which sample palette should we use?" : "Which layout should we use for the sample cards?",
+                kind: index == 3 ? .approve_outward : index == 2 ? .reply : .decision,
+                options: ["Ocean", "Forest"], target: .init(cli_session_id: "fixture-0"),
+                waiting_on: "user", since: time, state: .open, updatedAt: time)
+            if index == 3 {
+                ask.question = "Post this sample update to the project thread?"
+                ask.action = .init(verb: .post, target: "#sample-project / thread-42")
+                ask.preview = .init(text: "The sample layout is ready for review.", url: "https://example.com/preview",
+                    sha256: InboxOutbox.hash("The sample layout is ready for review."))
+            }
+            if index == 8 { ask.question = "Before proceeding, should the sample cards use the compact layout with free docking labels or the wider layout with all labels visible?" }
+            return ask
+        }
+    }
+
+    private func captureInboxStates(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
+                                    vm: DashboardViewModel, size: CGSize) async throws {
+        let inbox = AnswerInbox.shared
+        let asks = fixtureAsks()
+        let first = try XCTUnwrap(asks.first)
+        let time = ISO8601DateFormatter().string(from: Date())
+        let answer = InboxAnswer(id: "00000000-0000-0000-0000-000000000001", ask_id: first.id,
+            ask_version: first.version, kind: .answer, answer: "Ocean", idempotency_key: "sample-answer", created_at: time)
+        for state in ["sent", "delivered", "refused-stale", "stale-data", "disconnected", "disconnected-empty", "daemon-down"] {
+            var snapshot = InboxSnapshot(asks: state == "disconnected-empty" ? [] : asks)
+            if ["sent", "delivered", "refused-stale"].contains(state) { snapshot.answers = [answer] }
+            if state == "delivered" { snapshot.acks[answer.id] = InboxAck(id: answer.id, status: .delivered, at: time) }
+            if state == "refused-stale" { snapshot.acks[answer.id] = InboxAck(id: answer.id, status: .stale, reason: "Ask changed; review the new version", at: time) }
+            if state == "stale-data" { snapshot.error = "Inbox source unavailable. Showing last readable asks." }
+            inbox.installUISnapshot(snapshot)
+            ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus(connected: !state.hasPrefix("disconnected")))
+            DaemonHealth.shared.failure = state == "daemon-down" ? "Daemon down. Local listener unavailable. Retry to restart." : nil
+            let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
+                initialTab: .programs, inboxAskID: first.id, inboxShowCompleted: true), size: size, titled: true)
+            try await capture(window, surface: "missions-" + state, size: size, fixture: "explicit inbox state: " + state)
+            dispose(window)
+        }
+        DaemonHealth.shared.failure = nil
+        ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
+        let live = LiveSessionStore.shared.snapshot
+        for state in ["stale", "failed"] {
+            LiveSessionStore.shared.installUISnapshot(LiveSessionsSnapshot(sessions: live.sessions,
+                readerError: state == "stale" ? "Session source unavailable. Showing last known work." : "Session reader failed. Check access and Retry."))
+            let map = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
+                initialTab: .commandCentre), size: size, titled: true)
+            try await capture(map, surface: "command-centre-" + state, size: size, fixture: "map with retained sessions and reader " + state)
+            dispose(map)
+        }
+        LiveSessionStore.shared.installUISnapshot(live)
+        for state in ["failed", "interrupted"] {
+            NativeChatModel.shared.installUISnapshot([ChatEntry(kind: .user, text: "Review the sample plan."),
+                ChatEntry(kind: .notice, text: state == "failed" ? "Couldn’t start Claude Code. Check your connection in Settings." : "Interrupted. Send a message to resume.")])
+            let chat = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
+                initialTab: .chief), size: size, titled: true)
+            try await capture(chat, surface: "orchestrator-" + state, size: size, fixture: "chat " + state + "; no transport")
+            dispose(chat)
+        }
+        inbox.installUISnapshot(InboxSnapshot(asks: asks))
+        NativeChatModel.shared.installUISnapshot([
+            ChatEntry(kind: .user, text: "Review the sample plan."),
+            ChatEntry(kind: .permission, text: "Read sample folder", detail: "Read-only access to the sample workspace",
+                permission: ChatPermission(requestID: "fixture-permission", input: Data("{}".utf8)))
+        ])
+        let permission = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
+            initialTab: .chief), size: size, titled: true)
+        try await capture(permission, surface: "orchestrator-permission-waiting", size: size, fixture: "permission awaiting Allow once or Deny; no transport")
+        dispose(permission)
     }
 
     private func seedSpeech(_ vm: DashboardViewModel) {
@@ -392,6 +492,15 @@ final class UISnapshotHarness: XCTestCase {
         for (page, rect) in pages { page.draw(in: rect) }
         NSGraphicsContext.restoreGraphicsState()
         try assertNonBlank(bitmap, label: surface)
+        let content = Self.visibleText(in: window)
+        do { try Self.validateExpectedContent(content, surface: surface) }
+        catch {
+            progress("content assertion failed for \(surface): \(content)")
+            let diagnostic = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try diagnostic.write(to: URL(fileURLWithPath: "/tmp/pulsar-wave-a-wrong-screen.png"))
+            XCTFail("Expected content missing from \(surface): \(error.localizedDescription)")
+            throw error
+        }
         let data = try cappedPNG(bitmap, keepSize: Int(size.width) == 1280)
         let name = "\(surface)-\(appearance)-\(Int(size.width)).png"
         try data.write(to: destination.appendingPathComponent(name), options: .atomic)
@@ -400,6 +509,98 @@ final class UISnapshotHarness: XCTestCase {
         if Int(size.width) == 1280 { XCTAssertEqual(decoded.pixelsWide, 1280); XCTAssertEqual(decoded.pixelsHigh, 800) }
         entries.append(Entry(name: name, surface: surface, window: size,
             pixels: CGSize(width: decoded.pixelsWide, height: decoded.pixelsHigh), appearance: appearance, fixture: fixture, bytes: data.count))
+    }
+
+    /// Query the shipping accessibility tree, excluding hidden tabs and off-viewport rows.
+    /// This works in the restricted runner without Vision's external model services.
+    static func visibleText(in window: OffscreenTestWindow) -> String {
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApplication.shared.accessibilityAttributeValue(enhanced)
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApplication.shared.accessibilitySetValue(previous, forAttribute: enhanced) }
+        func labels(_ object: AnyObject, depth: Int = 0) -> [String] {
+            guard depth < 40 else { return [] }
+            if let frame = object.accessibilityFrame?(), frame != .zero, !frame.intersects(window.frame) { return [] }
+            var result: [String] = []
+            if let label = object.accessibilityLabel?() { result.append(label) }
+            if let value = object as? NSObject, value.responds(to: NSSelectorFromString("accessibilityValue")),
+               let text = value.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String { result.append(text) }
+            for child in object.accessibilityChildren?() ?? [] { result += labels(child as AnyObject, depth: depth + 1) }
+            return result
+        }
+        // Unified toolbar hosts are siblings of contentView, so include their real controls too.
+        let roots: [AnyObject] = [window.contentView!] + (window.toolbar?.items.compactMap { $0.view } ?? [])
+        return roots.flatMap { labels($0) }.joined(separator: " ").lowercased().replacingOccurrences(of: "’", with: "'")
+    }
+
+    static func validateExpectedContent(_ text: String, surface: String) throws {
+        var expected: [String] = []
+        if surface.hasPrefix("command-centre") { expected = ["session map", "session", "agent", "orchestrator"]
+            if surface.contains("stale") || surface.contains("failed") { expected += ["stale", "retry"] } }
+        else if surface == "mission-detail" { expected = ["full answer panel", "which sample palette", "ocean", "forest"] }
+        else if surface.hasPrefix("missions") {
+            expected = ["missions"]
+            if surface == "missions" || surface == "missions-columns-end" { expected += ["which sample palette", "waiting on you", "ocean"] }
+            if surface == "missions-empty" { expected += ["nothing needs you"] }
+            if surface == "missions-sent" { expected += ["sent", "which sample palette"] }
+            if surface == "missions-delivered" { expected += ["delivered", "which sample palette"] }
+            if surface == "missions-refused-stale" { expected += ["stale", "ask changed"] }
+            if surface == "missions-stale-data" { expected += ["stale data", "last updated", "which sample palette"] }
+            if surface.hasPrefix("missions-disconnected") { expected += ["not connected", "disconnected", "check again"] }
+            if surface == "missions-disconnected" { expected += ["which sample palette", "reconnect claude code to answer"] }
+            if surface == "missions-disconnected-empty" { expected += ["unavailable"] }
+            if surface == "missions-daemon-down" { expected += ["daemon down", "retry", "which sample palette"] }
+        }
+        else if surface.hasPrefix("orchestrator") {
+            expected = ["orchestrator", "send"]
+            if surface.contains("permission") { expected += ["permission", "allow once", "deny"] }
+            else { expected += [surface.contains("empty") ? "start a conversation" : "review the sample plan"] }
+            if surface == "orchestrator-failed" { expected += ["check your connection"] }
+            if surface == "orchestrator-interrupted" { expected += ["interrupted", "resume"] }
+        }
+        else if surface == "menubar-badge-count" { expected = ["8"] }
+        else if surface == "menubar-badge-unavailable" { expected = ["unavailable"] }
+        else if surface.hasPrefix("menubar-review-") {
+            expected = ["needs you", "team", "settings", "missions"]
+            if surface.hasSuffix("-01") {
+                expected += ["waiting on you", "review"]
+                if surface.contains("sample-ask-8-") { expected += ["all labels visible", "ocean", "forest"] }
+            }
+        }
+        else if surface.hasPrefix("menubar-needs-you") {
+            expected = ["needs you", "team", "settings", "missions"]
+            if surface.hasSuffix("-01") { expected += ["which sample palette", "waiting on you", "review", "can't speak", "voice model not installed", "connected"] }
+        }
+        else if surface.hasPrefix("menubar-team") {
+            expected = ["needs you", "team", "settings"]
+            guard ["meet the team", "meridian", "vector", "sentinel", "voyager", "nova", "atlas", "nebula", "iris", "echo"].contains(where: { text.contains($0) }) else {
+                throw ContentError(message: "Roster content missing in \(surface): \(text)")
+            }
+        }
+        else if surface.hasPrefix("menubar-settings") {
+            expected = ["needs you", "team", "settings"]
+            guard ["crashes", "claude code", "voice health", "voice register", "neural voice", "voice updates", "voice for", "integrations", "persona", "history log", "check for updates", "pronunciation", "codex", "claude integration", "speaking style"].contains(where: { text.contains($0) }) else {
+                throw ContentError(message: "Settings content missing in \(surface): \(text)")
+            }
+        }
+        else if surface.hasPrefix("onboarding-") { expected = ["set up pulsar", "step"] }
+        else if surface.hasPrefix("agent-bar") { expected = ["agents"] }
+        else if surface == "about" { expected = ["pulsar"] }
+        else if surface.contains("web-") { expected = [surface.contains("claude") ? "claude.ai content" : "slack content"] }
+        else if surface.hasPrefix("settings-") {
+            let headings = ["set up pulsar", "claude code", "panels", "workspace", "pulsar", "install", "notifications", "microphone", "slack"]
+            guard headings.contains(where: { text.contains($0) }) else {
+                throw ContentError(message: "Missing settings content in \(surface): \(text)")
+            }
+        }
+        guard !text.isEmpty, expected.allSatisfy({ text.contains($0) }) else {
+            throw ContentError(message: "Wrong screen for \(surface). Expected \(expected); rendered: \(text)")
+        }
+        if surface.hasPrefix("command-centre") {
+            guard text.range(of: #"\d+ sessions?.*\d+ agents?"#, options: .regularExpression) != nil else {
+                throw ContentError(message: "Map summary missing in \(surface): \(text)")
+            }
+        }
     }
 
     private func cappedPNG(_ bitmap: NSBitmapImageRep, keepSize: Bool) throws -> Data {
@@ -512,11 +713,29 @@ final class UISnapshotHarness: XCTestCase {
     private func dispose(_ window: OffscreenTestWindow) { window.orderOut(nil); window.contentView = nil; window.close() }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
     private func slug(_ value: String) -> String { value.lowercased().replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: ".", with: "-") }
-    private enum SnapshotError: Error { case oversize, blank }
+    private struct ContentError: LocalizedError { let message: String; var errorDescription: String? { message } }
+    private enum SnapshotError: Error { case oversize, blank, wrongScreen }
 }
 
 @MainActor
 final class UISnapshotHarnessValidationTests: XCTestCase {
+    func testRenderedTextGateReadsNativeOffscreenContent() async throws {
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 680, height: 300),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        defer { window.contentView = nil; window.close() }
+        let host = NSHostingView(rootView: VStack {
+            Text("Missions · Which sample palette? Ocean Forest").font(.title)
+            Text("Hidden wrong destination").accessibilityHidden(true)
+        }.frame(width: 680, height: 300).background(Color.white).foregroundStyle(.black))
+        window.contentView = host; window.orderFront(nil)
+        try await SafeSleep.sleep(.milliseconds(120))
+        host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+        let text = UISnapshotHarness.visibleText(in: window)
+        XCTAssertTrue(text.contains("missions"), text)
+        XCTAssertFalse(text.contains("hidden wrong destination"), text)
+        XCTAssertFalse(window.isOnAnyScreen)
+    }
+
     func testPixelVarianceRejectsSolidRasterAndAcceptsContent() throws {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,

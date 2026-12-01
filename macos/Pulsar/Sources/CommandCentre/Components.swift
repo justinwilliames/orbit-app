@@ -15,7 +15,7 @@ struct SegmentedNav<Selection: Hashable>: View {
                 Button { selection = item.0 } label: {
                     HStack(spacing: DesignTokens.Space.xs) {
                         Text(item.1)
-                        if item.2 > 0 { Chip(text: "\(item.2)") }
+                        if item.2 != 0 { Chip(text: item.2 < 0 ? "Unavailable" : "\(item.2)") }
                     }
                     .pulsarText(.label)
                     .lineLimit(1)
@@ -40,8 +40,8 @@ struct SegmentedNav<Selection: Hashable>: View {
                 .onKeyPress(.rightArrow) { move(1); return .handled }
                 .focusEffectDisabled(false)
                 .accessibilityLabel(item.1)
-                .accessibilityValue(item.2 > 0 ? "\(item.2) waiting on you" : "")
-                .help(item.2 > 0 ? "\(item.2) waiting on you" : item.1)
+                .accessibilityValue(item.2 < 0 ? "Unavailable" : item.2 > 0 ? "\(item.2) waiting on you" : "")
+                .help(item.2 < 0 ? "Missions unavailable — reconnect Claude Code" : item.2 > 0 ? "\(item.2) waiting on you" : item.1)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

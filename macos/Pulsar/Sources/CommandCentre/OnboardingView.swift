@@ -165,8 +165,8 @@ struct OnboardingView: View {
                         .disabled(model.current == .welcome)
                     Spacer()
                     if model.current != .slack {
-                        Button("Continue") { model.current = OnboardingStep(rawValue: model.current.rawValue + 1) ?? .slack }
-                            .disabled(!done(model.current) && !model.skipped.contains(model.current))
+                        Button("Continue") { if model.current == .welcome { model.acceptWelcome() }; model.current = OnboardingStep(rawValue: model.current.rawValue + 1) ?? .slack }
+                            .disabled(model.current != .welcome && !done(model.current) && !model.skipped.contains(model.current))
                     } else {
                         Text(complete ? "Done — setup complete. You can run every step again in Settings." : "Finish the required steps to complete setup.")
                             .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
@@ -234,7 +234,7 @@ struct OnboardingView: View {
     private func detail(_ step: OnboardingStep) -> String {
         switch step {
         case .welcome:
-            return "The Waiting on you column in Missions collects questions, blocks, proposals and PRs with Chat and Accept. Command Centre (⌘3) shows the Orchestrator and real active sessions. Pulsar is unsigned (no Apple Developer ID). Move it to Applications and open it. If macOS blocks it, review the Gatekeeper prompt and your Privacy & Security settings. If you see “Pulsar” Not Opened with only Done and Move to Bin, choose Done, then use Open Anyway for Pulsar in System Settings."
+            return "Pulsar brings your agents’ questions into one inbox and speaks their progress, so you can keep working."
         case .claude:
             return "Required to activate Pulsar. Sign in through Claude Code in Terminal. Pulsar never reads, stores or types credentials."
         case .seats:
@@ -259,7 +259,10 @@ struct OnboardingView: View {
     @ViewBuilder private func actions(_ step: OnboardingStep) -> some View {
         switch step {
         case .welcome:
-            Button("Got it") { model.acceptWelcome() }.buttonStyle(InkCapsuleButton())
+            DisclosureGroup("Having trouble opening Pulsar?") {
+                Text("Move Pulsar to Applications and open it. Pulsar is unsigned. If macOS blocks it, choose Done, then open System Settings → Privacy & Security and use Open Anyway for Pulsar.")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
         case .claude:
             ClaudeConnectionView(connection: connection)
             SessionLauncherSettings()

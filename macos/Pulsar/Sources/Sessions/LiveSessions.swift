@@ -1025,7 +1025,7 @@ final class LiveSessionStore: ObservableObject {
     }
     func installUISnapshot(_ value: LiveSessionsSnapshot) {
         precondition(UISnapshotMode.enabled)
-        snapshot = value
+        snapshot = value; readerError = value.readerError; updatedAt = Date()
     }
     func start() {
         guard !UISnapshotMode.enabled else { return }

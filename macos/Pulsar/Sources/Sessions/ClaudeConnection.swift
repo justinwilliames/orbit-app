@@ -19,7 +19,7 @@ final class ClaudeConnection: ObservableObject {
     private var observers: [NSObjectProtocol] = []
 
     init(cli: ClaudeCLI = ClaudeCLI(), status: ClaudeCLIStatus = ClaudeCLIStatus()) {
-        self.cli = cli; self.status = status
+        self.cli = cli; self.status = UISnapshotMode.enabled ? UISnapshotMode.connectionStatus() : status
     }
     var connected: Bool { status.loggedIn }
     func accept(_ status: ClaudeCLIStatus) {
@@ -30,6 +30,7 @@ final class ClaudeConnection: ObservableObject {
     static let changed = Notification.Name("Pulsar.claudeConnectionChanged")
 
     func check() async {
+        guard !UISnapshotMode.enabled else { return }
         if let checkTask { accept(await checkTask.value); return }
         checking = true
         let cli = self.cli
@@ -39,6 +40,7 @@ final class ClaudeConnection: ObservableObject {
         checkTask = nil; checking = false
     }
     func start() {
+        guard !UISnapshotMode.enabled else { return }
         guard timer == nil else { return }
         timer = Task { [weak self] in
             while !Task.isCancelled {

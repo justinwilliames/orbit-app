@@ -54,7 +54,9 @@ struct AgentBar: View {
                     Divider()
                     transcript
                     Divider()
-                    ClaudeConnectionGate(feature: .liveSessions) { liveRows }
+                    if connection.connected { liveRows }
+                    else { Label("Claude Code disconnected", systemImage: "exclamationmark.circle")
+                        .font(.caption).padding(12) }
                 } else {
                     rail
                 }
@@ -85,7 +87,7 @@ struct AgentBar: View {
 
     private var head: some View {
         VStack(spacing: 6) {
-            FaceView(category: category, size: 120,
+            FaceView(category: category, size: 64,
                 amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
                 portraitManager: viewModel.portraitManager, animated: windowVisible && viewModel.playback.isPlaying)
             Text(speakerName).font(.headline).foregroundStyle(color)

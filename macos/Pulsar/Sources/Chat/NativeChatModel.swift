@@ -65,6 +65,10 @@ final class NativeChatModel: ObservableObject {
 
     deinit { reader?.cancel(); for task in permissionTasks.values { task.cancel() } }
 
+    func installUISnapshot(_ value: [ChatEntry]) {
+        precondition(UISnapshotMode.enabled)
+        entries = value; status = "Ready"; draft = ""; busy = false
+    }
     func stage(_ context: String) {
         draft = draft.isEmpty ? context : draft + "\n\n" + context
     }

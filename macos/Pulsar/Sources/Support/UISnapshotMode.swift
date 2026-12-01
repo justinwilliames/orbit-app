@@ -6,6 +6,11 @@ enum UISnapshotMode {
     static let enabled = !(ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"] ?? "").isEmpty
     static let isolatedHome = FileManager.default.temporaryDirectory
         .appendingPathComponent("pulsar-ui-snapshots-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+    @MainActor static func connectionStatus(connected: Bool = true) -> ClaudeCLIStatus {
+        ClaudeCLIStatus(version: "Fixture CLI", loggedIn: connected,
+            authMethod: connected ? "Fixture" : nil, verifiedAt: Date(),
+            reason: connected ? nil : "Disconnected fixture")
+    }
     static let defaults: UserDefaults = enabled
         ? UserDefaults(suiteName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")! : .standard
 }

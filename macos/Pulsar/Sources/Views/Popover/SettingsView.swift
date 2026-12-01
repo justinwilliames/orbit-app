@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     let viewModel: DashboardViewModel
     let updater: SPUUpdater
+    var startAtVoice = false
 
     @ObservedObject private var crashCapture = CrashCaptureStore.shared
     @State private var restartGeneration = UUID()
@@ -14,43 +15,56 @@ struct SettingsView: View {
     enum StatusKind { case ok, error, info }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                UserPhotoSection()
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Crashes + hangs: \(crashCapture.countIn24Hours) in 24h").font(.headline)
-                    Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(.secondary)
-                    if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
-                    Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
-                }
-                Divider()
-                ClaudeConnectionView()
-                SessionLauncherSettings()
-                Divider()
-                recoveryBanners
-                voiceSection
-                // Apple-Silicon-only: on Intel the whole section is absent, not
-                // greyed out — see KokoroVoiceClient.isSupported.
-                if KokoroVoiceClient.isSupported {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    UserPhotoSection()
                     Divider()
-                    kokoroSection
-                    voicesSection
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Crashes + hangs: \(crashCapture.countIn24Hours) in 24h").font(.headline)
+                        Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(.secondary)
+                        if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
+                        Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
+                    }
+                    Divider()
+                    ClaudeConnectionView()
+                    SessionLauncherSettings()
+                    Divider()
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Voice health").font(.headline)
+                        DaemonRecoveryBanner()
+                        if viewModel.connectionStatus != .connected {
+                            HStack {
+                                Text("Voice service disconnected. Restart the local listener.").font(.caption)
+                                Button("Retry voice service") { DaemonHealth.shared.recover() }
+                            }
+                        }
+                        recoveryBanners
+                        voiceSection
+                    }.id("voice")
+                    // Apple-Silicon-only: on Intel the whole section is absent, not
+                    // greyed out — see KokoroVoiceClient.isSupported.
+                    if KokoroVoiceClient.isSupported {
+                        Divider()
+                        kokoroSection
+                        voicesSection
+                    }
+                    Divider()
+                    agentIntegrationsSection
+                    statusBanner
+                    Divider()
+                    personaSection
+                    Divider()
+                    MissionSettingsView()
+                    Divider()
+                    CheckForUpdatesView(updater: updater)
                 }
-                Divider()
-                agentIntegrationsSection
-                statusBanner
-                Divider()
-                personaSection
-                Divider()
-                MissionSettingsView()
-                Divider()
-                CheckForUpdatesView(updater: updater)
+                .padding(16)
             }
-            .padding(16)
-        }
-        .task {
-            await viewModel.loadSettings()
+            .task {
+                await viewModel.loadSettings()
+                if startAtVoice { proxy.scrollTo("voice", anchor: .top) }
+            }
         }
     }
 

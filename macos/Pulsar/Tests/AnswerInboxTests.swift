@@ -129,7 +129,7 @@ final class AnswerInboxTests: XCTestCase {
         XCTAssertEqual(snapshot.status(for: row, now: now.addingTimeInterval(600)), "Not picked up")
         for status in [InboxAck.Status.delivered, .done, .refused, .stale] {
             snapshot.acks[answer.id] = InboxAck(id: answer.id, status: status, at: "2027-01-15T08:01:00Z")
-            XCTAssertEqual(snapshot.status(for: row, now: now), status.rawValue.capitalized)
+            XCTAssertEqual(snapshot.status(for: row, now: now), status == .stale ? "Refused (stale)" : status.rawValue.capitalized)
         }
     }
     func testResumeOnlyForProvenIdleOrPulsarLaunchedAndNeverLiveDesktop() {
@@ -199,7 +199,7 @@ final class AnswerInboxTests: XCTestCase {
     @MainActor
     func testCompactAndWideApprovalRenderOffscreen() async throws {
         let home = try home(), row = outward(); try save([row], at: home)
-        let inbox = AnswerInbox(outbox: InboxOutbox(home: home)); await inbox.refresh()
+        let inbox = AnswerInbox(outbox: InboxOutbox(home: home), connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true))); await inbox.refresh()
         for width: CGFloat in [300, 680] {
             for dark in [false, true] {
                 let size = NSSize(width: width, height: 780)
@@ -230,7 +230,7 @@ final class AnswerInboxTests: XCTestCase {
             return row
         }
         try save(asks, at: home)
-        let inbox = AnswerInbox(outbox: InboxOutbox(home: home))
+        let inbox = AnswerInbox(outbox: InboxOutbox(home: home), connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)))
         await inbox.refresh()
         let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 780), styleMask: [.titled], backing: .buffered, defer: false)
         let host = NSHostingView(rootView: AnswerInboxView(inbox: inbox))

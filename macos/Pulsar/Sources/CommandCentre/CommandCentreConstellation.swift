@@ -270,21 +270,23 @@ struct CommandCentreConstellation: View {
                     if showsList || voiceOver { routingList(targets.flatMap { [$0] + (topology.children[$0.id] ?? []) } + [snapshot.team?.id, snapshot.seat?.id].compactMap { $0 }.flatMap { topology.children[$0] ?? [] }, details: details).frame(width: min(320, proxy.size.width - 32), height: min(440, proxy.size.height - 96)) }
                 }.fixedSize(horizontal: true, vertical: false)
                     .padding(CommandCentreCardLayout.edgeInset).zIndex(20)
-                VStack {
-                    Spacer()
-                    HStack {
-                        Text(snapshot.countLabel + " · " + liveSessions.freshnessLabel)
-                            .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
-                        Spacer()
-                    }
-                }.padding(.horizontal, 20).padding(.bottom, 12).allowsHitTesting(false)
             }.frame(width: canvasSize.width, height: canvasSize.height, alignment: .topTrailing)
             }.defaultScrollAnchor(.center)
         }.background(DesignTokens.surfaceAlt)
+        .overlay(alignment: .bottomLeading) {
+            Text(snapshot.countLabel + " · " + liveSessions.freshnessLabel)
+                .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .background(DesignTokens.surfaceAlt).allowsHitTesting(false)
+        }
         .overlay(alignment: .topLeading) {
-            if let error = liveSessions.readerError {
-                LiveReaderBanner(error: error, freshness: liveSessions.freshnessLabel) { liveSessions.retry() }
-            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Session map").font(.headline)
+                if snapshot.sources.isEmpty { Text("No active sessions").font(.caption).foregroundStyle(.secondary) }
+                if let error = liveSessions.readerError {
+                    LiveReaderBanner(error: error, freshness: liveSessions.freshnessLabel) { liveSessions.retry() }
+                }
+            }.padding(12)
         }
         .onAppear {
             activity.playback.setVisible(visible, at: Date())
