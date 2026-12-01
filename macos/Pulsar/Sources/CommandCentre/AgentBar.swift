@@ -11,6 +11,7 @@ enum AgentBarStatus {
 struct AgentBar: View {
     let viewModel: DashboardViewModel
     @ObservedObject var sessions: LiveSessionStore
+    @ObservedObject private var inbox = AnswerInbox.shared
     @ObservedObject private var connection = ClaudeConnection.shared
     @AppStorage("agentBar.expanded") private var expanded = true
     @AppStorage("agentBar.width") private var width = 300.0
@@ -170,9 +171,13 @@ struct AgentBar: View {
                                             HStack(spacing: 6) {
                                                 Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
                                                 Spacer(minLength: 0)
-                                                Circle().fill(stateColor(row)).frame(width: 6, height: 6)
+                                                Circle().fill(inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId) ? DesignTokens.warning : stateColor(row)).frame(width: 6, height: 6)
                                             }
-                                            Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                            if inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId) {
+                                                WaitingOnYou()
+                                            } else {
+                                                Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                            }
                                             Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.tertiary)
                                         }
                                     }.contentShape(Rectangle())

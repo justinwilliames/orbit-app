@@ -1,0 +1,304 @@
+import SwiftUI
+
+enum InboxGroup: String, CaseIterable { case needs = "Needs you", others = "Waiting on others", done = "Done today", parked = "Parked" }
+enum InboxRowMode: Equatable { case read, reply, edit, confirm }
+
+/// The same glyph, colour and words are used on every attention surface.
+struct WaitingOnYou: View {
+    var body: some View {
+        Label("Waiting on you", systemImage: "hand.raised.fill")
+            .font(.caption).foregroundStyle(DesignTokens.warning)
+            .accessibilityLabel("Waiting on you")
+    }
+}
+
+struct AnswerInboxView: View {
+    @ObservedObject var inbox: AnswerInbox = .shared
+    @ObservedObject private var sessions = LiveSessionStore.shared
+    var compact = false
+    var waitingRequest = 0
+    var initialAskID: String? = nil
+    @State private var selected: String?
+    @State private var expanded: String?
+    @State private var fullPanel: InboxAsk?
+    @State private var group: InboxGroup = .needs
+    @State private var showDone = false
+    @State private var showParked = false
+    @State private var mode: InboxRowMode = .read
+    @State private var draft = ""
+    @FocusState private var keyboardFocused: Bool
+    @FocusState private var editorFocused: Bool
+    private var now: Date { Date() }
+    private var snapshot: InboxSnapshot { inbox.snapshot }
+    private func rows(_ group: InboxGroup) -> [InboxAsk] {
+        snapshot.asks.filter { ask in
+            let snoozed = (inbox.snoozed[ask.id] ?? .distantPast) > now
+            if snapshot.answer(for: ask) != nil { return group == .done }
+            switch group {
+            case .needs: return ask.needsYou && snapshot.answer(for: ask) == nil && !snoozed
+            case .others: return ask.state == .open && ask.kind != .info && !AskOwner.isUser(ask.waiting_on) && !snoozed
+            case .done:
+                if snapshot.answer(for: ask) != nil { return true }
+                return (ask.state == .done || ask.state == .answered) && MissionParser.date(ask.updatedAt).map { Calendar.current.isDateInToday($0) } == true
+            case .parked: return snoozed || ask.state == .stale || (ask.kind == .info && ask.state == .open)
+            }
+        }.filter { initialAskID == nil || $0.id == initialAskID }
+    }
+    private var current: InboxAsk? { snapshot.asks.first { $0.id == selected } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Missions").font(.headline)
+                Spacer()
+                Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Answer refused: " + error) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if rows(.needs).isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(.vertical, 8) }
+                        section(.needs)
+                        section(.others)
+                        DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)
+                        DisclosureGroup("Parked · \(rows(.parked).count)", isExpanded: $showParked) { section(.parked) }.id(InboxGroup.parked)
+                        if !snapshot.history.isEmpty {
+                            DisclosureGroup("History · read only") {
+                                ForEach(snapshot.history) { row in
+                                    VStack(alignment: .leading) {
+                                        Text(row.title)
+                                        Text(row.statusLine).font(.caption).foregroundStyle(.secondary)
+                                        Text("time unknown · Read-only history").font(.caption2)
+                                    }.padding(.vertical, 4)
+                                }
+                            }
+                        }
+                    }
+                }
+                .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
+                .onChange(of: group) { _, value in proxy.scrollTo(value, anchor: .top) }
+            }
+            if compact && !sessions.snapshot.live.isEmpty {
+                Text("Running work").font(.caption.bold())
+                ForEach(Array(sessions.snapshot.live.prefix(3))) { row in
+                    Button { SessionLink.open(row.openSessionId) } label: {
+                        HStack {
+                            Text(row.displayTitle).font(.caption).lineLimit(1)
+                            Spacer()
+                            if snapshot.waiting(local: row.id, cli: row.cliSessionId) { WaitingOnYou() }
+                            else { Text(row.status).font(.caption2).lineLimit(1).foregroundStyle(.secondary) }
+                        }
+                    }.buttonStyle(.plain)
+                }
+            }
+            if !compact && !sessions.snapshot.live.isEmpty {
+                HStack {
+                    Text("Live now").font(.caption)
+                    ForEach(Array(sessions.snapshot.live.prefix(6))) { row in
+                        DroneFace(category: row.castCategory, size: 24).help(row.displayTitle)
+                    }
+                }
+            }
+        }
+        .padding(compact ? 10 : 16)
+        .focusable().focused($keyboardFocused)
+        .onAppear {
+            if let initialAskID, let ask = snapshot.asks.first(where: { $0.id == initialAskID }) { select(ask) }
+            else { selectFirst() }
+            keyboardFocused = true
+        }
+        .onChange(of: waitingRequest) { _, _ in group = .needs; selectFirst(); keyboardFocused = true }
+        .onChange(of: snapshot.asks) { previous, updated in
+            if previous.first(where: { $0.id == selected }) != updated.first(where: { $0.id == selected }) {
+                mode = .read; draft = ""; editorFocused = false
+            }
+            if current == nil { selectFirst() }
+        }
+        .onKeyPress(phases: .down) { press in
+            if press.modifiers.contains(.command) {
+                if press.key == .return { primary(); return .handled }
+                if let index = Int(press.characters), (1...4).contains(index) {
+                    group = InboxGroup.allCases[index - 1]
+                    if group == .done { showDone = true }; if group == .parked { showParked = true }
+                    selectFirst(); editorFocused = false; keyboardFocused = true
+                    return .handled
+                }
+            }
+            guard !editorFocused, press.modifiers.isEmpty else { return .ignored }
+            switch press.characters.lowercased() {
+            case "j": move(1)
+            case "k": move(-1)
+            case "r": begin(.reply)
+            case "e": begin(.edit)
+            case "o": if let current { inbox.open(current) }
+            case "s": snooze()
+            default: return .ignored
+            }
+            return .handled
+        }
+        .sheet(item: $fullPanel) { ask in
+            VStack(alignment: .leading) {
+                HStack { Text(ask.mission).font(.title2); Spacer(); Button("Close") { fullPanel = nil } }
+                // A full panel contains the same answer controls, never a read-only inspector.
+                AnswerInboxView(inbox: inbox, initialAskID: ask.id).frame(minWidth: 520, minHeight: 520)
+            }.padding().frame(width: 680, height: 680)
+        }
+    }
+    @ViewBuilder private func section(_ section: InboxGroup) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if section == .needs || section == .others { Text(section.rawValue + " · \(rows(section).count)").font(.subheadline.bold()) }
+            ForEach(Array(rows(section).enumerated()), id: \.offset) { _, ask in row(ask) }
+        }.id(section)
+    }
+    private func row(_ ask: InboxAsk) -> some View {
+        let reason = snapshot.disabledReason(ask, sessions: sessions.snapshot.sessions)
+        let locked = reason != nil || inbox.busy.contains(ask.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(ask.mission).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(ask.age(now: now)).font(.caption).foregroundStyle(.secondary)
+                Button { fullPanel = ask } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
+                    .buttonStyle(.plain).help("Open full answer panel")
+            }
+            Button { select(ask) } label: {
+                Text(ask.question).font(.headline).lineLimit(expanded == ask.id ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if ask.needsYou && snapshot.answer(for: ask) == nil { WaitingOnYou() }
+            else if !AskOwner.isUser(ask.waiting_on) { Text("Waiting on " + ask.waiting_on).font(.caption).foregroundStyle(.secondary) }
+            if let status = snapshot.status(for: ask, now: now) { Text(status).font(.caption.bold()) }
+            if ask.kind == .decision {
+                ViewThatFits(in: .horizontal) {
+                    HStack { optionButtons(ask, locked: locked) }
+                    VStack(alignment: .leading) { optionButtons(ask, locked: locked) }
+                }
+            } else if ask.kind == .reply {
+                Button("Reply") { select(ask); begin(.reply) }.disabled(locked)
+            } else if ask.kind == .approve_outward {
+                Button { select(ask); mode = .confirm } label: {
+                    Text("Review: " + (ask.action?.label ?? "Missing action target")).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                }.buttonStyle(InboxActionButtonStyle()).disabled(locked)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { replyAndEdit(ask, locked: locked); openAndSnooze(ask) }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack { replyAndEdit(ask, locked: locked) }
+                    HStack { openAndSnooze(ask) }
+                }
+            }.font(.caption)
+            if expanded == ask.id {
+                if let action = ask.action { Text("Action: " + action.label).font(.subheadline).textSelection(.enabled) }
+                if let preview = ask.preview {
+                    if mode != .edit, let text = preview.text {
+                        Text(text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    if let link = preview.url, let url = URL(string: link), ["https", "http", "file"].contains(url.scheme ?? "") { Link("Open preview: " + link, destination: url) }
+                    Text("SHA256: " + preview.sha256).font(.caption2.monospaced()).textSelection(.enabled)
+                }
+                if mode == .reply || mode == .edit {
+                    Text(mode == .edit ? "Edit draft — saving requests a new version; it does not approve." : "Reply to the owning session")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: $draft).frame(minHeight: 90).focused($editorFocused).accessibilityLabel(mode == .edit ? "Edit preview" : "Reply text")
+                    Button(mode == .edit ? "Save edit" : "Send reply") { primary() }.disabled(locked || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else if mode == .confirm, let preview = ask.preview, let action = ask.action {
+                    Text("Confirm this exact preview and target?").font(.subheadline.bold())
+                    Button { send(ask, kind: .approve, answer: action.label, hash: preview.sha256) } label: {
+                        Text("Confirm " + action.label).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                    }.buttonStyle(InboxActionButtonStyle()).disabled(locked)
+                    Button("Cancel") { mode = .read }
+                }
+            }
+            if let reason, ask.needsYou { Text(reason).font(.caption).foregroundStyle(.secondary) }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected == ask.id ? DesignTokens.warning.opacity(0.08) : DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected == ask.id ? DesignTokens.warning : DesignTokens.border))
+        .id(ask.id)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(ask.mission + ": " + ask.question)
+    }
+    @ViewBuilder private func replyAndEdit(_ ask: InboxAsk, locked: Bool) -> some View {
+        if ask.kind != .info {
+            if ask.kind != .reply { Button("Reply") { select(ask); begin(.reply) }.disabled(locked) }
+            Button("Edit") { select(ask); begin(.edit) }.disabled(locked || ask.preview?.text == nil)
+        }
+    }
+    @ViewBuilder private func openAndSnooze(_ ask: InboxAsk) -> some View {
+        Button("Open session") { inbox.open(ask) }
+            .disabled(!canOpen(ask)).help(snapshot.routeDisabledReason(ask, sessions: sessions.snapshot.sessions) ?? "Open owning session")
+        if ask.needsYou && snapshot.answer(for: ask) == nil { Button("Snooze") { select(ask); snooze() } }
+    }
+    @ViewBuilder private func optionButtons(_ ask: InboxAsk, locked: Bool) -> some View {
+        ForEach(Array(ask.options.enumerated()), id: \.offset) { _, option in
+            Button(option) { select(ask); send(ask, kind: .answer, answer: option) }.disabled(locked)
+        }
+    }
+    private func canOpen(_ ask: InboxAsk) -> Bool {
+        snapshot.routeDisabledReason(ask, sessions: sessions.snapshot.sessions) == nil
+    }
+    private func select(_ ask: InboxAsk) { selected = ask.id; expanded = ask.id; mode = .read; editorFocused = false }
+    private func selectFirst() { if let ask = rows(group).first { select(ask) } else { selected = nil } }
+    private func move(_ delta: Int) {
+        let asks = rows(group)
+        guard !asks.isEmpty else { return }
+        let index = asks.firstIndex { $0.id == selected } ?? (delta > 0 ? -1 : 1)
+        select(asks[min(asks.count - 1, max(0, index + delta))])
+    }
+    private func begin(_ next: InboxRowMode) {
+        guard let ask = current, snapshot.disabledReason(ask, sessions: sessions.snapshot.sessions) == nil else { return }
+        if next == .edit && ask.preview?.text == nil { return }
+        expanded = ask.id; mode = next; draft = next == .edit ? ask.preview?.text ?? "" : ""; editorFocused = true
+    }
+    private func primary() {
+        guard let ask = current, snapshot.disabledReason(ask, sessions: sessions.snapshot.sessions) == nil else { return }
+        switch mode {
+        case .reply: send(ask, kind: .reply, answer: draft)
+        case .edit: send(ask, kind: .edit, answer: "Edit draft", edited: draft)
+        case .confirm:
+            if let action = ask.action, let preview = ask.preview { send(ask, kind: .approve, answer: action.label, hash: preview.sha256) }
+        case .read:
+            switch ask.kind {
+            case .decision: if let option = ask.options.first { send(ask, kind: .answer, answer: option) }
+            case .reply: begin(.reply)
+            case .approve_outward: expanded = ask.id; mode = .confirm
+            case .info: break
+            }
+        }
+    }
+    private func snooze() {
+        guard let ask = current else { return }
+        let next = rows(group).first { $0.id != ask.id }
+        inbox.snoozed[ask.id] = now.addingTimeInterval(3600)
+        if let next { select(next) } else { selected = nil }
+        editorFocused = false; keyboardFocused = true
+    }
+    private func send(_ ask: InboxAsk, kind: InboxAnswer.Kind, answer: String, edited: String? = nil, hash: String? = nil) {
+        let asks = rows(group)
+        let index = asks.firstIndex { $0.id == ask.id } ?? 0
+        let next = Array(asks.dropFirst(index + 1)).first ?? asks.first { $0.id != ask.id }
+        Task {
+            if await inbox.send(ask, kind: kind, answer: answer, editedText: edited, shownHash: hash) {
+                if let next { select(next) } else { selected = nil; expanded = nil }
+                editorFocused = false; keyboardFocused = true
+            }
+        }
+    }
+}
+
+/// A native-control palette with a flexible height: exact action targets must never truncate.
+private struct InboxActionButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .foregroundStyle(enabled ? Color.primary : Color.secondary)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .separatorColor)))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: 5))
+            .focusEffectDisabled(false)
+    }
+}

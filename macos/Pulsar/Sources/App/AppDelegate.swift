@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         ClaudeConnection.shared.start()
         SessionLauncherService.shared.start()
+        AnswerInbox.shared.start()
         agentStore.start()
         commandCentre.preload()
         DistributedNotificationCenter.default().addObserver(
