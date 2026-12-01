@@ -22,7 +22,7 @@ enum SeatMarkIdentity: Equatable {
     }
 }
 
-/// Original Orbit core, shared by the map, workload chips, toolbar and speech strip.
+/// Original Orbit core, shared by Command Centre, workload chips, toolbar and speech strip.
 struct CommandCentreMark: View {
     var size: CGFloat = 34
     var animated = false

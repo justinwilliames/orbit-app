@@ -237,11 +237,11 @@ final class HardeningR2Tests: XCTestCase {
         XCTAssertEqual(cards.first?.node.runCount, 4)
         XCTAssertEqual(cards.first?.summary, "Doing work")
     }
-    func testMapGeometryHasGlobalBudgetsAtEveryWindowSize() {
+    func testCommandCentreGeometryHasGlobalBudgetsAtEveryWindowSize() {
         let targets = (0..<100).map { SessionSource(id: "session-\($0)", title: "A long two-line session label") }
         let hops = targets.flatMap { source in (0..<20).map { RoutingHop(id: source.id + "-\($0)", timestamp: Date(), kind: .incoming, partyID: source.id, summary: "") } }
         for width: CGFloat in [640, 960, 1100, 1280] {
-            let geometry = MapGeometry(size: CGSize(width: width, height: 600), targets: targets, hops: hops)
+            let geometry = CommandCentreGeometry(size: CGSize(width: width, height: 600), targets: targets, hops: hops)
             XCTAssertEqual(geometry.centre.x, width / 2)
             XCTAssertLessThanOrEqual(geometry.points.count, 12)
             XCTAssertLessThanOrEqual(geometry.packets.count, 24)
@@ -398,12 +398,12 @@ extension HardeningR2Tests {
                 XCTAssertEqual(try XCTUnwrap(renderer.nsImage).size.height, 28)
         }
     }
-    func testMapRendersCompactAndNormalWidthsInBothAppearances() throws {
-        let targets = (0..<12).map { SessionSource(id: "fixture-\($0)", title: "Session \($0) with a two-line descriptive title", isRunning: true) }
+    func testCommandCentreRendersCompactAndNormalWidthsInBothAppearances() throws {
+        let targets = (0..<12).map { SessionSource(id: "fixture-\($0)", title: "Session \($0) with a two-line descriptive title", isRunning: true, status: "Running") }
         let snapshot = RoutingFlowSnapshot(sources: Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) }))
         for width: CGFloat in [640, 960, 1100, 1280] {
             for scheme in [ColorScheme.light, .dark] {
-                let view = MapConstellation(snapshot: snapshot, metadata: AgentMapSnapshot(), visible: false, open: { _ in })
+                let view = CommandCentreConstellation(snapshot: snapshot, metadata: AgentMapSnapshot(), visible: false, open: { _ in })
                     .frame(width: width, height: 600).environment(\.colorScheme, scheme)
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 1
@@ -411,7 +411,7 @@ extension HardeningR2Tests {
                 XCTAssertEqual(image.size, CGSize(width: width, height: 600))
                 if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
                     let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
-                    try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("map-\(Int(width))-\(scheme == .dark ? "dark" : "light").png"))
+                    try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("command-centre-\(Int(width))-\(scheme == .dark ? "dark" : "light").png"))
                 }
             }
         }

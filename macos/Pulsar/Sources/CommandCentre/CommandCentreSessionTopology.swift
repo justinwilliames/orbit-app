@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reuse the reader's lineage tree; activity never invents a parent relationship.
-struct MapSessionTopology {
+struct CommandCentreSessionTopology {
     let targets: [SessionSource]
     let children: [String: [SessionSource]]
 
@@ -11,21 +11,9 @@ struct MapSessionTopology {
         for node in metadata.allNodes + nodes {
             for child in node.children where child.id != node.id { parent[child.id] = node.id }
         }
-        let recent = Set(snapshot.hops.filter {
-            let age = now.timeIntervalSince($0.timestamp)
-            return age >= 0 && age < 600
-        }.compactMap(\.partyID))
-        var active = snapshot.sources.filter { id, source in
-            !source.excludedFromFlow && (source.isRunning || recent.contains(id))
+        let active = snapshot.sources.filter { id, source in
+            !source.excludedFromFlow && source.isReadable && source.isActive(now: now)
                 && id != snapshot.seat?.id && id != snapshot.team?.id
-        }
-        for node in nodes where node.state == .running || recent.contains(node.id) {
-            guard node.state != .archived, active[node.id] == nil,
-                  snapshot.sources[node.id]?.excludedFromFlow != true,
-                  node.id != snapshot.seat?.id, node.id != snapshot.team?.id else { continue }
-            var source = metadata.source(for: node.id) ?? SessionSource(id: node.id, title: node.title)
-            source.isRunning = node.state == .running
-            active[node.id] = source
         }
         func owner(of id: String) -> String {
             var current = id, visited: Set<String> = [id]

@@ -1,12 +1,12 @@
 import Foundation
 
-struct MapSatellite: Identifiable {
+struct CommandCentreSatellite: Identifiable {
     let source: SessionSource
     let parentID: String
     let sessionIDs: Set<String>
     let overflow: Int
     let point: CGPoint
-    let route: MapGeometry.Route
+    let route: CommandCentreGeometry.Route
     let hasDrones: Bool
     let titles: [String]
     var id: String { source.id }
@@ -22,7 +22,7 @@ struct MapSatellite: Identifiable {
 
     private struct Slot {
         let point: CGPoint
-        let route: MapGeometry.Route
+        let route: CommandCentreGeometry.Route
         let frame: CGRect
     }
     private struct Task {
@@ -34,7 +34,7 @@ struct MapSatellite: Identifiable {
     }
 
     /// A segment/rectangle test also protects the space between sampled points.
-    private static func crosses(_ route: MapGeometry.Route, _ box: CGRect) -> Bool {
+    private static func crosses(_ route: CommandCentreGeometry.Route, _ box: CGRect) -> Bool {
         var low: CGFloat = 0, high: CGFloat = 1
         for (origin, delta, minValue, maxValue) in [
             (route.from.x, route.to.x - route.from.x, box.minX, box.maxX),
@@ -54,7 +54,7 @@ struct MapSatellite: Identifiable {
     /// Plan all slots together so an easy parent cannot consume the only slots
     /// available to its neighbour. This work stays outside the animation clock.
     static func layout(targets: [SessionSource], children: [String: [SessionSource]], cards: [CGRect],
-                       routes: [MapGeometry.Route], pathPoints: [CGPoint], keepOuts: [CGRect], bounds: CGRect,
+                       routes: [CommandCentreGeometry.Route], pathPoints: [CGPoint], keepOuts: [CGRect], bounds: CGRect,
                        droneSessions: Set<String>) -> [Self] {
         let routeSamples = pathPoints + routes.flatMap { route in (0...160).map { route.point(Double($0) / 160) } }
         let droneStrips = cards.map { CGRect(x: $0.midX - 62, y: $0.minY - 32, width: 124, height: 28) }
@@ -81,7 +81,7 @@ struct MapSatellite: Identifiable {
                             guard bounds.contains(frame), !(cards + droneStrips + keepOuts).contains(where: { $0.intersects(frame) }),
                                   !routeSamples.contains(where: { frame.contains($0) }) else { continue }
                             let start = CGPoint(x: min(card.maxX, max(card.minX, point.x)), y: min(card.maxY, max(card.minY, point.y)))
-                            let route = MapGeometry.Route(from: start, to: point)
+                            let route = CommandCentreGeometry.Route(from: start, to: point)
                             let obstacles = cards.enumerated().filter { $0.offset != index }.map { $0.element.insetBy(dx: -3, dy: -3) } + keepOuts
                             guard !obstacles.contains(where: { crosses(route, $0) }) else { continue }
                             slots.append(Slot(point: point, route: route, frame: frame))

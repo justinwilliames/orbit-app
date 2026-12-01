@@ -788,7 +788,7 @@ final class AgentMapStore: ObservableObject {
             polling = false
             if refreshPending { refreshPending = false; refresh() }
         }
-        if let fixture = MapFixture.snapshot() {
+        if let fixture = CommandCentreFixture.snapshot() {
             apply(fixture)
             return
         }

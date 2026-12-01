@@ -182,8 +182,8 @@ profiles. The model is shared by Claude Code and Codex:
 
 Leave these environment variables unset in normal use. They are temporary process overrides, never saved as preferences:
 
-- `PULSAR_CC_TAB=Map` (or `Workload` / `Orchestrator`) selects the initial Command Centre tab.
-- `PULSAR_MAP_FIXTURE=8` substitutes fake active sessions in debug builds, with titles `Session 1` through `Session 8` and status `Working`. Accepts 0–100; useful values are 1, 3 and 8. The Map, Workload and speaking strip share these fixtures. Release builds ignore this flag.
+- `PULSAR_CC_TAB="Command Centre"` (or `Workload` / `Orchestrator`) selects the initial Command Centre tab.
+- `PULSAR_CC_FIXTURE=8` substitutes public screenshot sessions with titles `Session 1` through `Session 8` and status `Running`. `PULSAR_MAP_FIXTURE` remains a compatible alias. Accepts 0–100, `8x3` for eight sessions with three children each, and named `drones1`, `drones3`, `two-sessions` and `traffic` fixtures. Command Centre, Workload and the speaking strip share the data. These opt-in flags work in release builds and are never persisted. The canvas shows Orchestrator → core only, with no You node.
 - `PULSAR_APPEARANCE=light` or `dark` overrides appearance.
 - Debug builds also accept the distributed notification `team.yourorbit.Pulsar.debugAppearance`, with object `light`, `dark` or `system`, to switch the running app and both web panels live. `system` clears the app override. For example: `swift -e 'import Foundation; DistributedNotificationCenter.default().postNotificationName(Notification.Name("team.yourorbit.Pulsar.debugAppearance"), object: "dark", userInfo: nil, deliverImmediately: true)'`. Each page logs `[Pulsar] slack page appearance dark` or `[Pulsar] claude page appearance dark` (and `light` on switching back); no reload is needed.
 - `PULSAR_SLACK_ZOOM`, `PULSAR_SLACK_UA` and `PULSAR_SLACK_TOUCH=1` support Slack layout experiments; `PULSAR_SKIN_DIAG=1` enables panel skin diagnostics.

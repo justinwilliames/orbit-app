@@ -1,9 +1,9 @@
 import Foundation
 
 /// Opt-in screenshot data (unset in normal use): numeric and named swarm/traffic fixtures. Not DEBUG-gated, because screenshots are taken of release builds; never persisted.
-enum MapFixture {
+enum CommandCentreFixture {
     static func snapshot(environment: [String: String] = ProcessInfo.processInfo.environment) -> AgentMapSnapshot? {
-        guard let raw = environment["PULSAR_MAP_FIXTURE"] else { return nil }
+        guard let raw = (environment["PULSAR_CC_FIXTURE"] ?? environment["PULSAR_MAP_FIXTURE"]) else { return nil }
         let count: Int
         var subCount = 0
         switch raw {
@@ -60,7 +60,8 @@ enum MapFixture {
             ["uuid": "fixture-report", "timestamp": timestamp,
              "message": ["role": "user", "content": "<cross-session-message from='fixture-0' agent-id='fixture-nova'>Report ready</cross-session-message>"]],
             ["uuid": "fixture-route", "timestamp": timestamp,
-             "message": ["role": "assistant", "content": [["type": "tool_use", "id": "fixture-send", "name": "SendMessage", "input": ["to": "fixture-0", "summary": "Continue"]]]]]
+             "message": ["role": "assistant", "content": [["type": "tool_use", "id": "fixture-send", "name": "SendMessage", "input": ["to": "fixture-0", "summary": "Continue"]]]]],
+            ["message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "fixture-send", "content": "Message delivered"]]]]
         ]
         return records.reduce(into: Data()) { result, record in
             if let line = try? JSONSerialization.data(withJSONObject: record) { result.append(line); result.append(10) }
@@ -68,9 +69,9 @@ enum MapFixture {
     }
 
     static func flow(_ fixture: AgentMapSnapshot, environment: [String: String] = ProcessInfo.processInfo.environment) async -> RoutingFlowSnapshot {
-        let sources = fixture.requestNodes.map { SessionSource(id: $0.id, title: $0.title, isRunning: true) }
+        let sources = fixture.requestNodes.map { SessionSource(id: $0.id, title: $0.title, isRunning: true, status: "Running") }
         var snapshot = RoutingFlowSnapshot(sources: Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) }))
-        if environment["PULSAR_MAP_FIXTURE"] == "traffic" {
+        if (environment["PULSAR_CC_FIXTURE"] ?? environment["PULSAR_MAP_FIXTURE"]) == "traffic" {
             snapshot.hops = await RoutingFlowReader().parseFixture(trafficTranscript())
         }
         return snapshot

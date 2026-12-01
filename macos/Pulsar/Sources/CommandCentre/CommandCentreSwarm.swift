@@ -11,7 +11,7 @@ struct Drone: Identifiable, Equatable, Sendable {
 }
 
 /// One clock and one set of transitions for the canvas. No per-sprite timers.
-struct MapPlayback {
+struct CommandCentrePlayback {
     struct Flight {
         var drone: Drone
         var started: TimeInterval
@@ -67,15 +67,15 @@ struct MapPlayback {
     }
 }
 
-/// Retained across map tab lifetimes so a read of recent hops cannot replay them.
+/// Retained across Command Centre tab lifetimes so a read of recent hops cannot replay them.
 @MainActor
-final class MapActivityStore: ObservableObject {
-    static let shared = MapActivityStore()
-    @Published var playback = MapPlayback()
+final class CommandCentreActivityStore: ObservableObject {
+    static let shared = CommandCentreActivityStore()
+    @Published var playback = CommandCentrePlayback()
 }
 
 /// Deterministic cluster slots above each opaque card, outside all text.
-struct MapDroneCluster {
+struct CommandCentreDroneCluster {
     static let diameter: CGFloat = 20
     static let orbitAmplitude: CGFloat = 2
     let points: [CGPoint]
@@ -97,33 +97,33 @@ struct MapDroneCluster {
     }
 }
 
-struct MapSwarmLayout {
+struct CommandCentreSwarmLayout {
     struct Sprite: Identifiable {
-        let flight: MapPlayback.Flight
+        let flight: CommandCentrePlayback.Flight
         let point: CGPoint
-        let route: MapGeometry.Route
+        let route: CommandCentreGeometry.Route
         var orbitCentre: CGPoint? = nil
         var diameter: CGFloat { orbitCentre == nil ? 20 : 12 }
         var id: String { flight.drone.id }
         func position(at time: TimeInterval, reduceMotion: Bool) -> CGPoint {
             if reduceMotion { return point }
-            let progress = MapPlayback.easeOutExpo((time - flight.started) / MapPlayback.flightDuration)
+            let progress = CommandCentrePlayback.easeOutExpo((time - flight.started) / CommandCentrePlayback.flightDuration)
             if flight.returning { return route.point(flight.launchProgress * (1 - progress)) }
-            if time - flight.started < MapPlayback.flightDuration { return route.point(progress) }
+            if time - flight.started < CommandCentrePlayback.flightDuration { return route.point(progress) }
             if let centre = orbitCentre {
                 let phase = atan2(point.y - centre.y, point.x - centre.x)
-                    + max(0, time - flight.started - MapPlayback.flightDuration) * 1.8
+                    + max(0, time - flight.started - CommandCentrePlayback.flightDuration) * 1.8
                 let drift = time * 0.6 + Double(centre.x)
                 return CGPoint(x: centre.x + cos(drift) * 2 + cos(phase) * 18,
                                y: centre.y + sin(drift) * 2 + sin(phase) * 18)
             }
             // Tiny bounded elliptical orbit in the reserved cluster strip.
             let phase = time * 1.8 + Double(point.x)
-            return CGPoint(x: point.x + cos(phase) * MapDroneCluster.orbitAmplitude,
-                           y: point.y + sin(phase) * MapDroneCluster.orbitAmplitude)
+            return CGPoint(x: point.x + cos(phase) * CommandCentreDroneCluster.orbitAmplitude,
+                           y: point.y + sin(phase) * CommandCentreDroneCluster.orbitAmplitude)
         }
         func opacity(at time: TimeInterval, reduceMotion: Bool) -> Double {
-            flight.returning ? (reduceMotion ? 0 : max(0, 1 - (time - flight.started) / MapPlayback.flightDuration)) : 1
+            flight.returning ? (reduceMotion ? 0 : max(0, 1 - (time - flight.started) / CommandCentrePlayback.flightDuration)) : 1
         }
     }
     struct Badge {
@@ -133,7 +133,7 @@ struct MapSwarmLayout {
     var sprites: [Sprite] = []
     var badges: [Badge] = []
 
-    init(geometry: MapGeometry, targets: [SessionSource], flights: [MapPlayback.Flight]) {
+    init(geometry: CommandCentreGeometry, targets: [SessionSource], flights: [CommandCentrePlayback.Flight]) {
         let displayedIDs = Set(targets.prefix(geometry.points.count).map(\.id)).union(geometry.satellites.flatMap(\.sessionIDs))
         let groups = Dictionary(grouping: flights, by: { flight in
             guard let id = flight.drone.sessionID, displayedIDs.contains(id) else { return "" }
@@ -141,7 +141,7 @@ struct MapSwarmLayout {
         })
         for key in groups.keys.sorted() {
             let group = groups[key]!.sorted { $0.drone.id < $1.drone.id }
-            let shown = min(4, MapGeometry.droneLimit - sprites.count, group.count)
+            let shown = min(4, CommandCentreGeometry.droneLimit - sprites.count, group.count)
             let cluster = geometry.cluster(sessionID: key.isEmpty ? nil : key, targets: targets, count: group.count, visibleCount: shown)
             for index in 0..<shown {
                 let satellite = geometry.satellites.first { $0.id == key }
@@ -158,7 +158,7 @@ struct MapSwarmLayout {
 }
 
 /// Resolve portrait assets once, outside the animation tick.
-enum MapDronePortraits {
+enum CommandCentreDronePortraits {
     static let images: [String: Image] = Dictionary(uniqueKeysWithValues: DroneRegistry.categories.compactMap { category in
         guard let name = DroneFace.portraitResourceName(for: category),
               let url = Bundle.module.url(forResource: name, withExtension: "png"),
@@ -167,10 +167,10 @@ enum MapDronePortraits {
     })
 }
 
-struct MapTrafficLayout {
+struct CommandCentreTrafficLayout {
     struct Comet {
-        let event: MapPlayback.Event
-        let route: MapGeometry.Route?
+        let event: CommandCentrePlayback.Event
+        let route: CommandCentreGeometry.Route?
         let card: CGRect?
         var arrival: CGPoint? = nil
     }
@@ -179,7 +179,7 @@ struct MapTrafficLayout {
         comets.filter { time >= $0.event.started && time - $0.event.started < 1.2 }.count
     }
 
-    init(events: [MapPlayback.Event], geometry: MapGeometry, targets: [SessionSource], swarm: MapSwarmLayout) {
+    init(events: [CommandCentrePlayback.Event], geometry: CommandCentreGeometry, targets: [SessionSource], swarm: CommandCentreSwarmLayout) {
         comets = events.map { event in
             let hop = event.hop
             let index = targets.prefix(geometry.points.count).firstIndex { $0.id == hop.partyID }
@@ -197,7 +197,7 @@ struct MapTrafficLayout {
     }
 }
 
-enum MapActivityRenderer {
+enum CommandCentreActivityRenderer {
     static func connection(_ path: Path, context: inout GraphicsContext, real: Bool) {
         var glow = context
         glow.addFilter(.blur(radius: 3))
@@ -205,8 +205,8 @@ enum MapActivityRenderer {
         context.stroke(path, with: .color(DesignTokens.accent.opacity(real ? 0.7 : 0.55)),
                        style: StrokeStyle(lineWidth: real ? 2 : 1.5, lineCap: .round))
     }
-    static func draw(context: inout GraphicsContext, geometry: MapGeometry, swarm: MapSwarmLayout,
-                     traffic: MapTrafficLayout, time: TimeInterval, reduceMotion: Bool) {
+    static func draw(context: inout GraphicsContext, geometry: CommandCentreGeometry, swarm: CommandCentreSwarmLayout,
+                     traffic: CommandCentreTrafficLayout, time: TimeInterval, reduceMotion: Bool) {
         for sprite in swarm.sprites {
             let opacity = sprite.opacity(at: time, reduceMotion: reduceMotion)
             guard opacity > 0 else { continue }
@@ -218,7 +218,7 @@ enum MapActivityRenderer {
             let color = sprite.flight.drone.category.map { DroneRegistry.droneColor(for: $0) } ?? DesignTokens.accent
             let outline = Path(roundedRect: frame, cornerRadius: diameter * DesignTokens.Layout.faceRadiusRatio)
             portrait.clip(to: outline)
-            let image = sprite.flight.drone.category.flatMap { MapDronePortraits.images[$0] } ?? Image(systemName: "terminal.fill")
+            let image = sprite.flight.drone.category.flatMap { CommandCentreDronePortraits.images[$0] } ?? Image(systemName: "terminal.fill")
             portrait.draw(image, in: frame)
             portrait.stroke(outline, with: .color(color), lineWidth: 2)
         }

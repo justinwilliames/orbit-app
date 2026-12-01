@@ -231,7 +231,7 @@ struct OnboardingView: View {
     private func detail(_ step: OnboardingStep) -> String {
         switch step {
         case .welcome:
-            return "Workload’s Waiting on you column collects questions, blocks, proposals and PRs with Chat and Accept. Pulsar is unsigned (no Apple Developer ID). Move it to Applications and open it. If macOS blocks it, review the Gatekeeper prompt and your Privacy & Security settings. If you see “Pulsar” Not Opened with only Done and Move to Bin, choose Done, then use Open Anyway for Pulsar in System Settings."
+            return "Workload’s Waiting on you column collects questions, blocks, proposals and PRs with Chat and Accept. Command Centre (⌘3) shows the Orchestrator and real active sessions. Pulsar is unsigned (no Apple Developer ID). Move it to Applications and open it. If macOS blocks it, review the Gatekeeper prompt and your Privacy & Security settings. If you see “Pulsar” Not Opened with only Done and Move to Bin, choose Done, then use Open Anyway for Pulsar in System Settings."
         case .claude:
             return "Install Claude desktop, sign in, and start a Code session. Pulsar checks the desktop app and the Claude CLI."
         case .seats:

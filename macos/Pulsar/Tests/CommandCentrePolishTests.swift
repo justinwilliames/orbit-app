@@ -78,16 +78,16 @@ final class CommandCentrePolishTests: XCTestCase {
     }
 
     @MainActor
-    func testMapUsesCompactCardsOutsideOrbit() {
+    func testCommandCentreUsesCompactCardsOutsideOrbit() {
         let size = CGSize(width: 1200, height: 800)
-        let geometry = MapGeometry(size: size, targets: [SessionSource(id: "one", title: "One")], hops: [])
+        let geometry = CommandCentreGeometry(size: size, targets: [SessionSource(id: "one", title: "One")], hops: [])
         XCTAssertEqual(geometry.cardWidth, 156)
         XCTAssertEqual(geometry.cardHeight, 56)
         XCTAssertEqual(geometry.outerRadius, 284)
-        XCTAssertEqual(geometry.user.y, geometry.centre.y - 176, accuracy: 0.01)
-        XCTAssertEqual(geometry.orchestrator.y, geometry.user.y, accuracy: 0.01)
+        XCTAssertEqual(geometry.orchestrator.y, geometry.centre.y - 176, accuracy: 0.01)
+        XCTAssertEqual(geometry.orchestrator.x, geometry.centre.x, accuracy: 0.01)
         XCTAssertEqual(geometry.points.first?.x, 970.5)
-        XCTAssertEqual(MapGeometry(size: size, targets: [], hops: []).outerRadius, 284)
+        XCTAssertEqual(CommandCentreGeometry(size: size, targets: [], hops: []).outerRadius, 284)
         XCTAssertNotNil(Icon.image(.list))
     }
 
@@ -144,7 +144,7 @@ final class RedesignFoundationTests: XCTestCase {
     func testNavigationMeasuresLabelsAndBadgeWithoutCompression() {
         func width(_ count: Int) -> CGFloat {
             let host = NSHostingView(rootView: SegmentedNav(selection: .constant(1), items: [
-                (0, "Orchestrator", 0), (1, "Workload", count), (2, "Map", 0)
+                (0, "Orchestrator", 0), (1, "Workload", count), (2, "Command Centre", 0)
             ]))
             return host.fittingSize.width
         }
@@ -164,7 +164,7 @@ final class RedesignFoundationTests: XCTestCase {
         let coordinator = UnifiedToolbar.Coordinator()
         coordinator.views = [
             AnyView(PulsarMark(size: DesignTokens.Layout.mark)),
-            AnyView(SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Map", 0)])),
+            AnyView(SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Command Centre", 0)])),
             AnyView(HStack(spacing: DesignTokens.Space.xs) {
                 Button {} label: { HStack { Icon(.volume2); Text("Voice") } }.buttonStyle(SecondaryButtonStyle())
                 Button {} label: { Icon(.messagesSquare) }.buttonStyle(SecondaryButtonStyle())
@@ -186,7 +186,7 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertLessThanOrEqual(navRect.maxX, 640)
         let previousWidth = navigation.frame.width
         coordinator.views[1] = AnyView(SegmentedNav(selection: .constant(1), items: [
-            (0, "Orchestrator", 0), (1, "Workload", 9999), (2, "Map", 0)
+            (0, "Orchestrator", 0), (1, "Workload", 9999), (2, "Command Centre", 0)
         ]))
         coordinator.install(on: window)
         try await Task.sleep(for: .milliseconds(50))
@@ -235,7 +235,7 @@ final class RedesignFoundationTests: XCTestCase {
             section: "📁 Example section")
         for appearance in [ColorScheme.light, .dark] {
             let fixture = VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
-                SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Map", 0)])
+                SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Command Centre", 0)])
                 WorkloadCard(item: item, selected: false, open: {}) {
                     HStack(spacing: DesignTokens.Space.sm) {
                         Button("Chat") {}.buttonStyle(SecondaryButtonStyle())
@@ -506,8 +506,8 @@ final class FourPolishTests: XCTestCase {
     }
 
     @MainActor
-    func testRunningCountUsesWorkloadAndMapScope() throws {
-        let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "3"]))
+    func testRunningCountUsesWorkloadAndCommandCentreScope() throws {
+        let fixture = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "3"]))
         let tucked: (String) -> Bool = { $0 == "fixture-1" }
         let running = fixture.runningSessions(tucked: tucked)
         let moving = ProgramsBoard.columns(snapshot: fixture, tucked: tucked, activeOnly: true)[1]
@@ -517,43 +517,48 @@ final class FourPolishTests: XCTestCase {
         XCTAssertEqual(ProgramsBoard.countLabel([moving[0]]), "1 session")
     }
 
-    func testMapCardsStayInsideAndNeverOverlapAtSplitWindowWidths() {
+    func testCommandCentreCardsStayInsideAndNeverOverlapAtSplitWindowWidths() {
         for window: CGFloat in [1280, 1440, 1920] {
             for width in [window, window * 0.5, (window - DesignTokens.Layout.dividerHitArea) * 0.5] {
-                for count in [1, 3, 8] {
-                    let size = CGSize(width: width, height: 600)
-                    let targets = (0..<count).map { SessionSource(id: "test-\($0)") }
-                    let geometry = MapGeometry(size: size, targets: targets, hops: [])
-                    let layout = MapCardLayout(size: size, count: count)
-                    XCTAssertEqual(layout.frames.count, count, "\(width) / \(count)")
-                    XCTAssertEqual(geometry.points.count, count)
-                    XCTAssertEqual(geometry.centre.x, width / 2, accuracy: 1)
-                    XCTAssertEqual(geometry.centre.y, 300, accuracy: 1)
-                    for (index, box) in layout.frames.enumerated() {
-                        XCTAssertEqual(box.width, geometry.cardWidth)
-                        XCTAssertEqual(box.height, geometry.cardHeight)
-                        XCTAssertEqual(box.midX, geometry.points[index].x)
-                        XCTAssertEqual(box.midY, geometry.points[index].y)
-                        XCTAssertGreaterThanOrEqual(box.minX, 16)
-                        XCTAssertGreaterThanOrEqual(box.minY, 16)
-                        XCTAssertLessThanOrEqual(box.maxX, size.width - 16)
-                        XCTAssertLessThanOrEqual(box.maxY, size.height - 16)
-                        for other in layout.frames.prefix(index) { XCTAssertFalse(box.insetBy(dx: -12, dy: -12).intersects(other), "\(width) / \(count)") }
-                    }
-                    for box in layout.frames {
-                        let nearest = hypot(max(0, abs(box.midX - layout.centre.x) - box.width / 2),
-                                            max(0, abs(box.midY - layout.centre.y) - box.height / 2))
-                        XCTAssertGreaterThan(nearest, layout.radius + MapCardLayout.ringLineWidth / 2)
-                        for keepOut in geometry.keepOuts { XCTAssertFalse(box.intersects(keepOut)) }
-                    }
-                    for expanded in [false, true] {
-                        let control = MapCardLayout.controlFrame(size: size, expanded: expanded)
-                        XCTAssertTrue(CGRect(origin: .zero, size: size).insetBy(dx: 20, dy: 20).contains(control))
-                    }
-                    // Both halves of the canvas are used when there is more than one session.
-                    if count > 1 {
-                        XCTAssertTrue(layout.frames.contains { $0.midX < width / 2 })
-                        XCTAssertTrue(layout.frames.contains { $0.midX > width / 2 })
+                for height: CGFloat in [500, 600, 800] {
+                    for count in [1, 3, 8, 12] {
+                        let size = CGSize(width: width, height: height)
+                        let targets = (0..<count).map { SessionSource(id: "test-\($0)") }
+                        let geometry = CommandCentreGeometry(size: size, targets: targets, hops: [])
+                        let layout = CommandCentreCardLayout(size: size, count: count)
+                        if height >= 600 && count <= 8 { XCTAssertEqual(layout.frames.count, count, "\(width) / \(count)") }
+                        XCTAssertLessThanOrEqual(layout.frames.count, count) // Dense layouts expose overflow through List.
+                        XCTAssertFalse(layout.frames.isEmpty)
+                        XCTAssertEqual(geometry.points.count, layout.frames.count)
+                        XCTAssertEqual(geometry.centre.x, width / 2, accuracy: 1)
+                        XCTAssertEqual(geometry.centre.y, height / 2, accuracy: 1)
+                        for (index, box) in layout.frames.enumerated() {
+                            XCTAssertEqual(box.width, geometry.cardWidth)
+                            XCTAssertEqual(box.height, geometry.cardHeight)
+                            XCTAssertEqual(box.midX, geometry.points[index].x)
+                            XCTAssertEqual(box.midY, geometry.points[index].y)
+                            XCTAssertGreaterThanOrEqual(box.minX, 16)
+                            XCTAssertGreaterThanOrEqual(box.minY, 16)
+                            XCTAssertLessThanOrEqual(box.maxX, size.width - 16)
+                            XCTAssertLessThanOrEqual(box.maxY, size.height - 16)
+                            XCTAssertLessThanOrEqual(box.maxY, size.height - CommandCentreCardLayout.footerInset)
+                            for other in layout.frames.prefix(index) { XCTAssertFalse(box.insetBy(dx: -12, dy: -12).intersects(other), "\(width) / \(count)") }
+                        }
+                        for box in layout.frames {
+                            let nearest = hypot(max(0, abs(box.midX - layout.centre.x) - box.width / 2),
+                                                max(0, abs(box.midY - layout.centre.y) - box.height / 2))
+                            XCTAssertGreaterThan(nearest, layout.radius + CommandCentreCardLayout.ringLineWidth / 2)
+                            for keepOut in geometry.keepOuts { XCTAssertFalse(box.intersects(keepOut)) }
+                        }
+                        for expanded in [false, true] {
+                            let control = CommandCentreCardLayout.controlFrame(size: size, expanded: expanded)
+                            XCTAssertTrue(CGRect(origin: .zero, size: size).insetBy(dx: 20, dy: 20).contains(control))
+                        }
+                        // Both halves of the canvas are used when there is more than one session.
+                        if count > 1 {
+                            XCTAssertTrue(layout.frames.contains { $0.midX < width / 2 })
+                            XCTAssertTrue(layout.frames.contains { $0.midX > width / 2 })
+                        }
                     }
                 }
             }
@@ -585,14 +590,14 @@ final class FourPolishTests: XCTestCase {
         }
     }
 
-    func testMapFixtureIsOptInAndUsesPublicScreenshotLabels() throws {
-        XCTAssertNil(MapFixture.snapshot(environment: [:]))
-        XCTAssertNil(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "invalid"]))
-        XCTAssertNil(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "-1"]))
-        let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8"]))
+    func testCommandCentreFixtureIsOptInAndUsesPublicScreenshotLabels() throws {
+        XCTAssertNil(CommandCentreFixture.snapshot(environment: [:]))
+        XCTAssertNil(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "invalid"]))
+        XCTAssertNil(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "-1"]))
+        let fixture = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8"]))
         XCTAssertEqual(fixture.requestNodes.map(\.title), (1...8).map { "Session \($0)" })
         XCTAssertTrue(fixture.requestNodes.allSatisfy { $0.state == .running && $0.statusDetail == "Working" })
-        XCTAssertEqual(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "0"])?.requestNodes.count, 0)
+        XCTAssertEqual(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "0"])?.requestNodes.count, 0)
     }
 }
 
@@ -614,7 +619,7 @@ final class CommandCentreMarkTests: XCTestCase {
     func testSeatSurfacesUseSharedNeutralMark() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/CommandCentre")
-        let map = try String(contentsOf: sources.appendingPathComponent("MapConstellation.swift"), encoding: .utf8)
+        let map = try String(contentsOf: sources.appendingPathComponent("CommandCentreConstellation.swift"), encoding: .utf8)
         let shell = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
         let strip = try String(contentsOf: sources.appendingPathComponent("SpeakingStrip.swift"), encoding: .utf8)
         XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible && !reduceMotion)"))

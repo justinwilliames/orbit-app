@@ -19,7 +19,7 @@ final class InflightFixTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date, modified)
     }
 
-    func testMapShowsOnlyCurrentActiveSessions() async throws {
+    func testCommandCentreShowsOnlyCurrentActiveSessions() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         func write(_ object: Any, to path: String) throws {
@@ -66,15 +66,15 @@ final class InflightFixTests: XCTestCase {
         XCTAssertEqual(snapshot.targets.map(\.id), ["local_build"])
         XCTAssertEqual(snapshot.targets.map(\.label), ["Command Centre build"])
         XCTAssertEqual(RoutingFlowSnapshot.fixedNodes + snapshot.targets.map(\.label),
-                       ["You", "Orchestrator", "Command Centre", "Command Centre build"])
+                       ["Orchestrator", "Command Centre", "Command Centre build"])
         XCTAssertEqual(snapshot.status, "1 active")
         XCTAssertTrue(snapshot.hops.isEmpty)
         XCTAssertNil(snapshot.reason)
     }
 
-    func testRecentRoutingKeepsQuietTargetForTenMinutes() {
+    func testOwnActivityKeepsTargetForTenMinutes() {
         let now = Date()
-        let source = SessionSource(id: "local_recent", title: "Recent", section: nil)
+        let source = SessionSource(id: "local_recent", title: "Recent", section: nil, lastActivityAt: now.addingTimeInterval(-599), status: "Idle")
         var snapshot = RoutingFlowSnapshot(sources: [source.id: source], hops: [
             RoutingHop(id: "recent", timestamp: now.addingTimeInterval(-599), kind: .incoming,
                        partyID: source.id, summary: ""),
@@ -86,6 +86,6 @@ final class InflightFixTests: XCTestCase {
         XCTAssertEqual(snapshot.targets.map(\.id), [source.id])
         snapshot.activeOnly(now: now.addingTimeInterval(1))
         XCTAssertTrue(snapshot.hops.isEmpty)
-        XCTAssertTrue(snapshot.targets.isEmpty)
+        XCTAssertTrue(CommandCentreSessionTopology(snapshot: snapshot, metadata: AgentMapSnapshot(), now: now.addingTimeInterval(1)).targets.isEmpty)
     }
 }

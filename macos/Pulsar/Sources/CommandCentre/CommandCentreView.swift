@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Workload", map = "Map" }
+    enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Workload", commandCentre = "Command Centre" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
@@ -119,13 +119,13 @@ struct CommandCentreView: View {
         .background(UnifiedToolbar(title: tab.rawValue,
             leading: AnyView(CommandCentreMark(size: DesignTokens.Layout.mark)),
             navigation: AnyView(SegmentedNav(selection: $tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Map", 0)
+                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.commandCentre, "Command Centre", 0)
             ])), trailing: AnyView(headerControls)))
         .background {
             Group {
                 Button("Orchestrator") { tab = .chief }.keyboardShortcut("1", modifiers: .command)
                 Button("Workload") { tab = .programs }.keyboardShortcut("2", modifiers: .command)
-                Button("Map") { tab = .map }.keyboardShortcut("3", modifiers: .command)
+                Button("Command Centre") { tab = .commandCentre }.keyboardShortcut("3", modifiers: .command)
                 Button("Toggle Slack", action: toggleSlack).keyboardShortcut("\\", modifiers: .command)
                 Button("Settings") { showsSettings = true }.keyboardShortcut(",", modifiers: .command)
             }.hidden()
@@ -213,7 +213,7 @@ struct CommandCentreView: View {
             case .programs:
                 if store.loading { SkeletonLayout(text: "Reading workload…") }
                 else { ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest) }
-            case .map:
+            case .commandCentre:
                 RoutingFlowView(store: store, open: { node in
                     tab = .programs
                     let columns = ProgramsBoard.columns(snapshot: store.snapshot, tucked: store.isTucked)
@@ -221,7 +221,6 @@ struct CommandCentreView: View {
                     let item = cards.first { $0.node.id == node.id } ?? WorkloadCardItem(node: node)
                     workload.open(item, in: cards.isEmpty ? [item] : cards)
                 })
-                    .overlay(alignment: .bottomLeading) { mapStats.padding(DesignTokens.Space.twenty) }
             }
         }
 
@@ -295,12 +294,6 @@ struct CommandCentreView: View {
     private func toggleSlack() {
         showSlack.toggle()
         AppLedger.panel(surface: "slack", visible: showSlack)
-    }
-
-    private var mapStats: some View {
-        let live = store.snapshot.activeScope(tucked: store.isTucked)
-        return Text(plural(live.count, "session") + " · " + plural(store.snapshot.runningSessions(tucked: store.isTucked).count, "firing", "firing") + " · " + plural(live.filter { $0.state == .stalled }.count, "stalled", "stalled"))
-            .pulsarText(.mono).foregroundStyle(DesignTokens.textSecondary)
     }
 
     private var headerControls: some View {
@@ -475,7 +468,7 @@ struct InkCapsuleButton: ButtonStyle {
     }
 }
 
-// MARK: - Map
+// MARK: - Command Centre
 
 struct AgentMapList: View {
     @ObservedObject var store: AgentMapStore
@@ -651,7 +644,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         guard menu.item(withTitle: "View") == nil else { return }
         let item = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "View")
-        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Map", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r"), ("Undo queued Accepts", "z")] {
+        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Command Centre", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r"), ("Undo queued Accepts", "z")] {
             let command = NSMenuItem(title: title, action: #selector(navigate(_:)), keyEquivalent: key)
             command.keyEquivalentModifierMask = title == "Undo queued Accepts" ? [.command, .shift] : .command
             command.target = self

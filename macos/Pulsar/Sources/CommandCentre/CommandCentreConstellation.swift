@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Prepared when membership/size changes, outside the animation clock.
-struct MapGeometry {
+struct CommandCentreGeometry {
     struct Route {
         let from: CGPoint
         let to: CGPoint
@@ -63,7 +63,6 @@ struct MapGeometry {
     static let nodeLimit = 12
     static let packetLimit = 24
     let centre: CGPoint
-    let user: CGPoint
     let orchestrator: CGPoint
     static let nodeRadius: CGFloat = 28
     static let keepOutRadius: CGFloat = nodeRadius + 16
@@ -79,23 +78,22 @@ struct MapGeometry {
     let cardHeight: CGFloat
     let bounds: CGRect
     let cardFrames: [CGRect]
-    let satellites: [MapSatellite]
+    let satellites: [CommandCentreSatellite]
     let routedIDs: Set<String>
 
     init(size: CGSize, targets: [SessionSource], hops: [RoutingHop], children: [String: [SessionSource]] = [:], drones: [Drone] = []) {
         centre = CGPoint(x: size.width / 2, y: size.height / 2)
         bounds = CGRect(origin: .zero, size: size).insetBy(dx: 14, dy: 14)
-        let layout = MapCardLayout(size: size, count: min(Self.nodeLimit, targets.count))
+        let layout = CommandCentreCardLayout(size: size, count: min(Self.nodeLimit, targets.count))
         let commandY = centre.y - min(size.width, size.height) * 0.22
-        user = CGPoint(x: centre.x - 56, y: commandY)
-        orchestrator = CGPoint(x: centre.x + 56, y: commandY)
-        topNodeFrames = [user, orchestrator].map {
+        orchestrator = CGPoint(x: centre.x, y: commandY)
+        topNodeFrames = [orchestrator].map {
             CGRect(x: $0.x - Self.nodeRadius, y: $0.y - Self.nodeRadius,
                    width: Self.nodeRadius * 2, height: Self.nodeRadius * 2)
         }
         keepOuts = topNodeFrames.map { $0.insetBy(dx: -16, dy: -16) }
         var link = Path()
-        link.move(to: CGPoint(x: centre.x, y: commandY))
+        link.move(to: CGPoint(x: centre.x, y: commandY + Self.nodeRadius))
         link.addLine(to: CGPoint(x: centre.x, y: centre.y - 48))
         commandLink = link
         outerRadius = layout.radius
@@ -113,10 +111,10 @@ struct MapGeometry {
             let angle = Double(step) * .pi / 180
             return CGPoint(x: centre.x + cos(angle) * layout.radius, y: centre.y + sin(angle) * layout.radius)
         }
-        satellites = MapSatellite.layout(targets: targets, children: children, cards: cardFrames,
+        satellites = CommandCentreSatellite.layout(targets: targets, children: children, cards: cardFrames,
             routes: routes, pathPoints: ringPoints, keepOuts: keepOuts + [
                 CGRect(x: centre.x - 88, y: centre.y - 88, width: 176, height: 176),
-                MapCardLayout.controlFrame(size: size, expanded: true)],
+                CommandCentreCardLayout.controlFrame(size: size, expanded: true)],
             bounds: CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: max(0, bounds.height - 16)),
             droneSessions: Set(drones.compactMap(\.sessionID)))
         var packets: [Packet] = []
@@ -138,23 +136,23 @@ struct MapGeometry {
         let start = Int(max(0, time) / 2.4) * Self.packetLimit % packetPool.count
         return (0..<min(max(0, limit), packetPool.count)).map { packetPool[(start + $0) % packetPool.count] }
     }
-    func cluster(sessionID: String?, targets: [SessionSource], count: Int, visibleCount: Int = 4) -> MapDroneCluster {
+    func cluster(sessionID: String?, targets: [SessionSource], count: Int, visibleCount: Int = 4) -> CommandCentreDroneCluster {
         let anchor: CGPoint
         if let sessionID, let satellite = satellites.first(where: { $0.sessionIDs.contains(sessionID) }) {
-            return MapDroneCluster(anchor: satellite.point, count: count, visibleCount: visibleCount, satellite: true)
+            return CommandCentreDroneCluster(anchor: satellite.point, count: count, visibleCount: visibleCount, satellite: true)
         } else if let sessionID, let index = targets.prefix(points.count).firstIndex(where: { $0.id == sessionID }) {
             anchor = CGPoint(x: cardFrames[index].midX, y: cardFrames[index].minY - 18)
         } else {
             anchor = CGPoint(x: centre.x, y: centre.y + 78)
         }
-        return MapDroneCluster(anchor: anchor, count: count, visibleCount: visibleCount)
+        return CommandCentreDroneCluster(anchor: anchor, count: count, visibleCount: visibleCount)
     }
     func flightRoute(to point: CGPoint) -> Route {
         Route(from: centre, to: point, keepOuts: keepOuts, bounds: bounds)
     }
 }
 
-struct MapConstellation: View {
+struct CommandCentreConstellation: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     let snapshot: RoutingFlowSnapshot
@@ -163,30 +161,31 @@ struct MapConstellation: View {
     var open: (AgentNode) -> Void = { SessionLink.open($0) }
     @State private var showsList = false
     @State private var highlighting = false
-    @ObservedObject private var activity = MapActivityStore.shared
-    private var playback: MapPlayback { activity.playback }
+    @ObservedObject private var activity = CommandCentreActivityStore.shared
+    private var playback: CommandCentrePlayback { activity.playback }
 
     var body: some View {
-        let topology = MapSessionTopology(snapshot: snapshot, metadata: metadata)
+        let topology = CommandCentreSessionTopology(snapshot: snapshot, metadata: metadata)
         let targets = topology.targets
+        let titles = CommandCentreTitles.labels(for: targets)
         let details = Dictionary((metadata.requestNodes + metadata.seatNodes).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         GeometryReader { proxy in
-            let geometry = MapGeometry(size: proxy.size, targets: targets, hops: snapshot.hops, children: topology.children, drones: metadata.drones)
+            let geometry = CommandCentreGeometry(size: proxy.size, targets: targets, hops: snapshot.hops, children: topology.children, drones: metadata.drones)
             let unmappedChildren = topology.children.values.reduce(0) { $0 + $1.count } - geometry.satellites.reduce(0) { $0 + $1.sessionIDs.count }
-            let flights = !visible || playback.flights.isEmpty ? metadata.drones.map { MapPlayback.Flight(drone: $0, started: -1) }
+            let flights = !visible || playback.flights.isEmpty ? metadata.drones.map { CommandCentrePlayback.Flight(drone: $0, started: -1) }
                 : playback.activeFlights(at: playback.time(at: Date()))
-            let swarm = MapSwarmLayout(geometry: geometry, targets: targets, flights: flights)
-            let traffic = MapTrafficLayout(events: playback.events, geometry: geometry, targets: targets, swarm: swarm)
+            let swarm = CommandCentreSwarmLayout(geometry: geometry, targets: targets, flights: flights)
+            let traffic = CommandCentreTrafficLayout(events: playback.events, geometry: geometry, targets: targets, swarm: swarm)
             ZStack(alignment: .topTrailing) {
                 Canvas { context, _ in
                     let radius = geometry.outerRadius
                     context.stroke(Path(ellipseIn: CGRect(x: geometry.centre.x - radius, y: geometry.centre.y - radius, width: radius * 2, height: radius * 2)), with: .color(DesignTokens.accent.opacity(0.1)), lineWidth: 1)
-                    MapActivityRenderer.connection(geometry.commandLink, context: &context, real: true)
+                    CommandCentreActivityRenderer.connection(geometry.commandLink, context: &context, real: true)
                     for (index, route) in geometry.routes.enumerated() {
-                        MapActivityRenderer.connection(route.path, context: &context, real: geometry.routedIDs.contains(targets[index].id))
+                        CommandCentreActivityRenderer.connection(route.path, context: &context, real: geometry.routedIDs.contains(targets[index].id))
                     }
                     for satellite in geometry.satellites {
-                        MapActivityRenderer.connection(satellite.route.path, context: &context,
+                        CommandCentreActivityRenderer.connection(satellite.route.path, context: &context,
                             real: !geometry.routedIDs.isDisjoint(with: satellite.sessionIDs))
                     }
                 }.accessibilityHidden(true)
@@ -204,7 +203,7 @@ struct MapConstellation: View {
                             let glowRadius: CGFloat = 48 * 2.5
                             context.fill(Path(ellipseIn: CGRect(x: geometry.centre.x - glowRadius, y: geometry.centre.y - glowRadius, width: glowRadius * 2, height: glowRadius * 2)), with: .radialGradient(Gradient(colors: [DesignTokens.accent.opacity(0.24), .clear]), center: geometry.centre, startRadius: 20, endRadius: glowRadius))
                             if !reduceMotion {
-                                for packet in geometry.ambientPackets(at: time, limit: MapGeometry.packetLimit - traffic.activeCount(at: time)) {
+                                for packet in geometry.ambientPackets(at: time, limit: CommandCentreGeometry.packetLimit - traffic.activeCount(at: time)) {
                                     let phase = (time / 2.4 + packet.offset).truncatingRemainder(dividingBy: 1)
                                     let point = packet.route.point(packet.incoming ? 1 - phase : phase)
                                     let diameter: CGFloat = 7
@@ -218,28 +217,24 @@ struct MapConstellation: View {
                                     context.fill(Path(ellipseIn: CGRect(x: point.x - diameter/2, y: point.y - diameter/2, width: diameter, height: diameter)), with: .color(DesignTokens.accent.opacity(packet.real ? 1 : 0.7)))
                                 }
                             }
-                            MapActivityRenderer.draw(context: &context, geometry: geometry, swarm: swarm,
+                            CommandCentreActivityRenderer.draw(context: &context, geometry: geometry, swarm: swarm,
                                                      traffic: traffic, time: time, reduceMotion: reduceMotion)
                         }
                         .accessibilityHidden(true).allowsHitTesting(false)
                     }
                 }.zIndex(1)
                 CommandCentreMark(size: 96, animated: visible && !reduceMotion)
-                    .overlay(alignment: .bottom) { Text("Command Centre").pulsarText(.label).fixedSize().offset(y: 24).accessibilityHidden(true) }
                     .position(geometry.centre).zIndex(2)
                 ForEach(Array(targets.prefix(geometry.points.count).enumerated()), id: \.element.id) { index, source in
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.id) } } label: {
-                        MapSessionCard(source: cardSource(source), status: status(details[source.id]),
-                                       size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight))
+                        CommandCentreSessionCard(source: cardSource(source), status: source.status ?? status(details[source.id]),
+                                       size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight), displayTitle: titles[source.id])
                     }.buttonStyle(.plain).position(geometry.points[index]).zIndex(2)
                         .accessibilityLabel("Open details for " + source.label + ". " + droneNames(sessionID: source.id))
                 }
                 seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator).zIndex(10)
-                Image(systemName: "person.crop.circle.fill").font(.system(size: 56)).foregroundStyle(DesignTokens.accentText)
-                    .overlay(alignment: .top) { Text("You").pulsarText(.label).offset(y: -22) }
-                    .position(geometry.user).zIndex(10)
                 VStack(alignment: .trailing, spacing: 8) {
-                    MapListControl(expanded: showsList) { showsList.toggle() }
+                    CommandCentreListControl(expanded: showsList) { showsList.toggle() }
                     if targets.count > geometry.points.count {
                         Button("+\(targets.count - geometry.points.count) more") { showsList = true }.buttonStyle(SecondaryButtonStyle())
                     }
@@ -248,11 +243,11 @@ struct MapConstellation: View {
                     }
                     if showsList || voiceOver { routingList(targets.flatMap { [$0] + (topology.children[$0.id] ?? []) }, details: details).frame(width: min(320, proxy.size.width - 32), height: min(440, proxy.size.height - 96)) }
                 }.fixedSize(horizontal: true, vertical: false)
-                    .padding(MapCardLayout.edgeInset).zIndex(20)
+                    .padding(CommandCentreCardLayout.edgeInset).zIndex(20)
                 VStack {
                     Spacer()
                     HStack {
-                        Text(snapshot.reason.map { "Routing history unavailable: " + $0 } ?? "Ambient stream · bright comets are real messages")
+                        Text(snapshot.reason.map { "Routing history unavailable: " + $0 } ?? plural(targets.count + topology.children.values.reduce(0) { $0 + $1.count }, "active session") + " · Ambient stream · bright comets are real messages")
                             .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                     }
@@ -278,7 +273,7 @@ struct MapConstellation: View {
             highlighting = false
         }
     }
-    private func satelliteNodes(_ geometry: MapGeometry, details: [String: AgentNode], time: TimeInterval) -> some View {
+    private func satelliteNodes(_ geometry: CommandCentreGeometry, details: [String: AgentNode], time: TimeInterval) -> some View {
         ForEach(geometry.satellites) { satellite in
             Button {
                 if satellite.overflow > 0 { showsList = true }
@@ -316,18 +311,18 @@ struct MapConstellation: View {
     }
     private func seat(_ title: String, drone: String) -> some View {
         DroneFace(category: drone, size: 56)
-            .overlay(alignment: .bottom) { Text(title).pulsarText(.label).fixedSize().offset(y: 32) }
+            .overlay(alignment: .top) { Text(title).pulsarText(.label).fixedSize().offset(y: -22) }
     }
     private func routingList(_ targets: [SessionSource], details: [String: AgentNode]) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Command Centre · " + droneNames(sessionID: nil)).pulsarText(.body)
-                if targets.isEmpty { Text("No routed or running sessions").pulsarText(.body) }
+                Text(droneNames(sessionID: nil)).pulsarText(.body)
+                if targets.isEmpty { Text("No active sessions").pulsarText(.body) }
                 ForEach(targets, id: \.id) { source in
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.id) } } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(source.label).pulsarText(.title).lineLimit(2)
-                            Text(status(details[source.id])).pulsarText(.body)
+                            Text(source.status ?? status(details[source.id])).pulsarText(.body)
                             Text(droneNames(sessionID: source.id)).pulsarText(.label)
                             if let hop = snapshot.hops.first(where: { $0.partyID == source.id }) {
                                 Text((hop.kind == .incoming ? "From session · " : "To session · ") + hop.timestamp.formatted(date: .omitted, time: .shortened)).pulsarText(.label)
@@ -344,7 +339,7 @@ struct MapConstellation: View {
 }
 
 /// A fixed content width prevents SwiftUI from compressing “List” in the canvas overlay.
-struct MapListControl: View {
+struct CommandCentreListControl: View {
     let expanded: Bool
     var action: () -> Void
     var body: some View {
@@ -355,10 +350,11 @@ struct MapListControl: View {
     }
 }
 
-struct MapSessionCard: View {
+struct CommandCentreSessionCard: View {
     let source: SessionSource
     let status: String
     let size: CGSize
+    var displayTitle: String? = nil
 
     var sectionName: String? {
         source.section.flatMap { ["Session", "Sessions", "Other sessions", ""].contains($0) ? nil : $0 }
@@ -386,7 +382,7 @@ struct MapSessionCard: View {
                     .accessibilityLabel(sectionName ?? "")
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(source.label).pulsarText(.title).lineLimit(1).truncationMode(.tail)
+                Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).truncationMode(.tail)
                 Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -398,5 +394,44 @@ struct MapSessionCard: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
+    }
+}
+
+/// Remove shared leading text so compact cards begin with the distinguishing work.
+/// Full titles remain available in accessibility labels and the session list.
+enum CommandCentreTitles {
+    static func labels(for sources: [SessionSource]) -> [String: String] {
+        var labels: [String: String] = [:]
+        let ordered = sources.sorted { $0.id < $1.id }
+        for source in ordered {
+            let words = source.label.split(whereSeparator: { $0.isWhitespace })
+            var shared = 0
+            for other in ordered where other.id != source.id && other.label != source.label {
+                let otherWords = other.label.split(whereSeparator: { $0.isWhitespace })
+                let prefix = zip(words, otherWords).prefix { pair in pair.0 == pair.1 }.count
+                guard prefix < words.count else { continue }
+                shared = max(shared, prefix)
+            }
+            let suffix = words.dropFirst(shared).joined(separator: " ")
+            var label = shared > 0 && source.label.count > 24 ? "…" + suffix : source.label
+            let duplicates = ordered.filter { $0.label == source.label }
+            if duplicates.count > 1, let index = duplicates.firstIndex(where: { $0.id == source.id }) {
+                label = "\(index + 1) · " + label
+            }
+            labels[source.id] = label
+        }
+        // Different projects can shorten to the same task suffix. Restore the
+        // differing context before SwiftUI truncates the tail of either card.
+        for group in Dictionary(grouping: ordered, by: { labels[$0.id] ?? $0.label }).values where group.count > 1 {
+            guard let first = group.first else { continue }
+            let common = group.dropFirst().reduce(Array(first.label)) { prefix, source in
+                Array(zip(prefix, source.label).prefix { pair in pair.0 == pair.1 }.map { $0.0 })
+            }.count
+            for source in group {
+                let context = source.label.dropFirst(common).split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? source.label
+                labels[source.id] = context + " · " + (labels[source.id] ?? source.label)
+            }
+        }
+        return labels
     }
 }

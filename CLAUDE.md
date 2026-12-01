@@ -103,7 +103,9 @@ native full screen) and back to menu-bar-only when it closes.
   with the orchestrator's drone; at most once a minute per session.
 - **Workload → Waiting on you** is the single inbox for questions, blocks, proposals and PRs, with Chat and Accept.
 - **Home** is gated by `feature.home` (default false); its readers and watchers stay off while hidden.
-- The routing Map shows running sessions or hops from the last ten minutes, excluding retired, archived, tucked and superseded routine runs.
+- **Command Centre** (⌘3) shows readable real sessions that are running now or whose own transcript writes / `lastActivityAt` fall within ten minutes. A routing hop alone never activates a session. Only delivered/queued SendMessage results create outbound hops; unresolved ids are dropped. All scheduled routine runs, retired, archived and tucked sessions are excluded.
+- The command layer is Orchestrator → transparent Orbit core, with one centred straight link and an Orchestrator keep-out circle. There is no You node or core text label; the core retains its accessibility label. Both core and toolbar use the original transparent 1024px `orbit-icon-white.png`, template-tinted to `textPrimary` in light mode and white as-is in dark, without a plate or clip.
+- Screenshot fixtures: `PULSAR_CC_TAB="Command Centre"`, `PULSAR_CC_FIXTURE=8x3`; legacy `PULSAR_MAP_FIXTURE` remains supported. Fixture data is public and never persisted.
 - The Orchestrator and Slack panels stay mounted across tab changes; refresh or ⌘R reloads the visible panel.
 - `SlackPanel` is a top-level WKWebView (Slack sends `X-Frame-Options: SAMEORIGIN`, so no iframe).
 - There is no "Arrange with Claude": Pulsar never tiles or docks the Claude app (removed

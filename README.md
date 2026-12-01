@@ -147,7 +147,7 @@ One place to work all day with your agents. Open it from the menu-bar popover.
 - **Orchestrator** (the default once set up): the embedded chat and front door for session context.
 - **Workload**: sessions in columns by state. **Waiting on you** collects questions, blocks,
   proposals and open PRs, with a session count, kind icons, Chat and Accept.
-- **Command Centre**: running sessions and routing hops from the last ten minutes.
+- **Command Centre** (⌘3): the Orchestrator sits above the transparent Orbit core, with active session cards around it. Cards require a readable title and status from a real session file, including nested and worktree sessions. A session is active while running or when its own transcript or `lastActivityAt` changed within ten minutes. Scheduled routine runs, retired, archived and tucked sessions stay out. Bright comets show confirmed delivered/queued messages; ambient packets are illustrative. Sending to an idle session alone does not make it active.
 - **Home** is hidden unless the `feature.home` UserDefaults flag is enabled.
 
 - **Sessions.** Your Claude desktop app's Code sessions, grouped by its own sidebar
@@ -159,6 +159,8 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   normal Kokoro queue. Turn this off with **Speak updates**.
 - **Slack.** A Slack client in a side column, with its own sign-in kept separate from
   everything else in Pulsar. Links that leave Slack open in your browser.
+
+For public screenshot data, set `PULSAR_CC_TAB="Command Centre"` and `PULSAR_CC_FIXTURE=8x3` (eight sessions with three children each). `PULSAR_MAP_FIXTURE` remains a supported alias. Fixtures are opt-in and never persisted.
 
 Optional, personal settings live in `~/.claude/command-centre.json`, never in this repo:
 

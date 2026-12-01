@@ -1,8 +1,9 @@
 import Foundation
 
 /// Pure canvas geometry. Reserve the upper 200°–340° arc for the command layer.
-struct MapCardLayout {
+struct CommandCentreCardLayout {
     static let edgeInset: CGFloat = 20
+    static let footerInset: CGFloat = 40
     static let cardGap: CGFloat = 12
     static let ringLineWidth: CGFloat = 1
     static let ringGap: CGFloat = 8
@@ -44,7 +45,9 @@ struct MapCardLayout {
                     }
                     let box = CGRect(x: centre.x + dx * high - width / 2,
                                      y: centre.y + dy * high - 28 - clusterSpace, width: width, height: height)
-                    let bounds = CGRect(origin: .zero, size: size).insetBy(dx: Self.edgeInset, dy: Self.edgeInset)
+                    let bounds = CGRect(x: Self.edgeInset, y: Self.edgeInset,
+                                        width: max(0, size.width - Self.edgeInset * 2),
+                                        height: max(0, size.height - Self.edgeInset - Self.footerInset))
                     guard bounds.contains(box), !uniform.contains(where: {
                         $0.insetBy(dx: -Self.cardGap, dy: -Self.cardGap).intersects(box)
                     }) else { break }
@@ -68,7 +71,9 @@ struct MapCardLayout {
                 }
                 let box = CGRect(x: centre.x + dx * high - width / 2,
                                  y: centre.y + dy * high - height / 2, width: width, height: height)
-                let bounds = CGRect(origin: .zero, size: size).insetBy(dx: Self.edgeInset, dy: Self.edgeInset)
+                let bounds = CGRect(x: Self.edgeInset, y: Self.edgeInset,
+                                        width: max(0, size.width - Self.edgeInset * 2),
+                                        height: max(0, size.height - Self.edgeInset - Self.footerInset))
                 if bounds.contains(box), !available.contains(where: {
                     $0.insetBy(dx: -Self.cardGap, dy: -Self.cardGap).intersects(box)
                 }) { available.append(box) }
