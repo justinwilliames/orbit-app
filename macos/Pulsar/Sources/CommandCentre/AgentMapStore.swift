@@ -710,7 +710,7 @@ final class AgentMapStore: ObservableObject {
 
     private func updateMissions(live: LiveSessionsSnapshot, now: Date = Date()) {
         missionLive = live
-        let (config, _) = CommandCentreConfig.load()
+        let config = UISnapshotMode.enabled ? CommandCentreConfig() : CommandCentreConfig.load().0
         let excluded = Set(config.retiredSessionIds + [config.commandCentreSessionId, config.chiefOfStaffSessionId].compactMap { $0 }
             + snapshot.seatNodes.map(\.id) + snapshot.requestNodes.filter { $0.scheduledTaskId != nil }.map(\.id))
         missions = MissionEngine.reconcile(missionSource, live: live, excludedIDs: excluded, now: now)
@@ -930,6 +930,7 @@ final class AgentMapStore: ObservableObject {
     var onChange: ((AgentMapSnapshot) -> Void)?
 
     func start() {
+        guard !UISnapshotMode.enabled else { return }
         guard pollTask == nil else { return }
         missionUpdates = Task { [weak self] in
             for await live in await LiveSessions.shared.updates() {
@@ -954,7 +955,7 @@ final class AgentMapStore: ObservableObject {
     /// One read of the session files, the drones and Codex, published. The 5s loop and
     /// refresh() share it; SSE refreshes arriving mid-read coalesce into one follow-up.
     private func pollOnce(priority: TaskPriority = .utility) async {
-        guard !polling else { return }
+        guard !UISnapshotMode.enabled, !polling else { return }
         polling = true
         if snapshot.error != nil && snapshot.requestNodes.isEmpty { loading = true }
         defer {

@@ -49,6 +49,7 @@ final class DashboardViewModel {
     // MARK: - Connection
 
     func connect() {
+        guard !UISnapshotMode.enabled else { return }
         let port = DaemonAPI.defaultPort
         let url = URL(string: "http://127.0.0.1:\(port)/events")!
         sseClient = SSEClient(url: url, onEvent: { [weak self] event, data in
@@ -290,6 +291,7 @@ final class DashboardViewModel {
     }
 
     func loadSettings() async {
+        guard !UISnapshotMode.enabled else { return }
         // Keep the last-known settings if a fetch momentarily fails, rather
         // than blanking the UI — a transient daemon hiccup shouldn't wipe state.
         if let fresh = try? await api.fetchSettings() {

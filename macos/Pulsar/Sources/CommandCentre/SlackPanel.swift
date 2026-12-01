@@ -52,6 +52,11 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     override init() {
         super.init()
+        if UISnapshotMode.enabled {
+            hasFinishedInitialLoad = true
+            loading = false
+            return
+        }
         defaultsObservation = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: .main
         ) { [weak self] _ in
@@ -82,6 +87,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private var started = false
 
     func preload() {
+        guard !UISnapshotMode.enabled else { _ = webView; return }
         guard !started else { return }
         // The lazy constructor starts enabled panes; enabling later starts the same instance.
         let view = webView
@@ -96,6 +102,9 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     lazy var webView: WKWebView = {
+        if UISnapshotMode.enabled {
+            return UISnapshotWebPage.make(label: "Slack content")
+        }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: SlackWebModel.storeID)
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -381,15 +390,9 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 640),
                              styleMask: [.titled], backing: .buffered, defer: false)
         sheet.isReleasedWhenClosed = false
-        sheet.contentView = NSHostingView(rootView: VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Button("Close") { [weak self, weak child] in
-                    if let child { self?.webViewDidClose(child) }
-                }
-            }.padding(DesignTokens.Space.sm)
-            SlackWebView(webView: child)
-        })
+        sheet.contentView = NSHostingView(rootView: WebSignInSheet(webView: child, close: { [weak self, weak child] in
+            if let child { self?.webViewDidClose(child) }
+        }))
         signInSheets[ObjectIdentifier(child)] = sheet
         parent.beginSheet(sheet) { [weak self, weak child] _ in
             sheet.orderOut(nil)
@@ -570,5 +573,20 @@ extension EnvironmentValues {
     var webPanelVisible: Bool {
         get { self[WebPanelVisibleKey.self] }
         set { self[WebPanelVisibleKey.self] = newValue }
+    }
+}
+
+/// Native popup chrome shared by both web panels. Page content belongs to the provider.
+struct WebSignInSheet: View {
+    let webView: WKWebView
+    let close: () -> Void
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button("Close", action: close)
+            }.padding(DesignTokens.Space.sm)
+            SlackWebView(webView: webView)
+        }
     }
 }

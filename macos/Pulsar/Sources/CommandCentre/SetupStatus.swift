@@ -16,6 +16,7 @@ struct SetupStatus {
     }
 
     static func workspaceSetup(home: URL, replacing seat: Seat? = nil) -> WorkspaceSetup {
+        if UISnapshotMode.enabled { return .create }
         let config = home.appendingPathComponent(".claude/command-centre.json")
         if FileManager.default.fileExists(atPath: config.path) {
             guard let data = try? Data(contentsOf: config),
@@ -64,8 +65,12 @@ struct SetupStatus {
     var integrationReady: Bool { hooksAndSkillsReady && plugin != .missing }
     var requiredDone: Bool { claudeReady && seatsReady && integrationReady && teamSignedIn }
 
+    /// Supplied only by the opt-in XCTest harness; no CLI, cookies or permission probes.
+    @MainActor static var snapshotValue = SetupStatus()
+
     @MainActor
     static func read(slack: SlackWebModel? = nil) async -> SetupStatus {
+        if UISnapshotMode.enabled { return snapshotValue }
         let slack = slack ?? SlackWebModel()
         return await read(home: FileManager.default.homeDirectoryForCurrentUser,
             claudeAppFound: NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) != nil,
@@ -100,6 +105,7 @@ struct SetupStatus {
     }
 
     static func seatIDs(home: URL) -> [String: String] {
+        if UISnapshotMode.enabled { return [:] }
         let config = home.appendingPathComponent(".claude/command-centre.json")
         guard let data = try? Data(contentsOf: config),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }

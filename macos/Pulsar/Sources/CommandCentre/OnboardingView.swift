@@ -45,7 +45,7 @@ final class OnboardingModel: ObservableObject {
     }
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = UISnapshotMode.defaults) {
         self.defaults = defaults
         current = OnboardingStep(rawValue: defaults.integer(forKey: "onboarding.currentStep")) ?? .welcome
         welcomed = defaults.bool(forKey: "onboarding.welcomed")
@@ -182,16 +182,16 @@ struct OnboardingView: View {
                 }
             }
         }
-        .onChange(of: complete) { if complete { UserDefaults.standard.set(true, forKey: "onboarding.complete") } }
+        .onChange(of: complete) { if complete { UISnapshotMode.defaults.set(true, forKey: "onboarding.complete") } }
         .task(id: true) {
             model.slack = slack
             await model.refresh()
-            if complete { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
+            if complete { UISnapshotMode.defaults.set(true, forKey: "onboarding.complete") }
         }
         .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
             Task {
                 await model.refresh()
-                if complete { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
+                if complete { UISnapshotMode.defaults.set(true, forKey: "onboarding.complete") }
             }
         }
     }

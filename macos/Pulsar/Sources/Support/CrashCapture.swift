@@ -114,6 +114,7 @@ final class CrashCaptureStore: ObservableObject {
         }
     }
     func refresh() {
+        guard !UISnapshotMode.enabled else { return }
         Task {
             do { crashes = try await capture.collect() }
             catch { NSLog("[Pulsar] crash capture failed: %@", error.localizedDescription) }

@@ -12,7 +12,7 @@ final class ActionActivity: ObservableObject {
         var fallbackRequests: [MarkDoneQueue.Request]? = nil
         var fallbackURL: URL? = nil
     }
-    static let shared = ActionActivity(url: FileManager.default.homeDirectoryForCurrentUser
+    static let shared = ActionActivity(url: (UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser)
         .appendingPathComponent("Library/Application Support/Pulsar/action-activity.json"))
     @Published private(set) var entries: [Entry] = []
     private(set) var retry: [String: () -> Void] = [:]

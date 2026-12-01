@@ -37,6 +37,11 @@ final class SetupModel: ObservableObject {
         if let slack { slackModel = slack }
         let status = await SetupStatus.read(slack: slack ?? slackModel)
         self.status = status
+        if UISnapshotMode.enabled {
+            claudeAppInstalled = status.claudeAppFound
+            claudeCodeReady = status.claudeCLIFound
+            return status
+        }
         KokoroModelManager.shared.refresh()
         claudeAppInstalled = status.claudeAppFound
         claudeCodeReady = status.claudeCLIFound
@@ -178,6 +183,7 @@ struct SetupView: View {
     var openSlack: (() -> Void)? = nil
     @State private var panel: OnboardingPanel?
     @State private var seatToReplace: SetupStatus.Seat?
+    @State var installationOptionsExpanded = false
     private var kokoro: KokoroModelManager { .shared }
 
     var body: some View {
@@ -202,12 +208,12 @@ struct SetupView: View {
                             openOrchestrator: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } })
                     }.disabled(!model.status.claudeReady)
                 }
-                DisclosureGroup("Installation options") { integrationStep }
+                DisclosureGroup("Installation options", isExpanded: $installationOptionsExpanded) { integrationStep }
                 if let m = model.message { note(m, icon: .circleCheck, tint: DesignTokens.done) }
                 if let e = model.error { note(e, icon: .triangleAlert, tint: DesignTokens.danger) }
             }
             Section("About") {
-                LabeledContent("Pulsar", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")
+                LabeledContent("Pulsar", value: PulsarAppInfo.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")
                 Text("On-device voice and a shared view of your agents.")
                     .pulsarText(.body).foregroundStyle(DesignTokens.textSecondary)
             }
@@ -230,11 +236,7 @@ struct SetupView: View {
             Text("The old session is kept, not deleted. Pulsar will retire its seat ID and offer to open Claude once to create only this seat.")
         }
         .sheet(item: $panel) { selected in
-            VStack {
-                Button("Back to setup") { panel = nil }.buttonStyle(GhostButtonStyle())
-                if selected == .team { ChiefOfStaffPanel(model: .shared) }
-                else { SlackPanel(model: slack) }
-            }.padding(DesignTokens.Space.lg).frame(width: DesignTokens.Layout.setupWidth, height: DesignTokens.Layout.minimumWindow).tint(DesignTokens.accent)
+            SetupWebPanelSheet(selected: selected, slack: slack, back: { panel = nil })
         }
     }
 
@@ -419,5 +421,22 @@ private struct StepCard<Actions: View, Extra: View>: View {
         }
         .padding(DesignTokens.Space.card)
         .modifier(CardStyle())
+    }
+}
+
+/// Settings' own web panel sheet, including its native Back to setup control.
+struct SetupWebPanelSheet: View {
+    let selected: OnboardingPanel
+    @ObservedObject var slack: SlackWebModel
+    let back: () -> Void
+    var body: some View {
+        VStack {
+            Button("Back to setup", action: back).buttonStyle(GhostButtonStyle())
+            if selected == .team { ChiefOfStaffPanel(model: .shared) }
+            else { SlackPanel(model: slack) }
+        }
+        .padding(DesignTokens.Space.lg)
+        .frame(width: DesignTokens.Layout.setupWidth, height: DesignTokens.Layout.minimumWindow)
+        .tint(DesignTokens.accent)
     }
 }

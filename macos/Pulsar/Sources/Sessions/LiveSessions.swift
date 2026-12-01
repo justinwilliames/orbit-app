@@ -595,7 +595,12 @@ final class LiveSessionStore: ObservableObject {
     @Published private(set) var snapshot = LiveSessionsSnapshot()
     private var task: Task<Void, Never>?
     init(snapshot: LiveSessionsSnapshot = LiveSessionsSnapshot()) { self.snapshot = snapshot }
+    func installUISnapshot(_ value: LiveSessionsSnapshot) {
+        precondition(UISnapshotMode.enabled)
+        snapshot = value
+    }
     func start() {
+        guard !UISnapshotMode.enabled else { return }
         guard task == nil else { return }
         task = Task {
             await LiveSessions.shared.start()

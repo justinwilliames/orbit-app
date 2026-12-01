@@ -575,6 +575,7 @@ struct SettingsView: View {
     /// where the files copied but the hook wiring failed — which is the failure
     /// mode most likely to leave Pulsar silent.
     private var claudeIntegrationInstalled: Bool {
+        if UISnapshotMode.enabled { return false }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let requiredFiles = [
             ".claude/skills/pulsar/SKILL.md",
@@ -599,12 +600,13 @@ struct SettingsView: View {
     }
 
     private var codexIntegrationInstalled: Bool {
-        CodexIntegrationInstaller.isInstalled()
+        UISnapshotMode.enabled ? false : CodexIntegrationInstaller.isInstalled()
     }
 
     /// The persona is installed when the user's CLAUDE.md carries the block this
     /// button copies. Matched on the heading, which is stable and unique.
     private var personaInstalled: Bool {
+        if UISnapshotMode.enabled { return false }
         let md = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/CLAUDE.md")
         guard let data = try? Data(contentsOf: md),

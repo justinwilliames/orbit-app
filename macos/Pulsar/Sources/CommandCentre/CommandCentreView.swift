@@ -14,14 +14,21 @@ struct CommandCentreView: View {
     // when the Command Centre window opens; the selection is never persisted.
     static let showWaiting = Notification.Name("Pulsar.showWaiting")
     static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
-    @StateObject private var selection = CommandCentreSelection()
+    @StateObject private var selection: CommandCentreSelection
+
+    init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
+         viewModel: DashboardViewModel, initialTab: Tab? = nil, presentation: WorkloadPresentation? = nil) {
+        self.store = store; self.slack = slack; self.setup = setup; self.viewModel = viewModel
+        _workload = StateObject(wrappedValue: presentation ?? WorkloadPresentation())
+        _selection = StateObject(wrappedValue: initialTab.map { CommandCentreSelection(tab: $0) } ?? CommandCentreSelection())
+    }
     private var tab: Tab {
         get { selection.tab }
         nonmutating set { selection.tab = newValue }
     }
     @State private var showsSettings = false
     @State private var waitingRequest = 0
-    @StateObject private var workload = WorkloadPresentation()
+    @StateObject private var workload: WorkloadPresentation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("agentBar.expanded") private var agentBarExpanded = true
     @AppStorage("agentBar.width") private var agentBarWidth = 300.0
@@ -153,20 +160,10 @@ struct CommandCentreView: View {
             }.hidden()
         }
         .sheet(isPresented: $showsSettings) {
-            VStack(spacing: 0) {
-                HStack {
-                    Text("Settings").pulsarText(.display)
-                    Spacer()
-                    Button("Done") { showsSettings = false }.buttonStyle(SecondaryButtonStyle())
-                        .keyboardShortcut(.cancelAction)
-                }.padding(DesignTokens.Space.twenty)
-                SetupView(model: setup, store: store, slack: slack,
-                    openPulsarTeam: { showsSettings = false; tab = .chief },
-                    openSlack: { showsSettings = false; showSlack = true })
-            }
-            .frame(width: DesignTokens.Layout.settingsWidth, height: DesignTokens.Layout.settingsHeight)
-            .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.xl))
-            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.xl))
+            CommandCentreSettingsSheet(setup: setup, store: store, slack: slack,
+                done: { showsSettings = false },
+                openPulsarTeam: { showsSettings = false; tab = .chief },
+                openSlack: { showsSettings = false; showSlack = true })
         }
         .onReceive(NotificationCenter.default.publisher(for: Self.navigate)) { notification in
             guard let route = notification.object as? String else { return }
@@ -363,6 +360,34 @@ struct CommandCentreView: View {
                 .buttonStyle(GhostButtonStyle())
                 .help("Settings (⌘,)").accessibilityLabel("Settings")
         }
+    }
+}
+
+/// Shared by the app sheet and offscreen review captures, including its header and sizing.
+struct CommandCentreSettingsSheet: View {
+    @ObservedObject var setup: SetupModel
+    @ObservedObject var store: AgentMapStore
+    @ObservedObject var slack: SlackWebModel
+    var done: () -> Void
+    var openPulsarTeam: () -> Void
+    var openSlack: () -> Void
+    var installationOptionsExpanded = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Settings").pulsarText(.display)
+                Spacer()
+                Button("Done", action: done).buttonStyle(SecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+            }.padding(DesignTokens.Space.twenty)
+            SetupView(model: setup, store: store, slack: slack,
+                openPulsarTeam: openPulsarTeam, openSlack: openSlack,
+                installationOptionsExpanded: installationOptionsExpanded)
+        }
+        .frame(width: DesignTokens.Layout.settingsWidth, height: DesignTokens.Layout.settingsHeight)
+        .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.xl))
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.xl))
     }
 }
 

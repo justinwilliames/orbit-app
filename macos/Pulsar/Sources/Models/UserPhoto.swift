@@ -21,7 +21,7 @@ struct LocalUserPhotoStorage: UserPhotoStorage {
             .appendingPathComponent("Library/Application Support/Pulsar/user-photo.jpg")
     }
 
-    func read() -> Data? { try? Data(contentsOf: Self.url) }
+    func read() -> Data? { UISnapshotMode.enabled ? nil : (try? Data(contentsOf: Self.url)) }
     func write(_ data: Data) throws {
         try FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(),
                                                withIntermediateDirectories: true)
@@ -103,6 +103,7 @@ final class UserPhoto: ObservableObject {
     /// Never asks for Contacts access. OpenDirectory's local record needs no new
     /// entitlement or permission dialog; absent/unsupported attributes are ignored.
     static func macOSAccountPicture() -> Data? {
+        guard !UISnapshotMode.enabled else { return nil }
         if CNContactStore.authorizationStatus(for: .contacts) == .authorized,
            let me = try? CNContactStore().unifiedMeContactWithKeys(toFetch: [CNContactImageDataKey as CNKeyDescriptor]),
            let data = me.imageData, NSImage(data: data) != nil {

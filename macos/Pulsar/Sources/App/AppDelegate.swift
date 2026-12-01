@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     )
 
     static var isPrivateDistribution: Bool {
-        Bundle.main.object(forInfoDictionaryKey: "PulsarPrivateDistribution") as? Bool ?? false
+        PulsarAppInfo.object(forInfoDictionaryKey: "PulsarPrivateDistribution") as? Bool ?? false
     }
 
     /// Fires BEFORE the SwiftUI scenes (the MenuBarExtra status item) are

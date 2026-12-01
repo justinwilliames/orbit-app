@@ -38,7 +38,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var seatGeneration = 0
     private var seatWatcher: DispatchSourceFileSystemObject?
     private var seatDebounce: Task<Void, Never>?
-    private let websiteDataStore = WKWebsiteDataStore(forIdentifier: ChiefOfStaffWebModel.storeID)
+    private let websiteDataStore = UISnapshotMode.enabled ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore(forIdentifier: ChiefOfStaffWebModel.storeID)
     var store: WKWebsiteDataStore { websiteDataStore }
 
     /// The Chief of Staff session, if ~/.claude/command-centre.json names one.
@@ -205,6 +205,12 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     override init() {
         super.init()
+        if UISnapshotMode.enabled {
+            webView = UISnapshotWebPage.make(label: "claude.ai content")
+            hasFinishedInitialLoad = true
+            loading = false
+            return
+        }
         store.httpCookieStore.add(self)
         watchSeatConfig()
         refreshSeat()
@@ -218,6 +224,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     func refreshSeat() { refreshSeat(openSession: false) }
 
     private func refreshSeat(openSession: Bool) {
+        guard !UISnapshotMode.enabled else { return }
         if seatWatcher == nil { watchSeatConfig() }
         seatGeneration += 1
         let generation = seatGeneration
@@ -576,15 +583,9 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 640),
                              styleMask: [.titled], backing: .buffered, defer: false)
         sheet.isReleasedWhenClosed = false
-        sheet.contentView = NSHostingView(rootView: VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Button("Close") { [weak self, weak child] in
-                    if let child { self?.webViewDidClose(child) }
-                }
-            }.padding(DesignTokens.Space.sm)
-            SlackWebView(webView: child)
-        })
+        sheet.contentView = NSHostingView(rootView: WebSignInSheet(webView: child, close: { [weak self, weak child] in
+            if let child { self?.webViewDidClose(child) }
+        }))
         let childID = ObjectIdentifier(child)
         signInSheets[childID] = (sheet, child)
         if blankPopup { blankPopupBootstraps.insert(childID) }
