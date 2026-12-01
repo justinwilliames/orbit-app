@@ -41,6 +41,37 @@ DAEMON="http://127.0.0.1:7865"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SAY="$SCRIPT_DIR/say.sh"
 . "$SCRIPT_DIR/runtime-python.sh"
+. "$SCRIPT_DIR/session-ref.sh"
+
+# --- Orchestrator rules ------------------------------------------------------
+# The Orchestrator seat loads ORCHESTRATOR.md (installed beside this skill) on
+# every start, whether or not the app is running or muted. The seat is the
+# session named in ~/.claude/command-centre.json (chiefOfStaffSessionId), or any
+# session started with PULSAR_SEAT=orchestrator (for example a headless CLI seat).
+ORCH_FILE="$(cd "$SCRIPT_DIR/.." && pwd)/ORCHESTRATOR.md"
+ORCH_NOTE=""
+if [ -r "$ORCH_FILE" ]; then
+  _seat="$(/usr/bin/jq -r '.chiefOfStaffSessionId // ""' "$HOME/.claude/command-centre.json" 2>/dev/null || true)"
+  _seat="${_seat#local_}"
+  _ref="$(pulsar_session_ref "$input")"
+  _ref="${_ref#local_}"
+  if [ "${PULSAR_SEAT:-}" = "orchestrator" ] || { [ -n "$_seat" ] && [ "$_seat" = "$_ref" ]; }; then
+    _version="$(grep -m1 '^Version:' "$ORCH_FILE" 2>/dev/null | sed 's/^Version: *//' || true)"
+    ORCH_NOTE="You are the Pulsar Orchestrator seat. Read ${ORCH_FILE} (version ${_version:-unknown}) now, and again after every compaction, and follow it. Its rules override your defaults; the user's explicit instructions override it."
+  fi
+fi
+# Emit the collected context (Orchestrator note, then any voice directive) and stop.
+emit() {
+  local text="$ORCH_NOTE"
+  if [ -n "${1:-}" ]; then text="${text:+$text
+
+}$1"; fi
+  [ -z "$text" ] && exit 0
+  printf '%s' "$text" | /usr/bin/jq -Rsc \
+    '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
+  exit 0
+}
+# ----------------------------------------------------------------------------
 
 # Daemon up? If not, stay dormant — emit nothing.
 #
@@ -56,7 +87,7 @@ for _ in $(seq 1 10); do
   if pulsar_curl -sf --connect-timeout 1 "$DAEMON/health" >/dev/null 2>&1; then _up=1; break; fi
   sleep 0.5
 done
-[ -z "$_up" ] && exit 0
+[ -z "$_up" ] && emit
 
 printf '%s' "$input" | pulsar_curl -sf --max-time 1 -H 'Content-Type: application/json' --data-binary @- "$DAEMON/session/start" >/dev/null 2>&1 || true
 
@@ -64,7 +95,7 @@ printf '%s' "$input" | pulsar_curl -sf --max-time 1 -H 'Content-Type: applicatio
 SETTINGS=$(pulsar_curl -sf --connect-timeout 1 "$DAEMON/settings" 2>/dev/null || echo "{}")
 
 MUTED=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .muted then "true" else "false" end' 2>/dev/null || echo "false")
-[ "$MUTED" = "true" ] && exit 0
+[ "$MUTED" = "true" ] && emit
 
 EXPLETIVES=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .expletives_enabled then "true" else "false" end' 2>/dev/null || echo "false")
 
@@ -74,16 +105,13 @@ else
   REGISTER_NOTE="POLITE: no profanity; keep the speaker's cast personality."
 fi
 
-CAST_PERSONALITIES=$(python3 "$SCRIPT_DIR/cast-data.py" --all) || exit 0
+CAST_PERSONALITIES=$(python3 "$SCRIPT_DIR/cast-data.py" --all) || emit
 
 DIRECTIVE="Voice is ACTIVE this session — the Pulsar app is running. At the end of each eligible assistant turn, compose a line about what actually happened and call:
   ${SAY} \"<fresh line about current work>\"
 Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny. Each drone uses the cast personality below: preamble, bio, talk, humour and examples. Include the matching block verbatim in every drone seat/spawn prompt.
 ${CAST_PERSONALITIES} No drone borrows another's register. Make a reference only when this work earns it; most lines make none. Never reuse a joke from earlier in the session. ${REGISTER_NOTE} Do not talk over a playing line. Respect mute, and stay silent if say.sh fails."
 
-# Emit as SessionStart additionalContext (JSON on stdout). Pass the directive
+# Emit as SessionStart additionalContext (JSON on stdout). emit() passes the text
 # via stdin so multi-line text with quotes can't be mangled by the shell.
-printf '%s' "$DIRECTIVE" | /usr/bin/jq -Rsc \
-  '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
-
-exit 0
+emit "$DIRECTIVE"

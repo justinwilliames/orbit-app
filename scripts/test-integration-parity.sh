@@ -40,4 +40,11 @@ for required in runtime-python.sh pulsar-team stop-hook.sh chime.sh \
   grep -q "$required" "$installer"
 done
 
+# Orchestrator rules: the shipped copy must match the repo copy, and the
+# installer must copy it beside the skill.
+cmp "$REPO_ROOT/ORCHESTRATOR.md" "$CLAUDE_PAYLOAD/ORCHESTRATOR.md"
+grep -q '^Version: ' "$REPO_ROOT/ORCHESTRATOR.md"
+grep -q '"ORCHESTRATOR.md"' "$installer"
+grep -q 'ORCHESTRATOR.md' "$CLAUDE_PAYLOAD/scripts/session-start-voice.sh"
+
 echo "Integration parity checks passed."

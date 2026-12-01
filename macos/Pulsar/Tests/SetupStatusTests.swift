@@ -162,7 +162,7 @@ final class SetupStatusTests: XCTestCase {
         let installer = ClaudeIntegrationInstaller(claudeDir: claude, payloadDir: payload)
         XCTAssertEqual(ClaudeIntegrationInstaller(claudeDir: root.appendingPathComponent("none"), payloadDir: payload).staleSkillFileCount(), 0)
         // Mirror every shipped file, then make the installed say.sh an older copy.
-        for name in ["SKILL.md", "CANON.md", "voices.json"] {
+        for name in ["SKILL.md", "CANON.md", "ORCHESTRATOR.md", "voices.json"] {
             try Data(name.utf8).write(to: payload.appendingPathComponent(name))
             try Data(name.utf8).write(to: installed.appendingPathComponent(name))
         }
@@ -175,5 +175,26 @@ final class SetupStatusTests: XCTestCase {
         XCTAssertEqual(installer.staleSkillFileCount(), 0)
         try Data("old say.sh".utf8).write(to: installed.appendingPathComponent("scripts/say.sh"))
         XCTAssertEqual(installer.staleSkillFileCount(), 1)
+    }
+
+    /// The Orchestrator rules ship in the app and Setup installs them beside the pulsar
+    /// skill, byte-identical to the repo copy that the SessionStart hook points at.
+    func testInstalledOrchestratorRulesMatchRepoCopy() throws {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent() // Tests
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let payload = repo.appendingPathComponent("macos/Pulsar/Sources/Resources/claude-integration")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let claude = root.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
+        let installer = ClaudeIntegrationInstaller(claudeDir: claude, payloadDir: payload)
+        try installer.install()
+        let installed = try Data(contentsOf: claude.appendingPathComponent("skills/pulsar/ORCHESTRATOR.md"))
+        let source = try Data(contentsOf: repo.appendingPathComponent("ORCHESTRATOR.md"))
+        XCTAssertEqual(installed, source, "Installed ORCHESTRATOR.md drifted from the repo copy")
+        XCTAssertTrue(String(decoding: source, as: UTF8.self).contains("\nVersion: "), "ORCHESTRATOR.md needs a Version line")
+        XCTAssertEqual(installer.staleSkillFileCount(), 0)
+        let hook = try String(contentsOf: claude.appendingPathComponent("skills/pulsar/scripts/session-start-voice.sh"), encoding: .utf8)
+        XCTAssertTrue(hook.contains("ORCHESTRATOR.md"), "SessionStart hook must point the Orchestrator at its rules")
     }
 }

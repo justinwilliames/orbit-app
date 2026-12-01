@@ -91,7 +91,7 @@ final class ClaudeIntegrationInstaller {
         // script locally (the in-app "Remove Pulsar" button is the primary path).
         "uninstall-hooks.sh",
     ]
-    private static let rootFiles = ["SKILL.md", "CANON.md", "voices.json"]
+    private static let rootFiles = ["SKILL.md", "CANON.md", "ORCHESTRATOR.md", "voices.json"]
 
     // MARK: - Public entry
 

@@ -427,7 +427,7 @@ def canonical_for(rel: pathlib.PurePath):
         return pathlib.Path(repo_root) / "scripts" / pathlib.Path(*parts[1:])
     if parts[:2] == ("skills", "pulsar-team"):
         return pathlib.Path(repo_root) / "pulsar-team" / pathlib.Path(*parts[2:])
-    if len(parts) == 1 and parts[0] in {"SKILL.md", "CANON.md", "voices.json"}:
+    if len(parts) == 1 and parts[0] in {"SKILL.md", "CANON.md", "ORCHESTRATOR.md", "voices.json"}:
         return pathlib.Path(repo_root) / parts[0]
     return None          # not a synced surface (e.g. app-only payload files)
 

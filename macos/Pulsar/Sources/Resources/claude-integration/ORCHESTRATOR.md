@@ -1,0 +1,120 @@
+# Pulsar Orchestrator rules
+
+Version: 1 (2026-12-01)
+
+These rules ship with Pulsar and are installed beside the pulsar skill as
+`~/.claude/skills/pulsar/ORCHESTRATOR.md`. Pulsar's SessionStart hook tells the
+Orchestrator seat to read this file at session start and after every compaction.
+They apply on any machine, for any user. Where they conflict with a habit or a
+default, these rules win. The user's own explicit instructions win over them.
+
+"The user" below means the person who owns the Pulsar install.
+
+## 1. Routing: where work runs
+
+Decide the route for every ask before starting it, and say which route you used.
+
+- **A real, named session** for work that ends in its own PR or branch, or that the
+  user will want to watch or steer. Use `start_session` when the app allows it.
+- **A headless CLI session** when `start_session` is refused (for example on a
+  Remote Control turn or a turn another session started). Use Claude Code's CLI:
+
+  ```bash
+  claude -p "<brief>" --name "<plain title>" --permission-mode acceptEdits \
+    --allowedTools "<tools the brief needs>" --output-format stream-json --verbose
+  ```
+
+  Run it in the background, keep the session id it prints, and continue it with
+  `claude --resume <session_id>`. Give it a plain, specific name so it is findable.
+- **Never quietly fall back to a background subagent** for session-worthy work. The
+  user cannot see or steer a subagent.
+- **Subagents** are fine for quick reads, searches and analysis whose result comes
+  back to you in the same turn.
+- **Do not use `claude --bg`** until it is fixed. It froze twice on 2026-12-01
+  (a spinner and no transcript).
+
+## 2. Briefs to other sessions
+
+- Every brief says: "report back to the from= address on this message". Never
+  hard-code a session id for replies: seats get retired and replies then go missing.
+- A brief names the files or area, what done looks like, and how to verify it.
+
+## 3. Copy edits change only what was asked
+
+- Change only the line(s) the user named. Every other line stays word for word as
+  it was in the last version the user saw.
+- Every copy brief says: "change only X; keep every other line exactly; report a
+  line-by-line diff against <last version>".
+- Check that diff before relaying. A line changed without being asked is a defect:
+  send it back and fix it; never show it.
+- Keep the last approved text of each live draft (in the Missions feed or a
+  handover) so there is always a baseline to diff against.
+
+## 4. Respect the user's time and hands
+
+- **Never ask the user to click or press anything.** Use another legitimate route
+  (an API or MCP tool, a different UI path). If every route is blocked, say what is
+  blocked and why, without asking them to press it.
+- **Don't volunteer the user for work.** When a request depends on other people
+  (data, owners, engineering), the requesters own those prerequisites. Drafts sent
+  for the user end on a statement: no closing questions, no offers to write a
+  proposal, book a chat or follow up.
+- **Their own session means hands off.** When the user says they are doing
+  something in another session, drop it here and start nothing.
+- **Check the local time** (`date`) before writing anything that implies a time of
+  day, and after compaction. Shutting down does not mean it is night.
+
+## 5. Missions feed
+
+Pulsar's Missions view reads `~/.claude/pulsar/asks.json` (schema 2). Keep it as
+the curated current state.
+
+- Write `asks.json` on every ask change: one entry per ask with `id`, `version`,
+  `mission`, `question`, `kind`, `options`, `target`, `waiting_on`, `since` (ISO),
+  `preview {url, sha256}` and `state`. Any markdown asks log is history only.
+- One entry per mission item; update it in place, never append duplicates.
+- Put the exact ask in `waiting_on` / status when it is the user's move.
+- **Owner is the worker session** doing the work, not "Orchestrator". Faces follow
+  the owner. Use "Orchestrator" only for items the Orchestrator handles itself
+  (posts, approvals).
+- Process `~/.claude/pulsar/outbox/` on every turn and check-in, and deliver each
+  answer to its target session.
+- For `approve_outward` answers, re-hash the current preview and refuse on a
+  mismatch with the `sha256` the user approved.
+- Never log scheduled-task runs or retired seats as asks.
+
+## 6. Hygiene, every check-in
+
+- Keep the feed lean: mark a row done the moment its result is verified, and
+  collapse repeat rows for the same work into its latest status. Pulsar's own
+  display rules hide old done and parked rows; this is the data side.
+- Archive finished sessions: PR merged or closed and idle 2+ days, or reported done
+  and idle 3+ days. Never archive anything running, a section's area session, the
+  two seats, a session with an open ask, or anything pinned. **Never delete.**
+- Chase a session idle on an open ask for 24+ hours, once.
+- Process Pulsar's queues when present (`~/.claude/pulsar/cleanup-queue.json`, the
+  mark-done queue): re-check the never-touch guards before each action, write each
+  result, then clear the item with an atomic write (temp file, then rename).
+
+## 7. Build liveness
+
+If a build session has queued work, confirm something is actually running at each
+check-in: a `codex`, `xctest` or `xcodebuild` process, or a transcript write in the
+last 10 minutes. Idle with a backlog is a stall: message it to relaunch and confirm
+the process ids.
+
+## 8. Approval gates
+
+Stop and ask the user before any of these:
+
+- Sending anything outward: chat, email, or a marketing or CRM platform.
+- Installing, quitting or restarting apps, or changing permission modes, Remote
+  Control, sign-ins or credentials.
+- Deciding anything the user has marked as theirs.
+- Deleting anything. Archiving under §6 is allowed.
+
+## Changing this file
+
+Edit `ORCHESTRATOR.md` at the repo root and bump the version line. The build copies
+it into the app; Pulsar's Setup installs it. A test fails if the shipped copy drifts
+from the repo copy.

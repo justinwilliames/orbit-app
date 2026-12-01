@@ -40,6 +40,7 @@ echo "Syncing Claude integration payload into the app staging dir..."
 mkdir -p "$CLAUDE_STAGE/scripts"
 cp "$REPO_ROOT/SKILL.md"    "$CLAUDE_STAGE/SKILL.md"
 cp "$REPO_ROOT/CANON.md"    "$CLAUDE_STAGE/CANON.md"
+cp "$REPO_ROOT/ORCHESTRATOR.md" "$CLAUDE_STAGE/ORCHESTRATOR.md"
 cp "$REPO_ROOT/voices.json" "$CLAUDE_STAGE/voices.json"
 # pulsar-team skill (SKILL.md + scripts) — canonical at repo pulsar-team/;
 # without this re-sync the embedded copy forks silently (found 2026-07-20:
