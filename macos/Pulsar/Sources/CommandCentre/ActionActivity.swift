@@ -73,33 +73,3 @@ final class ActionActivity: ObservableObject {
     }
 }
 
-struct ActivityLogButton: View {
-    @ObservedObject var activity: ActionActivity
-    @State private var showing = false
-    var body: some View {
-        Button { showing.toggle() } label: { Icon(.history, size: .medium) }
-            .buttonStyle(GhostButtonStyle())
-            .help("Activity log").accessibilityLabel("Activity log")
-            .popover(isPresented: $showing, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
-                    Text("Activity").pulsarText(.title)
-                    if activity.entries.isEmpty { Text("No activity yet").pulsarText(.label) }
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(activity.entries.reversed()) { entry in
-                                HStack(alignment: .top) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(entry.time.timeIntervalSince1970 == 0 ? "Earlier build" : entry.time.formatted(date: .abbreviated, time: .standard)).foregroundStyle(DesignTokens.textTertiary)
-                                        Text(entry.kind + " · " + entry.title).lineLimit(2)
-                                        Text(entry.outcome).foregroundStyle(DesignTokens.textSecondary)
-                                    }
-                                    Spacer(minLength: 8)
-                                    if let retry = activity.retry[entry.id] { Button("Retry", action: retry) }
-                                }.pulsarText(.label)
-                            }
-                        }
-                    }.frame(maxHeight: 440)
-                }.padding(16).frame(width: 400)
-            }
-    }
-}

@@ -283,12 +283,25 @@ struct CommandCentreView: View {
         (ChiefOfStaffWebModel.shared.webView as? PanelWebView)?.setPanelVisible(chiefVisible && !compactSlack && !compactDetail)
         (slack.webView as? PanelWebView)?.setPanelVisible(slackVisible)
     }
-    private func reloadPanel() {
-        guard let responder = NSApp.keyWindow?.firstResponder as? NSView else { return }
-        if slackVisible, responder === slack.webView || responder.isDescendant(of: slack.webView) {
+    /// Reloads the web pane that has focus. ⌘R only acts on a focused pane; the header button
+    /// (`fallback`) reloads the visible Orchestrator pane, else Slack, when neither has focus.
+    private func reloadPanel(fallback: Bool = false) {
+        let responder = NSApp.keyWindow?.firstResponder as? NSView
+        let chief = ChiefOfStaffWebModel.shared.webView
+        let chiefShown = chiefVisible && !compactSlack && chief != nil
+        if slackVisible, let responder, responder === slack.webView || responder.isDescendant(of: slack.webView) {
             slack.webView.reload()
-        } else if chiefVisible, !compactSlack, let chief = ChiefOfStaffWebModel.shared.webView,
-                  responder === chief || responder.isDescendant(of: chief) { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
+        } else if chiefShown, let responder, let chief, responder === chief || responder.isDescendant(of: chief) {
+            ChiefOfStaffWebModel.shared.reloadPreservingDraft()
+        } else if fallback {
+            if chiefShown { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
+            else if slackVisible { slack.webView.reload() }
+        }
+    }
+
+    private func reloadBothPanels() {
+        if ChiefOfStaffWebModel.shared.webView != nil { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
+        slack.webView.reload()
     }
 
     private func toggleSlack() {
@@ -326,7 +339,8 @@ struct CommandCentreView: View {
             .help("Toggle Slack (⌘\\)")
             .accessibilityLabel("Slack")
             .accessibilityValue(slack.unread > 0 ? "\(slack.unread) unread" : slack.hasUnread ? "Unread messages" : "No unread messages")
-            ActivityLogButton(activity: .shared)
+            HeaderReloadButton(orchestrator: .shared, slack: slack,
+                               reloadFocused: { reloadPanel(fallback: true) }, reloadBoth: reloadBothPanels)
             Button { showsSettings = true } label: { Icon(.settings, size: .medium) }
                 .buttonStyle(GhostButtonStyle())
                 .help("Settings (⌘,)").accessibilityLabel("Settings")
@@ -681,5 +695,41 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         // Back to a menu-bar-only app once the window is gone. The store keeps
         // polling: the menu-bar count and spoken updates don't need the window.
         NSApp.setActivationPolicy(.accessory)
+    }
+}
+
+/// One reload control for the web panes, left of Settings. Click reloads the focused pane;
+/// Option-click reloads both. It spins while either pane is loading.
+struct HeaderReloadButton: View {
+    @ObservedObject var orchestrator: ChiefOfStaffWebModel
+    @ObservedObject var slack: SlackWebModel
+    let reloadFocused: () -> Void
+    let reloadBoth: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var angle = 0.0
+
+    /// A pane counts only once it has a page; a pane never opened would otherwise spin forever.
+    private var loading: Bool {
+        (orchestrator.loading && orchestrator.webView?.url != nil) || (slack.loading && slack.webView.url != nil)
+    }
+
+    var body: some View {
+        Button {
+            if NSEvent.modifierFlags.contains(.option) { reloadBoth() } else { reloadFocused() }
+        } label: {
+            Icon(.rotateCw, size: .medium).rotationEffect(.degrees(angle))
+        }
+        .buttonStyle(GhostButtonStyle())
+        .help("Reload (Option-click reloads both)")
+        .accessibilityLabel("Reload").accessibilityHint("Option-click reloads both panes")
+        .accessibilityValue(loading ? "Loading" : "")
+        .onChange(of: loading, initial: true) { _, isLoading in
+            guard !reduceMotion else { return }
+            if isLoading {
+                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { angle = 360 }
+            } else {
+                withAnimation(.default) { angle = 0 }
+            }
+        }
     }
 }

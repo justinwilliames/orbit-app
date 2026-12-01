@@ -498,41 +498,6 @@ struct SlackPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                SlackAppIcon(size: 14)
-                Text("Slack").pulsarText(.label)
-                if let workspace = model.workspaceName {
-                    Text(workspace).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Button { model.webView.reload() } label: {
-                    Icon(.rotateCw)
-                }
-                .pulsarText(.label).buttonStyle(GhostButtonStyle())
-                .help("Reload").accessibilityLabel("Reload")
-                if model.signedIn {
-                    Menu {
-                        Text(model.workspaceName.map { "Signed in · \($0)" } ?? "Signed in")
-                            .disabled(true)
-                        Button("Switch account") { model.signOut() }
-                        Button("Sign out") { model.signOut() }
-                    } label: {
-                        UserAvatar(size: DesignTokens.Layout.inlineIcon)
-                    }
-                    .pulsarText(.label).menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden).fixedSize()
-                    .help("Account").accessibilityLabel("Account")
-                    .disabled(model.signingOut)
-                }
-                if model.needsReconnect {
-                    Button("Reconnect Slack") { model.goHome() }
-                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .background(DesignTokens.surfaceAlt)
-            Divider()
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)

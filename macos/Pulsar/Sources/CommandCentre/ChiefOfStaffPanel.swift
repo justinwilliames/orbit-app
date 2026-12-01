@@ -688,46 +688,6 @@ struct ChiefOfStaffPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if model.viewingSession {
-                    Button("Back to Orchestrator") { model.goHome() }.buttonStyle(GhostButtonStyle())
-                }
-                Icon(.userRoundCheck)
-                Text(model.chiefOfStaffSessionId != nil ? "Orchestrator" : "Claude")
-                    .pulsarText(.label)
-                Spacer(minLength: 0)
-                if model.needsReconnect {
-                    Button("Reconnect") { model.goHome() }
-                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
-                }
-                if model.chiefOfStaffSessionId != nil {
-                    Button("Open session") { model.goHome() }
-                        .pulsarText(.label).buttonStyle(GhostButtonStyle())
-                        .help("Reload the Orchestrator session.")
-                }
-                Button { model.reloadPreservingDraft() } label: {
-                    Icon(.rotateCw)
-                }
-                .pulsarText(.label).buttonStyle(GhostButtonStyle())
-                .help("Reload").accessibilityLabel("Reload")
-                if model.signedIn {
-                    Menu {
-                        Text("Signed in").disabled(true)
-                        Button("Switch account") { model.signOut() }
-                        Button("Sign out") { model.signOut() }
-                    } label: {
-                        UserAvatar(size: DesignTokens.Layout.inlineIcon)
-                    }
-                    .pulsarText(.label).menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden).fixedSize()
-                    .help("Account").accessibilityLabel("Account")
-                    .disabled(model.signingOut)
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .background(DesignTokens.surfaceAlt)
-            Divider()
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
@@ -755,6 +715,14 @@ struct ChiefOfStaffPanel: View {
                 SlackWebView(webView: webView)
                     .id(ObjectIdentifier(webView))
                     .onAppear { model.pasteContextIfReady() }
+                    // The pane has no toolbar; this is the only way back from a session opened here.
+                    .overlay(alignment: .topLeading) {
+                        if model.viewingSession {
+                            Button("Back to Orchestrator") { model.goHome() }
+                                .buttonStyle(SecondaryButtonStyle())
+                                .padding(DesignTokens.Space.sm)
+                        }
+                    }
                     .overlay {
                         if model.needsReconnect {
                             ErrorState(text: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }

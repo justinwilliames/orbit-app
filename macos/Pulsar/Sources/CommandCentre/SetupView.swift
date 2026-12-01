@@ -172,6 +172,7 @@ struct SetupView: View {
     @ObservedObject var model: SetupModel
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
+    @ObservedObject private var orchestrator = ChiefOfStaffWebModel.shared
     @AppStorage("commandCentre.slackZoom") private var slackZoom = 0.85
     var openPulsarTeam: (() -> Void)? = nil
     var openSlack: (() -> Void)? = nil
@@ -246,6 +247,13 @@ struct SetupView: View {
                 Spacer(minLength: DesignTokens.Space.sm)
                 Button("Sign out of Slack") { slack.signOut() }.disabled(!slack.signedIn)
                     .buttonStyle(GhostButtonStyle()).disabled(slack.signingOut)
+            }
+            HStack {
+                Text(orchestrator.signedIn ? "Signed in to claude.ai" : "Not signed in to claude.ai")
+                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+                Spacer(minLength: DesignTokens.Space.sm)
+                Button("Sign out of claude.ai") { orchestrator.signOut() }.disabled(!orchestrator.signedIn)
+                    .buttonStyle(GhostButtonStyle()).disabled(orchestrator.signingOut)
             }
             HStack {
                 Text("Text size").pulsarText(.label)

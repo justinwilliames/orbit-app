@@ -331,7 +331,10 @@ final class WorkloadRemovalTests: XCTestCase {
             }
         }
         let view = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
-        XCTAssertTrue(view.contains("ActivityLogButton(activity: .shared)"))
+        // The header has one reload control and no Activity button (the owner asked for both).
+        XCTAssertFalse(view.contains("ActivityLogButton"))
+        XCTAssertTrue(view.contains("HeaderReloadButton("))
+        XCTAssertTrue(view.contains("NSEvent.modifierFlags.contains(.option) { reloadBoth() }"))
         let board = try String(contentsOf: sources.appendingPathComponent("WorkloadBoard.swift"), encoding: .utf8)
         XCTAssertFalse(board.contains("phase.notice"))
         XCTAssertTrue(board.contains(".onKeyPress(.escape) { confirmation.cancel()"))
