@@ -6,11 +6,13 @@ import SwiftUI
 private let logger = Logger(subsystem: "team.yourorbit.Pulsar", category: "PopoverRootView")
 
 enum DashboardTab: String, CaseIterable {
+    case inbox = "Needs you"
     case roster = "Team"
     case settings = "Settings"
 
     var icon: String {
         switch self {
+        case .inbox: "tray"
         case .roster: "person.3"
         case .settings: "gear"
         }
@@ -52,10 +54,8 @@ struct PopoverRootView: View {
     let viewModel: DashboardViewModel
     let updater: SPUUpdater
 
-    // Default to the Team/Roster tab on first open (history is empty then) so
-    // new users immediately see the drone roster rather than an empty clock panel.
-    // Once history has entries the user has already discovered the app.
-    @State private var selectedTab: DashboardTab = .roster
+    // Every glance starts with work that needs an answer and current running work.
+    @State private var selectedTab: DashboardTab = .inbox
     @State private var navigatingForward = true
 
     var body: some View {
@@ -67,6 +67,7 @@ struct PopoverRootView: View {
             orbitFooter
         }
         .frame(width: 360, height: 540)
+        .onAppear { selectedTab = .inbox }
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
     }
@@ -244,6 +245,8 @@ struct PopoverRootView: View {
     @ViewBuilder
     private func tabView(for tab: DashboardTab) -> some View {
         switch tab {
+        case .inbox:
+            AnswerInboxView(compact: true)
         case .roster:
             RosterView()
         case .settings:

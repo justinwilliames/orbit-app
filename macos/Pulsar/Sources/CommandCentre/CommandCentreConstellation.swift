@@ -167,6 +167,8 @@ struct CommandCentreGeometry {
 }
 
 struct CommandCentreConstellation: View {
+    @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var inboxSessions = LiveSessionStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     let snapshot: RoutingFlowSnapshot
@@ -345,7 +347,8 @@ struct CommandCentreConstellation: View {
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(source.label).pulsarText(.title).lineLimit(2)
-                            Text(source.status ?? status(details[source.id])).pulsarText(.body)
+                            if inbox.snapshot.waiting(local: source.id, cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id) { WaitingOnYou() }
+                            else { Text(source.status ?? status(details[source.id])).pulsarText(.body) }
                             Text(droneNames(sessionID: source.id)).pulsarText(.label)
                             if let hop = snapshot.hops.first(where: { $0.partyID == source.id }) {
                                 Text((hop.kind == .incoming ? "From session · " : "To session · ") + hop.timestamp.formatted(date: .omitted, time: .shortened)).pulsarText(.label)
@@ -374,10 +377,14 @@ struct CommandCentreListControl: View {
 }
 
 struct CommandCentreSessionCard: View {
+    @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var inboxSessions = LiveSessionStore.shared
     let source: SessionSource
     let status: String
     let size: CGSize
     var displayTitle: String? = nil
+
+    private var needsYou: Bool { inbox.snapshot.waiting(local: source.id, cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id) }
 
     var sectionName: String? {
         source.section.flatMap { ["Session", "Sessions", "Other sessions", ""].contains($0) ? nil : $0 }
@@ -402,7 +409,7 @@ struct CommandCentreSessionCard: View {
             FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 40 : 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).truncationMode(.tail)
-                Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                if needsYou { WaitingOnYou() } else { Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10).frame(width: size.width, height: size.height)
@@ -412,7 +419,7 @@ struct CommandCentreSessionCard: View {
             if let accent = sectionAccent { Rectangle().fill(accent).frame(width: 3) }
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(needsYou ? DesignTokens.warning : DesignTokens.border))
     }
 }
 

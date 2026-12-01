@@ -23,9 +23,10 @@ struct PulsarApp: App {
 private struct MenuBarLabel: View {
     let viewModel: DashboardViewModel
     @ObservedObject var store: AgentMapStore
+    @ObservedObject private var inbox = AnswerInbox.shared
 
     var body: some View {
-        let needs = store.snapshot.needsRequestCount
+        let needs = inbox.snapshot.needsYou.count
         HStack(spacing: 3) {
             if viewModel.playback.isPlaying {
                 Image(systemName: "waveform")
@@ -33,7 +34,7 @@ private struct MenuBarLabel: View {
             } else {
                 BrandMark(size: 18).opacity(viewModel.isMuted ? 0.4 : 1)
             }
-            if needs > 0 { Text("\(needs)").monospacedDigit() }
+            if needs > 0 { Label("\(needs)", systemImage: "hand.raised.fill").monospacedDigit().foregroundStyle(DesignTokens.warning).accessibilityLabel("Waiting on you: \(needs)") }
         }
     }
 }

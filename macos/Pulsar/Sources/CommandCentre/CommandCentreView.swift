@@ -4,6 +4,8 @@ import SwiftUI
 struct CommandCentreView: View {
     enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Missions", commandCentre = "Command Centre" }
 
+    @ObservedObject private var inbox = AnswerInbox.shared
+    @State private var initialLandingChosen = false
     @ObservedObject private var connection = ClaudeConnection.shared
     @ObservedObject private var liveSessions = LiveSessionStore.shared
     @ObservedObject var store: AgentMapStore
@@ -143,13 +145,13 @@ struct CommandCentreView: View {
             // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses
             // for flexible SwiftUI content and clipped the tabs.
             navigation: AnyView(SegmentedNav(selection: $selection.tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Missions", store.missions.cards(.waiting).count), (.commandCentre, "Command Centre", 0)
+                (.chief, "Orchestrator", 0), (.programs, "Missions", inbox.snapshot.needsYou.count), (.commandCentre, "Command Centre", 0)
             ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
         .background {
             Group {
-                Button("Orchestrator") { tab = .chief }.keyboardShortcut("1", modifiers: .command)
-                Button("Missions") { tab = .programs }.keyboardShortcut("2", modifiers: .command)
-                Button("Command Centre") { tab = .commandCentre }.keyboardShortcut("3", modifiers: .command)
+                Button("Orchestrator") { tab = .chief }.keyboardShortcut("1", modifiers: [.command, .option])
+                Button("Missions") { tab = .programs }.keyboardShortcut("2", modifiers: [.command, .option])
+                Button("Command Centre") { tab = .commandCentre }.keyboardShortcut("3", modifiers: [.command, .option])
                 Button("Toggle Slack", action: toggleSlack).keyboardShortcut("\\", modifiers: .command)
                 Button("Settings") { showsSettings = true }.keyboardShortcut(",", modifiers: .command)
             }.hidden()
@@ -203,6 +205,12 @@ struct CommandCentreView: View {
         .onChange(of: compactDetail) { _, _ in transferFocus() }
         .environment(viewModel)
         .task(id: true) {
+            await inbox.refresh()
+            if !initialLandingChosen {
+                initialLandingChosen = true
+                let route = ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? ""
+                tab = route == "Needs you" ? .programs : Tab(rawValue: route) ?? (inbox.snapshot.needsYou.isEmpty ? .chief : .programs)
+            }
             let status = await setup.recheck(slack: slack)
             if status.requiredDone { onboardingComplete = true }
             onboardingChecked = true
@@ -238,13 +246,9 @@ struct CommandCentreView: View {
 
 
     private func openMission(_ node: AgentNode) {
-        guard let mission = store.missions.missions.first(where: { mission in
-            mission.sessionIDs.contains(where: { node.matches(sessionRef: $0) })
-                || mission.history.contains { $0.ownerTitle == node.title }
-        }) else { SessionLink.open(node); return }
-        tab = .programs
-        let cards = store.missions.missions.filter { $0.column == mission.column }.map { WorkloadCardItem.mission($0) }
-        workload.open(.mission(mission), in: cards)
+        if inbox.snapshot.waiting(local: node.id, cli: node.cliIds.first) {
+            tab = .programs; waitingRequest += 1
+        } else { SessionLink.open(node) }
     }
 
     private var slackDivider: some View {
