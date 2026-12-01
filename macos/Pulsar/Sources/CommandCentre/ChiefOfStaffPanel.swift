@@ -449,6 +449,12 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         }
     }
 
+    /// The one subframe rule: claude.ai and its known sandbox/sign-in frames, plus whatever
+    /// the loaded pages' own frame-src allows (artifacts get a host of their own each).
+    static func subframeAllowed(_ url: URL, pagePolicy: FrameSourcePolicy?) -> Bool {
+        isClaude(url) || isArtifactOrPreviewHost(url) || isClaudeFrameSource(url) || pagePolicy?.allows(url) == true
+    }
+
     private static func isAllowedDestination(_ url: URL) -> Bool {
         isClaude(url) || isSignInHost(url)
     }
@@ -483,8 +489,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         blankPopupBootstraps.remove(childID)
         let isSubframe = action.targetFrame?.isMainFrame == false
         let allowed = isSubframe
-            ? Self.isClaude(url) || Self.isArtifactOrPreviewHost(url) || Self.isClaudeFrameSource(url)
-                || frameSources[childID]?.allows(url) == true
+            ? Self.subframeAllowed(url, pagePolicy: frameSources[childID])
             : Self.isAllowedDestination(url)
         guard allowed else {
             NSLog("[Pulsar] Orchestrator panel cancelled %@ %@%@", isSubframe ? "subframe" : "page",
