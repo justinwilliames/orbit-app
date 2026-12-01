@@ -75,9 +75,8 @@ struct AboutView: View {
     }
 
     private var versionLabel: String {
-        let bundle = Bundle.main
-        let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
-        let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let version = PulsarAppInfo.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        let build = PulsarAppInfo.object(forInfoDictionaryKey: "CFBundleVersion") as? String
 
         if let build, build != version {
             return "Version \(version) (\(build))"
@@ -87,7 +86,7 @@ struct AboutView: View {
     }
 
     private var copyrightLabel: String {
-        Bundle.main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String
+        PulsarAppInfo.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String
             ?? "© 2026 Pulsar contributors. Forked from speak (MIT)."
     }
 }

@@ -72,6 +72,7 @@ final class PulsarConfig: @unchecked Sendable {
     ///
     /// Directory is created on first access (best-effort).
     var storageRoot: URL {
+        if UISnapshotMode.enabled { return UISnapshotMode.isolatedHome }
         // Dev override wins.
         if let env = ProcessInfo.processInfo.environment["PULSAR_STORAGE"],
            !env.isEmpty {

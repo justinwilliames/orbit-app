@@ -751,7 +751,12 @@ final class LiveSessionStore: ObservableObject {
         if let sessionRef, let row = snapshot.sessions.first(where: { $0.id == sessionRef || $0.id == "local_" + sessionRef || $0.cliSessionId == sessionRef }) { return row.displayTitle }
         return fallback.flatMap { SessionTitle.isMeaningful($0) ? SessionTitle.plain($0) : nil }
     }
+    func installUISnapshot(_ value: LiveSessionsSnapshot) {
+        precondition(UISnapshotMode.enabled)
+        snapshot = value
+    }
     func start() {
+        guard !UISnapshotMode.enabled else { return }
         guard task == nil else { return }
         task = Task {
             await LiveSessions.shared.start()

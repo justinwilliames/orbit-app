@@ -30,7 +30,9 @@ struct RoutingFlowView: View {
 
     private func refresh() async {
         let next: RoutingFlowSnapshot
-        if let fixture = CommandCentreFixture.snapshot() {
+        if UISnapshotMode.enabled {
+            next = await CommandCentreFixture.flow(store.snapshot, environment: [:])
+        } else if let fixture = CommandCentreFixture.snapshot() {
             next = await CommandCentreFixture.flow(fixture)
         } else {
             next = await reader.read()

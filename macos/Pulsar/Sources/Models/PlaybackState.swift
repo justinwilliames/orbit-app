@@ -22,7 +22,10 @@ final class PlaybackState {
         self.spokenHistoryURL = spokenHistoryURL
     }
 
-    func loadSpokenHistory() async { await loadSpokenHistory(from: spokenHistoryURL) }
+    func loadSpokenHistory() async {
+        guard !UISnapshotMode.enabled else { return }
+        await loadSpokenHistory(from: spokenHistoryURL)
+    }
 
     /// Re-read on every reveal of the bar. Merge by playback ID so SSE during IO is retained.
     func loadSpokenHistory(from url: URL) async {

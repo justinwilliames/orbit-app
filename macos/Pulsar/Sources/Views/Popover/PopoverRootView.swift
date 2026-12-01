@@ -55,7 +55,12 @@ struct PopoverRootView: View {
     // Default to the Team/Roster tab on first open (history is empty then) so
     // new users immediately see the drone roster rather than an empty clock panel.
     // Once history has entries the user has already discovered the app.
-    @State private var selectedTab: DashboardTab = .roster
+    @State private var selectedTab: DashboardTab
+
+    init(viewModel: DashboardViewModel, updater: SPUUpdater, initialTab: DashboardTab = .roster) {
+        self.viewModel = viewModel; self.updater = updater
+        _selectedTab = State(initialValue: initialTab)
+    }
     @State private var navigatingForward = true
 
     var body: some View {

@@ -41,6 +41,7 @@ swiftc \
   "$ENGINE/AudioQueueActor.swift" \
   "$ENGINE/ClockedAudioPlayer.swift" \
   "$ENGINE/PulsarConfig.swift" \
+  "$APP_DIR/Sources/Support/UISnapshotMode.swift" \
   "$APP_DIR/Sources/Support/SafeSleep.swift" \
   "$APP_DIR/Tests/HarnessStubs/DroneHarnessStubs.swift" \
   "$HARNESS"

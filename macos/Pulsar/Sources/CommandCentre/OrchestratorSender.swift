@@ -276,7 +276,7 @@ final class OrchestratorSender: ObservableObject {
         restore()
     }
     func restore() {
-        guard pending.isEmpty else { return }
+        guard !UISnapshotMode.enabled, pending.isEmpty else { return }
         do {
             var restored = try journal.read()
             for index in restored.indices {
