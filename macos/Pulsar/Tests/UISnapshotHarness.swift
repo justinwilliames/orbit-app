@@ -342,8 +342,9 @@ final class UISnapshotHarness: XCTestCase {
     }
 
     private func scrollHorizontalToEnd(_ window: OffscreenTestWindow) async throws {
-        let scroll = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? NSScrollView }
-            .first { ($0.documentView?.bounds.width ?? 0) > $0.contentView.bounds.width + 100 })
+        // Surfaces without horizontal overflow (for example the answer inbox) have nothing to scroll.
+        guard let scroll = descendants(window.contentView!).compactMap({ $0 as? NSScrollView })
+            .first(where: { ($0.documentView?.bounds.width ?? 0) > $0.contentView.bounds.width + 100 }) else { return }
         let end = max(0, (scroll.documentView?.bounds.width ?? 0) - scroll.contentView.bounds.width)
         scroll.contentView.scroll(to: CGPoint(x: end, y: scroll.contentView.bounds.minY))
         scroll.reflectScrolledClipView(scroll.contentView)
