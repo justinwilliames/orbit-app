@@ -162,6 +162,8 @@ One place to work all day with your agents. Open it from the menu-bar popover.
 
 Slack and claude.ai appear as their normal web apps; for dark mode in Slack, turn on Slack → Preferences → Themes → Sync with OS setting.
 
+Keyboard: when Slack or the Orchestrator panel has focus, every shortcut goes to the page first, except ⌘R, which always reloads the panel. Pulsar's other shortcuts work only when the page leaves them alone: ⌘1 Orchestrator, ⌘2 Workload, ⌘3 Command Centre, ⌘\\ Slack panel, ⌘, Settings, ⌘⇧Z undo queued actions. Slack's published shortcut list has no shortcut that hides the left sidebar, so ⌘⇧D does not toggle it here. In the panel, drag the sidebar's edge to resize it, or right-click the sidebar to show icons only.
+
 Optional, personal settings live in `~/.claude/command-centre.json`, never in this repo:
 
 ```json
