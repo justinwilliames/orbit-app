@@ -1,0 +1,398 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Pulsar
+
+private actor FakeClaudeRunner: ClaudeCLIRunning {
+    struct Call: Sendable { var path: URL; var arguments: [String]; var cwd: URL? }
+    var calls: [Call] = []
+    var loggedIn = true
+    var launchStatus: Int32 = 0
+    var printedID: String?
+    private var pauseNext = false
+    private var paused: CheckedContinuation<Void, Never>?
+    func pauseNextLaunch() { pauseNext = true }
+    func isPaused() -> Bool { paused != nil }
+    func resumeLaunch() { pauseNext = false; paused?.resume(); paused = nil }
+    func configure(loggedIn: Bool = true, launchStatus: Int32 = 0, printedID: String? = nil) {
+        self.loggedIn = loggedIn; self.launchStatus = launchStatus; self.printedID = printedID
+    }
+    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
+        calls.append(Call(path: executable, arguments: arguments, cwd: cwd))
+        if arguments == ["auth", "status"] {
+            return ClaudeCLIOutput(status: 0, output: "{\"loggedIn\":\(loggedIn),\"authMethod\":\"oauth\",\"subscription\":\"Max\"}")
+        }
+        if arguments == ["--version"] { return ClaudeCLIOutput(status: 0, output: "2.1.0 (Claude Code)") }
+        if arguments.first == "stop" { return ClaudeCLIOutput(status: 0, output: "Stopped") }
+        if pauseNext {
+            pauseNext = false
+            await withCheckedContinuation { paused = $0 }
+        }
+        let index = arguments.firstIndex(of: "--session-id")!
+        return ClaudeCLIOutput(status: launchStatus, output: "Started background session \(printedID ?? arguments[index + 1])", pid: 123)
+    }
+    func launches() -> [Call] { calls.filter { $0.arguments.first == "--bg" } }
+}
+
+final class SessionLauncherTests: XCTestCase {
+    private func home() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-" + UUID().uuidString).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url.resolvingSymlinksInPath()
+    }
+    private func executable(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Deliberately not a working CLI. Every execution goes to the injected fake.
+        try Data().write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+    }
+    private func client(_ home: URL, runner: FakeClaudeRunner) throws -> ClaudeCLI {
+        try executable(home.appendingPathComponent("bin/claude"))
+        return ClaudeCLI(resolver: ClaudeCLIResolver(home: home, path: home.appendingPathComponent("bin").path), runner: runner)
+    }
+    private func request(_ home: URL, id: String = "request-one", title: String = "🛠 Repair launcher", brief: String = "Repair the launcher and verify the result.", cwd: String? = nil,
+                         worktree: Bool = true, model: String? = "sonnet", briefPath: String? = nil) throws -> URL {
+        let directory = home.appendingPathComponent(".claude/pulsar/session-requests")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(id + ".json")
+        let value = SessionLaunchRequest(id: id, title: title, brief: briefPath == nil ? brief : nil, briefPath: briefPath,
+            cwd: cwd ?? home.path, worktree: worktree, model: model, requested_by: "Orchestrator")
+        try JSONEncoder().encode(value).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        return url
+    }
+    private func result(_ home: URL, id: String = "request-one") throws -> SessionLaunchResult {
+        try JSONDecoder().decode(SessionLaunchResult.self, from: Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/" + id + ".result.json")))
+    }
+
+    func testRequestLaunchesSafeArgvWritesResultAuditAndImmediateLiveRow() async throws {
+        let home = try home(), fake = FakeClaudeRunner(), live = LiveSessions(home: try self.home())
+        let cli = try client(home, runner: fake)
+        let launcher = SessionLauncher(home: home, cli: cli, started: { await live.recordLaunched($0) })
+        let printed = UUID().uuidString.lowercased()
+        await fake.configure(printedID: printed)
+        _ = try request(home)
+        await launcher.processPending(enabled: true)
+        let calls = await fake.launches()
+        let call = try XCTUnwrap(calls.first)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(call.cwd?.path, home.path)
+        let args = call.arguments
+        XCTAssertEqual(Array(args.prefix(6)), ["--bg", "--name", "Repair launcher", "--permission-mode", "acceptEdits", "--session-id"])
+        XCTAssertNotNil(UUID(uuidString: args[6]))
+        XCTAssertEqual(args[7], "-w"); XCTAssertTrue(args[8].hasPrefix("repair-launcher-"))
+        XCTAssertEqual(Array(args.suffix(4)), ["--model", "sonnet", "--", "Repair the launcher and verify the result."])
+        for forbidden in ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions"] { XCTAssertFalse(args.contains(forbidden)) }
+        let result = try result(home)
+        XCTAssertEqual(result.status, .started); XCTAssertEqual(result.sessionId, printed)
+        XCTAssertEqual(result.open?.attach, "claude attach \(printed)")
+        XCTAssertEqual(result.open?.desktop, "claude --desktop --resume \(printed)")
+        let rows = await live.snapshot().live
+        XCTAssertEqual(rows.map(\.displayTitle), ["Repair launcher"])
+        let auditURL = home.appendingPathComponent(".claude/pulsar/session-requests/log.jsonl")
+        let logs = try String(contentsOf: auditURL, encoding: .utf8).split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        XCTAssertEqual(logs.map { $0["event"] as! String }, ["request", "launch_intent", "outcome"])
+        for log in logs {
+            XCTAssertEqual(log["who"] as? String, "Orchestrator")
+            XCTAssertEqual(log["title"] as? String, "Repair launcher")
+            XCTAssertEqual((log["briefHash"] as? String)?.count, 64)
+            XCTAssertNotNil(log["time"])
+        }
+        let permissions = try FileManager.default.attributesOfItem(atPath: auditURL.deletingLastPathComponent().path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(permissions?.intValue, 0o700)
+        // Both repeated scans and a new consumer instance acknowledge the same request without another start.
+        await launcher.processPending(enabled: true)
+        await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
+        let count = await fake.launches().count; XCTAssertEqual(count, 1)
+        try FileManager.default.removeItem(at: home.appendingPathComponent(".claude/pulsar/session-requests/request-one.result.json"))
+        await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
+        let afterRecovery = await fake.launches().count; XCTAssertEqual(afterRecovery, 1)
+        XCTAssertEqual(try self.result(home).sessionId, printed)
+    }
+
+    func testDisabledStandingApprovalDoesNotRunCLI() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let launcher = SessionLauncher(home: home, cli: cli)
+        _ = try request(home)
+        await launcher.processPending(enabled: false)
+        XCTAssertEqual(try result(home).status, .rejected)
+        let calls = await fake.calls; XCTAssertTrue(calls.isEmpty)
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        XCTAssertFalse(defaults.bool(forKey: "sessionLauncher.enabled"))
+    }
+
+    func testRollingCapQueuesPersistsAndAutomaticallyRetriesAtExpiry() async throws {
+        let home = try home(), fake = FakeClaudeRunner(), now = Date()
+        let cli = try client(home, runner: fake)
+        let launcher = SessionLauncher(home: home, cli: cli)
+        for i in 0..<6 { _ = try request(home, id: "request-\(i)") }
+        await launcher.processPending(enabled: true, now: now)
+        var count = await fake.launches().count; XCTAssertEqual(count, 5)
+        XCTAssertEqual(try result(home, id: "request-5").status, .queued_cap)
+        let restarted = SessionLauncher(home: home, cli: cli)
+        await restarted.processPending(enabled: true, now: now.addingTimeInterval(3599))
+        count = await fake.launches().count; XCTAssertEqual(count, 5)
+        await restarted.processPending(enabled: true, now: now.addingTimeInterval(3601))
+        count = await fake.launches().count; XCTAssertEqual(count, 6)
+        XCTAssertEqual(try result(home, id: "request-5").status, .started)
+    }
+
+    func testNeedsLoginDoesNotStartThenCanRetryAfterLogin() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        await fake.configure(loggedIn: false)
+        let launcher = SessionLauncher(home: home, cli: cli)
+        _ = try request(home)
+        await launcher.processPending(enabled: true)
+        XCTAssertEqual(try result(home).status, .needs_login)
+        let count = await fake.launches().count; XCTAssertEqual(count, 0)
+        await fake.configure()
+        await launcher.processPending(enabled: true, retryLogin: true)
+        XCTAssertEqual(try result(home).status, .started)
+    }
+
+    func testInvalidCWDPermissionsOwnerBriefSizeAndModelsAreRejectedBeforeCLI() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let launcher = SessionLauncher(home: home, cli: cli)
+        _ = try request(home, id: "outside", cwd: "/usr")
+        _ = try request(home, id: "missing", cwd: home.appendingPathComponent("absent").path)
+        _ = try request(home, id: "oversize", brief: String(repeating: "x", count: 20_481))
+        _ = try request(home, id: "bytes", brief: String(repeating: "é", count: 10_241))
+        _ = try request(home, id: "long-title", title: String(repeating: "x", count: 81))
+        _ = try request(home, id: "model", model: "--dangerously-skip-permissions")
+        let permissions = try request(home, id: "permissions")
+        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: permissions.path)
+        let executable = try request(home, id: "executable")
+        try FileManager.default.setAttributes([.posixPermissions: 0o744], ofItemAtPath: executable.path)
+        let original = try request(home, id: "target")
+        let target = home.appendingPathComponent("target.json")
+        try FileManager.default.moveItem(at: original, to: target)
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".claude/pulsar/session-requests/link.json"), withDestinationURL: target)
+        let escape = home.appendingPathComponent("escape")
+        try FileManager.default.createSymbolicLink(at: escape, withDestinationURL: URL(fileURLWithPath: "/usr"))
+        _ = try request(home, id: "symlink-cwd", cwd: escape.path)
+        _ = try request(home, id: "boundary", cwd: home.path + "-sibling")
+        await launcher.processPending(enabled: true)
+        for id in ["outside", "missing", "oversize", "bytes", "long-title", "model", "permissions", "executable", "link", "symlink-cwd", "boundary"] {
+            XCTAssertEqual(try result(home, id: id).status, .rejected, id)
+        }
+        // Fake the expected owner instead of chown-ing any real file.
+        let wrongOwnerHome = try self.home()
+        let wrongOwnerCLI = try client(wrongOwnerHome, runner: fake)
+        _ = try request(wrongOwnerHome)
+        let wrongOwner = SessionLauncher(home: wrongOwnerHome, cli: wrongOwnerCLI, fileUID: getuid() + 1)
+        await wrongOwner.processPending(enabled: true)
+        XCTAssertEqual(try result(wrongOwnerHome).status, .rejected)
+        XCTAssertTrue(try result(wrongOwnerHome).reason!.contains("owned"))
+        let calls = await fake.calls; XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testBriefFileAndDefaultModelAndFailureAndStop() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let brief = home.appendingPathComponent("brief.txt")
+        try Data("-This is still a positional brief".utf8).write(to: brief)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: brief.path)
+        _ = try request(home, worktree: false, model: nil, briefPath: brief.path)
+        let launcher = SessionLauncher(home: home, cli: cli)
+        await launcher.processPending(enabled: true)
+        let launches = await fake.launches()
+        let call = try XCTUnwrap(launches.first)
+        XCTAssertFalse(call.arguments.contains("--model")); XCTAssertFalse(call.arguments.contains("-w"))
+        XCTAssertEqual(Array(call.arguments.suffix(2)), ["--", "-This is still a positional brief"])
+        let id = try XCTUnwrap(result(home).sessionId)
+        let stopped = await launcher.stop(sessionID: id); XCTAssertNil(stopped)
+        let calls = await fake.calls; XCTAssertEqual(calls.last?.arguments, ["stop", id])
+        await fake.configure(launchStatus: 1)
+        _ = try request(home, id: "failure")
+        await launcher.processPending(enabled: true)
+        XCTAssertEqual(try result(home, id: "failure").status, .failed)
+    }
+
+    func testStopWhileAnotherLaunchIsPendingPreservesEndedState() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let live = LiveSessions(home: try self.home())
+        let launcher = SessionLauncher(home: home, cli: cli, started: { await live.recordLaunched($0) })
+        _ = try request(home)
+        await launcher.processPending(enabled: true)
+        let firstID = try XCTUnwrap(result(home).sessionId)
+        _ = try request(home, id: "second")
+        await fake.pauseNextLaunch()
+        let pending = Task { await launcher.processPending(enabled: true) }
+        for _ in 0..<100 {
+            if await fake.isPaused() { break }
+            try await SafeSleep.sleep(.milliseconds(5))
+        }
+        let paused = await fake.isPaused(); XCTAssertTrue(paused)
+        let stopError = await launcher.stop(sessionID: firstID); XCTAssertNil(stopError)
+        await fake.resumeLaunch(); await pending.value
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let records = try decoder.decode([LaunchedSession].self, from: Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json")))
+        XCTAssertEqual(records.first { $0.sessionId == firstID }?.ended, true)
+        // A late launch acknowledgement must not resurrect a session whose end hook won the race.
+        await live.markStopped(firstID)
+        await live.recordLaunched(try XCTUnwrap(records.first { $0.sessionId == firstID }))
+        let snapshot = await live.snapshot()
+        XCTAssertFalse(snapshot.live.contains { $0.id == firstID })
+    }
+
+    func testCWDRevalidatedAfterAuthAndMalformedFilenameGetsAcknowledgement() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let cwd = home.appendingPathComponent("working")
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        _ = try request(home, cwd: cwd.path)
+        let launcher = SessionLauncher(home: home, cli: cli, connectionChanged: { _ in
+            try? FileManager.default.removeItem(at: cwd)
+            try? FileManager.default.createSymbolicLink(at: cwd, withDestinationURL: URL(fileURLWithPath: "/usr"))
+        })
+        await launcher.processPending(enabled: true)
+        XCTAssertEqual(try result(home).status, .rejected)
+        let launches = await fake.launches(); XCTAssertTrue(launches.isEmpty)
+        _ = try request(home, id: "bad name")
+        await launcher.processPending(enabled: true)
+        XCTAssertEqual(try result(home, id: "bad name").status, .rejected)
+    }
+
+    func testRevokedApprovalAndCorruptHistoryFailClosed() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        _ = try request(home)
+        let launcher = SessionLauncher(home: home, cli: cli, standingApproval: { false })
+        await launcher.processPending(enabled: true)
+        XCTAssertEqual(try result(home).status, .rejected)
+        let calls = await fake.calls; XCTAssertTrue(calls.isEmpty)
+        _ = try request(home, id: "next")
+        try Data("corrupt".utf8).write(to: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json"))
+        let fresh = SessionLauncher(home: home, cli: cli)
+        await fresh.processPending(enabled: true)
+        let error = await fresh.lastError; XCTAssertNotNil(error)
+        let launches = await fake.launches(); XCTAssertTrue(launches.isEmpty)
+    }
+
+    func testResolverPrefersPATHThenNumericNewestBundle() throws {
+        let home = try home()
+        let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code")
+        let old = root.appendingPathComponent("2.9.0/99/claude.app/Contents/MacOS/claude")
+        let newest = root.appendingPathComponent("2.10.0/10/claude.app/Contents/MacOS/claude")
+        try executable(old); try executable(newest)
+        try executable(root.appendingPathComponent("2.10.0/9/claude.app/Contents/MacOS/claude"))
+        XCTAssertEqual(ClaudeCLIResolver(home: home, path: "").resolve()?.resolvingSymlinksInPath(), newest.resolvingSymlinksInPath())
+        let path = home.appendingPathComponent("bin/claude"); try executable(path)
+        XCTAssertEqual(ClaudeCLIResolver(home: home, path: path.deletingLastPathComponent().path).resolve(), path)
+    }
+
+    @MainActor
+    func testFakeAuthDrivesAllFeatureGatesAndExactLoginCommand() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let connection = ClaudeConnection(cli: cli)
+        await fake.configure(loggedIn: false)
+        await connection.check()
+        for feature in ClaudeFeature.allCases { XCTAssertFalse(feature.isAvailable(status: connection.status), "\(feature)") }
+        let path = try XCTUnwrap(cli.resolver.resolve())
+        XCTAssertEqual(connection.status.loginCommand, "\"\(path.path)\" auth login")
+        let command = "\"/Users/any user/a\\\"\\$b/claude\" auth login"
+        XCTAssertTrue(ClaudeConnection.terminalScript(command: command).contains("do script"))
+        await fake.configure()
+        await connection.check()
+        for feature in ClaudeFeature.allCases { XCTAssertTrue(feature.isAvailable(status: connection.status), "\(feature)") }
+        XCTAssertEqual(connection.status.subscription, "Max"); XCTAssertNotNil(connection.status.verifiedAt)
+        await fake.configure(loggedIn: false)
+        await connection.check()
+        XCTAssertFalse(connection.connected, "Runtime logout must flip to connect state")
+        let absent = ClaudeCLI(resolver: ClaudeCLIResolver(home: try self.home(), path: ""), runner: fake)
+        let missing = await absent.status()
+        XCTAssertNil(missing.path); XCTAssertNil(missing.loginCommand); XCTAssertTrue(missing.reason!.contains("Install"))
+    }
+
+    @MainActor
+    func testGateDoesNotConstructContentUntilConnectedOffscreen() async throws {
+        _ = NSApplication.shared
+        final class Counter { var count = 0 }
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let connection = ClaudeConnection(cli: cli)
+        for feature in ClaudeFeature.allCases {
+            let counter = Counter()
+            let host = NSHostingView(rootView: ClaudeConnectionGate(connection: connection, feature: feature) {
+                counter.count += 1
+                return Text("Protected content")
+            })
+            let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(counter.count, 0)
+            connection.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))
+            host.rootView = ClaudeConnectionGate(connection: connection, feature: feature) {
+                counter.count += 1
+                return Text("Protected content")
+            }
+            host.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThan(counter.count, 0)
+            XCTAssertFalse(window.isOnAnyScreen)
+            window.orderOut(nil)
+            connection.accept(ClaudeCLIStatus(loggedIn: false, verifiedAt: Date()))
+        }
+    }
+
+    @MainActor
+    func testConnectionRecoveryActionsAndInstallGuidanceRenderOffscreen() async throws {
+        _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApplication.shared.accessibilityAttributeValue(enhanced)
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApplication.shared.accessibilitySetValue(previous, forAttribute: enhanced) }
+        func labels(_ object: AnyObject, depth: Int = 0) -> [String] {
+            guard depth < 30 else { return [] }
+            var result: [String] = []
+            if let label = object.accessibilityLabel?() { result.append(label) }
+            if let value = (object as? NSObject), value.responds(to: NSSelectorFromString("accessibilityValue")),
+               let text = value.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String { result.append(text) }
+            for child in object.accessibilityChildren?() ?? [] { result += labels(child as AnyObject, depth: depth + 1) }
+            return result
+        }
+        let path = URL(fileURLWithPath: "/Users/Example User/bin/claude")
+        for state in [ClaudeCLIStatus(path: path, version: "2.1.0", loggedIn: false),
+                      ClaudeCLIStatus(),
+                      ClaudeCLIStatus(path: path, version: "2.1.0", loggedIn: true, subscription: "Max", verifiedAt: Date())] {
+            let connection = ClaudeConnection(status: state)
+            let host = NSHostingView(rootView: ClaudeConnectionView(connection: connection, blocking: true)
+                .frame(width: 680, height: 400).background(DesignTokens.surface))
+            let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host; window.orderBack(nil)
+            defer { window.orderOut(nil); window.contentView = nil }
+            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            let text = labels(host).joined(separator: "\n")
+            XCTAssertTrue(text.contains("Check again"), text)
+            if state.loggedIn { XCTAssertTrue(text.contains("Connected"), text) }
+            else if let command = state.loginCommand {
+                XCTAssertTrue(text.contains(command), text)
+                XCTAssertTrue(text.contains("Copy"), text)
+                XCTAssertTrue(text.contains("Open in Terminal"), text)
+            } else { XCTAssertTrue(text.contains("Install Claude Code — official instructions"), text) }
+            XCTAssertFalse(window.isOnAnyScreen)
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let name = state.loggedIn ? "connected" : state.path == nil ? "install" : "login"
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/pulsar-cli-\(name).png"))
+        }
+    }
+
+    func testFeatureSourcesHaveNoCredentialHandlingOrBypassFlags() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        for file in ["Sessions/ClaudeCLI.swift", "Sessions/ClaudeConnection.swift", "Sessions/SessionLauncher.swift"] {
+            let text = try String(contentsOf: source.appendingPathComponent(file), encoding: .utf8)
+            for forbidden in ["Keychain", "SecItem", "accessToken", "refreshToken", "apiKey", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions"] {
+                XCTAssertFalse(text.localizedCaseInsensitiveContains(forbidden), "\(file): \(forbidden)")
+            }
+            XCTAssertFalse(text.contains("#if DEBUG"))
+        }
+        let missions = try String(contentsOf: source.appendingPathComponent("CommandCentre/MissionsView.swift"), encoding: .utf8)
+        XCTAssertTrue(missions.contains("feature: .missions)"))
+    }
+}

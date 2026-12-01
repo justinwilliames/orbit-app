@@ -39,7 +39,7 @@ final class SetupModel: ObservableObject {
         self.status = status
         KokoroModelManager.shared.refresh()
         claudeAppInstalled = status.claudeAppFound
-        claudeCodeReady = status.claudeCLIFound
+        claudeCodeReady = status.claudeReady
         installed = installer.installedGroups()
         if !touchedOptions {
             options.groups.formUnion(installed.subtracting([.statusLine]))
@@ -182,6 +182,8 @@ struct SetupView: View {
 
     var body: some View {
         Form {
+            Section("Claude Code") { ClaudeConnectionView() }
+            Section("Session launcher") { SessionLauncherSettings() }
             Section("You") { UserPhotoSection() }
             Section("Voice") { voiceStep }
             Section("Panels") { slackSection }

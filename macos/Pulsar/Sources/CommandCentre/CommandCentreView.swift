@@ -4,6 +4,7 @@ import SwiftUI
 struct CommandCentreView: View {
     enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Missions", commandCentre = "Command Centre" }
 
+    @ObservedObject private var connection = ClaudeConnection.shared
     @ObservedObject private var liveSessions = LiveSessionStore.shared
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
@@ -58,7 +59,7 @@ struct CommandCentreView: View {
 
     private var onboarding: Bool { !onboardingComplete && !onboardingSkipped }
     private var chiefVisible: Bool { onboarding ? onboardingPanel == .team : tab == .chief }
-    private var inspectorVisible: Bool { !onboarding && tab == .programs && workload.selection != nil }
+    private var inspectorVisible: Bool { connection.connected && !onboarding && tab == .programs && workload.selection != nil }
     private var sideInspector: Bool { inspectorVisible && windowWidth >= DesignTokens.Layout.inspectorBreakpoint }
     private var compactDetail: Bool { inspectorVisible && !sideInspector }
     private var compactSlack: Bool { !onboarding && showSlack && !inspectorVisible && windowWidth < 972 }
@@ -74,7 +75,8 @@ struct CommandCentreView: View {
                 HStack {
                     if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
                     Spacer()
-                    Button("Skip setup for now") { onboardingSkipped = true }
+                    Button("Skip optional setup for now") { onboardingSkipped = true }
+                        .disabled(!connection.connected)
                 }.padding(.horizontal, DesignTokens.Space.twenty)
             }
             if compactSlack {
@@ -569,6 +571,7 @@ struct AgentRow: View {
 @MainActor
 final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuItemValidation, WindowPresenting {
     private var window: NSWindow?
+    private let savedWindow = CommandCentreWindowState()
     private let store: AgentMapStore
     private let viewModel: DashboardViewModel
     private let slack = SlackWebModel.shared
@@ -593,7 +596,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     }
 
     func show(activate: Bool = true) {
-        guard activate else { preload(); return }
+        guard activate else { restoreInBackground(); return }
         if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
             AppLedger.panel(surface: "slack", visible: true)
         }
@@ -604,6 +607,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         NSApp.setActivationPolicy(.regular)
         store.windowOpened()
         Task { await setup.recheck(slack: slack) }
+        savedWindow.save(open: true, frame: window.frame)
         UserWindowPresentation.show(window, activate: false)
         NotificationCenter.default.post(name: CommandCentreView.windowOpened, object: nil)
         // The policy change only takes effect on the next run-loop pass; activating
@@ -615,6 +619,24 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
             UserWindowPresentation.show(window)
         }
     }
+
+    func restoreInBackground() {
+        preload()
+        guard let window else { return }
+        NSApp.setActivationPolicy(.regular)
+        if let frame = savedWindow.frame { window.setFrame(frame, display: false) }
+        window.orderBack(nil)
+        savedWindow.save(open: true, frame: window.frame)
+        store.windowOpened()
+        NotificationCenter.default.post(name: CommandCentreView.windowOpened, object: nil)
+    }
+
+    func saveWindowState() {
+        guard let window else { return }
+        savedWindow.save(open: savedWindow.wasOpen, frame: window.frame)
+    }
+    func windowDidMove(_ notification: Notification) { if window?.isVisible == true { saveWindowState() } }
+    func windowDidResize(_ notification: Notification) { if window?.isVisible == true { saveWindowState() } }
 
     private func makeWindow() -> NSWindow {
         let w = NSWindow(
@@ -632,7 +654,8 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         w.setFrameAutosaveName("PulsarCommandCentre")
         w.contentView = NSHostingView(rootView: CommandCentreView(
             store: store, slack: slack, setup: setup, viewModel: viewModel))
-        if !w.setFrameUsingName("PulsarCommandCentre") { w.center() }
+        if let frame = savedWindow.frame { w.setFrame(frame, display: false) }
+        else if !w.setFrameUsingName("PulsarCommandCentre") { w.center() }
         return w
     }
 
@@ -665,6 +688,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
 
 
     func windowWillClose(_ notification: Notification) {
+        if let window { savedWindow.save(open: false, frame: window.frame) }
         window?.orderOut(nil)
         store.windowClosed()
         if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {

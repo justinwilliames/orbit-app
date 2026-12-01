@@ -140,3 +140,41 @@ Install all hooks (7 total) with `scripts/install-hooks.sh`.
 - SSE, not WebSocket — simpler. Initial state on connect, then incremental events.
 - Canned phrase selection and warming are retired; `--cacheable` is a compatibility no-op.
 - Requires macOS 26 (Tahoe)+, Apple Silicon.
+
+## Orchestrator session launcher
+
+Connect Claude Code in Pulsar before activation. Pulsar checks CLI `auth status`
+at launch, every 15 minutes, on focus, and with Check again. Login happens only
+in Terminal using the displayed resolved executable; Pulsar never handles login
+credentials. Missions, the map, and live session rows show a connection fix when
+logged out. Voice playback and settings remain available.
+
+The Settings/onboarding toggle **Let the Orchestrator start sessions automatically**
+is OFF initially. Enabling it is standing approval to start work without a
+per-session Mission approval, capped at five starts per rolling hour by default.
+The Orchestrator writes a request atomically to
+`~/.claude/pulsar/session-requests/<id>.json` (directory 0700, files at most 0644):
+
+```json
+{"id":"unique-request-id","title":"Repair launcher","brief":"Concrete task and success criteria","cwd":"/absolute/path/inside/your/home","worktree":true,"requested_by":"Orchestrator"}
+```
+
+Use a fresh safe filename id for each request. Write a temporary file and rename
+it into place only when complete. `briefPath` may replace `brief` with an absolute
+UTF-8 file in the user's home; the brief is limited to 20 KB. Titles are at most
+80 characters and display without emoji. Optional `model` accepts the allowlist
+in `SessionLauncher.allowedModels`; omitting it uses the CLI default.
+
+Read `<id>.result.json` for `started`, `queued_cap`, `needs_login`, `rejected`, or
+`failed`. `queued_cap` retries automatically; `needs_login` retries after the
+connection is restored. Turning approval off rejects pending requests. Every
+request and outcome is recorded in `log.jsonl` with requester, title, brief hash,
+first 200 characters and timestamp. `launches.json` retains names and rolling-hour
+history; do not overwrite these acknowledgement/history files. An interrupted
+launch reports its allocated session id and is never automatically launched again.
+Started results include `claude attach <id>` and `claude --desktop --resume <id>`.
+Stop in the live row asks inline, then invokes the CLI stop command.
+
+Command Centre visibility and frame are written on show, close, move and resize.
+A background/crash relaunch restores a previously open window behind other apps,
+without activation; a previously closed window stays hidden.

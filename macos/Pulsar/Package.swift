@@ -171,7 +171,7 @@ let package = Package(
             dependencies: ["Pulsar"],
             path: "Tests",
             exclude: ["DroneLifecycleTests.swift", "Fixtures"],
-            sources: ["OffscreenTestWindow.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift"],
+            sources: ["OffscreenTestWindow.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift", "SessionLauncherTests.swift", "SessionNamingTests.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

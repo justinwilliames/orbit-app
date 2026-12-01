@@ -8,6 +8,8 @@ final class PlaybackState {
         var timestamp: Date = .distantPast
         let category: String
         let text: String
+        var sessionRef: String? = nil
+        var sessionTitle: String? = nil
     }
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
@@ -31,7 +33,7 @@ final class PlaybackState {
                 merged[index].timestamp = line.timestamp
                 continue
             }
-            merged.append(SpokenLine(id: line.id, timestamp: line.timestamp, category: line.category, text: line.text))
+            merged.append(SpokenLine(id: line.id, timestamp: line.timestamp, category: line.category, text: line.text, sessionRef: line.sessionRef, sessionTitle: line.sessionTitle))
         }
         // Stable ordering preserves legacy log order when old records have no timestamp.
         recentLines = Array(merged.enumerated().sorted {
@@ -111,7 +113,7 @@ final class PlaybackState {
                 let category = Self.resolvedCategory(data.agent)
                 let id = data.id ?? UUID().uuidString
                 if receivedSpeechIDs.insert(id).inserted && !recentLines.contains(where: { $0.id == id }) {
-                    recentLines.insert(SpokenLine(id: id, timestamp: SpokenHistory.timestamp(data.timestamp), category: category, text: text), at: 0)
+                    recentLines.insert(SpokenLine(id: id, timestamp: SpokenHistory.timestamp(data.timestamp), category: category, text: text, sessionRef: data.sessionRef, sessionTitle: data.session), at: 0)
                     recentLines = Array(recentLines.prefix(50))
                     receivedSpeechIDs = Set(recentLines.map(\.id))
                 }

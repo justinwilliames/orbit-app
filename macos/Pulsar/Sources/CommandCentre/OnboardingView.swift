@@ -14,7 +14,7 @@ enum OnboardingStep: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .welcome: return "Welcome to Pulsar"
-        case .claude: return "Connect to Claude"
+        case .claude: return "Connect Claude Code"
         case .seats: return "Your two seats"
         case .integration: return "Install into Claude"
         case .notifications: return "Notifications (optional)"
@@ -124,6 +124,7 @@ final class OnboardingModel: ObservableObject {
 }
 
 struct OnboardingView: View {
+    @ObservedObject private var connection = ClaudeConnection.shared
     @ObservedObject var setup: SetupModel
     @ObservedObject var slack: SlackWebModel
     @ObservedObject var store: AgentMapStore
@@ -135,7 +136,7 @@ struct OnboardingView: View {
     private func done(_ step: OnboardingStep) -> Bool {
         switch step {
         case .welcome: return model.welcomed
-        case .claude: return model.status.claudeReady
+        case .claude: return connection.connected
         case .seats: return model.status.seatsReady
         case .integration: return model.status.integrationReady
         case .notifications: return model.status.notificationsGranted
@@ -146,7 +147,7 @@ struct OnboardingView: View {
     }
 
     private var complete: Bool {
-        model.hasRead && model.status.requiredDone
+        model.hasRead && model.status.requiredDone && connection.connected
     }
 
     var body: some View {
@@ -235,7 +236,7 @@ struct OnboardingView: View {
         case .welcome:
             return "The Waiting on you column in Missions collects questions, blocks, proposals and PRs with Chat and Accept. Command Centre (⌘3) shows the Orchestrator and real active sessions. Pulsar is unsigned (no Apple Developer ID). Move it to Applications and open it. If macOS blocks it, review the Gatekeeper prompt and your Privacy & Security settings. If you see “Pulsar” Not Opened with only Done and Move to Bin, choose Done, then use Open Anyway for Pulsar in System Settings."
         case .claude:
-            return "Install Claude desktop, sign in, and start a Code session. Pulsar checks the desktop app and the Claude CLI."
+            return "Required to activate Pulsar. Sign in through Claude Code in Terminal. Pulsar never reads, stores or types credentials."
         case .seats:
             switch SetupStatus.workspaceSetup(home: FileManager.default.homeDirectoryForCurrentUser) {
             case .reuse: return "Set up or repair your workspace in your existing seat."
@@ -260,10 +261,8 @@ struct OnboardingView: View {
         case .welcome:
             Button("Got it") { model.acceptWelcome() }.buttonStyle(InkCapsuleButton())
         case .claude:
-            HStack {
-                Link("Get Claude", destination: URL(string: "https://claude.ai/download")!)
-                Button("Check again") { check(step) }
-            }
+            ClaudeConnectionView(connection: connection)
+            SessionLauncherSettings()
         case .seats:
             HStack {
                 Button("Set up my workspace") {

@@ -114,7 +114,7 @@ final class SetupStatusTests: XCTestCase {
         try write(".claude/skills/pulsar-team/SKILL.md", "name: pulsar-team")
         func read(_ authorization: UNAuthorizationStatus, installed: Bool = false,
                   available: Bool = false, signedIn: Bool = true) async -> SetupStatus {
-            await SetupStatus.read(home: home, claudeAppFound: true, claudeCLIFound: true,
+            await SetupStatus.read(home: home, claudeAppFound: true, claudeCLIFound: true, claudeLoggedIn: true,
                 pluginInstalled: { await Task.yield(); return installed }, pluginAvailable: { available },
                 notifications: { await Task.yield(); return authorization }, microphone: { true },
                 team: { await Task.yield(); return signedIn },
@@ -141,7 +141,9 @@ final class SetupStatusTests: XCTestCase {
         check(!missingClaude.requiredDone, "CLI is required")
         missingClaude.claudeCLIFound = true
         missingClaude.claudeAppFound = false
-        check(!missingClaude.requiredDone, "Desktop app is required")
+        check(missingClaude.requiredDone, "Signed-in standalone CLI is sufficient")
+        missingClaude.claudeLoggedIn = false
+        check(!missingClaude.requiredDone, "Login is required even with an installed CLI")
         let prompt = ClaudeAddOns.workspacePrefill(home: home, sections: ["Research & design", "📚"])
         check(!prompt.hasPrefix("/") && prompt.hasPrefix("Set up my Pulsar workspace using the pulsar-workspace skill."), "Plain-word prompt")
         check(prompt.contains("local_team") && prompt.contains("router") && prompt.contains("Research & design"), "Include only discovered context")

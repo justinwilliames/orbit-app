@@ -32,7 +32,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
 
     var castCategory: String { droneCategory ?? DroneRegistry.assignedCategory(id: id, title: title) }
     var displayTitle: String {
-        id.contains("/agent-") ? DroneRegistry.speaker(for: castCategory).name : SessionTitle.plain(title)
+        id.contains("/agent-") ? DroneRegistry.speaker(for: castCategory).name : SessionTitle.display(title)
     }
     func updatedLabel(now: Date) -> String {
         let minutes = max(0, Int(now.timeIntervalSince(lastActivityAt) / 60))
@@ -218,6 +218,63 @@ actor LiveSessions {
         var partial = Data()
     }
     private var tails: [String: Tail] = [:]
+    private var transcriptTitles: [String: String] = [:]
+    private var promptSummaries: [String: String] = [:]
+    private var desktopTitles: [String: String] = [:]
+    private var launchTitles: [String: String] = [:]
+
+    func recordLaunched(_ record: LaunchedSession) async {
+        launchTitles[record.sessionId] = record.title
+        if sessions[record.sessionId] == nil {
+            sessions[record.sessionId] = LiveSession(id: record.sessionId, cliSessionId: record.sessionId,
+                title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
+                lastActivityAt: record.startedAt)
+        }
+        let resolvedTitle = title(for: record.sessionId)
+        sessions[record.sessionId]?.title = resolvedTitle
+        await publish(now: Date())
+    }
+    func markStopped(_ cliID: String) async {
+        for key in sessions.keys where key == cliID || sessions[key]?.cliSessionId == cliID {
+            sessions[key]?.state = .ended; sessions[key]?.isRunning = false
+            signalAt[key] = Date()
+        }
+        await publish(now: Date())
+    }
+    private func title(for id: String, cli: String? = nil) -> String {
+        desktopTitles[id] ?? transcriptTitles[id] ?? launchTitles[cli ?? id] ?? promptSummaries[id] ?? "Work in progress"
+    }
+    private func readTitle(_ raw: [String: Any], id: String) {
+        let type = raw["type"] as? String ?? ""
+        let name = raw["aiTitle"] as? String ?? raw["agentName"] as? String ?? raw["customTitle"] as? String
+            ?? (["summary", "ai-title", "agent-name", "custom-title", "rename", "title"].contains(type)
+                ? (raw["summary"] as? String ?? raw["title"] as? String ?? raw["name"] as? String) : nil)
+        if let name, SessionTitle.isMeaningful(name) { transcriptTitles[id] = SessionTitle.plain(name) }
+        let message = raw["message"] as? [String: Any] ?? [:]
+        if promptSummaries[id] == nil, type == "user" || message["role"] as? String == "user" {
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            let text = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
+            if !text.isEmpty { promptSummaries[id] = SessionTitle.promptSummary(text) }
+        }
+        let resolved = title(for: id, cli: sessions[id]?.cliSessionId)
+        sessions[id]?.title = resolved
+    }
+    /// Index names once using bounded chunks, then the normal append cursor handles renames.
+    /// Status still tails only 64 KB; a first prompt/title may be much earlier in a long transcript.
+    private func indexTitle(_ url: URL, id: String) {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? file.close() }
+        var partial = Data(), skipping = false
+        while let chunk = try? file.read(upToCount: 65_536), !chunk.isEmpty {
+            partial.append(chunk)
+            while let newline = partial.firstIndex(of: 10) {
+                let line = Data(partial[..<newline]); partial.removeSubrange(...newline)
+                if skipping { skipping = false; continue }
+                if let raw = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] { readTitle(raw, id: id) }
+            }
+            if partial.count > 1_048_576 { partial = Data(); skipping = true }
+        }
+    }
     private var signalAt: [String: Date] = [:]
     private var assistantSentences: [String: String] = [:]
     private struct CastEvidence {
@@ -329,7 +386,20 @@ actor LiveSessions {
         refreshCount += 1
         repeat {
             refreshAgain = false
+            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+            if let data = try? Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json")),
+               let launches = try? decoder.decode([LaunchedSession].self, from: data) {
+                for record in launches {
+                    launchTitles[record.sessionId] = record.title
+                    if sessions[record.sessionId] == nil, !record.ended, record.confirmed {
+                        sessions[record.sessionId] = LiveSession(id: record.sessionId, cliSessionId: record.sessionId,
+                            title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
+                            lastActivityAt: record.startedAt)
+                    }
+                }
+            }
             let records = await reader.desktopRecords()
+            desktopTitles = Dictionary(uniqueKeysWithValues: records.filter { SessionTitle.isMeaningful($0.title) }.map { ($0.id, $0.title) })
             let containerIDs = await reader.containerSessionIDs(records: records)
             let recordStatuses = Set(records.filter { $0.status != nil }.map(\.id))
             let (config, _) = CommandCentreConfig.load(from: home.appendingPathComponent(".claude/command-centre.json"))
@@ -348,6 +418,8 @@ actor LiveSessions {
                             signalAt[newID] = signalAt[key]
                             assistantSentences[newID] = assistantSentences[key]
                             castEvidence[newID] = castEvidence[key]
+                            transcriptTitles[newID] = transcriptTitles[key]
+                            promptSummaries[newID] = promptSummaries[key]
                         }
                         signalAt[key] = nil
                         assistantSentences[key] = nil
@@ -355,10 +427,10 @@ actor LiveSessions {
                     }
                 }
                 var row = sessions[record.id] ?? LiveSession(id: record.id, cliSessionId: record.cliIDs.first,
-                    parentId: record.parent, title: record.title.isEmpty ? "Untitled" : record.title,
+                    parentId: record.parent, title: title(for: record.id, cli: record.cliIDs.first),
                     startedAt: record.startedAt ?? record.lastActivityAt ?? now,
                     lastActivityAt: record.lastActivityAt.map { min($0, now) } ?? .distantPast)
-                row.title = record.title.isEmpty ? "Untitled" : record.title
+                row.title = title(for: record.id, cli: record.cliIDs.first)
                 row.parentId = record.parent
                 row.cliSessionId = record.cliIDs.first
                 let orchestrator = config.chiefOfStaffSessionId.map { seat in
@@ -390,7 +462,7 @@ actor LiveSessions {
                     existing.insert(url.path)
                     if sessions[id] == nil {
                         sessions[id] = LiveSession(id: id, cliSessionId: cli, parentId: isSubagent ? owner : nil,
-                            title: isSubagent ? "Agent" : "CLI session", startedAt: now, lastActivityAt: .distantPast)
+                            title: title(for: id, cli: cli), startedAt: now, lastActivityAt: .distantPast)
                     }
                     if isSubagent, let parent = sessions[owner] {
                         sessions[id]?.isExcluded = parent.isExcluded
@@ -441,7 +513,11 @@ actor LiveSessions {
         defer { try? handle.close() }
         var tail = tails[url.path] ?? Tail(identity: identity, offset: 0)
         let firstOpen = tails[url.path] == nil || tail.identity != identity || size < tail.offset
-        if firstOpen { tail = Tail(identity: identity, offset: size > 65_536 ? size - 65_536 : 0) }
+        if firstOpen {
+            transcriptTitles[id] = nil; promptSummaries[id] = nil
+            indexTitle(url, id: id)
+            tail = Tail(identity: identity, offset: size > 65_536 ? size - 65_536 : 0)
+        }
         try? handle.seek(toOffset: tail.offset)
         var skipFragment = firstOpen && tail.offset > 0
         while let data = try? handle.read(upToCount: 65_536), !data.isEmpty {
@@ -468,7 +544,9 @@ actor LiveSessions {
     }
 
     private func parse(_ data: Data, id: String, now: Date) {
-        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], var row = sessions[id] else { return }
+        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        readTitle(raw, id: id)
+        guard var row = sessions[id] else { return }
         let timestamp = min(Self.date(raw["timestamp"]) ?? now, now)
         // Old prefixes and replayed records cannot undo a newer hook end/start edge.
         guard timestamp >= (signalAt[id] ?? .distantPast) else { return }
@@ -525,7 +603,7 @@ actor LiveSessions {
         let agent = (body["agent_id"] as? String).map { $0.hasPrefix("agent-") ? String($0.dropFirst(6)) : $0 }
         let id = event.hasPrefix("Subagent") ? owner + "/agent-" + (agent ?? "unknown") : owner
         var row = sessions[id] ?? LiveSession(id: id, cliSessionId: ref, parentId: event.hasPrefix("Subagent") ? owner : nil,
-            title: event.hasPrefix("Subagent") ? "Agent" : "CLI session", startedAt: now, lastActivityAt: now)
+            title: title(for: id, cli: ref), startedAt: now, lastActivityAt: now)
         row.lastActivityAt = now
         row.isRunning = false
         var evidence = castEvidence[id] ?? CastEvidence()
@@ -595,6 +673,10 @@ final class LiveSessionStore: ObservableObject {
     @Published private(set) var snapshot = LiveSessionsSnapshot()
     private var task: Task<Void, Never>?
     init(snapshot: LiveSessionsSnapshot = LiveSessionsSnapshot()) { self.snapshot = snapshot }
+    func title(sessionRef: String?, fallback: String?) -> String? {
+        if let sessionRef, let row = snapshot.sessions.first(where: { $0.id == sessionRef || $0.id == "local_" + sessionRef || $0.cliSessionId == sessionRef }) { return row.displayTitle }
+        return fallback.flatMap { SessionTitle.isMeaningful($0) ? SessionTitle.plain($0) : nil }
+    }
     func start() {
         guard task == nil else { return }
         task = Task {

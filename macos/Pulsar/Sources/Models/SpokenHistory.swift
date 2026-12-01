@@ -6,6 +6,8 @@ struct LoggedSpokenLine: Sendable {
     let timestamp: Date
     let category: String
     let text: String
+    var sessionRef: String? = nil
+    var sessionTitle: String? = nil
 }
 
 enum SpokenHistory {
@@ -44,7 +46,7 @@ enum SpokenHistory {
                   !["muted", "test", "test-accepted"].contains(raw["status"] as? String ?? ""),
                   let text = raw["text"] as? String, !text.isEmpty else { return nil }
             return LoggedSpokenLine(id: raw["id"] as? String ?? "log-\(lineOffset)-\(SHA256.hash(data: Data(line)))",
-                timestamp: timestamp(raw["ts"] as? String ?? raw["timestamp"] as? String), category: DroneRegistry.resolvedCategory(raw["resolved_category"] as? String ?? raw["agent"] as? String), text: text)
+                timestamp: timestamp(raw["ts"] as? String ?? raw["timestamp"] as? String), category: DroneRegistry.resolvedCategory(raw["resolved_category"] as? String ?? raw["agent"] as? String), text: text, sessionRef: raw["session_ref"] as? String, sessionTitle: raw["session"] as? String)
         }.suffix(limit).reversed()
     }
 }
