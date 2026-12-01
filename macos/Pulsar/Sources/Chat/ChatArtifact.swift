@@ -207,7 +207,7 @@ struct ChatArtifactCard: View {
                 .background(DesignTokens.surface, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(GhostButtonStyle())
         .accessibilityIdentifier("chat-artifact-card")
         .accessibilityLabel("Expand " + title)
         .onAppear { if let url = entry.url { previews.request(url, token: token) } }

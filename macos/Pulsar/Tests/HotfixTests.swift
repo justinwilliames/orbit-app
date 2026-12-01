@@ -477,6 +477,7 @@ final class HotfixTests: XCTestCase {
     func testAgentBarUsesSharedOverlayAndHasNoLatestJumpPill() throws {
         let code = try String(contentsOf: sources.appendingPathComponent("CommandCentre/AgentBar.swift"), encoding: .utf8)
         XCTAssertFalse(code.contains("Latest"), "The jump pill must stay removed")
+        XCTAssertTrue(code.contains("New lines above"), "The map lane jump hook follows wave B transcript order")
         XCTAssertNil(code.range(of: #"\bScrollView\s*\{"#, options: .regularExpression), "Every agent-bar scroll view uses the shared overlay")
         XCTAssertEqual(code.components(separatedBy: "OverlayScrollView {").count - 1, 2)
         XCTAssertTrue(code.contains("recentLines.enumerated()"))

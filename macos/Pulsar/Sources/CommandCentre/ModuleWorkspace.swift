@@ -189,6 +189,7 @@ final class ModuleWorkspaceView: NSView {
         store.changed = { [weak self] in self?.refresh() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
+            if event.type == .keyDown, event.keyCode == 53, window.firstResponder is LiveMapInput.InputView { return event }
             if event.type == .keyDown, event.keyCode == 53, self.store.expanded != nil {
                 self.store.expand(nil); return nil
             }

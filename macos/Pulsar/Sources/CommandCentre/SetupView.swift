@@ -195,9 +195,9 @@ struct SetupView: View {
             Section("Panels") { slackSection }
             }
             Section("Setup") {
-                OnboardingView(setup: model, slack: slack, store: store,
-                    openPulsarTeam: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } },
-                    openSlack: { if let openSlack { openSlack() } else { panel = .slack } }, settings: true)
+                SetupVerificationView(setup: model, slack: slack,
+                    openTeam: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } },
+                    openSlack: { if let openSlack { openSlack() } else { panel = .slack } })
                 HStack {
                     ForEach(SetupStatus.Seat.allCases) { seat in
                         Button("Replace \(seat.title)…") { seatToReplace = seat }

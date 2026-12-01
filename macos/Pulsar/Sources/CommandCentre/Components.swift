@@ -22,9 +22,9 @@ struct SegmentedNav<Selection: Hashable>: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, DesignTokens.Space.sm)
                     .frame(width: 148, height: DesignTokens.Layout.controlHeight)
-                    .background(selected ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+                    .background(selected ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
                             .strokeBorder(selected ? DesignTokens.border : .clear)
                     }
                     .overlay(alignment: .bottom) {
@@ -38,7 +38,7 @@ struct SegmentedNav<Selection: Hashable>: View {
                 .focused($focused, equals: item.0)
                 .onKeyPress(.leftArrow) { move(-1); return .handled }
                 .onKeyPress(.rightArrow) { move(1); return .handled }
-                .focusEffectDisabled(false)
+                .focusEffectDisabled(true)
                 .accessibilityLabel(item.1)
                 .accessibilityValue(item.2 < 0 ? "Unavailable" : item.2 > 0 ? "\(item.2) waiting on you" : "")
                 .help(item.2 < 0 ? "Missions unavailable — reconnect Claude Code" : item.2 > 0 ? "\(item.2) waiting on you" : item.1)
@@ -48,7 +48,7 @@ struct SegmentedNav<Selection: Hashable>: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Areas")
         .fixedSize(horizontal: true, vertical: false)
-        .background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+        .background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
         .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: selection)
     }
     private func move(_ offset: Int) {
@@ -65,6 +65,7 @@ private struct ControlButton: View {
     var selected = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
     @State private var hovered = false
 
     var body: some View {
@@ -74,22 +75,23 @@ private struct ControlButton: View {
             .frame(minWidth: 28, minHeight: 28)
             .foregroundStyle(kind == .primary ? .white : selected ? DesignTokens.accentText : DesignTokens.text)
             .background(kind == .primary ? DesignTokens.primaryButtonFill : selected ? DesignTokens.accentTint : kind == .secondary || hovered ? DesignTokens.fill : .clear,
-                        in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+                        in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
-                    .strokeBorder(selected ? DesignTokens.accent : kind == .secondary ? DesignTokens.border : .clear,
-                                  lineWidth: selected ? 2 : 1)
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                    .strokeBorder(focused || selected ? DesignTokens.accent : kind == .secondary ? DesignTokens.border : .clear,
+                                  lineWidth: focused || selected ? 2 : 1)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium)
-                    .fill((kind == .primary ? Color.white : DesignTokens.text).opacity(hovered && enabled ? 0.06 : 0))
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                    .fill((configuration.isPressed ? DesignTokens.accent : (kind == .primary ? Color.white : DesignTokens.text)).opacity(configuration.isPressed ? 0.18 : hovered && enabled ? 0.06 : 0))
                     .allowsHitTesting(false)
             }
             .onHover { hovered = $0 }
-            .focusEffectDisabled(false)
+            .focusEffectDisabled(true)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(enabled ? 1 : 0.5)
-            .animation(DesignTokens.Motion.animation(reduceMotion: reduceMotion), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

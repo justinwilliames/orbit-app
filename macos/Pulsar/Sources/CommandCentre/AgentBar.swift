@@ -28,6 +28,7 @@ struct AgentBar: View {
     @State private var stopBusy = false
     @State private var stopError: String?
     @State private var collapsedSessions = Set<String>()
+    @State private var newLines = false
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
     static func speakerCategory(isSpeaking: Bool, agent: String?, last: String = "pulsar") -> String {
@@ -47,7 +48,7 @@ struct AgentBar: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
-                    if embedded || expanded { Text("Agents").font(.headline); Spacer() }
+                    if embedded || expanded { Text("Agents").font(.headline); LiveCapsule(count: sessions.snapshot.sessionCount); Spacer() }
                     if !embedded {
                     Button { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
                         .buttonStyle(GhostButtonStyle())
@@ -145,9 +146,16 @@ struct AgentBar: View {
                     }
                 }.padding(12)
             }
+            .overlay(alignment: .bottom) {
+                if newLines && !followingTranscript {
+                    Button("New lines above") { followingTranscript = true; newLines = false; proxy.scrollTo("newest", anchor: .top) }
+                        .buttonStyle(SecondaryButtonStyle()).padding(8)
+                }
+            }
             .background(TranscriptScrollObserver { followingTranscript = false })
             .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { _ in followingTranscript = false })
             .onChange(of: viewModel.playback.recentLines.first?.id) { _, _ in
+                if !followingTranscript { newLines = true }
                 if followingTranscript { withAnimation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("newest", anchor: .top) } }
             }
             .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2), value: viewModel.playback.recentLines.first?.id)
@@ -260,12 +268,13 @@ struct AgentBar: View {
             DroneFace(category: category, size: 32)
                 .modifier(AgentBarPulse(active: windowVisible && moduleVisible && viewModel.playback.isPlaying, reduceMotion: reduceMotion))
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
-                FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
-                    .modifier(AgentBarPulse(active: windowVisible && moduleVisible && sessions.snapshot.live.contains { $0.state == .waiting_on_user }, reduceMotion: reduceMotion))
-                    .help(row.displayTitle + ": " + row.status)
-                    .onTapGesture { SessionLink.open(row.openSessionId) }
+                Button { SessionLink.open(row.openSessionId) } label: {
+                    FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
+                        .modifier(AgentBarPulse(active: windowVisible && moduleVisible && activity(row, now: Date()) == .waiting, reduceMotion: reduceMotion))
+                }.buttonStyle(GhostButtonStyle()).help(row.displayTitle + ": " + row.status)
+                    .accessibilityLabel(SessionTitle.plain(row.displayTitle) + ". " + activity(row, now: Date()).rawValue)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }.padding(.top, 8)
     }
     private func activity(_ row: LiveSession, now: Date) -> LiveSession.Activity {

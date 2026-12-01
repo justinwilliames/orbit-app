@@ -36,6 +36,7 @@ struct MissionAsk: Identifiable, Hashable, Sendable {
     var doneAt: Date?
     var priority: Double?
     var excluded = false
+    var mission: String? = nil
     var statusLine: String { lastUpdate.isEmpty ? status : lastUpdate }
 }
 
@@ -130,9 +131,10 @@ enum MissionParser {
             throw NSError(domain: "Missions", code: 1, userInfo: [NSLocalizedDescriptionKey: "The asks file has no asks array."])
         }
         return asks.enumerated().compactMap { index, row in
-            let title = SessionTitle.plain(clean(row["title"] as? String ?? row["words"] as? String ?? ""))
+            let title = SessionTitle.plain(clean(row["title"] as? String ?? row["mission"] as? String ?? row["question"] as? String ?? row["words"] as? String ?? ""))
             guard !title.isEmpty else { return nil }
             let owner = row["owner"] as? [String: Any] ?? [:]
+            let target = row["target"] as? [String: Any] ?? [:]
             let needs = row["needsUser"] as? [String: Any]
             let update = row["lastUpdate"] as? [String: Any]
             let sessions = (row["sessions"] as? [Any] ?? []).compactMap { value -> String? in
@@ -143,13 +145,14 @@ enum MissionParser {
             return MissionAsk(id: row["id"] as? String ?? "ask-\(index)", title: title,
                 words: row["words"] as? String ?? "", createdAt: date(row["createdAt"]) ?? fallbackDate,
                 updatedAt: date(row["updatedAt"]) ?? date(update?["at"]) ?? date(row["createdAt"]) ?? fallbackDate,
-                status: clean((row["status"] as? String ?? "").replacingOccurrences(of: "_", with: " ")), ownerID: owner["sessionId"] as? String,
-                ownerTitle: owner["title"] as? String, sessions: sessions, section: row["section"] as? String ?? "",
+                status: clean((row["status"] as? String ?? "").replacingOccurrences(of: "_", with: " ")), ownerID: owner["sessionId"] as? String ?? target["session_local_id"] as? String,
+                ownerTitle: owner["title"] as? String, sessions: sessions + [target["cli_session_id"] as? String].compactMap { $0 }, section: row["section"] as? String ?? "",
                 lastUpdate: clean(row["lastUpdate"] as? String ?? update?["text"] as? String ?? ""),
-                question: needs.map { $0["question"] as? String ?? "Waiting for your input" }, needsSince: date(needs?["since"]),
+                question: needs.map { $0["question"] as? String ?? "Waiting for your input" } ?? (row["waiting_on"] as? String == "user" ? row["question"] as? String : nil), needsSince: date(needs?["since"]),
                 links: (row["links"] as? [Any] ?? []).compactMap { ($0 as? String) ?? ($0 as? [String: Any])?["url"] as? String },
                 doneAt: date(row["doneAt"]), priority: (row["priority"] as? NSNumber)?.doubleValue,
-                excluded: ScheduledRun.routine(in: row) != nil || row["isFixture"] as? Bool == true || row["isTest"] as? Bool == true)
+                excluded: ScheduledRun.routine(in: row) != nil || row["isFixture"] as? Bool == true || row["isTest"] as? Bool == true,
+                mission: row["mission"] as? String ?? (row["mission"] as? [String: Any])?["id"] as? String)
         }
     }
 
@@ -249,6 +252,7 @@ enum MissionEngine {
             let phrase = topic(ask.title), words = Set(significant(phrase))
             let matches = groups.indices.filter { index in
                 groups[index].contains { row in
+                    if ask.mission != nil || row.mission != nil { return ask.mission == row.mission }
                     let other = Set(significant(topic(row.title)))
                     let sameOwner = (ask.ownerID != nil && ask.ownerID == row.ownerID)
                         || (ask.ownerTitle?.isEmpty == false && ask.ownerTitle == row.ownerTitle)
@@ -267,7 +271,7 @@ enum MissionEngine {
             let titles = rows.map { topic($0.title) }
             let title = titles.min { $0.count == $1.count ? $0 < $1 : $0.count < $1.count }!
             let identity = rows.min { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }!.id
-            return Mission(id: "mission:" + identity, title: title, history: ordered, column: .prioritised)
+            return Mission(id: rows.compactMap(\.mission).first ?? "mission:" + identity, title: title, history: ordered, column: .prioritised)
         }
     }
     static func waiting(_ text: String) -> Bool {

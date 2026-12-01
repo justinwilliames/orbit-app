@@ -58,7 +58,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
 
     var routeLine: String { modelRoute?.line ?? "Model unknown: route not recorded" }
 
-    var castCategory: String { droneCategory ?? DroneRegistry.assignedCategory(id: id, title: title) }
+    var castCategory: String { DroneRegistry.assignedCategory(id: id, title: title, explicit: droneCategory) }
     var displayTitle: String {
         id.contains("/agent-") ? DroneRegistry.speaker(for: castCategory).name : SessionTitle.display(title)
     }
@@ -185,6 +185,18 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
 }
 
 enum SessionStatusSentence {
+    /// Whole words, IDs and numbers survive shortening intact.
+    static func shortened(_ sentence: String, limit: Int) -> String {
+        let words = sentence.split(whereSeparator: \.isWhitespace)
+        var result = ""
+        for word in words {
+            let next = result.isEmpty ? String(word) : result + " " + word
+            if next.count > limit { return result.isEmpty ? String(word) : result + "…" }
+            result = next
+        }
+        return result
+    }
+
     static func make(tool: String?, input: [String: Any] = [:], assistant: String = "") -> String {
         let file = (input["file_path"] as? String ?? input["path"] as? String).map {
             URL(fileURLWithPath: $0).lastPathComponent
@@ -203,7 +215,7 @@ enum SessionStatusSentence {
             sentence = assistant.split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? "Thinking"
         }
         let clean = sentence.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return String((clean.isEmpty ? "Thinking" : clean).prefix(80))
+        return shortened(clean.isEmpty ? "Thinking" : clean, limit: 80)
     }
 }
 

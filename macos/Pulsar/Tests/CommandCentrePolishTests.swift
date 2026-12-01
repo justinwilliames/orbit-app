@@ -691,9 +691,13 @@ final class CommandCentreMarkTests: XCTestCase {
         let map = try String(contentsOf: sources.appendingPathComponent("CommandCentreConstellation.swift"), encoding: .utf8)
         let shell = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
         let strip = try String(contentsOf: sources.appendingPathComponent("AgentBar.swift"), encoding: .utf8)
-        // The neutral core stays static; live traffic owns the finite animation clock.
-        XCTAssertTrue(map.contains("CommandCentreMark(size: 96)"))
-        XCTAssertTrue(map.contains("seat(\"Orchestrator\", drone: \"pulsar\")"))
+        XCTAssertTrue(map.contains("LiveMapView(flow: snapshot"))
+        let scene = try String(contentsOf: sources.appendingPathComponent("LiveMapScene.swift"), encoding: .utf8)
+        XCTAssertTrue(scene.contains("title: \"Pulsar Orchestrator\", category: \"pulsar\""))
+        // The core has no autonomous rotation/animation; finite traffic owns the clock.
+        let renderer = try String(contentsOf: sources.appendingPathComponent("LiveMapRenderer.swift"), encoding: .utf8)
+        XCTAssertFalse(renderer.contains("repeatForever"))
+        XCTAssertFalse(renderer.contains("context.rotate"))
         XCTAssertFalse(map.contains("\"atlas\""))
         XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
