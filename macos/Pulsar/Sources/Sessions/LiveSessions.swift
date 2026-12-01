@@ -252,6 +252,10 @@ actor LiveSessions {
     /// run so the last change is never lost. A busy feed must not pin a CPU core.
     private let minRefreshInterval: TimeInterval
     private var lastRefreshStart = Date.distantPast
+    private var transcriptCursor: UInt64 = 0
+    private var lastFullTranscriptCheck = Date.distantPast
+    /// Last seen modification time per candidate transcript; pruned to the current candidates.
+    private var transcriptModified: [String: Date] = [:]
     private(set) var bytesRead: UInt64 = 0
     private(set) var refreshCount = 0
 
@@ -447,6 +451,13 @@ actor LiveSessions {
                 + sessions.values.filter { signalAt[$0.id] != nil && $0.isLive(at: now) }.compactMap(\.cliSessionId)
                 + launchTitles.keys)
             let files = await reader.transcriptURLs(cliIDs: candidates)
+            // Cold transcripts (no file event since the last pass, last write 10+ minutes ago, no
+            // open tail) can't have become active, so they skip the stat. A full pass runs at
+            // least once a minute, and whenever the index can't vouch for its events.
+            let (changedTranscripts, transcriptCursor) = await reader.transcriptChanges(since: self.transcriptCursor)
+            self.transcriptCursor = transcriptCursor
+            let trustTranscriptEvents = changedTranscripts != nil && Date().timeIntervalSince(lastFullTranscriptCheck) < 60
+            if !trustTranscriptEvents { lastFullTranscriptCheck = Date() }
             var existing = Set<String>()
             for url in files {
                 let isSubagent = url.deletingLastPathComponent().lastPathComponent == "subagents"
@@ -455,8 +466,12 @@ actor LiveSessions {
                 let id = isSubagent ? owner + "/" + url.deletingPathExtension().lastPathComponent : owner
                 guard let parent = sessions[owner], !parent.isArchived, !parent.isExcluded else { continue }
                 existing.insert(url.path)
+                if trustTranscriptEvents, let changedTranscripts, !changedTranscripts.contains(url.path), tails[url.path] == nil,
+                   let known = transcriptModified[url.path], Date().timeIntervalSince(known) > 600,
+                   !ActiveSessionRule.isActive(lastActivity: min(known, now), now: now) { continue }
                 guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                       let modified = attributes[.modificationDate] as? Date else { continue }
+                transcriptModified[url.path] = modified
                 // Old subagents and old disk tails have no live work to contribute.
                 guard ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) || tails[url.path] != nil else { continue }
                 if sessions[id] == nil {
@@ -495,6 +510,7 @@ actor LiveSessions {
                 row.status = row.isLive(at: now) ? "Working" : "Idle"
                 sessions[id] = row
             }
+            if !trustTranscriptEvents { transcriptModified = transcriptModified.filter { existing.contains($0.key) } }
             tails = tails.filter { path, tail in
                 existing.contains(path) && (sessions[tail.sessionID]?.isLive(at: now) == true || now.timeIntervalSince(tail.lastLiveAt) < tailRetention)
             }

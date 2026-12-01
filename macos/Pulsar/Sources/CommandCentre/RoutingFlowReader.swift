@@ -505,6 +505,8 @@ actor RoutingFlowReader {
 
     /// The shared event-driven index is queried only for candidate CLI ids.
     func transcriptURLs(cliIDs: Set<String>) -> [URL] { transcriptIndex.files(cliIDs: cliIDs) }
+    /// Transcript paths changed after `since` (nil: revalidate all). See SessionFileIndex.changes.
+    func transcriptChanges(since: UInt64) -> (paths: Set<String>?, cursor: UInt64) { transcriptIndex.changes(since: since) }
 
     func filesChanged(_ paths: [String]) {
         transcriptIndex.changed(paths); recordIndex.changed(paths)
