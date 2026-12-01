@@ -15,6 +15,11 @@ struct PulsarApp: App {
                 .background(SettingsActionBridge())
         }
         .menuBarExtraStyle(.window)
+        .commands {
+            CommandMenu("Voice") {
+                VoiceChatMenuItem()
+            }
+        }
 
         Settings {
             SettingsView(viewModel: appDelegate.viewModel, updater: appDelegate.updaterController.updater, store: appDelegate.agentStore)
@@ -33,11 +38,18 @@ struct MenuBarLabel: View {
     @ObservedObject private var connection = ClaudeConnection.shared
     @ObservedObject private var sessions = LiveSessionStore.shared
     @ObservedObject private var permissions = PermissionCenter.shared
+    @ObservedObject private var talk = VoiceChatService.shared.talk
+    @ObservedObject private var meeting = MeetingAutoMute.shared
 
     var body: some View {
         let needs = inbox.snapshot.attentionCount(sessions.snapshot) + permissions.unrepresentedCount(in: sessions.snapshot)
         HStack(spacing: 3) {
-            if viewModel.playback.isPlaying {
+            if talk.isListening {
+                Image(systemName: "mic.fill").accessibilityLabel("Listening")
+            }
+            if meeting.isMuted {
+                Text("Muted · in a meeting").font(.caption)
+            } else if viewModel.playback.isPlaying {
                 Image(systemName: "waveform")
                     .accessibilityLabel("Pulsar speaking")
             } else {
@@ -46,5 +58,16 @@ struct MenuBarLabel: View {
             if inbox.unavailable { Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption) }
             else if needs > 0 { Label("\(needs)", systemImage: "hand.raised.fill").monospacedDigit().foregroundStyle(DesignTokens.warning).accessibilityLabel("Waiting on you: \(needs)") }
         }
+    }
+}
+
+struct VoiceChatMenuItem: View {
+    @ObservedObject private var talk = VoiceChatService.shared.talk
+    var body: some View {
+        Button(talk.state == .listening || talk.state == .preparing ? "Finish talking and send" : "Talk to Orchestrator") {
+            VoiceChatService.shared.toggleFromMenu()
+        }
+        .disabled(talk.state == .finishing)
+        .help("Hold \(VoiceChatService.shared.shortcutDescription) to talk; release to send")
     }
 }

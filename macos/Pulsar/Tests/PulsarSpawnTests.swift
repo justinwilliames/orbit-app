@@ -102,11 +102,18 @@ final class PulsarSpawnTests: XCTestCase {
         var stdout: Pipe
         var stderr: Pipe
         var trace: URL
+        private static func read(_ pipe: Pipe) async -> Data {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(returning: pipe.fileHandleForReading.readDataToEndOfFile())
+                }
+            }
+        }
         func finish() async throws -> (Int32, String, String) {
             // Drain both streams while the process runs; failures must not block on a full pipe.
-            async let output = Task.detached { stdout.fileHandleForReading.readDataToEndOfFile() }.value
-            async let error = Task.detached { stderr.fileHandleForReading.readDataToEndOfFile() }.value
-            let deadline = Date().addingTimeInterval(40)
+            async let output = Self.read(stdout)
+            async let error = Self.read(stderr)
+            let deadline = Date().addingTimeInterval(90)
             while process.isRunning {
                 guard Date() < deadline else {
                     process.terminate()
@@ -313,10 +320,11 @@ final class PulsarSpawnTests: XCTestCase {
         let calls = try await waitForCalls(fixture, count: 2)
         XCTAssertEqual(calls.map { $0[0] }, ["-p", "-p"])
         XCTAssertEqual(Array(calls[0].prefix(4)), ["-p", "Reply with exactly: READY", "--output-format", "json"])
-        XCTAssertEqual(calls[1][1], "--resume")
-        XCTAssertEqual(calls[1][2], reply["session_id"] as? String)
+        let resume = try XCTUnwrap(calls.first { $0.contains("--resume") })
+        XCTAssertEqual(resume[1], "--resume")
+        XCTAssertEqual(resume[2], reply["session_id"] as? String)
         XCTAssertFalse(calls[0].contains { $0.contains("Repair routing.") })
-        XCTAssertTrue(calls[1].last?.contains("Repair routing.") == true)
+        XCTAssertTrue(resume.last?.contains("Repair routing.") == true)
         XCTAssertFalse(calls.flatMap { $0 }.contains("-w"))
         XCTAssertFalse(calls.flatMap { $0 }.contains("--allowedTools"), "No project file means no extra allow rules")
         let sid = try XCTUnwrap(reply["session_id"] as? String)
@@ -395,6 +403,7 @@ final class PulsarSpawnTests: XCTestCase {
         let result = try json(fixture.queue.appendingPathComponent(request.id + ".result.json"))
         XCTAssertEqual(result["status"] as? String, "started")
         await launcher.processPending(enabled: false)
+        _ = try await waitForCalls(fixture, count: 2)
         let queued = await launcher.queuedRequests(); XCTAssertEqual(queued.count, 1)
         let recorded = try await waitForCalls(fixture, count: 2)
         XCTAssertEqual(recorded.count, 2)

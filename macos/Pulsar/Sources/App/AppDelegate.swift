@@ -132,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // is inside the actor-safe `startup()`, so it can't race here.
         httpServer = PulsarHTTPServer()
         if let httpServer {
+            VoiceChatService.shared.start(queue: httpServer.audioQueue, broadcaster: httpServer.sseBroadcaster)
             Task {
                 await httpServer.startup()
             }
@@ -167,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        VoiceChatService.shared.stop()
         commandCentre.saveWindowState()
         // MLX's default handler traps on unscoped errors during teardown.
         // This callback runs under MLX's lock and must not re-enter MLX.

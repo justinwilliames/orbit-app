@@ -91,6 +91,7 @@ struct PopoverRootView: View {
                 }
             }
             DaemonRecoveryBanner()
+            VoiceChatMenuItem()
             switch selectedTab {
             case .inbox:
                 if inbox.unavailable { Label("Needs you · Unavailable", systemImage: "exclamationmark.circle") }

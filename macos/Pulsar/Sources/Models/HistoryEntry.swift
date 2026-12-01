@@ -12,6 +12,7 @@ struct HistoryEntry: Codable, Identifiable {
     let duration: Double?
     let type: String
     let failed: Bool
+    let status: String?
 
     var date: Date { Date(timeIntervalSince1970: timestamp) }
 
@@ -24,7 +25,7 @@ struct HistoryEntry: Codable, Identifiable {
         case timestamp
         case duration
         case type
-        case failed
+        case failed, status
     }
 
     init(from decoder: Decoder) throws {
@@ -38,5 +39,6 @@ struct HistoryEntry: Codable, Identifiable {
         self.duration = try container.decodeIfPresent(Double.self, forKey: .duration)
         self.type = try container.decodeIfPresent(String.self, forKey: .type) ?? "speak"
         self.failed = try container.decodeIfPresent(Bool.self, forKey: .failed) ?? false
+        self.status = try container.decodeIfPresent(String.self, forKey: .status)
     }
 }

@@ -10,6 +10,7 @@ final class ClockedAudioPlayer: @unchecked Sendable {
     func start() -> Bool { lock.withLock { player.prepareToPlay(); return player.play() } }
     var elapsed: TimeInterval { lock.withLock { player.currentTime } }
     var isPlaying: Bool { lock.withLock { player.isPlaying } }
+    func fadeOut() { lock.withLock { player.setVolume(0, fadeDuration: 0.15) } }
     func stop() { lock.withLock { player.stop() } }
 }
 

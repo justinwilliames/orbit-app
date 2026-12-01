@@ -291,12 +291,13 @@ enum DaemonAuth {
         coerced: Bool,
         voice: String,
         id: String? = nil,
-        timestamp: String? = nil
+        timestamp: String? = nil,
+        status: String? = nil
     ) {
         // `raw_category` is JSON null when the caller sent no `agent` at all —
         // distinguishable from the string "pulsar", which means they asked for
         // Pulsar explicitly.
-        let record: [String: Any] = [
+        var record: [String: Any] = [
             "ts": timestamp ?? ISO8601DateFormatter().string(from: Date()),
             "id": id ?? NSNull(),
             "text": text,
@@ -306,6 +307,7 @@ enum DaemonAuth {
             "voice": voice,
         ]
 
+        if let status { record["status"] = status }
         appendSpeechRecord(record)
     }
 

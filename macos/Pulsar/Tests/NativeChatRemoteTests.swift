@@ -182,6 +182,47 @@ final class NativeChatRemoteTests: XCTestCase {
     }
 
     @MainActor
+    func testVoiceUsesRemoteControlInputAndSpeaksOnlyItsOwnCompletedTurn() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let terminal = RemoteFixtureTransport(), fallback = RemoteFixtureTransport()
+        let remote = ChatRemoteTransport(workspace: ChatWorkspace(home: root), terminal: terminal, fallback: fallback)
+        let permissions = PermissionCenter(home: root)
+        let model = NativeChatModel(transport: remote, permissions: permissions, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        defer { model.disconnect() }
+        var spoken: [String] = []
+        model.draft = "Typed first"; model.sendDraft()
+        model.draft = "Keep this unsent draft"
+        model.sendVoiceText("Recognised voice\nsecond line", reply: { spoken.append($0) })
+        terminal.continuation?.yield(.bytes(Data("/remote-control is active https://claude.ai/code/session_voice\n".utf8)))
+        try await waitUntil { terminal.writes.count == 1 }
+        XCTAssertTrue(terminal.arguments.contains("--remote-control"))
+        func turn(_ id: String, text: String, answer: String) throws -> Data {
+            try ChatWire.line(["type": "user", "uuid": "user-" + id, "message": ["content": text]]) +
+            ChatWire.line(["type": "assistant", "uuid": "answer-" + id, "message": ["content": [["type": "text", "text": answer]], "stop_reason": "end_turn"]]) +
+            ChatWire.line(["type": "system", "subtype": "turn_duration", "uuid": "duration-" + id])
+        }
+        let typed = try turn("typed", text: "Typed first", answer: "Typed reply.")
+        model.receiveTranscript(typed)
+        XCTAssertTrue(spoken.isEmpty)
+        XCTAssertEqual(terminal.writes, [Data("\u{1b}[200~Typed first\u{1b}[201~\r".utf8),
+                                         Data("\u{1b}[200~Recognised voice\nsecond line\u{1b}[201~\r".utf8)])
+        terminal.continuation?.yield(.bytes(Data("Do you want to proceed?\n  1. Yes\n  2. No\n".utf8)))
+        try await waitUntil { !permissions.pending.isEmpty }
+        // Resume replay cannot consume the queued voice callback or its permission card.
+        model.receiveTranscript(typed)
+        XCTAssertTrue(model.busy); XCTAssertFalse(permissions.pending.isEmpty)
+        XCTAssertTrue(spoken.isEmpty)
+        permissions.userClicked(try XCTUnwrap(permissions.pending.first?.id), choice: .once)
+        let voice = try turn("voice", text: "Recognised voice\nsecond line", answer: "The voice work is complete. Details remain in chat.")
+        model.receiveTranscript(voice); model.receiveTranscript(voice)
+        XCTAssertEqual(spoken, ["The voice work is complete. Details remain in chat."])
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.count, 2)
+        XCTAssertEqual(model.draft, "Keep this unsent draft")
+        XCTAssertFalse(model.busy)
+        XCTAssertTrue(fallback.arguments.isEmpty); XCTAssertTrue(fallback.writes.isEmpty)
+    }
+
+    @MainActor
     func testUnsupportedRemoteControlFallsBackBeforeSendingAndRetainsPhase0Wire() async throws {
         let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
         let terminal = RemoteFixtureTransport(), fallback = RemoteFixtureTransport()

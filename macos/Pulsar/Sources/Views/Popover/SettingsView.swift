@@ -37,6 +37,7 @@ struct SettingsView: View {
                     }
                     recoveryBanners
                     voiceSection
+                    VoiceChatSettingsView()
                     if KokoroVoiceClient.isSupported {
                         kokoroSection
                         voicesSection

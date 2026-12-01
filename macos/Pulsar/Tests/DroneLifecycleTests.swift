@@ -335,13 +335,8 @@ func runAll() async {
 
     // MARK: - PulsarConfig: Fix 2 (set() preserves siblings) + Fix 3 (migration)
     //
-    // These drive the SHARED PulsarConfig.shared singleton. Its storageRoot reads
-    // PULSAR_STORAGE from the env at every access, so each test points it at a
-    // fresh temp dir via `setenv` before writing/reading. All assertions read the
-    // config.json bytes back directly, so they don't depend on the singleton's
-    // in-memory _config (loaded once at process init against whatever env was set
-    // first — see the entry point, which seeds a throwaway dir before anything
-    // touches the singleton).
+    // Config-only cases use explicit temporary roots. The queue's shared config
+    // stays at the process-wide throwaway root seeded by main for its whole lifetime.
 
     // Default native voice (BUG 1): out-of-box, no PULSAR_NATIVE_VOICE is set, so
     // `nativeVoiceChoice` is empty → the resolver falls through to the BASE name
@@ -349,11 +344,11 @@ func runAll() async {
     // the config precondition that keeps the default a base voice; the resolver
     // itself (NativeVoiceClient, AVFoundation-backed) can't run in this harness.
     await test("default native voice is unset → base (BUG 1)") {
-        let cfg = PulsarConfig.shared
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("cfg-voice-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        setenv("PULSAR_STORAGE", dir.path, 1)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cfg = PulsarConfig(storageRoot: dir)
         unsetenv("PULSAR_NATIVE_VOICE")  // no env override either
 
         // A fresh config with NO voice key — the stock out-of-box shape.
@@ -371,15 +366,15 @@ func runAll() async {
         await expect(cfg.nativeVoiceChoice == "Daniel (Enhanced)",
                      "explicit Enhanced opt-in is retained")
 
-        unsetenv("PULSAR_STORAGE")
+        // Keep the process-wide throwaway storage root for every remaining test.
     }
 
     await test("set() preserves a Bool-valued sibling key (Fix 2)") {
-        let cfg = PulsarConfig.shared
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("cfg-set-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        setenv("PULSAR_STORAGE", dir.path, 1)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cfg = PulsarConfig(storageRoot: dir)
 
         // A config whose sibling holds a real JSON Bool (not a string) — the exact
         // shape the old strict `as? [String: String]` cast returned nil on, then
@@ -399,15 +394,15 @@ func runAll() async {
         await expect(after["PULSAR_NATIVE_VOICE"] as? String == "Trinoids",
                      "string sibling preserved")
 
-        unsetenv("PULSAR_STORAGE")
+        // Keep the process-wide throwaway storage root for every remaining test.
     }
 
     await test("migration: CALDWELL_* → PULSAR_*, PULSAR_ wins, sentinel gates (Fix 3)") {
-        let cfg = PulsarConfig.shared
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("cfg-mig-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        setenv("PULSAR_STORAGE", dir.path, 1)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cfg = PulsarConfig(storageRoot: dir)
 
         // A half-migrated live config exactly like the one found on disk: most
         // keys still CALDWELL_*, one already re-toggled to PULSAR_EXPLETIVES.
@@ -446,7 +441,7 @@ func runAll() async {
         await expect(after2["CALDWELL_SNEAKY"] as? String == "x",
                      "sentinel gates re-run (sneaky key untouched, not re-migrated)")
 
-        unsetenv("PULSAR_STORAGE")
+        // Keep the process-wide throwaway storage root for every remaining test.
     }
 
     await test("AudioQueue priority lane — jump + stable class order") {
@@ -511,14 +506,10 @@ func runAll() async {
     // still-queued sibling was held. These two assert the hold and the honest
     // `paused` flag that lets a client tell "paused" from "wedged".
     //
-    // Runs LAST and restores PULSAR_MUTED=0 on the way out: it mutates the
-    // shared PulsarConfig singleton, which every later test would inherit.
+    // Runs only in the standalone harness. main seeds temporary storage before
+    // any singleton access and leaves it set for the entire process lifetime.
     await test("mute during the fetch wait HOLDS the in-flight line; /queue reports paused") {
         let cfg = PulsarConfig.shared
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cfg-mute-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        setenv("PULSAR_STORAGE", dir.path, 1)
         try! JSONSerialization.data(withJSONObject: ["PULSAR_MUTED": "0"])
             .write(to: cfg.configPath)
         cfg.reload()
@@ -550,7 +541,7 @@ func runAll() async {
                      "paused shape: playing:false, queued:2")
 
         try! cfg.set("PULSAR_MUTED", value: "0")
-        unsetenv("PULSAR_STORAGE")
+        // Keep the process-wide throwaway storage root for every remaining test.
         cfg.reload()
     }
 }
@@ -568,6 +559,7 @@ struct DroneTestMain {
             .appendingPathComponent("cfg-seed-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: seedDir, withIntermediateDirectories: true)
         setenv("PULSAR_STORAGE", seedDir.path, 1)
+        defer { try? FileManager.default.removeItem(at: seedDir) }
 
         await runAll()
         let (passed, failed, failures) = await report.summary()
