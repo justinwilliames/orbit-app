@@ -7,7 +7,7 @@ Move the area switcher into a **unified title/toolbar** as a labelled **segmente
 ## Pulsar today (observed in code)
 
 - `CommandCentreView.swift:190-238`: the nav is an in-content `HStack` holding the Pulsar mark, a "Command Centre" title with a stats line, a text segmented `Picker`, then Voice and Slack chips. It collapses through `ViewThatFits`, down to a stacked layout.
-- `CommandCentreView.swift:7`: tabs are Orchestrator, Home, Needs you, Workload and "Command Centre" (plus a hidden Setup tab). The map tab shares its name with the in-content title.
+- `CommandCentreView.swift:7`: tabs are Orchestrator, Home, Needs you, Missions and "Command Centre" (plus a hidden Setup tab). The map tab shares its name with the in-content title.
 - `CommandCentreView.swift:903-906`: a plain `.titled` NSWindow titled "Pulsar Command Centre", with no toolbar.
 - Result: custom chrome under a default title bar. "Command Centre" appears three times; none says which area you are in.
 
@@ -63,18 +63,18 @@ Layout for Option A:
 
 - **Leading:** traffic lights, then a small Pulsar mark. No sidebar toggle is needed.
 - **Window title:** the current area name, shown through the system title area. Retitle the map tab, since "Command Centre" duplicates the old window name. Candidates: "Map" or "Routing".
-- **Centre:** one segmented control with text labels only: Orchestrator, Home, Needs you, Workload, Map. Put the "Needs you" count in the label, as today.
+- **Centre:** one segmented control with text labels only: Orchestrator, Home, Needs you, Missions, Map. Put the "Needs you" count in the label, as today.
 - **Trailing:** Voice toggle, Slack panel toggle with unread badge, then Settings. That is one group of at most three.
 - **Stats line:** move into Home content or the speaking strip.
 - **Chrome:** system toolbar background; brand colour in content and the selected-segment tint (HIG: reduce custom toolbar tint).
 
 **Option B: slim sidebar (NavigationSplitView).** Scales past six areas, but costs sidebar width next to a chat panel and the Slack column. Only if Pulsar gains hierarchy.
 
-**Option C: icon rail.** Densest, but the HIG prefers labelled controls and "Needs you" / "Workload" are hard to draw. Only for a compact floating panel.
+**Option C: icon rail.** Densest, but the HIG prefers labelled controls and "Needs you" / "Missions" are hard to draw. Only for a compact floating panel.
 
 **Keyboard shortcuts (proposed, not Pulsar's current behaviour).**
 
-- Cmd-1 to Cmd-5: Orchestrator, Home, Needs you, Workload, Map.
+- Cmd-1 to Cmd-5: Orchestrator, Home, Needs you, Missions, Map.
 - Option-Cmd-S: toggle Slack panel.
 - Cmd-, : Settings.
 - All as View-menu commands (HIG: every toolbar item also a menu command); same keys in tooltips.

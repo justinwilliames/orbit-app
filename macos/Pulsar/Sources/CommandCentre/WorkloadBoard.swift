@@ -179,7 +179,7 @@ struct ProgramsBoard: View {
                     ScrollView(.horizontal) {
                         if visibleColumns.isEmpty {
                             VStack(spacing: 12) {
-                                Text(store.snapshot.requestNodes.isEmpty ? "No sessions yet" : filter == .tucked ? "No tucked-away sessions" : "No sessions match this view").pulsarText(.title)
+                                Text(store.snapshot.requestNodes.isEmpty ? "No missions yet" : filter == .tucked ? "No tucked-away missions" : "No missions match this view").pulsarText(.title)
                                 Button("Show all") { filter = .all }
                                 Button("Refresh") { store.refresh() }
                                 if store.snapshot.requestNodes.isEmpty {
@@ -283,7 +283,7 @@ struct ProgramsBoard: View {
 
     static func countLabel(_ cards: [WorkloadCardItem]) -> String {
         let count = cards.reduce(0) { $0 + $1.allRequests.count }
-        return count > 0 ? plural(count, "request") + " across " + plural(cards.count, "session") : plural(cards.count, "session")
+        return count > 0 ? plural(count, "request") + " across " + plural(cards.count, "mission") : plural(cards.count, "mission")
     }
 
     private func columnHeader(_ column: WorkloadColumn, cards: [WorkloadCardItem], open: Bool) -> some View {
@@ -350,7 +350,7 @@ struct WorkloadCard<Actions: View>: View {
                         Text(section).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).help("Show session details")
+            }.buttonStyle(.plain).help("Show mission details")
                 .modifier(CardFocus(binding: focus, id: item.id))
                 .accessibilityLabel("Details for " + item.node.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -407,7 +407,7 @@ struct WorkloadActionRow: View {
                 if showsRemove, store.canRemove(item.node.id) {
                     Button("Remove") { confirmation.request(.remove(item.node.id)) }
                         .disabled(store.tuckError != nil)
-                        .accessibilityLabel("Remove " + item.node.title + " from Workload")
+                        .accessibilityLabel("Remove " + item.node.title + " from Missions")
                         .help("Confirm removal on this card")
                 }
             }
@@ -434,8 +434,8 @@ struct WorkloadInspector: View {
                     .focused($focused)
             }
             HStack {
-                Button("Previous session") { presentation.move(-1) }
-                Button("Next session") { presentation.move(1) }
+                Button("Previous mission") { presentation.move(-1) }
+                Button("Next mission") { presentation.move(1) }
                 Spacer(minLength: 0)
             }.buttonStyle(SecondaryButtonStyle())
             ScrollView {
@@ -452,7 +452,7 @@ struct WorkloadInspector: View {
                         }
                     }
                     detail("Source report", sourceReport)
-                    Text("Session report · " + Date(timeIntervalSince1970: item.node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened))
+                    Text("Mission report · " + Date(timeIntervalSince1970: item.node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened))
                         .pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
                     if let link = item.need?.link {
                         Link("Open source report", destination: link).buttonStyle(SecondaryButtonStyle())
@@ -470,7 +470,7 @@ struct WorkloadInspector: View {
             if !store.confirmation.cancel() { presentation.close() }
             return .handled
         }
-        .accessibilityLabel("Session inspector")
+        .accessibilityLabel("Mission inspector")
     }
 
     private var sourceReport: String {

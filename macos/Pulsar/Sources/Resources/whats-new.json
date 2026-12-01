@@ -1,4 +1,4 @@
 {
-  "id": "2026-12-01-no-header-logo",
-  "summary": "New: the header logo is gone, so the tabs have more room · one Reload button by Settings (Option-click reloads both) · each drone has its own voice, colour ring and bigger face · Settings has a Voices section."
+  "id": "2026-12-01-preload-missions",
+  "summary": "New: every pane and view loads when Pulsar starts and stays loaded, so switching tabs is instant · Workload is now called Missions."
 }

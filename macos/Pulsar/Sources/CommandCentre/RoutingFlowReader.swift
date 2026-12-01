@@ -81,7 +81,7 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
     }
 }
 
-/// Only called from the visible flow's task. Disk IO and JSON parsing stay on
+/// The retained flow polls from launch, including while hidden. Disk IO and JSON parsing stay on
 /// this actor, away from the main actor. No message bodies survive a read.
 actor RoutingFlowReader {
     static let shared = RoutingFlowReader()

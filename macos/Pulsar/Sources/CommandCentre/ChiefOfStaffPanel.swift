@@ -272,6 +272,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Public macOS 14 API: keep hidden, window-attached panes running.
+        config.preferences.inactiveSchedulingPolicy = .none
         // Inherit the app's appearance; claude.ai controls its own theme.
         let wv = PanelWebView(frame: .zero, configuration: config)
         wv.onReload = { [weak self] in self?.reloadPreservingDraft() }
@@ -608,7 +610,10 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         child.window.orderOut(nil)
     }
 
+    private(set) var navigationStartCount = 0
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        navigationStartCount += 1
         NSLog("[Pulsar] Orchestrator navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
         documentGeneration += 1
@@ -618,16 +623,16 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
-        if webView === self.webView { loading = false; needsReconnect = true }
+        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Orchestrator") }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
-        if webView === self.webView { loading = false; needsReconnect = true }
+        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Orchestrator") }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === self.webView { loading = false; needsReconnect = true }
+        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Orchestrator") }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -636,6 +641,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         loading = false
         pasteContextIfReady()
         hasFinishedInitialLoad = true
+        PulsarPerformance.preloadFinished("Orchestrator")
         Task { await refreshSignIn() }
     }
 }

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Workload", commandCentre = "Command Centre" }
+    enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Missions", commandCentre = "Command Centre" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
@@ -13,7 +13,11 @@ struct CommandCentreView: View {
     // when the Command Centre window opens; the selection is never persisted.
     static let showWaiting = Notification.Name("Pulsar.showWaiting")
     static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
-    @State private var tab = Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") ?? .chief
+    @StateObject private var selection = CommandCentreSelection()
+    private var tab: Tab {
+        get { selection.tab }
+        nonmutating set { selection.tab = newValue }
+    }
     @State private var showsSettings = false
     @State private var waitingRequest = 0
     @StateObject private var workload = WorkloadPresentation()
@@ -80,29 +84,45 @@ struct CommandCentreView: View {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
                     ZStack {
-                        ChiefOfStaffPanel(model: .shared)
-                            .environment(\.webPanelVisible, chiefVisible && !compactSlack && !compactDetail)
-                            .opacity(chiefVisible ? 1 : 0)
-                            .allowsHitTesting(chiefVisible)
-                            .accessibilityHidden(!chiefVisible)
-                        mainContent
+                        RetainedTabStack(selection: onboarding ? .chief : tab, orchestratorVisible: chiefVisible,
+                            orchestrator: ChiefOfStaffPanel(model: .shared)
+                                .environment(\.webPanelVisible, chiefVisible && !compactSlack && !compactDetail),
+                            missions: ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest)
+                                .onAppear { PulsarPerformance.preloadFinished("Missions") },
+                            centre: RoutingFlowView(store: store, open: openMission))
+                            .opacity(onboarding && !chiefVisible ? 0 : 1)
+                            .allowsHitTesting(!onboarding || chiefVisible)
+                            .accessibilityHidden(onboarding && !chiefVisible)
+                        // Setup overlays the retained tabs instead of replacing them.
+                        if onboarding {
+                            mainContent
+                        }
                     }
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: DesignTokens.Layout.minimumPane, maxWidth: .infinity, maxHeight: .infinity)
                     .frame(width: (onboarding && slackVisible) || compactDetail || compactSlack ? 0 : nil)
                     .clipped()
                     if slackVisible && !onboarding && !compactSlack { slackDivider }
                     SlackPanel(model: slack)
+                        .overlay(TabFrameProbe(tab: "Slack").allowsHitTesting(false))
                         .environment(\.webPanelVisible, slackVisible)
+                        // Keep a usable WebKit viewport even when the outer slot collapses.
+                        .frame(width: onboarding || compactSlack ? geometry.size.width : currentSlackWidth)
                         .frame(width: slackVisible ? (onboarding || compactSlack ? geometry.size.width : currentSlackWidth) : 0)
                         .opacity(slackVisible ? 1 : 0)
                         .allowsHitTesting(slackVisible)
                         .accessibilityHidden(!slackVisible)
                         .clipped()
-                    if inspectorVisible, let item = workload.selection {
+                    if let item = workload.selection {
                         WorkloadInspector(item: item, store: store, presentation: workload)
                             .frame(width: sideInspector ? DesignTokens.Layout.inspector : geometry.size.width - 16)
                             .padding(.vertical, DesignTokens.Space.sm)
                             .padding(.trailing, DesignTokens.Space.sm)
+                            .frame(width: inspectorVisible ? nil : 0)
+                            .opacity(inspectorVisible ? 1 : 0)
+                            .allowsHitTesting(inspectorVisible)
+                            .disabled(!inspectorVisible)
+                            .accessibilityHidden(!inspectorVisible)
+                            .clipped()
                     }
                 }
                 .coordinateSpace(name: "commandCentre")
@@ -119,13 +139,13 @@ struct CommandCentreView: View {
         .background(UnifiedToolbar(title: tab.rawValue,
             // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses
             // for flexible SwiftUI content and clipped the tabs.
-            navigation: AnyView(SegmentedNav(selection: $tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.commandCentre, "Command Centre", 0)
+            navigation: AnyView(SegmentedNav(selection: $selection.tab, items: [
+                (.chief, "Orchestrator", 0), (.programs, "Missions", store.snapshot.needsSessionCount), (.commandCentre, "Command Centre", 0)
             ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
         .background {
             Group {
                 Button("Orchestrator") { tab = .chief }.keyboardShortcut("1", modifiers: .command)
-                Button("Workload") { tab = .programs }.keyboardShortcut("2", modifiers: .command)
+                Button("Missions") { tab = .programs }.keyboardShortcut("2", modifiers: .command)
                 Button("Command Centre") { tab = .commandCentre }.keyboardShortcut("3", modifiers: .command)
                 Button("Toggle Slack", action: toggleSlack).keyboardShortcut("\\", modifiers: .command)
                 Button("Settings") { showsSettings = true }.keyboardShortcut(",", modifiers: .command)
@@ -172,11 +192,11 @@ struct CommandCentreView: View {
             tab = .chief
             if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }
         }
-        .onChange(of: tab) { _, area in
-            if area != .programs { workload.close() }
+        .onChange(of: tab) { _, _ in transferFocus() }
+        .onChange(of: slackVisible) { _, visible in
+            if visible { PulsarPerformance.beginSwitch("Slack") }
             transferFocus()
         }
-        .onChange(of: slackVisible) { _, _ in transferFocus() }
         .onChange(of: compactDetail) { _, _ in transferFocus() }
         .environment(viewModel)
         .task {
@@ -207,25 +227,18 @@ struct CommandCentreView: View {
                         .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
                 }
             }
-        } else {
-            switch tab {
-            case .chief: EmptyView()
-            case .programs:
-                if store.loading { SkeletonLayout(text: "Reading workload…") }
-                else { ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest) }
-            case .commandCentre:
-                RoutingFlowView(store: store, open: { node in
-                    tab = .programs
-                    let columns = ProgramsBoard.columns(snapshot: store.snapshot, tucked: store.isTucked)
-                    let cards = columns.first { $0.contains { $0.node.id == node.id } } ?? []
-                    let item = cards.first { $0.node.id == node.id } ?? WorkloadCardItem(node: node)
-                    workload.open(item, in: cards.isEmpty ? [item] : cards)
-                })
-            }
         }
 
     }
 
+
+    private func openMission(_ node: AgentNode) {
+        tab = .programs
+        let columns = ProgramsBoard.columns(snapshot: store.snapshot, tucked: store.isTucked)
+        let cards = columns.first { $0.contains { $0.node.id == node.id } } ?? []
+        let item = cards.first { $0.node.id == node.id } ?? WorkloadCardItem(node: node)
+        workload.open(item, in: cards.isEmpty ? [item] : cards)
+    }
 
     private var slackDivider: some View {
         let accent = DesignTokens.accent
@@ -253,7 +266,7 @@ struct CommandCentreView: View {
             }
             .contextMenu {
                 Button("Equal panes") { slackRatio = 0.5 }
-                Button("Wider Workload") { slackRatio = 0.33 }
+                Button("Wider Missions") { slackRatio = 0.33 }
                 Button("Wider Slack") { slackRatio = 0.67 }
             }
             .help("Drag to resize Slack, double-click for 50/50")
@@ -333,7 +346,7 @@ struct CommandCentreView: View {
             .contextMenu {
                 Button("Go to Slack home") { slack.goHome() }
                 Button("Equal panes") { slackRatio = 0.5 }
-                Button("Wider Workload") { slackRatio = 0.33 }
+                Button("Wider Missions") { slackRatio = 0.33 }
                 Button("Wider Slack") { slackRatio = 0.67 }
             }
             .help("Toggle Slack (⌘\\)")
@@ -603,12 +616,25 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         self.viewModel = viewModel
     }
 
+    /// Realise the hosting tree while ordered out. No activation or first-open dependency.
+    func preload() {
+        guard window == nil else { return }
+        let slackEnabled = UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true
+        PulsarPerformance.preloadStarted(slackEnabled: slackEnabled)
+        _ = ChiefOfStaffWebModel.shared
+        if slackEnabled { slack.preload() }
+        window = makeWindow()
+        window?.contentView?.layoutSubtreeIfNeeded()
+        window?.contentView?.displayIfNeeded()
+        PulsarPerformance.logPreloadMemory()
+    }
+
     func show(activate: Bool = true) {
         if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
             AppLedger.panel(surface: "slack", visible: true)
         }
-        let window = self.window ?? makeWindow()
-        self.window = window
+        preload()
+        guard let window else { return }
         // A menu-bar (accessory) app can't own a full-screen window or appear in
         // the Dock / ⌘-Tab, so become a regular app while the window is open.
         NSApp.setActivationPolicy(.regular)
@@ -659,7 +685,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         guard menu.item(withTitle: "View") == nil else { return }
         let item = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "View")
-        for (title, key) in [("Orchestrator", "1"), ("Workload", "2"), ("Command Centre", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r")] {
+        for (title, key) in [("Orchestrator", "1"), ("Missions", "2"), ("Command Centre", "3"), ("Slack", "\\"), ("Voice", ""), ("Settings", ","), ("Reload", "r")] {
             let command = NSMenuItem(title: title, action: #selector(navigate(_:)), keyEquivalent: key)
             command.keyEquivalentModifierMask = .command
             command.target = self

@@ -116,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
         }
         agentStore.start()
+        commandCentre.preload()
         DistributedNotificationCenter.default().addObserver(
             forName: AppDelegate.openCommandCentreNotification, object: nil, queue: .main
         ) { note in

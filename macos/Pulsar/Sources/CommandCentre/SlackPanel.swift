@@ -79,10 +79,28 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         return min(1, max(0.7, zoom))
     }
 
+    private var started = false
+
+    func preload() {
+        guard !started else { return }
+        // The lazy constructor starts enabled panes; enabling later starts the same instance.
+        let view = webView
+        guard !started else { return }
+        started = true
+        view.load(URLRequest(url: startURL))
+    }
+
+    private var startURL: URL {
+        UserDefaults.standard.string(forKey: Self.lastURLKey)
+            .flatMap(URL.init(string:)).flatMap { Self.isSlack($0) ? $0 : nil } ?? Self.home
+    }
+
     lazy var webView: WKWebView = {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: SlackWebModel.storeID)
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Public macOS 14 API: keep hidden, window-attached panes running.
+        config.preferences.inactiveSchedulingPolicy = .none
         // Inherit the app's appearance; Slack controls its own theme.
         let wv = PanelWebView(frame: .zero, configuration: config)
         wv.customUserAgent = Self.userAgent
@@ -91,9 +109,6 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = false
-        let start = UserDefaults.standard.string(forKey: Self.lastURLKey)
-            .flatMap(URL.init(string:))
-            .flatMap { Self.isSlack($0) ? $0 : nil } ?? Self.home
         config.websiteDataStore.httpCookieStore.add(self)
         titleObservation = wv.observe(\.title, options: [.new]) { [weak self] webView, _ in
             Task { @MainActor [weak self] in self?.updateTitle(webView) }
@@ -104,11 +119,17 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 self.showSignInHint = self.webView.url.map(Self.isSignInPage) ?? false
             }
         }
-        wv.load(URLRequest(url: start))
+        if !started && (UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true) {
+            started = true
+            wv.load(URLRequest(url: startURL))
+        }
         return wv
     }()
 
-    func goHome() { webView.load(URLRequest(url: Self.home)) }
+    func goHome() {
+        started = true
+        webView.load(URLRequest(url: Self.home))
+    }
 
     func refreshSignIn() async {
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
@@ -383,7 +404,10 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         sheet.sheetParent?.endSheet(sheet)
     }
 
+    private(set) var navigationStartCount = 0
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        navigationStartCount += 1
         NSLog("[Pulsar] Slack navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
         loading = true
@@ -392,7 +416,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
-        if webView === self.webView { loading = false; needsReconnect = true }
+        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Slack") }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -401,11 +425,11 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
               failed.map { ($0.host ?? "?") + "/" + $0.pathComponents.dropFirst().prefix(2).joined(separator: "/") } ?? "?",
               (error as NSError).code)
         guard (error as NSError).code != NSURLErrorCancelled else { return }
-        if webView === self.webView { loading = false; needsReconnect = true }
+        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Slack") }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === self.webView { loading = false; needsReconnect = true }
+        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Slack") }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -415,6 +439,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         updateTitle(webView)
         Task { await refreshSignIn() }
         hasFinishedInitialLoad = true
+        PulsarPerformance.preloadFinished("Slack")
         // Remember the client, and also a workspace's own sign-in page (e.g. an Enterprise
         // Grid org's), so a relaunch mid-sign-in starts on the right route instead of
         // Slack's generic "find your team". Never a page with a query string (flow tokens).
@@ -495,6 +520,7 @@ struct SlackWebView: NSViewRepresentable {
 
 struct SlackPanel: View {
     @ObservedObject var model: SlackWebModel
+    @Environment(\.webPanelVisible) private var visible
 
     var body: some View {
         VStack(spacing: 0) {
@@ -514,6 +540,9 @@ struct SlackPanel: View {
                 }
         }
         .background(DesignTokens.surface)
+        .onChange(of: visible, initial: true) { _, visible in
+            if visible { model.preload() }
+        }
     }
 }
 

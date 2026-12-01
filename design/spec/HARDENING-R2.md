@@ -34,7 +34,7 @@ A proposal card resolves its own proposal title, but every other request uses `n
 
 **Concrete fix:** bind a typed action to the particular request, including its source identity and actual instruction. Until questions/reviews have such an action, cut Accept from them and offer “Reply in chat” or “Open pull request.” Put one “Send proposal to Orchestrator” action on the proposal and deduplicate by that action's identity, not by whichever card displayed it. Read the proposal's meaningful instruction/evidence before authorizing it; its title alone is a weak execution contract. Keep unresolved work visible after handoff; a message sent is not a completed request.
 
-### R2-03 — block — Workload is still not lossless
+### R2-03 — block — Missions is still not lossless
 
 **Evidence:** `AgentMapStore.swift:139–177,191–196,420–425,471–520`; `WorkloadBoard.swift:37–47,86–98,150–151`; `SPEC.md:87`.
 
@@ -88,7 +88,7 @@ Hidden persistent webviews are removed from pointer and accessibility access, wh
 
 ### R2-09 — major — enabled text still fails contrast; status headings are artificially dimmed
 
-**Evidence:** `DesignTokens.swift:12,20–28`; `Components.swift:61–67`; `WorkloadBoard.swift:149–155,201–202`; both Workload screenshots.
+**Evidence:** `DesignTokens.swift:12,20–28`; `Components.swift:61–67`; `WorkloadBoard.swift:149–155,201–202`; both Missions screenshots.
 
 Calculated from the actual sRGB tokens and alpha composition: the selected light “Active” label (#6366F1 on its 8% tint over white) is **4.044670:1**; dark tertiary timestamps on a 6% filled card over #0A0A0B are **4.484812:1**. Both miss the specified 4.5:1. Light tertiary was repaired; dark card compositing was not. The primary white-on-#4F46E5 repair is sound.
 
@@ -96,7 +96,7 @@ Main column headings are disabled buttons solely because they are not foldable. 
 
 **Concrete fix:** introduce an accessible light accent-text token, such as #4F46E5, and use an opaque tertiary gray with comfortable margin in dark mode. Recalculate resolved card/chip/selected/hover backgrounds, not just white and black. Render nonfolding headers as text with explicit readable color, not disabled buttons. Keep true disabled actions distinguishable. Verify focused, inactive-window, Increase Contrast, and both appearance states using actual pixels.
 
-### R2-10 — major — the Workload surface spends attention on furniture instead of decisions
+### R2-10 — major — the Missions surface spends attention on furniture instead of decisions
 
 **Evidence:** screenshot pair `workload-*.jpg`; `WorkloadBoard.swift:183–218,247–258`; `Components.swift:91–123`; Orbit `app/page.tsx:439,573`.
 
@@ -118,7 +118,7 @@ The quiet state is a 28pt minimum-height HStack. Speech adds a 48pt portrait, 12
 
 The single-session Map is mostly empty space around a large portrait/title, a truncated session card, and the same session repeated in a side list. The “90 sessions · 1 firing · 1 stalled” line appears at both top and bottom; “1 active” and “Active sessions” repeat the visible subset again. The Canvas has no hit targets, and the supposedly equivalent list contains text only: neither opens the session, evidence, or inspector. The list omits last-hop time/direction and defaults unknown detail to “Working,” which implies a status not established by the data. VoiceOver gets that inert list while the entire visualization is hidden.
 
-**Concrete fix:** retain the approved ambient core and real-hop weighting, but cut duplicate statistics and redundant decorative labels. Make the session list the useful foundation: stable buttons/links, actual status or “Status unavailable,” last activity/hop time and direction, and access to the same details as Workload. Add stable native node controls if the diagram earns its space. Adapt or collapse the 220pt side list at small widths. If the constellation cannot beat that list at identifying a routed session and opening its evidence, cut the constellation while retaining the routing list.
+**Concrete fix:** retain the approved ambient core and real-hop weighting, but cut duplicate statistics and redundant decorative labels. Make the session list the useful foundation: stable buttons/links, actual status or “Status unavailable,” last activity/hop time and direction, and access to the same details as Missions. Add stable native node controls if the diagram earns its space. Adapt or collapse the 220pt side list at small widths. If the constellation cannot beat that list at identifying a routed session and opening its evidence, cut the constellation while retaining the routing list.
 
 ### R2-13 — major — visibility pausing exists, but rendering and polling have no bounded budget
 
@@ -134,7 +134,7 @@ The remaining cost is substantial by construction: a requested 60Hz full Canvas 
 
 **Evidence:** `AgentMapStore.swift:324–342,726–735,776–781`; `CommandCentreView.swift:93–96`; `WorkloadBoard.swift:139–170`; `RoutingFlowReader.swift:242–274`; `RoutingFlowView.swift:23–28`.
 
-The store replaces its last snapshot wholesale. An unavailable directory becomes an empty filename list, and unreadable records are silently skipped, so partial source failure can reduce counts without a stale/error indication. A top-level error replaces Workload with a full error surface rather than retaining known requests. A genuine zero or unmatched filter leaves headings/blank space without explaining it. The Map clears a transcript-failure reason whenever any targets remain, concealing the difference between active sessions and known routing history.
+The store replaces its last snapshot wholesale. An unavailable directory becomes an empty filename list, and unreadable records are silently skipped, so partial source failure can reduce counts without a stale/error indication. A top-level error replaces Missions with a full error surface rather than retaining known requests. A genuine zero or unmatched filter leaves headings/blank space without explaining it. The Map clears a transcript-failure reason whenever any targets remain, concealing the difference between active sessions and known routing history.
 
 **Concrete fix:** retain the last good snapshot and timestamp while refreshing. Distinguish unavailable source, partial read, no sessions, nothing waiting, and no filter matches; show a compact reason and targeted Retry/Setup/Clear filter action. Preserve inspectable evidence and selection during a transient failure, and mark old data stale instead of silently shrinking the inbox. Show Map routing freshness separately from running-session membership. Announce meaningful loading/error transitions once for assistive technology.
 
@@ -160,7 +160,7 @@ Detail is 360pt instead of the specified 420pt; the segmented accent underline a
 2. **R2-02:** bind Accept to the exact typed request/action; cut it from unrelated questions/reviews and deduplicate the underlying action.
 3. **R2-03:** build the lossless canonical request collection before tree collapsing/limits; derive all inbox counts and navigation from it.
 4. **R2-04:** coordinate Chat/navigation/Accept, preserve drafts, require exact payload/document identity, and qualify readback honestly.
-5. **R2-06/R2-07:** make Workload/detail responsive and genuinely nonmodal; remove click shields and restore visible focus.
+5. **R2-06/R2-07:** make Missions/detail responsive and genuinely nonmodal; remove click shields and restore visible focus.
 6. **R2-05:** make Undo independent of card visibility; keep queued sends cancellable and distinguish no-send from unknown outcomes.
 7. **R2-08:** finish native keyboard/VoiceOver semantics, hidden-webview focus transfer, and focused-panel reload behavior.
 8. **R2-09:** repair enabled accent/tertiary contrast and replace disabled-button status headings with readable text.

@@ -248,7 +248,7 @@ struct CommandCentreConfig: Sendable {
     /// Minutes without activity mid-turn before a session counts as stalled.
     var stalledAfterMinutes: Double = 10
     /// Optional links from a program's session id to the user's own tracker
-    /// (Linear, Notion, Jira…). Shown on the Workload board; nothing is synced.
+    /// (Linear, Notion, Jira…). Shown on the Missions board; nothing is synced.
     var programLinks: [String: String] = [:]
 
     static var url: URL {
@@ -854,7 +854,7 @@ final class AgentMapStore: ObservableObject {
         removalCount = removalGroup.count
         if removalGroup.isEmpty {
             removalTask?.cancel(); removalTask = nil
-            activity.record(id: removalActivityID, kind: "Remove", title: "Workload", outcome: "Removal cleared · session active again")
+            activity.record(id: removalActivityID, kind: "Remove", title: "Missions", outcome: "Removal cleared · session active again")
         }
     }
 
@@ -1015,7 +1015,7 @@ final class AgentMapStore: ObservableObject {
         }
         loading = false
         if previousReason != snapshot.staleReason || wasLoading {
-            let message = snapshot.staleReason ?? (snapshot.requestNodes.isEmpty ? "No sessions found" : "Workload updated")
+            let message = snapshot.staleReason ?? (snapshot.requestNodes.isEmpty ? "No sessions found" : "Missions updated")
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                 userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }

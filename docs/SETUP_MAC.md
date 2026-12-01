@@ -184,7 +184,55 @@ Slack and claude.ai appear as their normal web apps; for dark mode in Slack, tur
 
 Leave these environment variables unset in normal use. They are temporary process overrides, never saved as preferences:
 
-- `PULSAR_CC_TAB="Command Centre"` (or `Workload` / `Orchestrator`) selects the initial Command Centre tab.
-- `PULSAR_CC_FIXTURE=8` substitutes public screenshot sessions with titles `Session 1` through `Session 8` and status `Running`. `PULSAR_MAP_FIXTURE` remains a compatible alias. Accepts 0–100, `8x3` for eight sessions with three children each, and named `drones1`, `drones3`, `two-sessions` and `traffic` fixtures. Command Centre, Workload and the speaking strip share the data. These opt-in flags work in release builds and are never persisted. The canvas shows Orchestrator → core only, with no You node.
+- `PULSAR_CC_TAB="Command Centre"` (or `Missions` / `Orchestrator`) selects the initial Command Centre tab.
+- `PULSAR_CC_FIXTURE=8` substitutes public screenshot sessions with titles `Session 1` through `Session 8` and status `Running`. `PULSAR_MAP_FIXTURE` remains a compatible alias. Accepts 0–100, `8x3` for eight sessions with three children each, and named `drones1`, `drones3`, `two-sessions` and `traffic` fixtures. Command Centre, Missions and the speaking strip share the data. These opt-in flags work in release builds and are never persisted. The canvas shows Orchestrator → core only, with no You node.
 - `PULSAR_APPEARANCE=light` or `dark` overrides appearance.
 - Debug builds also accept the distributed notification `team.yourorbit.Pulsar.debugAppearance`, with object `light`, `dark` or `system`, to switch the running app and both web panels live. `system` clears the app override. For example: `swift -e 'import Foundation; DistributedNotificationCenter.default().postNotificationName(Notification.Name("team.yourorbit.Pulsar.debugAppearance"), object: "dark", userInfo: nil, deliverImmediately: true)'`. No reload is needed.
+
+
+## Preload and tab performance
+
+At launch, Pulsar builds the retained Command Centre window while it is ordered
+out. Orchestrator and enabled Slack begin loading independently of the selected
+tab. Missions and Command Centre stay mounted, and routing refreshes every three
+seconds even while the window is closed. Opening or changing tabs reveals the
+cached native snapshot immediately; subsequent snapshots update it in place.
+The same web views stay attached to the window with nonzero viewport sizes.
+Their public `WKPreferences.inactiveSchedulingPolicy` is `.none` (macOS 14+).
+There is no private suspension API or automatic reload on reveal. WebKit process
+termination still requires the existing explicit reconnect action.
+
+Launch the built app executable with the opt-in environment variable:
+
+```sh
+PULSAR_PERF_LOG=1 /Applications/Pulsar.app/Contents/MacOS/Pulsar 2>&1 | tee /tmp/pulsar-perf.log
+```
+
+Quit any running instance first. Select each tab with ⌘1, ⌘2 and ⌘3, then toggle
+Slack with ⌘\. Search stderr (or Console.app) for `[PulsarPerf]`:
+
+- `tab=Missions first_frame_ms=… switch=…` measures from selection mutation to
+  the first AppKit display pass of the selected pane's marker and its Core
+  Animation transaction completion. Each switch has a unique ID. This measures
+  the first rendered host frame, including cached web content; it does not wait
+  for a network navigation or claim a GPU presentation timestamp.
+- `preload=mounted app_resident_bytes=…` records the app's resident memory after
+  building the hidden view hierarchy. `preload=loaded app_resident_bytes=…`
+  records it after Missions mounts, routing completes its first read, and the
+  enabled web panes finish or fail their initial navigation. A stalled network
+  load delays the latter log. Memory is app-process RSS; WebKit helper processes
+  have separate resident memory, visible in Activity Monitor.
+
+These measurements are compiled into all builds and emit only with
+`PULSAR_PERF_LOG=1`. `PreloadTests` mounts both web panes in an ordered-out window,
+switches tabs 60 times, toggles Slack, and reopens the window. It asserts exactly
+two web-view creations, zero added navigation-delegate starts, and no native-pane
+unmounts. The additional offline HTML/draft test uses the repository's existing
+`PULSAR_WEBKIT_TESTS=1` opt-in because WebKit helper processes need macOS service
+access outside a restricted execution sandbox. It also verifies both pages finish
+loading before opening the window and drafts survive every reveal. Neither test
+needs a network connection. From `macos/Pulsar`:
+
+```sh
+CLANG_MODULE_CACHE_PATH=$PWD/.build/clang-cache PULSAR_WEBKIT_TESTS=1 PULSAR_PERF_LOG=1 swift test --build-system native --disable-sandbox --filter PreloadTests
+```

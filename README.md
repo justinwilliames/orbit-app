@@ -145,7 +145,7 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   `/pulsar-workspace` skill. Your Orchestrator session runs it, files both seats in a 🛰️ section, asks which areas
   you want, and creates those sections with Claude's own tools.
 - **Orchestrator** (the default once set up): the embedded chat and front door for session context.
-- **Workload**: sessions in columns by state. **Waiting on you** collects questions, blocks,
+- **Missions**: sessions in columns by state. **Waiting on you** collects questions, blocks,
   proposals and open PRs, with a session count, kind icons, Chat and Accept.
 - **Command Centre** (⌘3): the Orchestrator sits above the transparent Orbit core, with active session cards around it. Cards require a readable title and status from a real session file, including nested and worktree sessions. A session is active while running or when its own transcript or `lastActivityAt` changed within ten minutes. Scheduled routine runs, retired, archived and tucked sessions stay out. Bright comets show confirmed delivered/queued messages; ambient packets are illustrative. Sending to an idle session alone does not make it active.
 - **Home** is hidden unless the `feature.home` UserDefaults flag is enabled.
@@ -164,7 +164,7 @@ Slack and claude.ai appear as their normal web apps; for dark mode in Slack, tur
 
 Reload: the round arrow left of Settings reloads the pane you're using; Option-click reloads both panes. It spins while a pane loads.
 
-Keyboard: when Slack or the Orchestrator panel has focus, every shortcut goes to the page first, except ⌘R, which always reloads the panel. Pulsar's other shortcuts work only when the page leaves them alone: ⌘1 Orchestrator, ⌘2 Workload, ⌘3 Command Centre, ⌘\\ Slack panel, ⌘, Settings, ⌘⇧Z undo queued actions. Slack's published shortcut list has no shortcut that hides the left sidebar, so ⌘⇧D does not toggle it here. In the panel, drag the sidebar's edge to resize it, or right-click the sidebar to show icons only.
+Keyboard: when Slack or the Orchestrator panel has focus, every shortcut goes to the page first, except ⌘R, which always reloads the panel. Pulsar's other shortcuts work only when the page leaves them alone: ⌘1 Orchestrator, ⌘2 Missions, ⌘3 Command Centre, ⌘\\ Slack panel, ⌘, Settings, ⌘⇧Z undo queued actions. Slack's published shortcut list has no shortcut that hides the left sidebar, so ⌘⇧D does not toggle it here. In the panel, drag the sidebar's edge to resize it, or right-click the sidebar to show icons only.
 
 For public screenshot data, set `PULSAR_CC_TAB="Command Centre"` and `PULSAR_CC_FIXTURE=8x3` (eight sessions with three children each). `PULSAR_MAP_FIXTURE` remains a supported alias. Fixtures are opt-in and never persisted.
 

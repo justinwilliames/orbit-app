@@ -102,7 +102,7 @@ native full screen) and back to menu-bar-only when it closes.
   commit user data: the repo is public.
 - State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`
   with the orchestrator's drone; at most once a minute per session.
-- **Workload → Waiting on you** is the single inbox for questions, blocks, proposals and PRs, with Chat and Accept.
+- **Missions → Waiting on you** is the single inbox for questions, blocks, proposals and PRs, with Chat and Accept.
 - **Home** is gated by `feature.home` (default false); its readers and watchers stay off while hidden.
 - **Command Centre** (⌘3) shows readable real sessions that are running now or whose own transcript writes / `lastActivityAt` fall within ten minutes. A routing hop alone never activates a session. Only delivered/queued SendMessage results create outbound hops; unresolved ids are dropped. All scheduled routine runs, retired, archived and tucked sessions are excluded.
 - The command layer is Orchestrator → transparent Orbit core, with one centred straight link and an Orchestrator keep-out circle. There is no You node or core text label; the core retains its accessibility label. Both core and toolbar use the original transparent 1024px `orbit-icon-white.png`, template-tinted to `textPrimary` in light mode and white as-is in dark, without a plate or clip.

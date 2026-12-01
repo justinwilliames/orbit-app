@@ -9,25 +9,18 @@ struct RoutingFlowView: View {
     @State private var snapshot = RoutingFlowSnapshot()
     @State private var mounted = false
     @State private var windowVisible = false
-    @State private var loading = true
 
     private var visible: Bool { mounted && windowVisible }
 
     var body: some View {
-        Group {
-            if loading { SurfaceLoading(message: "Reading routing…") }
-            else {
-                CommandCentreConstellation(snapshot: snapshot.includingDrones(store.snapshot), metadata: store.snapshot, visible: visible, open: open)
-            }
-        }
+        CommandCentreConstellation(snapshot: snapshot.includingDrones(store.snapshot), metadata: store.snapshot, visible: visible, open: open)
         .background(FlowWindowVisibility { windowVisible = $0 })
         .onAppear { mounted = true }
         .onDisappear { mounted = false }
-        .task(id: visible) { await poll() }
+        .task { await poll() }
     }
 
     private func poll() async {
-        guard visible else { return }
         while !Task.isCancelled {
             let next: RoutingFlowSnapshot
             if let fixture = CommandCentreFixture.snapshot() {
@@ -37,15 +30,14 @@ struct RoutingFlowView: View {
             }
             guard !Task.isCancelled else { return }
             if snapshot != next { snapshot = next }
-            loading = false
+            PulsarPerformance.preloadFinished("Command Centre")
             do { try await Task<Never, Never>.sleep(nanoseconds: 3_000_000_000) }
             catch { return }
         }
     }
 }
 
-/// Closing or minimizing the retained Command Centre window also stops polling.
-/// Occlusion notifications restart it when the window becomes visible again.
+/// Window visibility gates animation only; the retained snapshot keeps refreshing.
 private struct FlowWindowVisibility: NSViewRepresentable {
     var changed: (Bool) -> Void
 

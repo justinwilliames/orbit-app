@@ -45,7 +45,7 @@ final class CommandCentrePolishTests: XCTestCase {
         XCTAssertEqual(columns.flatMap { $0 }.count, 1)
         XCTAssertEqual(card.id, n.id)
         XCTAssertEqual(card.summary, "Proposed a new session: Newest proposal")
-        XCTAssertEqual(ProgramsBoard.countLabel(columns[0]), "3 requests across 1 session")
+        XCTAssertEqual(ProgramsBoard.countLabel(columns[0]), "3 requests across 1 mission")
         XCTAssertEqual(snapshot.needsSessionCount, 1)
         XCTAssertEqual(Set(card.requestItems.compactMap(\.need).map(\.id)), Set(snapshot.requests.map(\.id)))
         XCTAssertEqual(card.requestItems.map(\.suggestion), ["Full newest instruction", "", "Full old instruction"])
@@ -144,7 +144,7 @@ final class RedesignFoundationTests: XCTestCase {
     func testNavigationMeasuresLabelsAndBadgeWithoutCompression() {
         func width(_ count: Int) -> CGFloat {
             let host = NSHostingView(rootView: SegmentedNav(selection: .constant(1), items: [
-                (0, "Orchestrator", 0), (1, "Workload", count), (2, "Command Centre", 0)
+                (0, "Orchestrator", 0), (1, "Missions", count), (2, "Command Centre", 0)
             ]))
             return host.fittingSize.width
         }
@@ -163,7 +163,7 @@ final class RedesignFoundationTests: XCTestCase {
         window.contentView = NSHostingView(rootView: DesignTokens.surface.frame(minWidth: 640, minHeight: 520))
         let coordinator = UnifiedToolbar.Coordinator()
         coordinator.views = [
-            AnyView(SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Command Centre", 0)])),
+            AnyView(SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Missions", 128), (2, "Command Centre", 0)])),
             AnyView(HStack(spacing: DesignTokens.Space.xs) {
                 Button {} label: { HStack { Icon(.volume2); Text("Voice") } }.buttonStyle(SecondaryButtonStyle())
                 Button {} label: { Icon(.messagesSquare) }.buttonStyle(SecondaryButtonStyle())
@@ -183,7 +183,7 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertLessThanOrEqual(navRect.maxX, 640)
         let previousWidth = navigation.frame.width
         coordinator.views[0] = AnyView(SegmentedNav(selection: .constant(1), items: [
-            (0, "Orchestrator", 0), (1, "Workload", 9999), (2, "Command Centre", 0)
+            (0, "Orchestrator", 0), (1, "Missions", 9999), (2, "Command Centre", 0)
         ]))
         coordinator.install(on: window)
         try await Task.sleep(for: .milliseconds(50))
@@ -232,7 +232,7 @@ final class RedesignFoundationTests: XCTestCase {
             section: "📁 Example section")
         for appearance in [ColorScheme.light, .dark] {
             let fixture = VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
-                SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Workload", 128), (2, "Command Centre", 0)])
+                SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Missions", 128), (2, "Command Centre", 0)])
                 WorkloadCard(item: item, selected: false, open: {}) {
                     HStack(spacing: DesignTokens.Space.sm) {
                         Button("Chat") {}.buttonStyle(SecondaryButtonStyle())
@@ -589,7 +589,7 @@ final class FourPolishTests: XCTestCase {
         XCTAssertEqual(Set(running.map(\.id)), Set(moving.map(\.node.id)))
         XCTAssertEqual(running.count, fixture.activeScope(tucked: tucked).filter { $0.state == .running }.count)
         XCTAssertEqual(SpeakingStripStatus.label(activeCount: running.count, speakingDrone: nil), "2 active")
-        XCTAssertEqual(ProgramsBoard.countLabel([moving[0]]), "1 session")
+        XCTAssertEqual(ProgramsBoard.countLabel([moving[0]]), "1 mission")
     }
 
     func testCommandCentreCardsStayInsideAndNeverOverlapAtSplitWindowWidths() {
