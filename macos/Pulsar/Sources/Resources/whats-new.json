@@ -1,4 +1,4 @@
 {
-  "id": "2026-12-01-hotfix-live",
-  "summary": "New: Missions shows your real work, with what's waiting on you first · every session can speak again (Settings → Voices) · the agent bar lists every live session with its helpers nested and named · newest line on top with times · cleaner scrollbars · no more windows popping up."
+  "id": "2026-12-01-missions-live-faces",
+  "summary": "Fixed: Missions cards show only the agents working on that mission right now. The Orchestrator's own helpers no longer appear on every card it routed."
 }

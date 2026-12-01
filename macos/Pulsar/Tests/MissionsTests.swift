@@ -14,6 +14,25 @@ final class MissionsTests: XCTestCase {
     private func live(_ id: String, parent: String? = nil, title: String = "Build workspace", age: TimeInterval = 0) -> LiveSession {
         LiveSession(id: id, parentId: parent, title: title, state: .tool, status: "Building the archive", startedAt: now.addingTimeInterval(-500), lastActivityAt: now.addingTimeInterval(-age))
     }
+    func testCardShowsOnlyLiveAgentsNeverEarlierOnes() {
+        // The mission's own worker session plus its sub-agents: 2 live, 3 finished long ago.
+        let rows = [ask("work", "Archive export: zip", owner: "worker")]
+        let sessions = [live("worker", age: 30), live("worker/agent-a", parent: "worker", age: 60),
+                        live("worker/agent-old1", parent: "worker", age: 3600),
+                        live("worker/agent-old2", parent: "worker", age: 7200),
+                        live("earlier-worker", age: 86400)]
+        let card = board(rows + [ask("work-2", "Archive export: tidy", owner: "earlier-worker")], sessions: sessions)
+            .missions.first { $0.title.lowercased().hasPrefix("archive export") }
+        XCTAssertEqual(card?.liveSessions.map(\.id).sorted(), ["worker", "worker/agent-a"])
+    }
+    func testSeatOwnedMissionDoesNotBorrowTheSeatsAgents() {
+        // The Orchestrator seat owns the ask as its router; its own agents work on other things.
+        let rows = [ask("routed", "Partner reply: draft", status: "Waiting on you to send", owner: "seat")]
+        let sessions = [live("seat", age: 5), live("seat/agent-x", parent: "seat", age: 5)]
+        let card = board(rows, sessions: sessions, excluded: ["seat"]).missions.first
+        XCTAssertEqual(card?.column, .waiting)
+        XCTAssertEqual(card?.liveSessions.count, 0)
+    }
     func testRunningTableDatesHeadersAndTimeline() throws {
         let text = """
         # Requests

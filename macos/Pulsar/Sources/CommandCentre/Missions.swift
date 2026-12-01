@@ -288,14 +288,21 @@ enum MissionEngine {
             guard !mission.history.isEmpty else { return nil }
             let ids = Set(mission.sessionIDs.map(alias))
             let titles = Set(mission.history.compactMap(\.ownerTitle).map { MissionParser.clean($0).lowercased() })
-            let owners = live.sessions.filter { !$0.isExcluded }.filter { row in
+            // A seat (the Orchestrator) owns many asks as their router, not as the worker, so it and
+            // its sub-agents never become a mission's faces by ownership; only explicit session links
+            // and non-seat owners do. Cards show agents that are live now, never earlier ones.
+            let seatIDs = seats
+            let owners = live.sessions.filter { !$0.isExcluded && !([$0.id, $0.cliSessionId].compactMap { $0 }.map(alias).contains { seatIDs.contains($0) }) }.filter { row in
                 ids.contains(alias(row.id)) || row.cliSessionId.map { ids.contains(alias($0)) } == true
                     || titles.contains(MissionParser.clean(row.title).lowercased())
             }
             var linkedIDs = Set(owners.map(\.id))
             // Follow descendants as well as the owner, including nested sub-agents.
             for _ in 0..<live.sessions.count {
-                let children = live.sessions.filter { $0.parentId.map { linkedIDs.contains($0) } == true }
+                let children = live.sessions.filter { child in
+                    child.parentId.map { linkedIDs.contains($0) } == true
+                        && !([child.id, child.cliSessionId].compactMap { $0 }.map(alias).contains { seatIDs.contains($0) })
+                }
                 let previous = linkedIDs.count
                 linkedIDs.formUnion(children.map(\.id))
                 if previous == linkedIDs.count { break }
