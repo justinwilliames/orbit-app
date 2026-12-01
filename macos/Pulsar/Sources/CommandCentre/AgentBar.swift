@@ -140,11 +140,12 @@ struct AgentBar: View {
                 .padding(.horizontal, 12)
             OverlayScrollView {
                 TimelineView(.periodic(from: .now, by: 30)) { clock in
-                    VStack(alignment: .leading, spacing: 8) {
+                    // Lazy, so only on-screen rows are built however many sessions are live.
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(.secondary) }
                         ForEach(sessions.snapshot.rows(collapsed: collapsedSessions)) { row in
                             let depth = sessions.snapshot.depth(of: row)
-                            let hasChildren = sessions.snapshot.live.contains { $0.parentId == row.id }
+                            let hasChildren = sessions.snapshot.parentIDs.contains(row.id)
                             HStack(alignment: .center, spacing: 4) {
                                 if hasChildren {
                                     Button {

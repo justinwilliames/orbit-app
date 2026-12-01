@@ -55,6 +55,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
 struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     var sessions: [LiveSession] = []
     var live: [LiveSession] { sessions.filter(\.live) }
+    /// Ids of live sessions that have live children, for O(1) lookups in long lists.
+    var parentIDs: Set<String> { Set(live.compactMap(\.parentId)) }
     var rows: [LiveSession] { rows(collapsed: []) }
     func rows(collapsed: Set<String>) -> [LiveSession] {
         let active = live.sorted {
@@ -469,16 +471,25 @@ actor LiveSessions {
 
     private func parse(_ data: Data, id: String, now: Date) {
         guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], var row = sessions[id] else { return }
-        let timestamp = min(Self.date(raw["timestamp"]) ?? now, now)
+        // A line without its own timestamp (summaries, metadata) says nothing about WHEN the
+        // session was active. Treating it as "now" made every recent transcript look live at
+        // launch (1 Dec 2026: 558 historical sessions flooded the bar and pinned the CPU).
+        // The file's modification time already covers liveness.
+        let stamped = Self.date(raw["timestamp"])
+        let timestamp = min(stamped ?? now, now)
         // Old prefixes and replayed records cannot undo a newer hook end/start edge.
         guard timestamp >= (signalAt[id] ?? .distantPast) else { return }
         let message = raw["message"] as? [String: Any] ?? [:]
         let type = raw["type"] as? String ?? ""
         let role = message["role"] as? String ?? type
         guard ["assistant", "user", "session_end", "result"].contains(role) || type == "session_end" else { return }
-        signalAt[id] = timestamp
-        if row.lastActivityAt == .distantPast { row.startedAt = timestamp }
-        row.lastActivityAt = max(row.lastActivityAt, timestamp)
+        // Only a line carrying its own time counts as activity; untimed lines still change state
+        // (an end record ends the session) but never make an old session look live.
+        if stamped != nil {
+            signalAt[id] = timestamp
+            if row.lastActivityAt == .distantPast { row.startedAt = timestamp }
+            row.lastActivityAt = max(row.lastActivityAt, timestamp)
+        }
         if let category = raw["agent"] as? String, DroneRegistry.drones.contains(where: { $0.category == category }) { row.droneCategory = category }
         let blocks = message["content"] as? [[String: Any]] ?? []
         if type == "session_end" || type == "result" {

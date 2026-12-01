@@ -122,6 +122,24 @@ final class LiveSessionsTests: XCTestCase {
         await engine.stop()
     }
 
+    func testOldTranscriptsWithUntimedLinesAreNotLiveAtLaunch() async throws {
+        // 1 Dec 2026: lines with no timestamp were stamped "now" during the launch backfill,
+        // so every recent transcript looked live and hundreds of rows flooded the bar.
+        let writer = Writer(); defer { writer.clean() }
+        let old = Date().addingTimeInterval(-3 * 3600)
+        try writer.append(tool: "Read", now: old)
+        let handle = try FileHandle(forWritingTo: writer.transcript)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(#"{"type":"summary","summary":"Earlier work"}"#.utf8 + [10]))
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: writer.transcript.path)
+        let engine = LiveSessions(home: writer.home)
+        await engine.start()
+        let snapshot = await engine.snapshot()
+        XCTAssertTrue(snapshot.live.isEmpty, "an old transcript must not become live at launch")
+        await engine.stop()
+    }
+
     func testIdleDeadlinePublishesRemovalWithoutPolling() async throws {
         let writer = Writer(); defer { writer.clean() }
         let activity = Date().addingTimeInterval(-599.7)
@@ -303,5 +321,19 @@ final class LiveSessionsTests: XCTestCase {
         XCTAssertTrue(routes.contains("router.get(\"/sessions\")"))
         XCTAssertTrue(routes.contains("DaemonAuthMiddleware(port: port)"))
         XCTAssertTrue(routes.contains("ssePayload(event: \"sessions\""))
+    }
+}
+
+/// Opt-in, local only: runs the live layer over this Mac's real sessions and prints the live set size.
+final class LiveLayerAudit: XCTestCase {
+    func testPrintLive() async throws {
+        guard ProcessInfo.processInfo.environment["PULSAR_LIVE_LAYER_AUDIT"] == "1" else { throw XCTSkip("Set PULSAR_LIVE_LAYER_AUDIT=1.") }
+        let engine = LiveSessions()
+        let start = Date()
+        await engine.refresh()
+        let snapshot = await engine.snapshot()
+        print("LAUDIT refresh_s", String(format: "%.2f", Date().timeIntervalSince(start)), "all", snapshot.sessions.count, "live", snapshot.live.count,
+              "live_top", snapshot.live.filter { $0.parentId == nil }.count, "live_sub", snapshot.live.filter { $0.parentId != nil }.count)
+        for row in snapshot.live.prefix(20) { print("LAUDIT  -", row.parentId == nil ? "S" : "  sub", row.title.prefix(40), row.state) }
     }
 }
