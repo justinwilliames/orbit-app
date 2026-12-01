@@ -21,6 +21,21 @@ final class PermissionCardTests: XCTestCase {
         return try XCTUnwrap(center.pending.first)
     }
     @MainActor
+    func testRequestPreservesAccountBeforeLiveSessionDiscovery() throws {
+        let home = try home(), center = PermissionCenter(home: home)
+        var body = try XCTUnwrap(JSONSerialization.jsonObject(with: request(home)) as? [String: Any])
+        body["account"] = "Work"
+        let id = try XCTUnwrap(center.enqueue(JSONSerialization.data(withJSONObject: body), completion: { _ in }))
+        let prompt = try XCTUnwrap(center.pending.first)
+        XCTAssertEqual(prompt.account, "Work")
+        XCTAssertEqual(prompt.session, "permission-fixture")
+        XCTAssertEqual(prompt.tool, "Bash")
+        XCTAssertEqual(prompt.command, "echo READY")
+        XCTAssertEqual(prompt.project, home.path)
+        center.withdraw(id)
+    }
+
+    @MainActor
     func testAllowDenyTimeoutAndFeed() async throws {
         for choice in [PermissionCenter.Choice.once, .deny] {
             let home = try home(), center = PermissionCenter(home: home)
@@ -194,10 +209,10 @@ final class PermissionCardTests: XCTestCase {
                 try response.write(to: home.appendingPathComponent("daemon-response.json"), options: .atomic)
             }
             let start = Date(), prompt = try await waitForCard(center)
-            // Both production surfaces use PermissionCard and the same pending array.
+            // Chat links to the single decision surface in Needs you.
             let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = NSHostingView(rootView: HStack {
-                PermissionCards(center: center)
+                PermissionSummary(center: center)
                 AnswerInboxView(inbox: AnswerInbox(outbox: InboxOutbox(home: home)), permissions: center)
             })
             window.contentView?.layoutSubtreeIfNeeded()

@@ -38,11 +38,14 @@ struct MenuBarLabel: View {
     @ObservedObject private var connection = ClaudeConnection.shared
     @ObservedObject private var sessions = LiveSessionStore.shared
     @ObservedObject private var permissions = PermissionCenter.shared
+    @ObservedObject private var recovery = StallRecoveryService.shared
+    @ObservedObject private var watch = ModelWatchService.shared
+    @ObservedObject private var systemHealth = SystemHealthModel.shared
     @ObservedObject private var talk = VoiceChatService.shared.talk
     @ObservedObject var meeting = MeetingAutoMute.shared
 
     var body: some View {
-        let needs = inbox.snapshot.attentionCount(sessions.snapshot) + permissions.unrepresentedCount(in: sessions.snapshot)
+        let needs = inbox.snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count, hasProposal: watch.proposal != nil, healthCount: systemHealth.snapshot.alerts.count, snoozed: inbox.snoozed)
         HStack(spacing: 3) {
             if talk.isListening {
                 Image(systemName: "mic.fill").accessibilityLabel("Listening")
@@ -55,7 +58,7 @@ struct MenuBarLabel: View {
             } else {
                 BrandMark(size: 18).opacity(viewModel.isMuted ? 0.4 : 1)
             }
-            if inbox.unavailable { Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption) }
+            if inbox.unavailable && needs == 0 { Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption) }
             else if needs > 0 { Label("\(needs)", systemImage: "hand.raised.fill").monospacedDigit().foregroundStyle(DesignTokens.warning).accessibilityLabel("Waiting on you: \(needs)") }
         }
     }

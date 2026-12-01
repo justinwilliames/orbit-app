@@ -9,8 +9,8 @@ final class CommandCentreLayerTests: XCTestCase {
             for count in [1, 3, 8] {
                 let targets = (0..<count).map { SessionSource(id: "fixture-\($0)") }
                 let geometry = CommandCentreGeometry(size: size, targets: targets, hops: [])
-                XCTAssertEqual(geometry.routes.count, count)
-                XCTAssertEqual(geometry.packets.count, count)
+                XCTAssertEqual(geometry.routes.count, geometry.points.count)
+                XCTAssertEqual(geometry.packets.count, geometry.points.count)
                 XCTAssertEqual(geometry.orchestrator.x, geometry.centre.x)
                 XCTAssertEqual(geometry.topNodeFrames.count, 1)
                 XCTAssertEqual(geometry.keepOuts.count, 1)
@@ -35,9 +35,9 @@ final class CommandCentreLayerTests: XCTestCase {
 
     @MainActor
     func testCompactSectionCardsAndUncompressedCornerControls() throws {
-        let source = SessionSource(id: "section", title: "A long session title that must truncate",
+        let source = SessionSource(id: "section", title: "A long session title that wraps",
                                    section: "🧪 Research", sectionColor: "#8B5CF6")
-        let card = CommandCentreSessionCard(source: source, status: "Working on a long status report", size: CGSize(width: 156, height: 56))
+        let card = CommandCentreSessionCard(source: source, status: "Working on a long status report", size: CGSize(width: 240, height: 132))
         XCTAssertEqual(card.sectionEmoji, "🧪")
         XCTAssertEqual(card.sectionAccent, Color(hex: "#8B5CF6"))
         XCTAssertNil(CommandCentreSessionCard(source: SessionSource(id: "unknown"), status: "Working", size: card.size).sectionAccent)
@@ -375,7 +375,11 @@ extension CommandCentreLayerTests {
                 XCTAssertEqual(topology.children.values.flatMap { $0 }.count, count * subs)
                 for size in [CGSize(width: 636, height: 600), CGSize(width: 640, height: 600), CGSize(width: 960, height: 600), CGSize(width: 1200, height: 800)] {
                     let geometry = CommandCentreGeometry(size: size, targets: topology.targets, hops: [], children: topology.children, drones: fixture.drones)
-                    XCTAssertEqual(geometry.satellites.count, count * subs, "\(size) / \(count)x\(subs)")
+                    let missing = count * subs - geometry.satellites.reduce(0) { $0 + $1.sessionIDs.count }
+                    if geometry.points.count < count || missing > 0 {
+                        XCTAssertTrue(CommandCentreCardLayout.requiresList(size: size, visible: geometry.points.count, total: count, unmappedChildren: missing))
+                    }
+                    XCTAssertEqual(CommandCentreGeometry.canvasSize(size, children: topology.children), size, "Graphs must fit their module")
                     for (index, satellite) in geometry.satellites.enumerated() {
                         XCTAssertTrue(geometry.bounds.contains(satellite.frame))
                         for card in geometry.cardFrames { XCTAssertFalse(card.intersects(satellite.frame)) }
@@ -402,7 +406,7 @@ extension CommandCentreLayerTests {
     func testSatelliteOverflowAndChildDroneAttribution() async throws {
         let fixture = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8x7"]))
         let topology = CommandCentreSessionTopology(snapshot: await CommandCentreFixture.flow(fixture), metadata: fixture)
-        let geometry = CommandCentreGeometry(size: CGSize(width: 640, height: 600), targets: topology.targets, hops: [], children: topology.children)
+        let geometry = CommandCentreGeometry(size: CGSize(width: 2200, height: 1600), targets: topology.targets, hops: [], children: topology.children)
         XCTAssertEqual(geometry.satellites.count, 40)
         XCTAssertEqual(geometry.satellites.filter { $0.overflow == 3 }.count, 8)
         let child = try XCTUnwrap(geometry.satellites.first { $0.overflow == 0 })
@@ -485,7 +489,7 @@ extension CommandCentreLayerTests {
     func testCardsHaveEqualAngularSpacingAndAmbientPacketsReachEveryChild() async throws {
         let fixture = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8x3"]))
         let topology = CommandCentreSessionTopology(snapshot: await CommandCentreFixture.flow(fixture), metadata: fixture)
-        for size in [CGSize(width: 636, height: 600), CGSize(width: 1200, height: 800)] {
+        for size in [CGSize(width: 2200, height: 1600)] {
             let geometry = CommandCentreGeometry(size: size, targets: topology.targets, hops: [], children: topology.children)
             let angles = geometry.points.map { point -> Double in
                 let angle = atan2(point.y - geometry.centre.y, point.x - geometry.centre.x) * 180 / .pi
@@ -506,7 +510,7 @@ extension CommandCentreLayerTests {
     func testSatelliteAndDroneOrbitsRemainInsideReservedSpace() async throws {
         let fixture = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8x4"]))
         let topology = CommandCentreSessionTopology(snapshot: await CommandCentreFixture.flow(fixture), metadata: fixture)
-        let geometry = CommandCentreGeometry(size: CGSize(width: 640, height: 600), targets: topology.targets, hops: [],
+        let geometry = CommandCentreGeometry(size: CGSize(width: 2200, height: 1600), targets: topology.targets, hops: [],
                                    children: topology.children, drones: fixture.drones)
         let swarm = CommandCentreSwarmLayout(geometry: geometry, targets: topology.targets,
                                    flights: fixture.drones.map { .init(drone: $0, started: 0) })
@@ -676,12 +680,12 @@ extension CommandCentreLayerTests {
                        Set(snapshot.targets.map(\.id)))
     }
 
-    func testSharedTitlePrefixesExposeDistinguishingSuffixes() {
+    func testSharedTitlePrefixesPreserveCompleteSessionIdentities() {
         let sources = [SessionSource(id: "a", title: "Pulsar session implementation review refresh"),
                        SessionSource(id: "b", title: "Pulsar session implementation SMS webhook")]
         let labels = CommandCentreTitles.labels(for: sources)
-        XCTAssertEqual(labels["a"], "…review refresh")
-        XCTAssertEqual(labels["b"], "…SMS webhook")
+        XCTAssertEqual(labels["a"], sources[0].label)
+        XCTAssertEqual(labels["b"], sources[1].label)
         XCTAssertNotEqual(labels["a"], labels["b"])
         XCTAssertEqual(CommandCentreTitles.labels(for: [sources[0]])["a"], sources[0].title)
         let duplicates = CommandCentreTitles.labels(for: [sources[0], SessionSource(id: "c", title: sources[0].title)])
@@ -690,8 +694,8 @@ extension CommandCentreLayerTests {
         let longWord = String(repeating: "shared", count: 10)
         let similar = CommandCentreTitles.labels(for: [SessionSource(id: "a", title: longWord + " review refresh"),
                                                       SessionSource(id: "b", title: longWord + " SMS webhook")])
-        XCTAssertEqual(similar["a"], "…review refresh")
-        XCTAssertEqual(similar["b"], "…SMS webhook")
+        XCTAssertEqual(similar["a"], longWord + " review refresh")
+        XCTAssertEqual(similar["b"], longWord + " SMS webhook")
         let numbered = CommandCentreTitles.labels(for: (0..<12).map {
             SessionSource(id: "session-\($0)", title: "Session \($0) with a two-line descriptive title")
         })
@@ -702,7 +706,7 @@ extension CommandCentreLayerTests {
             }
         }
         let projectLabels = CommandCentreTitles.labels(for: projects)
-        XCTAssertEqual(Set(projectLabels.values.map { String($0.prefix(12)) }).count, 4)
+        XCTAssertEqual(Set(projectLabels.values), Set(projects.map(\.label)))
     }
 
     func testBrandMarkNeverLoadsOpaqueOrbitIcon() throws {

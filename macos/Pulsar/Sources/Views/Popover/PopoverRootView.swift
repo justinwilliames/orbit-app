@@ -60,6 +60,9 @@ struct PopoverRootView: View {
     @ObservedObject private var inbox = AnswerInbox.shared
     @ObservedObject private var sessions = LiveSessionStore.shared
     @ObservedObject private var permissions = PermissionCenter.shared
+    @ObservedObject private var recovery = StallRecoveryService.shared
+    @ObservedObject private var watch = ModelWatchService.shared
+    @ObservedObject private var systemHealth = SystemHealthModel.shared
     @ObservedObject private var health = DaemonHealth.shared
     @State private var selectedTab: DashboardTab
 
@@ -94,9 +97,10 @@ struct PopoverRootView: View {
             VoiceChatMenuItem()
             switch selectedTab {
             case .inbox:
-                if inbox.unavailable { Label("Needs you · Unavailable", systemImage: "exclamationmark.circle") }
+                let needs = inbox.snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count, hasProposal: watch.proposal != nil, healthCount: systemHealth.snapshot.alerts.count, snoozed: inbox.snoozed)
+                if inbox.unavailable && needs == 0 { Label("Needs you · Unavailable", systemImage: "exclamationmark.circle") }
                 else {
-                    Label("Needs you · \(inbox.snapshot.attentionCount(sessions.snapshot) + permissions.unrepresentedCount(in: sessions.snapshot))", systemImage: "hand.raised.fill")
+                    Label("Needs you · \(needs)", systemImage: "hand.raised.fill")
                         .font(.headline).foregroundStyle(DesignTokens.warning)
                 }
                 AnswerInboxView(compact: true, initialAskID: initialAskID, previewInitiallyExpanded: previewInitiallyExpanded)

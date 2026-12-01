@@ -33,6 +33,7 @@ final class NativeChatModel: ObservableObject {
     @Published private(set) var queued: [String] = []
     @Published private(set) var status = "Ready"
     @Published private(set) var phoneURL: URL?
+    var transportDiagnostic: String { remoteControlStatus == "Phone access unavailable" ? "Phone transport unavailable; chat uses stream-json fallback." : remoteControlStatus }
     @Published private(set) var remoteControlStatus = "Connecting phone access…"
     @Published private(set) var sessionID: String?
     @Published private(set) var tools: [String] = []
@@ -87,10 +88,11 @@ final class NativeChatModel: ObservableObject {
 
     deinit { reader?.cancel() }
 
-    func installUISnapshot(_ value: [ChatEntry]) {
+    func installUISnapshot(_ value: [ChatEntry], phoneUnavailable: Bool = false) {
         precondition(UISnapshotMode.enabled)
         newConversation()
         entries = value; status = "Ready"; draft = ""; busy = false
+        if phoneUnavailable { remoteControlStatus = "Phone access unavailable" }
     }
     func openLink(_ url: URL, title: String = "Artifact") {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
@@ -143,7 +145,7 @@ final class NativeChatModel: ObservableObject {
         do {
             if !connected {
                 decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines(); generation = UUID()
-                phoneURL = nil; remoteControlStatus = transport is ChatRemoteTransport ? "Connecting phone access…" : "Phone unavailable · stream-json fallback"
+                phoneURL = nil; remoteControlStatus = transport is ChatRemoteTransport ? "Connecting phone access…" : "Phone access unavailable"
                 let token = generation
                 let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: sessionID, session: processSessionID, cwd: cwd), cwd: cwd)
                 connected = true
@@ -158,7 +160,7 @@ final class NativeChatModel: ObservableObject {
                         case .session(let id): self.sessionID = id
                         case .remoteControl(let url): self.phoneURL = url; self.remoteControlStatus = "On your phone"
                         case .fallback:
-                            self.phoneURL = nil; self.remoteControlStatus = "Phone unavailable · stream-json fallback"
+                            self.phoneURL = nil; self.remoteControlStatus = "Phone access unavailable"
                             if let text = self.pendingUser { self.entries.append(ChatEntry(kind: .user, text: text)); self.addArtifacts(text); self.pendingUser = nil }
                         case .transcript(let data): self.receiveTranscript(data)
                         }
@@ -340,10 +342,16 @@ final class NativeChatModel: ObservableObject {
     private func addArtifacts(_ text: String, title: String? = nil, requireTerminator: Bool = false) {
         for url in ChatArtifactURL.detect(text, requireTerminator: requireTerminator) {
             let identity = ChatArtifactURL.identity(url)
+            let markdown = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\("# + NSRegularExpression.escapedPattern(for: url.absoluteString) + #"\)"#)
+            let match = markdown?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+            let linkTitle = match.flatMap { Range($0.range(at: 1), in: text).map { String(text[$0]) } }
+            let discoveredTitle = title ?? linkTitle
             if let index = entries.firstIndex(where: { $0.kind == .artifact && $0.url.flatMap(ChatArtifactURL.identity) == identity }) {
-                if let title { entries[index].text = title; entries[index].artifactTitleProvided = true }
+                if let discoveredTitle, title != nil || !entries[index].artifactTitleProvided {
+                    entries[index].text = discoveredTitle; entries[index].artifactTitleProvided = true
+                }
             } else {
-                entries.append(ChatEntry(kind: .artifact, text: title ?? "Artifact", url: url, artifactTitleProvided: title != nil))
+                entries.append(ChatEntry(kind: .artifact, text: discoveredTitle ?? "Artifact", url: url, artifactTitleProvided: discoveredTitle != nil))
             }
         }
     }
@@ -357,7 +365,7 @@ final class NativeChatModel: ObservableObject {
             return
         }
         guard permissionIDs[id] == nil else { return }
-        let body: [String: Any] = ["session": sessionID ?? processSessionID, "name": "Orchestrator", "cwd": cwd.path,
+        let body: [String: Any] = ["session": sessionID ?? processSessionID, "name": "Orchestrator", "cwd": cwd.path, "account": account.name,
                                    "tool_name": tool, "input": input, "can_allow_once": request["can_allow_once"] as? Bool ?? true]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return }
         let token = generation

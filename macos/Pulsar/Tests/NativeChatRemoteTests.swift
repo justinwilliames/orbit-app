@@ -236,7 +236,7 @@ final class NativeChatRemoteTests: XCTestCase {
         let sessionIndex = try XCTUnwrap(terminal.arguments.firstIndex(of: "--session-id"))
         XCTAssertEqual(fallback.arguments, ChatWire.arguments(resume: nil, session: terminal.arguments[sessionIndex + 1], cwd: URL(fileURLWithPath: try ChatWorkspace.realPath(ChatWorkspace(home: root).directory)), home: root))
         XCTAssertEqual(fallback.writes, [try ChatWire.user("Fallback fixture")])
-        try await waitUntil { model.remoteControlStatus.contains("fallback") }
+        try await waitUntil { model.remoteControlStatus == "Phone access unavailable" }
         XCTAssertNil(model.phoneURL)
         XCTAssertEqual(model.entries.filter { $0.kind == .user }.map(\.text), ["Fallback fixture"])
         fallback.continuation?.yield(.bytes(try ChatWire.line(["type": "result", "session_id": "fixture-resume"])))
@@ -285,7 +285,7 @@ final class NativeChatRemoteTests: XCTestCase {
         defer { model.disconnect() }
         model.draft = "Fallback over real pipes"; model.sendDraft()
         try await waitUntil { model.entries.contains { $0.text == "Fallback answer" } && !model.busy }
-        XCTAssertTrue(model.remoteControlStatus.contains("fallback"))
+        XCTAssertTrue(model.remoteControlStatus == "Phone access unavailable")
         XCTAssertNil(model.phoneURL)
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("fallback.jsonl")), try ChatWire.user("Fallback over real pipes"))
     }

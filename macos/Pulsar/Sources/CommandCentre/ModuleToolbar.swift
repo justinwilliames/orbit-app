@@ -134,7 +134,7 @@ struct ModuleToolbar: NSViewRepresentable {
         func install(on window: NSWindow) {
             guard toolbar == nil else { return }
             let bar = NSToolbar(identifier: "Pulsar.modules")
-            bar.delegate = self; bar.displayMode = .iconAndLabel; bar.allowsUserCustomization = false
+            bar.delegate = self; bar.displayMode = .iconOnly; bar.allowsUserCustomization = false
             toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
             window.title = "Pulsar"; window.titleVisibility = .visible
         }
@@ -146,20 +146,60 @@ struct ModuleToolbar: NSViewRepresentable {
             item.label = ["Voice", "Modules", "Layout", "Settings"][index]
             item.paletteLabel = item.label; item.toolTip = item.label
             if index == 1 || index == 2 {
-                let popup = NSPopUpButton(frame: CGRect(x: 0, y: 0, width: index == 2 ? 154 : 100, height: 28), pullsDown: true)
+                let popup = ModuleToolbarPopup(frame: CGRect(x: 0, y: 0, width: index == 2 ? 154 : 100, height: 28), pullsDown: true)
+                popup.controlTitle = index == 2 ? "Layout" : "+ Modules"
+                popup.contentTintColor = .labelColor
                 popup.addItem(withTitle: index == 2 ? "Layout" : "+ Modules")
                 let menu = popup.menu!
                 menu.title = index == 2 ? "Layout popup" : "Modules popup"
                 actions.populate(menu)
                 menu.delegate = actions
                 popup.setAccessibilityLabel(index == 2 ? "Layout presets" : "Restore modules")
+                for menuItem in popup.itemArray {
+                    menuItem.attributedTitle = NSAttributedString(string: menuItem.title, attributes: [.foregroundColor: NSColor.labelColor])
+                }
                 item.view = popup
             } else {
-                let button = NSButton(title: item.label, image: NSImage(systemSymbolName: index == 0 ? "speaker.wave.2" : "gearshape", accessibilityDescription: item.label)!, target: actions, action: index == 0 ? #selector(ModuleMenu.toggleVoice) : #selector(ModuleMenu.openSettings))
+                let button = ModuleToolbarButton(title: item.label, image: NSImage(systemSymbolName: index == 0 ? "speaker.wave.2" : "gearshape", accessibilityDescription: item.label)!, target: actions, action: index == 0 ? #selector(ModuleMenu.toggleVoice) : #selector(ModuleMenu.openSettings))
+                button.contentTintColor = .labelColor
+                button.attributedTitle = NSAttributedString(string: item.label, attributes: [.foregroundColor: NSColor.labelColor, .font: NSFont.systemFont(ofSize: 13, weight: .medium)])
                 button.bezelStyle = NSButton.BezelStyle.texturedRounded; button.frame.size = CGSize(width: 90, height: 28)
                 item.view = button
             }
             return item
         }
+    }
+}
+
+/// Custom toolbar views keep enabled labels legible even when AppKit dims an inactive
+/// title bar. Native button/menu tracking, keyboard handling and accessibility remain intact.
+private enum ModuleToolbarDrawing {
+    static func draw(title: String, symbol: NSImage?, popup: Bool, in bounds: CGRect, enabled: Bool, pressed: Bool) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+        (pressed ? NSColor.selectedControlColor : NSColor.controlBackgroundColor).setFill(); shape.fill()
+        NSColor.separatorColor.setStroke(); shape.lineWidth = 1; shape.stroke()
+        let color = enabled ? NSColor.labelColor : NSColor.disabledControlTextColor
+        let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 13, weight: .medium)]
+        let textSize = (title as NSString).size(withAttributes: attributes)
+        let leading: CGFloat = symbol == nil ? 10 : 28
+        if let symbol {
+            let tinted = symbol.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color])) ?? symbol
+            tinted.draw(in: CGRect(x: 9, y: bounds.midY - 7, width: 14, height: 14))
+        }
+        (title as NSString).draw(at: CGPoint(x: leading, y: bounds.midY - textSize.height / 2), withAttributes: attributes)
+        if popup, let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color])) {
+            chevron.draw(in: CGRect(x: bounds.maxX - 17, y: bounds.midY - 4, width: 9, height: 8))
+        }
+    }
+}
+private final class ModuleToolbarButton: NSButton {
+    override func draw(_ dirtyRect: NSRect) {
+        ModuleToolbarDrawing.draw(title: title, symbol: image, popup: false, in: bounds, enabled: isEnabled, pressed: isHighlighted)
+    }
+}
+private final class ModuleToolbarPopup: NSPopUpButton {
+    var controlTitle = ""
+    override func draw(_ dirtyRect: NSRect) {
+        ModuleToolbarDrawing.draw(title: controlTitle, symbol: nil, popup: true, in: bounds, enabled: isEnabled, pressed: isHighlighted)
     }
 }

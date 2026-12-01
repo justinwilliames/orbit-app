@@ -166,9 +166,17 @@ struct InboxSnapshot: Equatable, Sendable {
     func waitingSessions(_ live: LiveSessionsSnapshot) -> [LiveSession] {
         live.rows.filter { $0.state == .waiting_on_user }
     }
-    func attentionCount(_ live: LiveSessionsSnapshot) -> Int {
-        needsYou.count + waitingSessions(live).filter { !waiting(local: $0.id, cli: $0.cliSessionId) }.count
+    func attentionCount(_ live: LiveSessionsSnapshot, permissions: [PermissionPrompt] = [], recoveryCount: Int = 0,
+                        hasProposal: Bool = false, healthCount: Int = 0, snoozed: [String: Date] = [:], now: Date = Date()) -> Int {
+        let asks = needsYou.filter { (snoozed[$0.id] ?? .distantPast) <= now }.count
+        let waits = waitingSessions(live).filter { row in
+            !waiting(local: row.id, cli: row.cliSessionId) && !permissions.contains {
+                $0.session == row.id || $0.session == row.cliSessionId || ($0.cliSession != nil && $0.cliSession == row.cliSessionId)
+            }
+        }.count
+        return asks + waits + permissions.count + recoveryCount + (hasProposal ? 1 : 0) + healthCount
     }
+
     func waiting(local: String?, cli: String?) -> Bool {
         needsYou.contains { ask in
             (local != nil && ask.target.session_local_id == local) || (cli != nil && ask.target.cli_session_id == cli)

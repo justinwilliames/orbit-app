@@ -17,19 +17,43 @@ struct SettingsView: View {
     enum StatusKind { case ok, error, info }
 
     var body: some View {
-        TabView(selection: $windowAction.section) {
+        VStack(alignment: .leading, spacing: 12) {
+        Text("Settings").font(.title2.bold())
+        Picker("Section", selection: $windowAction.section) {
+            Text("General").tag(SettingsSection.general)
+            Text("Accounts").tag(SettingsSection.accounts)
+            Text("Models").tag(SettingsSection.providers)
+            Text("Voice").tag(SettingsSection.voice)
+            Text("Panels").tag(SettingsSection.panels)
+            Text("Setup").tag(SettingsSection.setup)
+            Text("Advanced").tag(SettingsSection.advanced)
+        }.pickerStyle(.segmented).labelsHidden()
+        sectionContent
+        }
+        .font(.system(size: 13))
+        .buttonStyle(SecondaryButtonStyle())
+        .padding(16)
+        .task { await viewModel.loadSettings() }
+    }
+
+    @ViewBuilder private var sectionContent: some View {
+        switch windowAction.section {
+        case .general:
             Form {
                 UserPhotoSection()
                 ClaudeConnectionView()
                 SessionLauncherSettings()
                 CheckForUpdatesView(updater: updater)
-            }.formStyle(.grouped).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsSection.general)
+            }.formStyle(.grouped)
+        case .accounts:
             Form {
                 ClaudeAccountsView()
-            }.formStyle(.grouped).tabItem { Label("Accounts", systemImage: "person.crop.circle") }.tag(SettingsSection.accounts)
+            }.formStyle(.grouped)
+        case .providers:
             Form {
                 ProviderSettingsView()
-            }.formStyle(.grouped).tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsSection.providers)
+            }.formStyle(.grouped)
+        case .voice:
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Voice health").font(.headline)
@@ -50,7 +74,8 @@ struct SettingsView: View {
                     personaSection
                     statusBanner
                 }.padding(16)
-            }.tabItem { Label("Voice", systemImage: "speaker.wave.2") }.tag(SettingsSection.voice)
+            }
+        case .panels:
             Form {
                 Section("Workspace") {
                     Text("Move or swap modules by dragging their headers. Restore hidden modules from View or + Modules.")
@@ -58,7 +83,8 @@ struct SettingsView: View {
                 }
                 Section("Web panels") { ModulePanelSettings(slack: .shared) }
                 MissionSettingsView()
-            }.formStyle(.grouped).tabItem { Label("Panels", systemImage: "rectangle.split.3x1") }.tag(SettingsSection.panels)
+            }.formStyle(.grouped)
+        case .setup:
             VStack(spacing: 0) {
                 SetupView(model: workspaceSetup, store: store, slack: .shared,
                     openPulsarTeam: { ModuleLayoutStore.shared.reveal(.chat); AppDelegate.shared?.openCommandCentre() },
@@ -75,15 +101,12 @@ struct SettingsView: View {
                 }.padding(12)
                 Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
-            }.tabItem { Label("Setup", systemImage: "checklist") }.tag(SettingsSection.setup)
+            }
+        case .advanced:
             Form {
                 NativeChatSettingsView()
-            }.formStyle(.grouped).tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }.tag(SettingsSection.advanced)
+            }.formStyle(.grouped)
         }
-        .font(.system(size: 13))
-        .buttonStyle(SecondaryButtonStyle())
-        .padding(16)
-        .task { await viewModel.loadSettings() }
     }
 
     // MARK: - Kokoro (opt-in on-device neural voice)

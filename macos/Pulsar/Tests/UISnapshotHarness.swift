@@ -230,12 +230,12 @@ final class UISnapshotHarness: XCTestCase {
             while previews.previews[card.url!] == nil && Date() < deadline { try await SafeSleep.sleep(.milliseconds(50)) }
             try await settle(window)
             try await capture(window, surface: "chat-artifact-card", size: size,
-                fixture: previews.previews[card.url!]?.image == nil ? "Artifact stream fixture; icon fallback; WebKit unavailable; no network" : "Artifact stream fixture; local placeholder thumbnail; no account or network")
+                fixture: previews.previews[card.url!]?.image == nil ? "Artifact stream fixture; icon fallback; WebKit unavailable; no network" : "Artifact stream fixture; native offline placeholder thumbnail; no account or network")
             dispose(window)
             model.openLink(try XCTUnwrap(card.url), title: card.text)
             let expanded = try await mount(NativeChatView(model: model, previews: previews), size: size)
             try await capture(expanded, surface: "chat-artifact-expanded", size: size,
-                fixture: "same fixture URL; expanded in-app sheet; local placeholder page")
+                fixture: "same fixture URL; expanded in-app sheet; disclosed native offline placeholder")
             dispose(expanded)
             model.closeLink()
         }
@@ -441,19 +441,19 @@ final class UISnapshotHarness: XCTestCase {
                 let size = CGSize(width: 800, height: 800)
                 let view = label == "claude" ? AnyView(ChiefOfStaffPanel(model: .shared)) : AnyView(SlackPanel(model: slack))
                 let window = try await mount(view, size: size)
-                try await capture(window, surface: "web-\(label)", size: size, fixture: "ephemeral local grey-block page: \(label == "claude" ? "claude.ai content" : "Slack content")")
+                try await capture(window, surface: "web-\(label)", size: size, fixture: "disclosed native offline placeholder: \(label == "claude" ? "claude.ai content" : "Slack content")")
                 dispose(window)
                 let popupSize = framedSize(content: CGSize(width: 480, height: 640))
                 let web = label == "claude" ? try XCTUnwrap(ChiefOfStaffWebModel.shared.webView) : slack.webView
                 let popup = try await mount(WebSignInSheet(webView: web, close: {}), size: popupSize, titled: true)
                 try await capture(popup, surface: "web-\(label)-sign-in-sheet", size: popupSize,
-                    fixture: "shipping native Close header; ephemeral neutral local HTML")
+                    fixture: "shipping native Close header; native offline placeholder; no WebKit page loaded")
                 dispose(popup)
                 let setupSize = CGSize(width: DesignTokens.Layout.setupWidth, height: DesignTokens.Layout.minimumWindow)
                 let setupPanel = try await mount(SetupWebPanelSheet(selected: label == "claude" ? .team : .slack,
                     slack: slack, back: {}), size: setupSize)
                 try await capture(setupPanel, surface: "settings-web-\(label)", size: setupSize,
-                    fixture: "shipping Back to setup sheet; ephemeral neutral local HTML")
+                    fixture: "shipping Back to setup sheet; native offline placeholder; no WebKit page loaded")
                 dispose(setupPanel)
             }
         }
@@ -530,13 +530,34 @@ final class UISnapshotHarness: XCTestCase {
             modules.toggleCollapse(.cast)
             try await settle(window)
             try await capture(window, surface: "modules-native-cast", size: size, fixture: "Cast + transcript opened in its existing column")
+            let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
+            let missionModule = try XCTUnwrap(workspace.modules[.missions])
+            let castModule = try XCTUnwrap(workspace.modules[.cast])
+            XCTAssertFalse(missionModule.frame.intersects(castModule.frame), "Missions and Cast must have independent bounds")
+            let decisionScroll = try XCTUnwrap(descendants(missionModule.content).compactMap { $0 as? NSScrollView }
+                .max { ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0) })
+            if let document = decisionScroll.documentView {
+                let end = max(0, document.bounds.height - decisionScroll.contentView.bounds.height)
+                decisionScroll.contentView.scroll(to: CGPoint(x: 0, y: document.isFlipped ? end : 0))
+                decisionScroll.reflectScrolledClipView(decisionScroll.contentView)
+                try await settle(window)
+                try await capture(window, surface: "cast-decisions-end", size: size,
+                    fixture: "Independent Missions scroll at bottom while Cast stays expanded; keyboard test answers every ask")
+            }
+            let originalSessions = LiveSessionStore.shared.snapshot
+            var wrappedSessions = originalSessions
+            if let index = wrappedSessions.sessions.firstIndex(where: { $0.parentId == nil }) {
+                wrappedSessions.sessions[index].title = "Garden planner spring review"
+            }
+            LiveSessionStore.shared.installUISnapshot(wrappedSessions)
             modules.expand(.map)
             try await settle(window)
-            let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
             XCTAssertEqual(workspace.modules[.map]?.frame, workspace.bounds.insetBy(dx: 8, dy: 8))
-            try await capture(window, surface: "modules-native-expanded-map", size: size, fixture: "Same retained native map expanded")
+            try await capture(window, surface: "modules-native-expanded-map", size: size,
+                fixture: "Same retained native map expanded; Garden planner spring review wraps across two title lines")
             modules.expand(nil)
             dispose(window)
+            LiveSessionStore.shared.installUISnapshot(originalSessions)
             let updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
             let settingsSize = framedSize(content: CGSize(width: 760, height: 680))
             for (section, name) in [(SettingsSection.general, "general"), (.accounts, "accounts"), (.voice, "voice-push-to-talk"), (.providers, "models-providers"), (.panels, "panels"), (.setup, "setup"), (.advanced, "advanced")] {
@@ -583,6 +604,7 @@ final class UISnapshotHarness: XCTestCase {
             let needs = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
             try await capture(needs, surface: "missions-recovery", size: size, fixture: "Spinning detection card + Stuck card; Slack hidden; no process or CLI actions")
             dispose(needs)
+            try await captureAttentionBadge("recovery", expected: 2, vm: vm, store: store)
             recovery.installUISnapshot([])
 
             let review = RoutingReview(home: UISnapshotMode.isolatedHome.appendingPathComponent("model-watch-fixture"))
@@ -595,27 +617,31 @@ final class UISnapshotHarness: XCTestCase {
             let apply = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
             try await capture(apply, surface: "missions-model-watch-apply", size: size, fixture: "Read-only generated routing proposal; Slack hidden; Apply never clicked")
             dispose(apply)
+            try await captureAttentionBadge("model-watch", expected: 1, vm: vm, store: store)
             watch.installUISnapshot(nil)
 
             let artifact = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/artifact-stream.jsonl")
             let chat = NativeChatModel.shared
-            chat.installUISnapshot([])
+            chat.installUISnapshot([], phoneUnavailable: true)
             chat.receive(try Data(contentsOf: artifact))
             permissions.installUISnapshot([PermissionPrompt(id: "sample-permission", session: "fixture-0", name: "Sample permission request",
                 tool: "Read", command: "/sample/workspace", project: "/sample", input: Data("{}".utf8), hosted: true)])
             modules.apply(.default); modules.hide(.slack)
             let inline = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
-            try await capture(inline, surface: "cli-chat-artifact-permission", size: size, fixture: "CLI artifact stream; inline Sample overview card; permission above chat; Slack hidden")
+            try await capture(inline, surface: "cli-chat-artifact-permission", size: size, fixture: "CLI artifact stream; inline Sample overview card; decision in Needs you; linked summary below stable chat header; Slack hidden")
             let workspace = try XCTUnwrap(descendants(inline.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
             let chatModule = try XCTUnwrap(workspace.modules[.chat])
             let chatText = Self.visibleText(in: inline, roots: [chatModule])
-            try Self.validateExpectedContent(chatText, surface: "cli-chat-artifact-permission")
-            XCTAssertLessThan(try XCTUnwrap(chatText.range(of: "allow once")).lowerBound,
-                              try XCTUnwrap(chatText.range(of: "sample overview")).lowerBound)
+            XCTAssertTrue(chatText.contains("permission:"), chatText)
+            XCTAssertTrue(chatText.contains("review in needs you"), chatText)
+            XCTAssertFalse(chatText.contains("allow once"), "Full permission decisions belong only in Needs you")
+            XCTAssertFalse(chatText.contains("always allow"))
+            XCTAssertTrue(chatText.contains("sample overview"), chatText)
             dispose(inline)
             let waiting = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
             try await capture(waiting, surface: "missions-permission-waiting", size: size, fixture: "Permission card inside Missions module; Slack hidden; no approval sent")
             dispose(waiting)
+            try await captureAttentionBadge("permission", expected: 1, vm: vm, store: store)
             permissions.installUISnapshot([])
 
             meeting.update(MeetingSignals(microphone: true))
@@ -627,7 +653,16 @@ final class UISnapshotHarness: XCTestCase {
         }
     }
 
-    /// This branch has Connect to Claude, not a separate CLI connection wizard.
+    private func captureAttentionBadge(_ state: String, expected: Int, vm: DashboardViewModel, store: AgentMapStore) async throws {
+        let size = CGSize(width: 360, height: 44)
+        let window = try await mount(MenuBarLabel(viewModel: vm, store: store), size: size)
+        XCTAssertTrue(Self.visibleText(in: window).contains("\(expected)"))
+        try await capture(window, surface: "menubar-badge-" + state, size: size,
+            fixture: "Same actionable " + state + " cards as Missions; expected attention count \(expected)")
+        dispose(window)
+    }
+
+    /// Both connection states use the same Claude Code onboarding step.
     /// The fake runner supplies the result of the CLI probe; no Process is launched.
     private struct FakeCLIRunner {
         let connected: Bool
@@ -974,6 +1009,8 @@ final class UISnapshotHarness: XCTestCase {
                 XCTFail("Local WebKit page unavailable for \(name); host must allow WebKit helper services. No substitute PNG written.")
                 return
             }
+            let domText = try await web.evaluateJavaScript("document.body.innerText") as? String ?? ""
+            content += " " + domText.lowercased()
             let webImage = try await web.takeSnapshot(configuration: nil)
             let sx = size.width / view.bounds.width, sy = size.height / view.bounds.height
             let y = view.isFlipped ? view.bounds.height - rect.maxY : rect.minY
@@ -1024,13 +1061,14 @@ final class UISnapshotHarness: XCTestCase {
     static func validateExpectedContent(_ text: String, surface: String) throws {
         var expected: [String] = []
         if surface.hasSuffix("-live") { expected = ["orchestrator"] }
-        else if surface == "modules-native-expanded-map" { expected = ["live map", "session map", "session", "agent"] }
+        else if surface == "modules-native-expanded-map" { expected = ["live map", "last successful update", "session", "agent"] }
+        else if surface == "cast-decisions-end" { expected = ["missions", "needs you", "cast + transcript", "live map", "parked"] }
         else if surface.hasPrefix("modules-native") {
-            expected = ["needs you · missions", "live map", "which sample palette", "session map"]
+            expected = ["missions", "live map", "which sample palette", "last successful update"]
             if surface.hasPrefix("modules-native-preset-") { expected += ["orchestrator", "review the sample plan", "send"] }
         }
         else if surface.hasPrefix("modules-") {
-            expected = ["needs you · missions", "orchestrator", "live map", "slack", "which sample palette", "session map", "review the sample plan", "send"]
+            expected = ["missions", "orchestrator", "live map", "slack", "which sample palette", "last successful update", "review the sample plan", "send"]
         }
         else if surface.hasPrefix("settings-window-") {
             let section = surface.replacingOccurrences(of: "settings-window-", with: "").components(separatedBy: "-").first ?? ""
@@ -1049,20 +1087,23 @@ final class UISnapshotHarness: XCTestCase {
             }
         }
         else if surface == "cli-chat-artifact-permission" {
-            expected = ["orchestrator", "permission", "allow once", "deny", "sample overview", "expand sample overview"]
+            expected = ["orchestrator", "permission", "allow once", "deny", "sample overview", "expand sample overview", "phone access unavailable"]
         }
         else if surface.hasPrefix("chat-artifact-card") { expected = ["sample overview", "expand sample overview"] }
         else if surface == "chat-artifact-expanded" { expected = ["sample overview", "close"] }
         else if surface == "meeting-muted" { expected = ["muted · in a meeting"] }
-        else if surface.hasPrefix("command-centre") { expected = ["session map", "session", "agent", "orchestrator"]
+        else if surface.hasPrefix("command-centre") { expected = ["last successful update", "session", "agent", "orchestrator"]
             if surface.contains("stale") || surface.contains("failed") { expected += ["stale", "retry", "last seen 14m ago"] } }
         else if surface == "mission-detail" { expected = ["full answer panel", "which sample palette", "ocean", "forest"] }
         else if surface.hasPrefix("missions") {
-            expected = ["missions"]
+            expected = ["needs you"]
             if surface == "missions" || surface == "missions-columns-end" { expected += ["which sample palette", "waiting on you", "ocean"] }
-            if surface == "missions-recovery" { expected += ["needs you · session recovery", "spinning", "stuck", "let it continue", "stop it", "open session", "three recovery attempts failed"] }
-            if surface == "missions-model-watch-apply" { expected += ["review model routing update", "evidence and unified diff", "routing checks passed", "apply", "dismiss"] }
-            if surface == "missions-permission-waiting" { expected += ["permission", "read", "allow once", "deny", "/sample/workspace"] }
+            if surface == "missions-recovery" { expected += ["needs you · 2", "needs you · session recovery", "spinning", "stuck", "let it continue", "stop it", "open session", "three recovery attempts failed"] }
+            if surface == "missions-model-watch-apply" { expected += ["needs you · 1", "review model routing update", "evidence and unified diff", "routing checks passed", "apply", "dismiss"] }
+            if surface == "missions-permission-waiting" { expected += ["permission", "session:", "account:", "operation: read", "exact scope:", "lasting permission", "always allow in /sample: read(//sample/workspace)", "allow once", "deny", "/sample/workspace"] }
+            if ["missions-recovery", "missions-model-watch-apply", "missions-permission-waiting"].contains(surface), text.contains("nothing needs you") || text.contains("needs you · 0") {
+                throw ContentError(message: "Actionable card contradicts attention total: " + text)
+            }
             if surface == "missions-empty" { expected += ["nothing needs you"] }
             if surface == "missions-sent" { expected += ["sent · waiting for the session", "which sample palette", "waiting on others · 1", "done today · 0"] }
             if surface == "missions-delivered" { expected += ["delivered · the session has it", "which sample palette", "waiting on others · 1", "done today · 0"] }
@@ -1085,12 +1126,14 @@ final class UISnapshotHarness: XCTestCase {
             if surface == "orchestrator-failed" { expected += ["check your connection"] }
             if surface == "orchestrator-interrupted" { expected += ["interrupted", "resume"] }
         }
+        else if surface == "menubar-badge-recovery" { expected = ["2"] }
+        else if ["menubar-badge-model-watch", "menubar-badge-permission"].contains(surface) { expected = ["1"] }
         else if surface == "menubar-badge-count" { expected = ["8"] }
         else if surface == "menubar-badge-unavailable" { expected = ["unavailable"] }
         else if surface.hasPrefix("menubar-answer-") {
             expected = ["needs you", "team", "settings", "missions"]
             if surface.hasSuffix("-01") {
-                if surface.contains("refused") { expected += ["refused · the ask changed, review the new version", "review", "revised cards", "needs you · 1"] }
+                if surface.contains("refused") { expected += ["refused · the ask changed, review the new version", "review", "revised cards", "needs you · 8"] }
                 else { expected += [surface.contains("delivered") ? "delivered · the session has it" : "sent · waiting for the session", "waiting on others · 1"] }
             }
         }
@@ -1121,7 +1164,7 @@ final class UISnapshotHarness: XCTestCase {
         else if surface.hasPrefix("onboarding-") { expected = ["set up pulsar", "step"] }
         else if surface.hasPrefix("agent-bar") { expected = ["agents"] }
         else if surface == "about" { expected = ["pulsar"] }
-        else if surface.contains("web-") { expected = [surface.contains("claude") ? "claude.ai content" : "slack content"] }
+        else if surface.contains("web-") { expected = [surface.contains("claude") ? "claude.ai content" : "slack content", "offline fixture · web content not loaded"] }
         else if surface.hasPrefix("settings-") {
             let headings = ["set up pulsar", "claude code", "panels", "workspace", "pulsar", "install", "notifications", "microphone", "slack"]
             guard headings.contains(where: { text.contains($0) }) else {
@@ -1230,22 +1273,22 @@ final class UISnapshotHarness: XCTestCase {
         Generated by `UISnapshotHarness.testAllSurfaces` from the shipping app types.
         `scripts/ui-snapshots.sh` builds and runs these captures in release configuration.
         All windows are transparent `OffscreenTestWindow`s at (-40000, -40000).
-        Fixtures only: ephemeral local WebKit pages, isolated preferences/storage, fake CLI probe,
+        Fixtures only: disclosed native offline web placeholders, isolated preferences/storage, fake CLI probe,
         invented asks/sessions and six timed transcript lines. No daemon connection, real sessions,
         speech history, account photo, cookies, chat or Slack content is read.
         Main-window sizes include the native unified toolbar. PNGs are at most 300,000 bytes;
         1280×800 captures stay exactly 1 pixel per point. RGB precision may be reduced to meet the cap.
         Settings and menu content scroll with 18% overlap, including the bottom segment.
-        This branch has eight onboarding steps (0–7), including Connect to Claude; it has no
-        separate Connect Claude Code step. Both connection states are captured with a fake CLI runner.
+        This branch has eight onboarding steps (0–7), including Connect Claude Code.
+        Both connection states are captured with a fake CLI runner.
         Wave B: Default, Mission control and Map focus at both main-window sizes; native collapse/expand;
         Settings General, Accounts, Voice/Push-to-talk, Models/Providers, Panels, Setup and Advanced;
-        CLI inline artifact with permission above it; System Health at 1280 and 360; Spinning + Stuck;
+        CLI inline artifact with linked permission summary; System Health at 1280 and 360; Spinning + Stuck;
         model-watch Apply proposal; meeting-muted status. Every surface is captured in light and dark.
         Missions content assertions read only its module, including all retained Wave A inbox states.
         Inventory also includes mission inspector, settings sheet (installation options expanded),
         onboarding, menu-bar Team and Settings, About, both web panes, native sign-in popup chrome,
-        and Settings web-panel sheets. All web content is the neutral local HTML; no external
+        and Settings web-panel sheets. Web panes show labelled native offline fixtures; no WebKit page load is claimed. No external
         authentication or system permission dialog is opened.
 
         | PNG | Surface | Window (pt) | PNG (px) | Appearance | Fixture | Bytes |

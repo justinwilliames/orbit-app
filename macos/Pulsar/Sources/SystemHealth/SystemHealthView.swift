@@ -40,16 +40,19 @@ struct SystemHealthView: View {
     @State private var windowVisible = false
     @State private var pendingStop: HealthProcess?
     var fixture = false
+    var embedded = false
     private var snapshot: HealthSnapshot { model.snapshot }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
+                if !embedded { HStack {
                     Label("System Health", systemImage: "waveform.path.ecg").font(.title2.bold())
                     Spacer(minLength: 0)
                 }
+                }
                 Text("Last 10 minutes · one CPU core = 100% for processes")
                     .font(.caption).foregroundStyle(.secondary)
+                ForEach(snapshot.processes.filter(\.runaway)) { process in processRow(process) }
                 section("Pulsar", subtitle: "Idle budgets · CPU 2% · footprint 400 MB") {
                     tiles([
                         metric("CPU", key: "pulsarCPU", value: snapshot.pulsarCPU, limit: 2),
@@ -87,7 +90,7 @@ struct SystemHealthView: View {
                 }
                 section("Agent processes", subtitle: "Runaway: CPU >90% for 5 min or footprint >2 GB") {
                     if snapshot.processes.isEmpty { Text("No matching processes").font(.callout).foregroundStyle(.secondary) }
-                    ForEach(snapshot.processes) { process in processRow(process) }
+                    ForEach(snapshot.processes.filter { !$0.runaway }) { process in processRow(process) }
                     if let error = model.stopError { Text(error).font(.caption).foregroundStyle(.red) }
                 }
                 section("Usage headroom", subtitle: "Cached CLI reports · checked at most every 5 min") {
@@ -141,6 +144,7 @@ struct SystemHealthView: View {
                 if let session = process.session { Button("Show session") { model.showSession(session) } }
                 else { Text("Session unknown").font(.caption).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
+                if fixture { Text("Stopping unavailable in this preview").font(.caption2).foregroundStyle(.secondary) }
                 Button("Stop process", role: .destructive) { pendingStop = process }.disabled(fixture)
             }
         }.padding(10).background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))

@@ -7,8 +7,30 @@ import XCTest
 @MainActor
 final class LiveUpdatePerformanceTests: XCTestCase {
     private struct SessionStatus: View {
-        @ObservedObject var sessions: LiveSessionStore
+        @WindowObservedObject var sessions: LiveSessionStore
         var body: some View { Text(sessions.snapshot.sessions.first?.status ?? "Initial status") }
+    }
+
+    func testHiddenObservationCoalescesWithoutDroppingLiveSourceUpdates() async throws {
+        let store = LiveSessionStore(), observation = WindowObservation(store)
+        var changes = 0
+        let subscription = observation.objectWillChange.sink { changes += 1 }
+        defer { subscription.cancel() }
+        let visibility = ModuleVisibility()
+        observation.observe(store, active: true, visibility: visibility)
+        visibility.setPresentationVisible(false) // Native occlusion arrives before SwiftUI can lay out.
+        let now = Date()
+        for index in 0..<20 {
+            store.apply(LiveSessionsSnapshot(sessions: [LiveSession(id: "fixture", title: "Fixture",
+                status: "Update \(index)", startedAt: now, lastActivityAt: now)]), now: now)
+        }
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(store.snapshot.sessions.first?.status, "Update 19")
+        visibility.setPresentationVisible(true)
+        try await SafeSleep.sleep(.milliseconds(20))
+        XCTAssertEqual(changes, 1, "Reopening renders the current source once")
+        store.apply(LiveSessionsSnapshot(), now: now)
+        XCTAssertEqual(changes, 2)
     }
 
     func testDuplicateSessionAndMissionSnapshotsDoNotPublish() {

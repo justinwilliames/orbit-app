@@ -126,7 +126,7 @@ struct CommandCentreView: View {
             else { SessionLink.open(node) }
         })
         case .cast: CastTranscriptModule(viewModel: viewModel)
-        case .systemHealth: SystemHealthView()
+        case .systemHealth: SystemHealthView(embedded: true)
         }
     }
     private func revealWaiting() {
@@ -152,7 +152,10 @@ struct CommandCentreView: View {
 struct CastTranscriptModule: View {
     let viewModel: DashboardViewModel
     var body: some View {
-        AgentBar(viewModel: viewModel, sessions: .shared, embedded: true)
+        ScrollView {
+            AgentBar(viewModel: viewModel, sessions: .shared, embedded: true)
+                .frame(minHeight: 640)
+        }.frame(minHeight: 0, maxHeight: .infinity).clipped()
     }
 }
 

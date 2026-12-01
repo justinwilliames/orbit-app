@@ -118,6 +118,11 @@ final class ChatArtifactPreviews: NSObject, ObservableObject, WKNavigationDelega
 
     func request(_ url: URL, token: UUID) {
         guard permitsLoading, previews[url] == nil else { return }
+        if UISnapshotMode.enabled {
+            let image = ImageRenderer(content: UISnapshotWebPlaceholder(label: "Artifact preview").frame(width: 640, height: 360)).nsImage
+            previews[url] = Preview(image: image, title: nil)
+            return
+        }
         listeners[url, default: []].insert(token)
         if active != url && !pending.contains(where: { $0.0 == url }) { pending.append((url, token)) }
         startNext()

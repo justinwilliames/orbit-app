@@ -166,6 +166,7 @@ struct OnboardingView: View {
                     Spacer()
                     if model.current != .slack {
                         Button("Continue") { if model.current == .welcome { model.acceptWelcome() }; model.current = OnboardingStep(rawValue: model.current.rawValue + 1) ?? .slack }
+                            .buttonStyle(PrimaryButtonStyle())
                             .disabled(model.current != .welcome && !done(model.current) && !model.skipped.contains(model.current))
                     } else {
                         Text(complete ? "Done — setup complete. You can run every step again in Settings." : "Finish the required steps to complete setup.")
@@ -174,6 +175,10 @@ struct OnboardingView: View {
                 }
             }
         }
+        .padding(settings ? 0 : 24)
+        .background(DesignTokens.surface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(settings ? .clear : DesignTokens.border))
+        .padding(settings ? 0 : 24)
         .tint(DesignTokens.accent)
         .onChange(of: setup.busy) {
             if !setup.busy {

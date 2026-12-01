@@ -313,6 +313,21 @@ final class AnswerInboxTests: XCTestCase {
         }
     }
 
+    func testAttentionIncludesEveryActionableCardAndDeduplicatesPermissionWait() {
+        let snapshot = InboxSnapshot(asks: [ask()])
+        let live = LiveSessionsSnapshot()
+        let prompt = PermissionPrompt(id: "permission", session: "permission-session", name: "Sample read",
+            tool: "Read", command: "/sample/file", project: "/sample", input: Data(), hosted: true)
+        XCTAssertEqual(snapshot.attentionCount(live), 1)
+        XCTAssertEqual(snapshot.attentionCount(live, permissions: [prompt]), 2)
+        XCTAssertEqual(snapshot.attentionCount(live, recoveryCount: 2), 3, "Spinning and failed recovery both need a decision")
+        XCTAssertEqual(snapshot.attentionCount(live, hasProposal: true), 2)
+        XCTAssertEqual(snapshot.attentionCount(live, healthCount: 1), 2)
+        XCTAssertEqual(snapshot.attentionCount(live, permissions: [prompt], recoveryCount: 2, hasProposal: true, healthCount: 1), 6)
+        let waiting = LiveSession(id: "permission-session", title: "Sample read", state: .waiting_on_user, startedAt: now, lastActivityAt: now)
+        XCTAssertEqual(InboxSnapshot().attentionCount(LiveSessionsSnapshot(sessions: [waiting]), permissions: [prompt]), 1)
+    }
+
     @MainActor
     func testCompactAndWideApprovalRenderOffscreen() async throws {
         let home = try home(), row = outward(); try save([row], at: home)
@@ -364,7 +379,11 @@ final class AnswerInboxTests: XCTestCase {
         }
         for (index, row) in asks.enumerated() {
             switch row.kind {
-            case .decision: press("\r", command: true)
+            case .decision:
+                press("1")
+                try await SafeSleep.sleep(.milliseconds(60))
+                XCTAssertEqual(inbox.snapshot.answers.count, index, "Choosing an answer must not send it")
+                press("\r", command: true)
             case .reply:
                 press("r")
                 try await SafeSleep.sleep(.milliseconds(60))

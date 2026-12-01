@@ -10,7 +10,7 @@ enum AgentBarStatus {
 /// A permanent part of the window layout. Speaker identity always belongs to the line.
 struct AgentBar: View {
     let viewModel: DashboardViewModel
-    @ObservedObject var sessions: LiveSessionStore
+    @WindowObservedObject var sessions: LiveSessionStore
     var embedded = false
     @Environment(\.webPanelVisible) private var moduleVisible
     @ObservedObject private var inbox = AnswerInbox.shared

@@ -113,7 +113,7 @@ struct ClaudeConnectionView: View {
                         Button("Open in Terminal") { connection.openLoginInTerminal() }
                     }
                 }
-            } else {
+            } else if !connection.connected {
                 Link("Install Claude Code — official instructions", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
                 Link("Get Claude desktop", destination: URL(string: "https://claude.ai/download")!)
             }
@@ -154,8 +154,11 @@ struct StallRecoverySettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("Recover stalled sessions automatically", isOn: $enabled)
+            Text("Allows continuation prompts and spinning checks on your account.").font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup("Recovery details") {
             Text("Off by default. When enabled, Pulsar sends continuation prompts on your account to the same session, using its permission mode. It also sends compact transcript summaries (up to 4 KB) to Haiku on your account to confirm spinning before a course correction. With recovery off or confirmation unavailable, spinning produces detection cards only. Nudges are limited to one per session per 20 minutes; Stop it requires your click. Permission prompts always need you. Recovery waits 20 minutes without transcript or process progress, and stops after repeated failures.")
                 .font(.caption).foregroundStyle(.secondary)
+            }.font(.caption)
         }
     }
 }

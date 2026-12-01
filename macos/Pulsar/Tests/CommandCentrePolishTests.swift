@@ -62,16 +62,16 @@ final class CommandCentrePolishTests: XCTestCase {
     }
 
     @MainActor
-    func testCommandCentreUsesCompactCardsOutsideOrbit() {
+    func testCommandCentreReservesReadableCardsOutsideOrbit() {
         let size = CGSize(width: 1200, height: 800)
         let geometry = CommandCentreGeometry(size: size, targets: [SessionSource(id: "one", title: "One")], hops: [])
-        XCTAssertEqual(geometry.cardWidth, 156)
-        XCTAssertEqual(geometry.cardHeight, 56)
-        XCTAssertEqual(geometry.outerRadius, 284)
+        XCTAssertEqual(geometry.cardWidth, 240)
+        XCTAssertEqual(geometry.cardHeight, 132)
+        XCTAssertEqual(geometry.outerRadius, 208)
         XCTAssertEqual(geometry.orchestrator.y, geometry.centre.y - 176, accuracy: 0.01)
         XCTAssertEqual(geometry.orchestrator.x, geometry.centre.x, accuracy: 0.01)
-        XCTAssertEqual(geometry.points.first?.x, 970.5)
-        XCTAssertEqual(CommandCentreGeometry(size: size, targets: [], hops: []).outerRadius, 284)
+        XCTAssertEqual(geometry.points.first?.x, 936.5)
+        XCTAssertEqual(CommandCentreGeometry(size: size, targets: [], hops: []).outerRadius, 208)
         XCTAssertNotNil(Icon.image(.list))
     }
 
@@ -574,6 +574,17 @@ final class FourPolishTests: XCTestCase {
         XCTAssertEqual(AgentBarStatus.label(activeCount: running.count, speakingDrone: nil), "2 active")
     }
 
+    func testMapUsesReadableListWhenGraphCannotFitAllIdentities() {
+        for size in [CGSize(width: 320, height: 700), CGSize(width: 670, height: 700), CGSize(width: 900, height: 300)] {
+            XCTAssertTrue(CommandCentreCardLayout.requiresList(size: size, visible: 3, total: 3))
+        }
+        let size = CGSize(width: 1200, height: 800)
+        XCTAssertFalse(CommandCentreCardLayout.requiresList(size: size, visible: 3, total: 3))
+        XCTAssertTrue(CommandCentreCardLayout.requiresList(size: size, visible: 6, total: 8))
+        XCTAssertTrue(CommandCentreCardLayout.requiresList(size: size, visible: 3, total: 3, unmappedChildren: 1))
+        XCTAssertTrue(CommandCentreCardLayout.requiresList(size: size, visible: 3, total: 3, longNames: true))
+    }
+
     func testCommandCentreCardsStayInsideAndNeverOverlapAtSplitWindowWidths() {
         for window: CGFloat in [1280, 1440, 1920] {
             for width in [window, window * 0.5, (window - DesignTokens.Layout.dividerHitArea) * 0.5] {
@@ -583,7 +594,8 @@ final class FourPolishTests: XCTestCase {
                         let targets = (0..<count).map { SessionSource(id: "test-\($0)") }
                         let geometry = CommandCentreGeometry(size: size, targets: targets, hops: [])
                         let layout = CommandCentreCardLayout(size: size, count: count)
-                        if height >= 600 && count <= 8 { XCTAssertEqual(layout.frames.count, count, "\(width) / \(count)") }
+                        XCTAssertGreaterThanOrEqual(layout.cardSize.width, 216)
+                        XCTAssertEqual(layout.cardSize.height, 132)
                         XCTAssertLessThanOrEqual(layout.frames.count, count) // Dense layouts expose overflow through List.
                         XCTAssertFalse(layout.frames.isEmpty)
                         XCTAssertEqual(geometry.points.count, layout.frames.count)
@@ -612,7 +624,7 @@ final class FourPolishTests: XCTestCase {
                             XCTAssertTrue(CGRect(origin: .zero, size: size).insetBy(dx: 20, dy: 20).contains(control))
                         }
                         // Both halves of the canvas are used when there is more than one session.
-                        if count > 1 {
+                        if layout.frames.count > 1 {
                             XCTAssertTrue(layout.frames.contains { $0.midX < width / 2 })
                             XCTAssertTrue(layout.frames.contains { $0.midX > width / 2 })
                         }

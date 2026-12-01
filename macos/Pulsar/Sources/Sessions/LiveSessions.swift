@@ -1245,7 +1245,11 @@ final class LiveSessionStore: ObservableObject {
             .resolving(waitingOnYou: waitingOnYou), lastActivityAt: source.lastActivityAt)
     }
     func retry() { Task { await engine.refresh(); stop(); start() } }
-    var freshnessLabel: String { LiveFreshness.label(updatedAt) }
+    var freshnessLabel: String {
+        let state = readerError == nil ? "Updated" : (readerError?.localizedCaseInsensitiveContains("stale") == true ? "Stale" : "Disconnected")
+        guard let updatedAt else { return state + " · no successful update yet" }
+        return state + " · last successful update " + updatedAt.formatted(date: .omitted, time: .standard)
+    }
     private var task: Task<Void, Never>?
     private let engine: LiveSessions
     private var startup: Task<Void, Never>?
@@ -1264,7 +1268,7 @@ final class LiveSessionStore: ObservableObject {
     func apply(_ value: LiveSessionsSnapshot, now: Date = Date()) {
         if snapshot.sessions != value.sessions || snapshot.readerError != value.readerError { snapshot = value }
         if readerError != value.readerError { readerError = value.readerError }
-        if updatedAt.map({ Int($0.timeIntervalSince1970 / 60) }) != Int(now.timeIntervalSince1970 / 60) { updatedAt = now }
+        if value.readerError == nil && updatedAt.map({ Int($0.timeIntervalSince1970 / 60) }) != Int(now.timeIntervalSince1970 / 60) { updatedAt = now }
     }
     func start() {
         guard !UISnapshotMode.enabled else { return }

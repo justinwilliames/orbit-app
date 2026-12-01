@@ -81,11 +81,9 @@ struct CommandCentreGeometry {
     let satellites: [CommandCentreSatellite]
     let routedIDs: Set<String>
 
-    /// Dense trees grow a scrollable canvas so faces retain their readable diameter.
+    /// Keep the canvas inside its module; dense trees use the readable list instead.
     static func canvasSize(_ viewport: CGSize, children: [String: [SessionSource]]) -> CGSize {
-        let heads = children.values.reduce(0) { $0 + min(5, $1.count) }
-        guard heads > 12 else { return viewport }
-        return CGSize(width: max(viewport.width, 1280), height: max(viewport.height, 900))
+        viewport
     }
 
     init(size: CGSize, targets: [SessionSource], hops: [RoutingHop], children: [String: [SessionSource]] = [:], drones: [Drone] = [], orchestratorSeat: SessionSource? = nil, routerSeat: SessionSource? = nil) {
@@ -168,7 +166,7 @@ struct CommandCentreGeometry {
 
 struct CommandCentreConstellation: View {
     @ObservedObject private var inbox = AnswerInbox.shared
-    @ObservedObject private var inboxSessions = LiveSessionStore.shared
+    @WindowObservedObject private var inboxSessions = LiveSessionStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     let snapshot: RoutingFlowSnapshot
@@ -179,7 +177,7 @@ struct CommandCentreConstellation: View {
     @State private var showsList = false
     @State private var highlighting = false
     @State private var highlightGeneration = UUID()
-    @ObservedObject private var liveSessions = LiveSessionStore.shared
+    @WindowObservedObject private var liveSessions = LiveSessionStore.shared
     @ObservedObject private var activity = CommandCentreActivityStore.shared
     private var playback: CommandCentrePlayback { activity.playback }
 
@@ -190,12 +188,21 @@ struct CommandCentreConstellation: View {
         let details = Dictionary((metadata.requestNodes + metadata.seatNodes).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         GeometryReader { proxy in
             let canvasSize = CommandCentreGeometry.canvasSize(proxy.size, children: topology.children)
-            let geometry = CommandCentreGeometry(size: canvasSize, targets: targets, hops: snapshot.hops, children: topology.children, drones: metadata.drones, orchestratorSeat: snapshot.team, routerSeat: snapshot.seat)
+            let fitsViewport = proxy.size.width >= 680 && proxy.size.height >= 560
+            let geometry = CommandCentreGeometry(size: canvasSize, targets: fitsViewport ? targets : [], hops: snapshot.hops,
+                children: fitsViewport ? topology.children : [:], drones: fitsViewport ? metadata.drones : [],
+                orchestratorSeat: snapshot.team, routerSeat: snapshot.seat)
             let unmappedChildren = topology.children.values.reduce(0) { $0 + $1.count } - geometry.satellites.reduce(0) { $0 + $1.sessionIDs.count }
             let flights = !visible || playback.flights.isEmpty ? metadata.drones.map { CommandCentrePlayback.Flight(drone: $0, started: -1) }
                 : playback.activeFlights(at: playback.time(at: Date()))
             let swarm = CommandCentreSwarmLayout(geometry: geometry, targets: targets, flights: flights)
             let traffic = CommandCentreTrafficLayout(events: playback.events, geometry: geometry, targets: targets, swarm: swarm)
+            let listOnly = CommandCentreCardLayout.requiresList(size: proxy.size, visible: geometry.points.count, total: targets.count, unmappedChildren: unmappedChildren, longNames: titles.values.contains { !Self.titleFits($0, width: geometry.cardWidth - 64) })
+            let listTargets = targets.flatMap { [$0] + (topology.children[$0.id] ?? []) } + [snapshot.team?.id, snapshot.seat?.id].compactMap { $0 }.flatMap { topology.children[$0] ?? [] }
+            if listOnly {
+                routingList(listTargets, details: details)
+                    .padding(.top, liveSessions.readerError == nil ? 12 : 100).padding(.bottom, 48)
+            } else {
             ScrollViewReader { healthProxy in
             ScrollView([.horizontal, .vertical]) {
             ZStack(alignment: .topTrailing) {
@@ -288,6 +295,7 @@ struct CommandCentreConstellation: View {
                 healthProxy.scrollTo(id, anchor: .center)
             }
             }
+            }
         }.background(DesignTokens.surfaceAlt)
         .overlay(alignment: .bottomLeading) {
             Text(snapshot.countLabel + " · " + liveSessions.freshnessLabel)
@@ -297,7 +305,6 @@ struct CommandCentreConstellation: View {
         }
         .overlay(alignment: .topLeading) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Session map").font(.headline)
                 if snapshot.sources.isEmpty { Text("No active sessions").font(.caption).foregroundStyle(.secondary) }
                 if let error = liveSessions.readerError {
                     LiveReaderBanner(error: error, freshness: liveSessions.freshnessLabel) { liveSessions.retry() }
@@ -326,6 +333,14 @@ struct CommandCentreConstellation: View {
             }
         }
     }
+    /// Measure only when membership/viewport changes the static map body, never on its animation clock.
+    private static func titleFits(_ title: String, width: CGFloat) -> Bool {
+        let font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        let rect = (title as NSString).boundingRect(with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+        return rect.height <= ceil(font.ascender - font.descender + font.leading) * 2
+    }
+
     private func satelliteNodes(_ geometry: CommandCentreGeometry, details: [String: AgentNode], time: TimeInterval) -> some View {
         ForEach(geometry.satellites) { satellite in
             Button {
@@ -384,7 +399,7 @@ struct CommandCentreConstellation: View {
                 ForEach(targets, id: \.id) { source in
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(source.label).pulsarText(.title).lineLimit(2)
+                            Text(source.label).pulsarText(.title).fixedSize(horizontal: false, vertical: true)
                             AccountNameTag(name: source.account)
                             if sessionActivity(source) == .waiting { WaitingOnYou() }
                             else { Text(sessionActivity(source) == .stale ? "Stale" : source.status ?? status(details[source.id])).pulsarText(.body) }
@@ -425,7 +440,7 @@ struct CommandCentreListControl: View {
 
 struct CommandCentreSessionCard: View {
     @ObservedObject private var inbox = AnswerInbox.shared
-    @ObservedObject private var inboxSessions = LiveSessionStore.shared
+    @WindowObservedObject private var inboxSessions = LiveSessionStore.shared
     let source: SessionSource
     let status: String
     let size: CGSize
@@ -460,19 +475,18 @@ struct CommandCentreSessionCard: View {
         HStack(spacing: 6) {
             FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 24 : 32)
             VStack(alignment: .leading, spacing: 2) {
-                Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).truncationMode(.tail)
+                Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 AccountNameTag(name: source.account)
                 let route = inboxSessions.snapshot.sessions.first { $0.id == source.id || $0.cliSessionId == source.id }?.routeLine ?? "Model unknown: route not recorded"
                 Text(route).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(route)
                 if source.isHeadless { HeadlessSessionTag() }
                 if needsYou { WaitingOnYou() } else {
                     Label(activity.rawValue, systemImage: activity.symbol)
-                        .pulsarText(.label).foregroundStyle(activity == .stale ? DesignTokens.warning : DesignTokens.textSecondary).lineLimit(1)
+                        .pulsarText(.label).foregroundStyle(activity == .stale ? DesignTokens.warning : DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel(activity.rawValue)
                         .help(status)
                 }
-                MinuteTimelineText(active: clockActive) { now in inboxSessions.presentation(for: source, now: now).timeLabel(now: now) }
-                    .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10).frame(width: size.width, height: size.height)
@@ -490,34 +504,6 @@ struct CommandCentreSessionCard: View {
 /// Full titles remain available in accessibility labels and the session list.
 enum CommandCentreTitles {
     static func labels(for sources: [SessionSource]) -> [String: String] {
-        var labels: [String: String] = [:]
-        let ordered = sources.sorted { $0.id < $1.id }
-        for source in ordered {
-            let words = source.label.split(whereSeparator: { $0.isWhitespace })
-            var shared = 0
-            for other in ordered where other.id != source.id && other.label != source.label {
-                let otherWords = other.label.split(whereSeparator: { $0.isWhitespace })
-                let prefix = zip(words, otherWords).prefix { pair in pair.0 == pair.1 }.count
-                guard prefix < words.count else { continue }
-                shared = max(shared, prefix)
-            }
-            let suffix = words.dropFirst(shared).joined(separator: " ")
-            // Duplicate real titles remain real titles. Ordinal prefixes made
-            // anonymous helper nodes look like named desktop sessions.
-            labels[source.id] = shared > 0 && source.label.count > 24 ? "…" + suffix : source.label
-        }
-        // Different projects can shorten to the same task suffix. Restore the
-        // differing context before SwiftUI truncates the tail of either card.
-        for group in Dictionary(grouping: ordered, by: { labels[$0.id] ?? $0.label }).values where group.count > 1 {
-            guard let first = group.first, Set(group.map(\.label)).count > 1 else { continue }
-            let common = group.dropFirst().reduce(Array(first.label)) { prefix, source in
-                Array(zip(prefix, source.label).prefix { pair in pair.0 == pair.1 }.map { $0.0 })
-            }.count
-            for source in group {
-                let context = source.label.dropFirst(common).split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? source.label
-                labels[source.id] = context + " · " + (labels[source.id] ?? source.label)
-            }
-        }
-        return labels
+        Dictionary(sources.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
     }
 }

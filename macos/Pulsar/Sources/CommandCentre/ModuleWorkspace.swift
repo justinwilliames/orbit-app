@@ -49,14 +49,90 @@ private final class FrameSizedHostingView<Content: View>: NSHostingView<Content>
 }
 
 @MainActor
-final class ModuleVisibility: ObservableObject { @Published var visible = true }
+final class ModuleVisibility: ObservableObject {
+    @Published var visible = true
+    private(set) var presentationVisible = true
+    let presentationChanged = PassthroughSubject<Bool, Never>()
+    func setPresentationVisible(_ value: Bool) {
+        guard presentationVisible != value else { return }
+        presentationVisible = value; presentationChanged.send(value)
+    }
+}
+private struct ModuleVisibilityKey: EnvironmentKey { static let defaultValue: ModuleVisibility? = nil }
+extension EnvironmentValues {
+    var moduleVisibility: ModuleVisibility? {
+        get { self[ModuleVisibilityKey.self] }
+        set { self[ModuleVisibilityKey.self] = newValue }
+    }
+}
+
+/// Retain the live source and view state while suspending presentation invalidations
+/// for an occluded module. Reopening publishes one catch-up update with the latest data.
+@MainActor
+final class WindowObservation<Source: ObservableObject>: ObservableObject {
+    let objectWillChange = ObservableObjectPublisher()
+    private var source: Source
+    private var subscription: AnyCancellable?
+    private var active = true
+    private var dirty = false
+    private weak var visibility: ModuleVisibility?
+    private var presentationSubscription: AnyCancellable?
+    init(_ source: Source) { self.source = source; subscribe() }
+    private func subscribe() {
+        subscription = source.objectWillChange.sink { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.active { self.objectWillChange.send() }
+                else { self.dirty = true }
+            }
+        }
+    }
+    func observe(_ source: Source, active: Bool, visibility: ModuleVisibility? = nil) {
+        if self.source !== source {
+            subscription?.cancel(); self.source = source; subscribe(); dirty = true
+        }
+        if self.visibility !== visibility {
+            presentationSubscription?.cancel(); self.visibility = visibility
+            presentationSubscription = visibility?.presentationChanged.sink { [weak self] visible in
+                MainActor.assumeIsolated { self?.setActive(visible) }
+            }
+        }
+        setActive(visibility?.presentationVisible ?? active)
+    }
+    private func setActive(_ active: Bool) {
+        self.active = active
+        if active && dirty {
+            dirty = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.active else { return }
+                self.objectWillChange.send()
+            }
+        }
+    }
+}
+
+@MainActor
+@propertyWrapper
+struct WindowObservedObject<Source: ObservableObject>: DynamicProperty {
+    private let source: Source
+    @Environment(\.webPanelVisible) private var visible
+    @Environment(\.moduleVisibility) private var visibility
+    @StateObject private var observation: WindowObservation<Source>
+    init(wrappedValue source: Source) {
+        self.source = source
+        _observation = StateObject(wrappedValue: WindowObservation(source))
+    }
+    var wrappedValue: Source { source }
+    mutating func update() { observation.observe(source, active: visible, visibility: visibility) }
+}
 
 struct ModuleHostedContent<Content: View>: View {
     @ObservedObject var visibility: ModuleVisibility
     let content: Content
     @State private var windowVisible = false
     var body: some View {
-        content.buttonStyle(SecondaryButtonStyle()).environment(\.webPanelVisible, visibility.visible)
+        content.buttonStyle(SecondaryButtonStyle()).environment(\.webPanelVisible, visibility.visible && windowVisible)
+            .environment(\.moduleVisibility, visibility)
             .allowsHitTesting(visibility.visible).accessibilityHidden(!visibility.visible)
             .background(FlowWindowVisibility { windowVisible = $0 })
             .transaction { if !windowVisible || !visibility.visible { $0.animation = nil; $0.disablesAnimations = true } }
@@ -294,12 +370,18 @@ final class ModuleFrameView: NSView {
         let headerFrame = CGRect(x: 0, y: 0, width: bounds.width, height: ModuleWorkspaceView.headerHeight)
         let contentFrame = CGRect(x: 0, y: ModuleWorkspaceView.headerHeight, width: bounds.width, height: max(0, bounds.height - ModuleWorkspaceView.headerHeight))
         if header.frame != headerFrame { header.frame = headerFrame }
-        if content.frame != contentFrame { content.frame = contentFrame }
+        if content.frame != contentFrame {
+            content.frame = contentFrame
+            content.needsLayout = true
+            content.layoutSubtreeIfNeeded()
+            content.needsDisplay = true
+        }
     }
     /// Native hiding suspends SwiftUI layout while preserving hosts, drafts, selection
     /// and subscriptions. Incoming models stay current and render when shown again.
     private func updateContentHidden() {
         let hidden = !visibility.visible || !windowShown
+        visibility.setPresentationVisible(!hidden)
         if content.isHidden != hidden { content.isHidden = hidden }
     }
     func setContentVisible(_ visible: Bool) {

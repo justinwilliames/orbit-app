@@ -8,6 +8,7 @@ struct NativeChatView: View {
     @State private var expanded: Set<String> = []
     @State private var actions = false
     @State private var bookmark = ChatScrollBookmark()
+    var embedded = false
     var previews: ChatArtifactPreviews = .shared
     var makeLinkWebView: (() -> WKWebView)? = nil
     @Environment(\.webPanelVisible) private var visible
@@ -16,7 +17,7 @@ struct NativeChatView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
-                    Text("Orchestrator").font(.system(size: 13, weight: .semibold))
+                    if !embedded { Text("Orchestrator").font(.system(size: 13, weight: .semibold)) }
                     AccountNameTag(name: model.account.name)
                     if let url = model.phoneURL {
                         Link("On your phone", destination: url).font(.system(size: 11))
@@ -34,6 +35,7 @@ struct NativeChatView: View {
                     }.padding(.horizontal, 12).padding(.bottom, 8)
                 }
                 Divider()
+                PermissionSummary()
                 ScrollViewReader { scroll in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
@@ -52,9 +54,19 @@ struct NativeChatView: View {
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 10) {
                     ChatComposer(text: $model.draft, send: model.sendDraft, interrupt: { if model.openedLink != nil { closeLink() } else { model.interrupt() } }, focused: visible && model.openedLink == nil)
-                        .frame(minHeight: 52, maxHeight: 100)
+                        .frame(height: 64)
+                        .background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
                         .accessibilityLabel("Message Orchestrator")
+                    VStack(spacing: 8) {
+                        Button(model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
+                            .buttonStyle(PrimaryButtonStyle())
+                            .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Interrupt", action: model.interrupt).disabled(!model.busy)
+                    }
+                    }
                     HStack {
                         Text(model.status + (model.queued.isEmpty ? "" : " · \(model.queued.count) queued"))
                             .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
@@ -62,10 +74,10 @@ struct NativeChatView: View {
                         if model.waitingForUsageReset {
                             Button("Use overflow", action: model.useOverflow).disabled(model.busy)
                         }
-                        Button(model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
-                            .buttonStyle(PrimaryButtonStyle())
-                            .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                    DisclosureGroup("Diagnostics") {
+                        Text(model.transportDiagnostic).font(.caption2).foregroundStyle(.secondary)
+                    }.font(.caption)
                 }.padding(12)
             }
         }
@@ -288,7 +300,7 @@ struct ChatComposer: NSViewRepresentable {
         let view = ChatComposerTextView()
         view.font = .systemFont(ofSize: 13); view.drawsBackground = false
         view.isRichText = false; view.isAutomaticQuoteSubstitutionEnabled = false
-        view.textContainerInset = NSSize(width: 2, height: 4)
+        view.textContainerInset = NSSize(width: 10, height: 10)
         view.isVerticallyResizable = true; view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
         view.delegate = context.coordinator
@@ -305,7 +317,7 @@ struct ChatComposer: NSViewRepresentable {
             if focused { view.focusComposer() }
             else if view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
         }
-        if view.string != text { view.string = text }
+        if view.string != text { view.string = text; view.needsDisplay = true }
     }
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ChatComposer
@@ -317,6 +329,14 @@ struct ChatComposer: NSViewRepresentable {
 }
 
 final class ChatComposerTextView: NSTextView {
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if string.isEmpty {
+            ("Message Orchestrator…" as NSString).draw(at: CGPoint(x: 10, y: 10), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
+        }
+    }
+
     var send: (() -> Void)?
     var interrupt: (() -> Void)?
     var composerVisible = false
@@ -373,7 +393,7 @@ struct ChatArtifactPane: NSViewRepresentable {
     var url: URL
     var makeWebView: (() -> WKWebView)? = nil
     var didLoadTitle: (String?) -> Void = { _ in }
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> NSView {
         context.coordinator.didLoadTitle = didLoadTitle
         if let makeWebView {
             context.coordinator.requestedURL = url
@@ -381,7 +401,7 @@ struct ChatArtifactPane: NSViewRepresentable {
         }
         if UISnapshotMode.enabled {
             context.coordinator.requestedURL = url
-            return UISnapshotWebPage.make(label: "Artifact preview", inline: true)
+            return NSHostingView.frameSized(rootView: UISnapshotWebPlaceholder(label: "Artifact preview"))
         }
         let model = ChiefOfStaffWebModel.shared
         let view = WKWebView(frame: .zero, configuration: Self.configuration(store: model.store, pool: model.chatProcessPool))
@@ -392,14 +412,16 @@ struct ChatArtifactPane: NSViewRepresentable {
         view.load(URLRequest(url: url))
         return view
     }
-    func updateNSView(_ view: WKWebView, context: Context) {
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let view = view as? WKWebView else { return }
         context.coordinator.didLoadTitle = didLoadTitle
         if context.coordinator.requestedURL != url {
             context.coordinator.requestedURL = url
             if !UISnapshotMode.enabled && makeWebView == nil { view.load(URLRequest(url: url)) }
         }
     }
-    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        guard let view = view as? WKWebView else { return }
         coordinator.titleObservation = nil
         view.stopLoading(); view.navigationDelegate = nil; view.uiDelegate = nil
     }
@@ -467,9 +489,8 @@ struct OrchestratorChatSlot: View {
     var legacyChat: () -> AnyView = { AnyView(ChiefOfStaffPanel(model: .shared)) }
     var body: some View {
         VStack(spacing: 0) {
-            PermissionCards()
             if fallback { legacyChat() }
-            else { ClaudeConnectionGate(connection: connection, feature: .commandCentre) { NativeChatView(model: native) } }
+            else { ClaudeConnectionGate(connection: connection, feature: .commandCentre) { NativeChatView(model: native, embedded: true) } }
         }
         .onChange(of: fallback) { _, fallback in if fallback { native.disconnect() } }
         .onReceive(NotificationCenter.default.publisher(for: ClaudeConnection.changed)) { _ in

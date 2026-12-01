@@ -556,8 +556,8 @@ final class PanelWebView: WKWebView {
 struct SlackWebView: NSViewRepresentable {
     let webView: WKWebView
     @Environment(\.webPanelVisible) private var visible
-    func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {
+    func makeNSView(context: Context) -> NSView { UISnapshotMode.enabled ? UISnapshotWebPage.placeholder(for: webView) : webView }
+    func updateNSView(_ nsView: NSView, context: Context) {
         if let panel = nsView as? PanelWebView { panel.setPanelVisible(visible) }
         else if !visible, let responder = nsView.window?.firstResponder as? NSView,
                 responder === nsView || responder.isDescendant(of: nsView) { nsView.window?.makeFirstResponder(nil) }

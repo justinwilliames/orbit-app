@@ -4,9 +4,9 @@ import SwiftUI
 /// The routing reader owns membership; session metadata only enriches its cards.
 struct RoutingFlowView: View {
     @ObservedObject var connection: ClaudeConnection = .shared
-    @ObservedObject private var liveSessions = LiveSessionStore.shared
+    @WindowObservedObject private var liveSessions = LiveSessionStore.shared
     private let reader = RoutingFlowReader.shared
-    @ObservedObject var store: AgentMapStore
+    @WindowObservedObject var store: AgentMapStore
     var open: (AgentNode) -> Void = { SessionLink.open($0) }
     @State private var snapshot = RoutingFlowSnapshot()
     @Environment(\.webPanelVisible) private var moduleVisible

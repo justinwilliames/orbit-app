@@ -1,51 +1,45 @@
+import SwiftUI
 import WebKit
 
-/// Local HTML in an ephemeral store. CSP and the navigation delegate independently
-/// forbid network requests; no persistent web store is opened in snapshot mode.
-@MainActor
-final class UISnapshotWebPage: NSObject, WKNavigationDelegate {
-    private static let policy = UISnapshotWebPage()
+/// Explicit offline fixture, never a representation of an authenticated web page.
+/// Native rendering keeps offscreen snapshots independent of WebKit helper services.
+struct UISnapshotWebPlaceholder: View {
+    let label: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text(label).font(.title2)
+            Text("Offline fixture · web content not loaded").font(.caption).foregroundStyle(.secondary)
+            RoundedRectangle(cornerRadius: 8).fill(.quaternary).frame(height: 24).frame(maxWidth: 360)
+            RoundedRectangle(cornerRadius: 8).fill(.quaternary).frame(height: 180)
+            RoundedRectangle(cornerRadius: 8).fill(.quaternary).frame(height: 64)
+            Spacer(minLength: 0)
+        }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(DesignTokens.surfaceAlt)
+            .accessibilityIdentifier("offline-web-fixture")
+    }
+}
 
+@MainActor
+enum UISnapshotWebPage {
+    private final class NoNavigation: NSObject, WKNavigationDelegate {
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(.cancel)
+        }
+    }
+    private static let navigation = NoNavigation()
+    /// Models retain their typed web identity, but the snapshot's representable mounts
+    /// a disclosed native fixture. No local or remote navigation is attempted.
     static func make(label: String, inline: Bool = false) -> WKWebView {
         precondition(UISnapshotMode.enabled)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.preferences.inactiveSchedulingPolicy = .none
         let view = PanelWebView(frame: .zero, configuration: config)
-        view.navigationDelegate = policy
-        let html = """
-        <!doctype html><html><head><title>UI snapshot</title><meta name="color-scheme" content="light dark">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-        <style>
-        :root { color-scheme: light dark; font: 16px -apple-system, sans-serif; }
-        body { margin: 0; padding: 32px; background: #eeeeee; color: #555555; }
-        h1 { font-size: 20px; font-weight: 500; margin: 0 0 32px; }
-        .block { height: 64px; background: #d7d7d7; border-radius: 8px; margin: 20px 0; }
-        .short { width: 62%; height: 24px; } .tall { height: 180px; }
-        @media(prefers-color-scheme: dark) {
-          body { background: #252525; color: #bbbbbb; } .block { background: #3b3b3b; }
-        }
-        </style></head><body><h1>\(label)</h1><div class="block short"></div>
-        <div class="block tall"></div><div class="block"></div><div class="block short"></div>
-        </body></html>
-        """
-        if inline {
-            // An in-memory local document needs no file sandbox extension or network.
-            view.loadHTMLString(html, baseURL: nil)
-            return view
-        }
-        let page = UISnapshotMode.isolatedHome.appendingPathComponent(label == "Slack content" ? "slack.html" : "claude.html")
-        do {
-            try html.write(to: page, atomically: true, encoding: .utf8)
-            view.loadFileURL(page, allowingReadAccessTo: UISnapshotMode.isolatedHome)
-        } catch { preconditionFailure("Unable to write neutral local HTML: \(error)") }
+        view.identifier = NSUserInterfaceItemIdentifier(label)
+        view.navigationDelegate = navigation
         return view
     }
-
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        let url = action.request.url
-        let localFile = url?.isFileURL == true && url?.deletingLastPathComponent().resolvingSymlinksInPath() == UISnapshotMode.isolatedHome.resolvingSymlinksInPath()
-        decisionHandler(localFile || url?.absoluteString == "about:blank" ? .allow : .cancel)
+    static func placeholder(for web: WKWebView) -> NSView {
+        NSHostingView.frameSized(rootView: UISnapshotWebPlaceholder(label: web.identifier?.rawValue ?? "Web preview"))
     }
 }

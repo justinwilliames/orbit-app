@@ -42,6 +42,15 @@ final class ArtifactCardTests: XCTestCase {
         XCTAssertEqual(cards.first?.text, "Sample overview")
         XCTAssertEqual(cards.first?.url?.absoluteString, "https://claude.ai/code/artifact/00000000-0000-4000-8000-000000000003?view=preview#overview")
     }
+    func testNamedLinksSupplyArtifactTitleAndDoNotReplaceExplicitResultTitle() throws {
+        let model = try model()
+        model.receiveTranscript(try ChatWire.line(["type": "assistant", "uuid": "named", "message": ["content": "[Quarterly summary](https://claude.ai/artifact/summary)"]]))
+        XCTAssertEqual(model.entries.first { $0.kind == .artifact }?.text, "Quarterly summary")
+        model.receive(try fixture())
+        model.receiveTranscript(try ChatWire.line(["type": "assistant", "uuid": "generic", "message": ["content": "[Artifact](https://claude.ai/code/artifact/00000000-0000-4000-8000-000000000003?view=preview#overview)"]]))
+        XCTAssertEqual(model.entries.first { $0.url?.path.hasSuffix("00000000-0000-4000-8000-000000000003") == true }?.text, "Sample overview")
+    }
+
     func testArtifactIdentifierResultAlsoProducesACard() throws {
         let model = try model()
         model.receive(try ChatWire.line(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "artifact-tool", "name": "Artifact"]]]]))

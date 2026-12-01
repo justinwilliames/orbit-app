@@ -16,6 +16,7 @@ struct PermissionPrompt: Identifiable, Codable, Sendable, Equatable {
     var state = "waiting"
     var at = Date()
     var resolvedAt: Date? = nil
+    var account: String? = nil
 
     var shownCommand: String { String(command.prefix(200)) }
     // CLI rule syntax has metacharacters. Refuse persistence when it cannot
@@ -69,11 +70,12 @@ final class PermissionCenter: ObservableObject {
               let encoded = try? JSONSerialization.data(withJSONObject: input),
               let project = body["cwd"] as? String, project.hasPrefix("/") else { completion(Self.denial("Invalid permission request")); return nil }
         let command = input["command"] as? String ?? input["file_path"] as? String ?? input["path"] as? String ?? input["prompt"] as? String ?? ""
+        let requestedAccount = (body["account"] as? String).flatMap { ClaudeAccount($0)?.name }
         let known = LiveSessionStore.shared.title(sessionRef: session, fallback: body["name"] as? String)
         let observedPrompt = pending.first { !$0.hosted && $0.tool == tool && $0.command == command &&
             ($0.session == session || $0.cliSession == session || $0.session == "local_" + session) }
         let prompt = PermissionPrompt(id: observedPrompt?.id ?? UUID().uuidString, session: observedPrompt?.session ?? session,
-            name: SessionTitle.plain(known ?? "Claude session"), tool: tool, command: command, project: project, input: encoded, hosted: true, canAllowOnce: body["can_allow_once"] as? Bool, cliSession: session)
+            name: SessionTitle.plain(known ?? "Claude session"), tool: tool, command: command, project: project, input: encoded, hosted: true, canAllowOnce: body["can_allow_once"] as? Bool, cliSession: session, account: requestedAccount ?? observedPrompt?.account)
         if observedPrompt == nil {
             do { try feed(prompt, state: "waiting", by: "user-click") }
             catch { self.error = error.localizedDescription; completion(Self.denial("Permission feed unavailable")); return nil }
@@ -156,7 +158,7 @@ final class PermissionCenter: ObservableObject {
             }
             let prompt = PermissionPrompt(id: key, session: row.openSessionId, name: row.displayTitle,
                 tool: row.pendingToolCall?.tool ?? row.tool ?? "Permission", command: row.pendingToolCall?.command ?? "",
-                project: "", input: Data(), hosted: false, cliSession: row.cliSessionId)
+                project: "", input: Data(), hosted: false, cliSession: row.cliSessionId, account: row.account ?? ClaudeAccount.default.name)
             prompts.removeAll { $0.id == key }
             prompts.append(prompt); observed.insert(key)
             do { try feed(prompt, state: "waiting", by: "user-click") } catch { self.error = error.localizedDescription }

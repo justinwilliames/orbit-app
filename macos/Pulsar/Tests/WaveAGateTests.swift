@@ -84,8 +84,8 @@ final class WaveAGateTests: XCTestCase {
         for surface in ["command-centre", "missions", "mission-detail", "orchestrator", "missions-delivered", "missions-refused-stale"] {
             XCTAssertThrowsError(try UISnapshotHarness.validateExpectedContent("missions not connected check again", surface: surface), surface)
         }
-        XCTAssertNoThrow(try UISnapshotHarness.validateExpectedContent("session map orchestrator 8 sessions · 24 agents", surface: "command-centre"))
-        XCTAssertNoThrow(try UISnapshotHarness.validateExpectedContent("missions delivered · the session has it which sample palette waiting on others · 1 done today · 0", surface: "missions-delivered"))
+        XCTAssertNoThrow(try UISnapshotHarness.validateExpectedContent("last successful update 10:00 orchestrator 8 sessions · 24 agents", surface: "command-centre"))
+        XCTAssertNoThrow(try UISnapshotHarness.validateExpectedContent("missions needs you · 0 delivered · the session has it which sample palette waiting on others · 1 done today · 0", surface: "missions-delivered"))
         XCTAssertNoThrow(try UISnapshotHarness.validateExpectedContent("missions refused · the ask changed, review the new version needs you · 1 review post the revised sample update done today · 0 please review the updated spacing", surface: "missions-refused-stale"))
     }
 }
