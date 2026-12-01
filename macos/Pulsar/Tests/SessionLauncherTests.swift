@@ -100,7 +100,7 @@ final class SessionLauncherTests: XCTestCase {
         let result = try result(home)
         XCTAssertEqual(result.status, .started); XCTAssertEqual(result.sessionId, printed)
         XCTAssertEqual(result.open?.attach, "claude attach \(printed)")
-        XCTAssertEqual(result.open?.desktop, "open -g \"claude://resume?session=\(printed)\"")
+        XCTAssertEqual(result.open?.desktop, "claude --desktop --resume \(printed)")
         XCTAssertEqual(result.route, "headless")
         XCTAssertTrue(result.reason?.contains("preserve focus") == true)
         let rows = await live.snapshot().live

@@ -84,7 +84,7 @@ final class ClaudeIntegrationInstaller {
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
         "pulsar-spawn",
-        "say.sh", "session-start-voice.sh", "stop-hook.sh",
+        "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
         "subagent-start.sh", "subagent-stop.sh",
         "runtime-python.sh", "session-ref.sh", "cast-data.py",
@@ -305,6 +305,8 @@ final class ClaudeIntegrationInstaller {
     }
 
     private let managedHooks: [ManagedHook] = [
+        .init(event: "PreToolUse", scriptName: "live-hook.sh", label: "PreToolUse (activity)", timeout: 2, group: .voice),
+        .init(event: "SessionEnd", scriptName: "live-hook.sh", label: "SessionEnd (activity)", timeout: 2, group: .voice),
         .init(event: "Stop", scriptName: "stop-hook.sh", label: "Stop (voice)", timeout: 5, group: .voice),
         .init(event: "Stop", scriptName: "chime.sh", label: "Stop (chime)", timeout: 5, group: .voice),
         .init(event: "SessionStart", scriptName: "session-start-voice.sh", label: "SessionStart (voice directive + persona)", timeout: 5, group: .persona),

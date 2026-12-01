@@ -151,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: Self.cleanExitMarker)
         launch.present(using: commandCentre)
         CrashCaptureStore.shared.start()
+        MainThreadWatchdog.shared.start()
     }
 
     /// Clicking the app (Dock, Finder, Spotlight) while it runs with no window open.

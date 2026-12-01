@@ -229,7 +229,7 @@ def offline_launch():
             result = dict(status='started', sessionId=session_id, route='headless', pid=child.pid,
                 reason='Desktop handoff disabled: Claude deep links activate the app; resumed headlessly to preserve focus.',
                 open=dict(attach='claude attach ' + session_id,
-                          desktop='open -g "claude://resume?session=' + session_id + '"'))
+                          desktop='claude --desktop --resume ' + session_id))
             audit('outcome', result)
             atomic(result_path, result)
 

@@ -102,6 +102,8 @@ MANAGED = [
     ("Stop",             "stop-hook.sh"),
     ("Stop",             "chime.sh"),
     ("UserPromptSubmit", "turn-start.sh"),
+    ("PreToolUse", "live-hook.sh"),
+    ("SessionEnd", "live-hook.sh"),
     ("SessionStart",     "session-start-voice.sh"),
 ]
 results = []

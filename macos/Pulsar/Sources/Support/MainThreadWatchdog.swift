@@ -1,0 +1,73 @@
+import Foundation
+import HangBacktrace
+
+struct CapturedHang: Codable, Sendable {
+    var time: Date
+    var stallSeconds: Double
+    var mainThreadStack: [String]
+    var buildCommit: String
+    var kind = "hang"
+}
+
+/// A monotonic background heartbeat; one report per stall, rearmed on recovery.
+final class MainThreadWatchdog: @unchecked Sendable {
+    static let shared = MainThreadWatchdog()
+    private let lock = NSLock()
+    private var acknowledged = DispatchTime.now().uptimeNanoseconds
+    private var pending = false
+    private var reported = false
+    private var timer: DispatchSourceTimer?
+    private let destination: URL
+    private let commit: String
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+         commit: String = Bundle.main.object(forInfoDictionaryKey: "PulsarGitCommit") as? String ?? "unknown") {
+        destination = home.appendingPathComponent(".claude/pulsar/crashes")
+        self.commit = commit
+    }
+    /// Must be installed from the main thread, never a test's worker thread.
+    func start() {
+        precondition(Thread.isMainThread)
+        guard timer == nil else { return }
+        pulsar_watch_main_thread()
+        let source = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "Pulsar.main-watchdog", qos: .utility))
+        source.schedule(deadline: .now() + 1, repeating: 1)
+        source.setEventHandler { [weak self] in self?.tick() }
+        timer = source; source.resume()
+    }
+    func stop() { timer?.cancel(); timer = nil }
+    private func tick() {
+        lock.lock()
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - acknowledged) / 1_000_000_000
+        let capture = elapsed >= 5 && !reported
+        if capture { reported = true }
+        let ping = !pending
+        if ping { pending = true }
+        lock.unlock()
+        if ping {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.acknowledged = DispatchTime.now().uptimeNanoseconds
+                self.pending = false; self.reported = false
+                self.lock.unlock()
+            }
+        }
+        if capture {
+            var buffer = [CChar](repeating: 0, count: 65_536)
+            let count = pulsar_capture_main_stack(&buffer, buffer.count)
+            let stack = count > 0 ? String(cString: buffer).split(separator: "\n").map(String.init)
+                : ["Main-thread backtrace unavailable (signal blocked or already owned)"]
+            do { _ = try write(stallSeconds: elapsed, stack: stack) }
+            catch { NSLog("[Pulsar] hang capture failed: %@", error.localizedDescription) }
+        }
+    }
+    @discardableResult func write(stallSeconds: Double, stack: [String], now: Date = Date()) throws -> URL {
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let file = destination.appendingPathComponent("\(Int(now.timeIntervalSince1970 * 1000))-hang.json")
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(CapturedHang(time: now, stallSeconds: stallSeconds, mainThreadStack: stack, buildCommit: commit)).write(to: file, options: .atomic)
+        return file
+    }
+    deinit { timer?.cancel() }
+}

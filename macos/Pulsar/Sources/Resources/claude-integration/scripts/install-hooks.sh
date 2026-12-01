@@ -105,6 +105,9 @@ def ensure(event, command, timeout):
     ]})
     return True
 
+live_cmd = os.path.join(os.path.dirname(stop_cmd), "live-hook.sh")
+ensure("PreToolUse", live_cmd, 2)
+ensure("SessionEnd", live_cmd, 2)
 added_stop = ensure("Stop", stop_cmd, 5)
 added_session = ensure("SessionStart", session_cmd, 5)
 added_chime = ensure("Stop", chime_cmd, 5)

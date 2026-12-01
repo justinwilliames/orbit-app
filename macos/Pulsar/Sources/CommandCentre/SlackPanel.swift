@@ -45,6 +45,8 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published var hasUnread = false
     @Published var needsReconnect = false
     @Published var signedIn = false
+    @Published var lastSuccessfulLoad: Date?
+    @Published var offline = false
     @Published var signingOut = false
     @Published var hasFinishedInitialLoad = false
     @Published var loading = true
@@ -420,6 +422,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
+        offline = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut].contains((error as NSError).code)
         if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Slack") }
     }
 
@@ -429,6 +432,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
               failed.map { ($0.host ?? "?") + "/" + $0.pathComponents.dropFirst().prefix(2).joined(separator: "/") } ?? "?",
               (error as NSError).code)
         guard (error as NSError).code != NSURLErrorCancelled else { return }
+        offline = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut].contains((error as NSError).code)
         if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Slack") }
     }
 
@@ -444,6 +448,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         updateTitle(webView)
         Task { await refreshSignIn() }
         hasFinishedInitialLoad = true
+        lastSuccessfulLoad = Date(); offline = false
         PulsarPerformance.preloadFinished("Slack")
         // Remember the client, and also a workspace's own sign-in page (e.g. an Enterprise
         // Grid org's), so a relaunch mid-sign-in starts on the right route instead of
@@ -566,6 +571,8 @@ struct SlackPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            PaneHealthBanner(pane: "Slack", signedIn: model.signedIn, failed: model.needsReconnect,
+                offline: model.offline, updatedAt: model.lastSuccessfulLoad) { model.goHome() }
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)

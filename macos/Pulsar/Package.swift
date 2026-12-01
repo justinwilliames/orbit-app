@@ -39,9 +39,11 @@ let package = Package(
         .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.31.3"),
     ],
     targets: [
+        .target(name: "HangBacktrace", path: "HangBacktrace", publicHeadersPath: "include"),
         .executableTarget(
             name: "Pulsar",
             dependencies: [
+                "HangBacktrace",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 // Package identity for a path dependency is the DIRECTORY name
@@ -170,7 +172,7 @@ let package = Package(
             dependencies: ["Pulsar"],
             path: "Tests",
             exclude: ["DroneLifecycleTests.swift", "Fixtures", "HarnessStubs"],
-            sources: ["OffscreenTestWindow.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift", "RAMReadersTests.swift", "SessionLauncherTests.swift", "SessionNamingTests.swift", "UISnapshotHarness.swift", "NativeChatTests.swift", "AnswerInboxTests.swift", "PulsarSpawnTests.swift"],
+            sources: ["SessionDiscoveryTests.swift", "LiveFeedLaneTests.swift", "OffscreenTestWindow.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift", "RAMReadersTests.swift", "SessionLauncherTests.swift", "SessionNamingTests.swift", "UISnapshotHarness.swift", "NativeChatTests.swift", "AnswerInboxTests.swift", "PulsarSpawnTests.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

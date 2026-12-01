@@ -28,7 +28,7 @@ struct CommandCentreSessionTopology {
         }
         var children: [String: [SessionSource]] = [:]
         var targets: [SessionSource] = []
-        for source in active.values.sorted(by: { $0.id < $1.id }) {
+        for source in active.values.sorted(by: SessionSource.ordered) {
             let owner = owner(of: source.id)
             if owner == source.id { targets.append(source) }
             else { children[owner, default: []].append(source) }

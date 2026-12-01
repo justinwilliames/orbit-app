@@ -191,7 +191,9 @@ actor SessionLauncher {
         return id.lowercased()
     }
     static let headlessReason = "Desktop handoff disabled: Claude deep links activate the app; resumed headlessly to preserve focus."
-    static func desktopCommand(_ id: String) -> String { "open -g \"claude://resume?session=\(id)\"" }
+    /// A manual hint only, never run by Pulsar: opening in the desktop app brings it to the front.
+    /// Links into the Claude app go through SessionLink (the explicit exit), never from here.
+    static func desktopCommand(_ id: String) -> String { "claude --desktop --resume \(id)" }
     private func transcriptURL(_ id: String) -> URL? {
         let root = home.appendingPathComponent(".claude/projects")
         let projects = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
@@ -301,7 +303,7 @@ actor SessionLauncher {
                             }
                             guard let transcript = transcriptURL(captured) else { throw Invalid("No transcript after READY seed. Check Claude before retrying.") }
                             // Claude's installed open-url handler calls show()/focus() even
-                            // for open -g claude://resume?session=<id>. Neither it nor a
+                            // for the Claude app's resume link. Neither it nor a
                             // PTY --desktop handoff meets the no-focus-change contract.
                             let desktopRoot = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
                             let desktopFiles = FileManager.default.enumerator(at: desktopRoot, includingPropertiesForKeys: nil)

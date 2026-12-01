@@ -94,6 +94,12 @@ actor CrashCapture {
             } catch { try? handle.close(); throw error }
             records.append(record); known.insert(record.file)
         }
+        let hangs = (try? fm.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)) ?? []
+        for file in hangs where file.lastPathComponent.hasSuffix("-hang.json") && !known.contains(file.lastPathComponent) {
+            guard let hang = try? decoder.decode(CapturedHang.self, from: Data(contentsOf: file)) else { continue }
+            records.append(CapturedCrash(file: file.lastPathComponent, time: hang.time, signal: "Hang",
+                exception: "Main thread stalled", topPulsarFrame: hang.mainThreadStack.first(where: { $0.contains("Pulsar") }) ?? hang.mainThreadStack.first ?? "unknown", buildCommit: hang.buildCommit))
+        }
         return records.sorted { $0.time > $1.time }
     }
 }
@@ -102,6 +108,7 @@ actor CrashCapture {
 final class CrashCaptureStore: ObservableObject {
     static let shared = CrashCaptureStore()
     @Published private(set) var crashes: [CapturedCrash] = []
+    @Published private(set) var updatedAt: Date?
     private let capture = CrashCapture()
     private var timer: Timer?
     var countIn24Hours: Int { crashes.filter { (0..<86_400).contains(Date().timeIntervalSince($0.time)) }.count }
@@ -109,14 +116,14 @@ final class CrashCaptureStore: ObservableObject {
     func start() {
         guard timer == nil else { return }
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
     }
     func refresh() {
         guard !UISnapshotMode.enabled else { return }
         Task {
-            do { crashes = try await capture.collect() }
+            do { crashes = try await capture.collect(); updatedAt = Date() }
             catch { NSLog("[Pulsar] crash capture failed: %@", error.localizedDescription) }
         }
     }

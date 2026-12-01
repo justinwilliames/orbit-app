@@ -13,7 +13,7 @@ trap 'rm -rf "$STAGE_PARENT"' EXIT
 "$SCRIPT_DIR/stage-codex-integration.sh" "$CODEX_PAYLOAD" >/dev/null
 
 shared_scripts=(
-  say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh
+  say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh
   statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh
 )
 
@@ -32,7 +32,7 @@ test -s "$CODEX_PAYLOAD/skills/pulsar/SKILL.md"
 test -s "$CODEX_PAYLOAD/hooks/hooks.json"
 
 events="$(/usr/bin/jq -r '.hooks | keys[]' "$CODEX_PAYLOAD/hooks/hooks.json" | sort | tr '\n' ' ')"
-test "$events" = "SessionStart Stop SubagentStart SubagentStop UserPromptSubmit "
+test "$events" = "PreToolUse SessionEnd SessionStart Stop SubagentStart SubagentStop UserPromptSubmit "
 
 installer="$REPO_ROOT/macos/Pulsar/Sources/Engine/ClaudeIntegrationInstaller.swift"
 for required in runtime-python.sh pulsar-team stop-hook.sh chime.sh \

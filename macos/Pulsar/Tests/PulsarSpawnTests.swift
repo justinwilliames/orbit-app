@@ -323,7 +323,9 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: claude.appendingPathComponent("skills/pulsar/scripts/pulsar-spawn").path))
         let hooks = try XCTUnwrap(json(settings)["hooks"] as? [String: Any])
         let groups = try XCTUnwrap(hooks["PreToolUse"] as? [[String: Any]])
-        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups.count, 2, "Keep the foreign Agent hook and Pulsar's live activity hook")
+        let commands = groups.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
+        XCTAssertEqual(Set(commands), ["/foreign/hint.sh", claude.appendingPathComponent("skills/pulsar/scripts/live-hook.sh").path])
         try installer.uninstall()
         XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar-spawn").path))
         XCTAssertEqual(try json(settings)["hooks"] as? NSDictionary, foreign["hooks"] as? NSDictionary)

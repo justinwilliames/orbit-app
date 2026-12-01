@@ -15,6 +15,7 @@
 
 set -e
 input=$(cat 2>/dev/null)
+printf '%s' "$input" | bash "$(dirname "$0")/live-hook.sh"
 
 # --- Pulsar daemon auth ------------------------------------------------------
 # The app mints a random token into ~/.pulsar/daemon-token (0600) when it starts

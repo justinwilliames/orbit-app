@@ -7,6 +7,7 @@ struct SessionSource: Hashable, Sendable {
     var sectionEmoji: String? = nil
     var sectionColor: String? = nil
     var isRetired = false
+    var isHeadless = false
     var isRunning = false
     var isArchived = false
     var isTucked = false
@@ -16,6 +17,20 @@ struct SessionSource: Hashable, Sendable {
     var lastActivityAt: Date? = nil
     var status: String? = nil
 
+    var activity: LiveSession.Activity {
+        if status == "Waiting on you" || status == "Waiting" { return .waiting }
+        if status == "Done" { return .done }
+        return isRunning && lastActivityAt.map { Date().timeIntervalSince($0) < 90 } == true ? .working : .idle
+    }
+    static func ordered(_ lhs: SessionSource, _ rhs: SessionSource) -> Bool {
+        if lhs.activityRank != rhs.activityRank { return lhs.activityRank < rhs.activityRank }
+        if lhs.lastActivityAt != rhs.lastActivityAt { return (lhs.lastActivityAt ?? .distantPast) > (rhs.lastActivityAt ?? .distantPast) }
+        return lhs.id < rhs.id
+    }
+    var activityRank: Int {
+        if status == "Waiting on you" || status == "Waiting" { return 0 }
+        return isRunning && lastActivityAt.map { Date().timeIntervalSince($0) < 90 } == true ? 1 : 2
+    }
     var parentID: String? = nil
     var droneCategory: String? = nil
 
@@ -65,7 +80,11 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
         return sources.values.filter {
             !$0.excludedFromFlow && $0.isReadable && $0.id != seat?.id && $0.id != team?.id
                 && $0.isActive()
-        }.sorted { $0.id < $1.id }
+        }.sorted(by: SessionSource.ordered)
+    }
+    var countLabel: String {
+        let active = sources.values.filter { !$0.excludedFromFlow && $0.isActive() }
+        return plural(active.filter { $0.parentID == nil }.count, "session") + " · " + plural(active.filter { $0.parentID != nil }.count, "agent")
     }
 
     /// Live registered work is also evidence of an active session, even before
@@ -411,7 +430,9 @@ actor RoutingFlowReader {
 
     /// Desktop records may live under nested scopes and worktrees. Index every
     /// readable session file by its exact sessionId, never by a path/title guess.
+    private(set) var liveReadError: String?
     private func sessionRecords(in root: URL) -> [Record] {
+        liveReadError = nil
         var result: [Record] = []
         var paths = Set<String>()
         var expiredPaths = Set<String>()
@@ -439,16 +460,19 @@ actor RoutingFlowReader {
             }
             guard let attrs = try? fm.attributesOfItem(atPath: url.path),
                   let modified = attrs[.modificationDate] as? Date,
-                  let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }
+                  let size = (attrs[.size] as? NSNumber)?.uint64Value else {
+                liveReadError = "Session reader failed. Showing stale data."; continue
+            }
             if let hit = records[url.path], hit.modified == modified, hit.size == size {
                 if let record = hit.record {
                     if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
                     } else { result.append(record) }
-                }
+                } else { liveReadError = "Session record unreadable. Showing stale data." }
                 continue
             }
             guard let raw = json(url), let id = raw["sessionId"] as? String, !id.isEmpty else {
+                liveReadError = "Session record unreadable. Showing stale data."
                 records[url.path] = CachedRecord(modified: modified, size: size, record: nil)
                 continue
             }
@@ -507,6 +531,12 @@ actor RoutingFlowReader {
     func transcriptURLs(cliIDs: Set<String>) -> [URL] { transcriptIndex.files(cliIDs: cliIDs) }
     /// Transcript paths changed after `since` (nil: revalidate all). See SessionFileIndex.changes.
     func transcriptChanges(since: UInt64) -> (paths: Set<String>?, cursor: UInt64) { transcriptIndex.changes(since: since) }
+    private var liveTranscriptRevision: UInt64 = 0
+    func changedTranscriptURLs() -> [URL] {
+        let (revision, urls) = transcriptIndex.changedURLs(since: liveTranscriptRevision)
+        liveTranscriptRevision = revision
+        return urls
+    }
 
     func filesChanged(_ paths: [String]) {
         transcriptIndex.changed(paths); recordIndex.changed(paths)

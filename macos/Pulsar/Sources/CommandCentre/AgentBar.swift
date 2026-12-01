@@ -143,8 +143,12 @@ struct AgentBar: View {
 
     private var liveRows: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Live sessions · \(sessions.snapshot.live.count)").font(.caption.bold()).foregroundStyle(.secondary)
+            Text(sessions.snapshot.countLabel).font(.caption.bold()).foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
+            Text(sessions.freshnessLabel).font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 12)
+            if let error = sessions.readerError {
+                LiveReaderBanner(error: error, freshness: sessions.freshnessLabel) { sessions.retry() }
+            }
             if let stopError { Text(stopError).font(.caption).padding(.horizontal, 12) }
             OverlayScrollView {
                 TimelineView(VisibilityTimelineSchedule(active: windowVisible)) { clock in
@@ -152,6 +156,7 @@ struct AgentBar: View {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(.secondary) }
                         ForEach(sessions.snapshot.rows(collapsed: collapsedSessions)) { row in
+                            let state = activity(row, now: clock.date)
                             let depth = sessions.snapshot.depth(of: row)
                             let hasChildren = sessions.snapshot.parentIDs.contains(row.id)
                             HStack(alignment: .center, spacing: 4) {
@@ -170,15 +175,18 @@ struct AgentBar: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 6) {
                                                 Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
+                                                if row.isHeadless { HeadlessSessionTag() }
                                                 Spacer(minLength: 0)
-                                                Circle().fill(inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId) ? DesignTokens.warning : stateColor(row)).frame(width: 6, height: 6)
+                                                if state == .waiting { WaitingOnYou() } else {
+                                                    Label(state.rawValue, systemImage: state.symbol)
+                                                        .font(.caption2).foregroundStyle(stateColor(state))
+                                                        .accessibilityLabel(state.rawValue)
+                                                }
                                             }
-                                            if inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId) {
-                                                WaitingOnYou()
-                                            } else {
+                                            if state != .waiting {
                                                 Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                             }
-                                            Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.tertiary)
+                                            Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.secondary)
                                         }
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain).help("Open session in Pulsar")
@@ -239,11 +247,15 @@ struct AgentBar: View {
             Spacer()
         }.padding(.top, 8)
     }
-    private func stateColor(_ row: LiveSession) -> Color {
-        switch row.state {
-        case .waiting_on_user: return DesignTokens.warning
-        case .thinking, .tool: return DesignTokens.success
-        case .idle, .ended: return DesignTokens.textTertiary
+    private func activity(_ row: LiveSession, now: Date) -> LiveSession.Activity {
+        row.activity(now: now, stale: sessions.readerError != nil)
+            .resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId))
+    }
+    private func stateColor(_ activity: LiveSession.Activity) -> Color {
+        switch activity {
+        case .waiting, .stale: return DesignTokens.warning
+        case .working: return DesignTokens.success
+        case .idle, .done: return DesignTokens.textSecondary
         }
     }
     static func titleEmoji(_ title: String) -> String {

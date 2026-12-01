@@ -29,3 +29,11 @@ struct SessionSourceChip: View {
         .accessibilityLabel(source.section.map { "\($0), \(source.label)" } ?? source.label)
     }
 }
+
+/// Text remains readable by VoiceOver as well as visually on both live surfaces.
+struct HeadlessSessionTag: View {
+    var body: some View {
+        Text("headless").font(.caption2).foregroundStyle(.secondary)
+            .accessibilityLabel("headless")
+    }
+}
