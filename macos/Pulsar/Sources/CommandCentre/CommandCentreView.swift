@@ -4,6 +4,7 @@ import SwiftUI
 struct CommandCentreView: View {
     enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Missions", commandCentre = "Command Centre" }
 
+    @ObservedObject private var headlessLogs = HeadlessSessionLogs.shared
     @ObservedObject private var connection = ClaudeConnection.shared
     @ObservedObject private var liveSessions = LiveSessionStore.shared
     @ObservedObject var store: AgentMapStore
@@ -70,6 +71,7 @@ struct CommandCentreView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            DaemonRecoveryBanner()
             if onboarding {
                 HStack {
                     if onboardingPanel != nil { Button("Back to setup") { onboardingPanel = nil } }
@@ -138,6 +140,9 @@ struct CommandCentreView: View {
         .background {
             Button("Reload panel") { reloadPanel()
             }.keyboardShortcut("r", modifiers: .command).hidden()
+        }
+        .sheet(item: $headlessLogs.selected, onDismiss: { headlessLogs.close() }) { row in
+            HeadlessSessionLogPane(model: headlessLogs, row: row)
         }
         .background(UnifiedToolbar(title: tab.rawValue,
             // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses

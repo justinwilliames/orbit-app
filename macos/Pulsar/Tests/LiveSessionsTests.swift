@@ -341,9 +341,9 @@ final class LiveLayerAudit: XCTestCase {
         let snapshot = await engine.snapshot()
         print("LAUDIT refresh_s", String(format: "%.2f", Date().timeIntervalSince(start)), "all", snapshot.sessions.count, "live", snapshot.live.count,
               "live_top", snapshot.live.filter { $0.parentId == nil }.count, "live_sub", snapshot.live.filter { $0.parentId != nil }.count)
-        for row in snapshot.live.prefix(20) { print("LAUDIT  -", row.parentId == nil ? "S" : "  sub", row.title.prefix(40), row.state) }
         let warmStart = Date()
         for _ in 0..<5 { await engine.refresh() }
         print("LAUDIT warm_refresh_ms", String(format: "%.1f", Date().timeIntervalSince(warmStart) * 1000 / 5))
+        await engine.stop()
     }
 }

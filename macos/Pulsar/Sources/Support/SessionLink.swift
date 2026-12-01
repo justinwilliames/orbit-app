@@ -44,6 +44,11 @@ enum SessionLink {
 
     @MainActor static func open(_ ref: String?) {
         guard let ref, canOpen(ref) else { return }
+        if let row = LiveSessionStore.shared.snapshot.sessions.first(where: { $0.id == ref && $0.cliSessionId == $0.id && $0.parentId == nil }) {
+            present()
+            HeadlessSessionLogs.shared.open(row)
+            return
+        }
         Task {
             let node = await Task.detached(priority: .utility) {
                 let snapshot = AgentMapReader().build()

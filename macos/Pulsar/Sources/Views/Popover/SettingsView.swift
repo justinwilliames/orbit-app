@@ -19,7 +19,8 @@ struct SettingsView: View {
                 UserPhotoSection()
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Crashes: \(crashCapture.countIn24Hours) in 24h").font(.headline)
+                    Text("Crashes + hangs: \(crashCapture.countIn24Hours) in 24h").font(.headline)
+                    Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(.secondary)
                     if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
                     Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
                 }

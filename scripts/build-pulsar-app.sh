@@ -50,7 +50,7 @@ cp "$REPO_ROOT/pulsar-team/SKILL.md" "$CLAUDE_STAGE/skills/pulsar-team/SKILL.md"
 cp "$REPO_ROOT/pulsar-team/scripts/"*.sh "$CLAUDE_STAGE/skills/pulsar-team/scripts/" 2>/dev/null || true
 chmod +x "$CLAUDE_STAGE/skills/pulsar-team/scripts/"*.sh 2>/dev/null || true
 cp "$REPO_ROOT/scripts/cast-data.py" "$CLAUDE_STAGE/scripts/cast-data.py"
-for f in say.sh session-start-voice.sh stop-hook.sh chime.sh turn-start.sh statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
+for f in say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
   cp "$REPO_ROOT/scripts/$f" "$CLAUDE_STAGE/scripts/$f"
 done
 

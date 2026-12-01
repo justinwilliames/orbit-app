@@ -41,6 +41,7 @@ struct SegmentedNav<Selection: Hashable>: View {
                 .focusEffectDisabled(false)
                 .accessibilityLabel(item.1)
                 .accessibilityValue(item.2 > 0 ? "\(item.2) waiting on you" : "")
+                .help(item.2 > 0 ? "\(item.2) waiting on you" : item.1)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

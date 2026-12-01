@@ -671,6 +671,8 @@ struct CodexProcess: Equatable, Sendable {
     let pid: Int
     var refs: [String] = []
     var directories: [String] = []
+    var name: String? = nil
+    var workerID: String? = nil
 }
 
 actor CodexProbe {
@@ -690,7 +692,7 @@ actor CodexProbe {
     }
 
     func processes() -> [CodexProcess] {
-        if let lastScan, Date().timeIntervalSince(lastScan) < 15 { return cached }
+        if let lastScan, Date().timeIntervalSince(lastScan) < 1 { return cached }
         let listing = Self.output("/bin/ps", ["-E", "-ww", "-A", "-o", "pid=,ppid=,command="])
         var rows: [Int: (parent: Int, tokens: [String])] = [:]
         for line in listing.split(separator: "\n") {
@@ -704,19 +706,31 @@ actor CodexProbe {
         }.sorted()
         cached = ids.sorted().prefix(256).map { pid in
             var refs: [String] = [], directories: [String] = [], visited = Set<Int>()
+            var name: String?
+            var workerID: String?
             var current = pid
             while let row = rows[current], visited.insert(current).inserted, visited.count <= 16 {
                 for key in ["CLAUDE_CODE_HOST_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CLAUDE_SESSION_ID="] {
                     refs += row.tokens.filter { $0.hasPrefix(key) }.map { String($0.dropFirst(key.count)) }
                 }
+                if workerID == nil, let token = row.tokens.first(where: { $0.hasPrefix("PULSAR_CODEX_WORKER_ID=") }) {
+                    let value = String(token.dropFirst("PULSAR_CODEX_WORKER_ID=".count))
+                    if value.hasPrefix("worker-"), SessionLink.canOpen(value) { workerID = value }
+                }
+                if name == nil, let token = row.tokens.first(where: { $0.hasPrefix("PULSAR_CODEX_NAME=") }) {
+                    name = String(token.dropFirst("PULSAR_CODEX_NAME=".count)).replacingOccurrences(of: "_", with: " ")
+                }
+                for flag in ["--session-id", "--resume"] {
+                    if let index = row.tokens.firstIndex(of: flag), row.tokens.indices.contains(index + 1), SessionLink.canOpen(row.tokens[index + 1]) { refs.append(row.tokens[index + 1]) }
+                }
                 // cwd can contain spaces; lsof's field output preserves it verbatim.
-                if current == pid || ids.contains(current) == false && visited.count <= 3 {
+                if refs.isEmpty && (current == pid || ids.contains(current) == false && visited.count <= 3) {
                     directories += Self.output("/usr/sbin/lsof", ["-a", "-p", String(current), "-d", "cwd", "-Fn"])
                         .split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
                 }
                 current = row.parent
             }
-            return CodexProcess(pid: pid, refs: refs, directories: directories)
+            return CodexProcess(pid: pid, refs: refs, directories: directories, name: name, workerID: workerID)
         }
         lastScan = Date()
         return cached

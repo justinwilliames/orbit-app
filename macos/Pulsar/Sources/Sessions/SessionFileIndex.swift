@@ -55,6 +55,8 @@ final class SessionFileIndex: @unchecked Sendable {
     private var paths: BoundedCache<String, String>
     private var dirty = Set<String>()
     private var seeded = false
+    private var revision: UInt64 = 0
+    private var fileRevisions: [String: UInt64] = [:]
     private var byCLI: [String: [String]] = [:]
     private var watcher: SessionFileEvents?
     private let watches: Bool
@@ -127,6 +129,12 @@ final class SessionFileIndex: @unchecked Sendable {
         }
         if !changes.isEmpty { rebuild = true; watcher?.update(roots: [URL(fileURLWithPath: root)]) }
         if rebuild, kind == .transcripts {
+            revision &+= 1
+            let current = paths.keys
+            fileRevisions = fileRevisions.filter { current.contains($0.key) }
+            for path in current where fileRevisions[path] == nil || changes.contains(where: { path == $0 || path.hasPrefix($0 + "/") || root.hasPrefix($0 + "/") }) {
+                fileRevisions[path] = revision
+            }
             byCLI.removeAll(keepingCapacity: false)
             for path in paths.keys {
                 let parts = path.dropFirst(root.count + 1).split(separator: "/")
@@ -142,6 +150,13 @@ final class SessionFileIndex: @unchecked Sendable {
             return URL(fileURLWithPath: path)
         }
     }
+    /// Each consumer keeps a revision; one reader cannot consume another's events.
+    func changes(since cursor: UInt64) -> (UInt64, [URL]) {
+        _ = files(cliIDs: [])
+        lock.lock(); defer { lock.unlock() }
+        return (revision, fileRevisions.filter { $0.value > cursor }.keys.sorted().map { URL(fileURLWithPath: $0) })
+    }
+
     /// Old archived desktop entries leave the path index too. A later write event
     /// reintroduces the file, so unarchiving does not require a new tree walk.
     func forget(_ removed: Set<String>) {
@@ -209,7 +224,12 @@ final class SessionFileEvents: @unchecked Sendable {
                 } else {
                     var ancestor = URL(fileURLWithPath: path)
                     while !FileManager.default.fileExists(atPath: ancestor.path), ancestor.path != "/" { ancestor.deleteLastPathComponent() }
+                    let registered = self.sources[ancestor.path] != nil
                     self.watch(ancestor.path, depth: 6, missingRoot: path)
+                    // Intermediate folders may appear between finding the nearest
+                    // ancestor and arming its vnode. Reconcile this registration
+                    // window once, just as we do for an existing root above.
+                    if !registered, self.sources[ancestor.path] != nil { self.changed([path]) }
                 }
             }
         }

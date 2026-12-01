@@ -1,0 +1,48 @@
+import SwiftUI
+
+struct PaneHealthBanner: View {
+    let pane: String
+    let signedIn: Bool
+    let failed: Bool
+    let offline: Bool
+    let updatedAt: Date?
+    let retry: () -> Void
+    var body: some View {
+        HStack {
+            if failed {
+                Label(offline ? "\(pane) offline · Stale" : "\(pane) couldn’t load · Stale", systemImage: "exclamationmark.triangle")
+                Button("Retry", action: retry)
+            } else if !signedIn {
+                Label("\(pane) signed out", systemImage: "person.crop.circle.badge.exclamationmark")
+                Button("Sign in", action: retry)
+            }
+            Spacer()
+            if let updatedAt { Text(LiveFreshness.label(updatedAt)) }
+        }.font(.caption).foregroundStyle(.secondary).padding(6)
+    }
+}
+
+enum LiveFreshness {
+    static func label(_ date: Date?) -> String {
+        guard let date else { return "Waiting for updates" }
+        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"
+        return "Updated " + formatter.string(from: date)
+    }
+}
+
+struct LiveReaderBanner: View {
+    let error: String
+    let freshness: String
+    let retry: () -> Void
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Label("Stale · " + error, systemImage: "exclamationmark.triangle")
+                Text(freshness)
+            }
+            Spacer()
+            Button("Retry", action: retry)
+        }.font(.caption).padding(8).background(Color.orange.opacity(0.15))
+            .accessibilityElement(children: .contain)
+    }
+}

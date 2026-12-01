@@ -176,6 +176,7 @@ struct CommandCentreConstellation: View {
     @State private var showsList = false
     @State private var highlighting = false
     @State private var highlightGeneration = UUID()
+    @ObservedObject private var liveSessions = LiveSessionStore.shared
     @ObservedObject private var activity = CommandCentreActivityStore.shared
     private var playback: CommandCentrePlayback { activity.playback }
 
@@ -253,7 +254,7 @@ struct CommandCentreConstellation: View {
                         CommandCentreSessionCard(source: cardSource(source), status: source.status ?? status(details[source.id]),
                                        size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight), displayTitle: titles[source.id])
                     }.buttonStyle(.plain).position(geometry.points[index]).zIndex(2)
-                        .accessibilityLabel("Open details for " + source.label + ". " + droneNames(sessionID: source.id))
+                        .accessibilityLabel(accessibilityLabel(source))
                 }
                 seat("Orchestrator", drone: "pulsar").position(geometry.orchestrator).zIndex(10)
                 VStack(alignment: .trailing, spacing: 8) {
@@ -270,7 +271,7 @@ struct CommandCentreConstellation: View {
                 VStack {
                     Spacer()
                     HStack {
-                        Text(plural(snapshot.sources.values.filter { !$0.excludedFromFlow && $0.isActive() }.count, "active session"))
+                        Text(snapshot.countLabel + " · " + liveSessions.freshnessLabel)
                             .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                     }
@@ -278,6 +279,11 @@ struct CommandCentreConstellation: View {
             }.frame(width: canvasSize.width, height: canvasSize.height, alignment: .topTrailing)
             }.defaultScrollAnchor(.center)
         }.background(DesignTokens.surfaceAlt)
+        .overlay(alignment: .topLeading) {
+            if let error = liveSessions.readerError {
+                LiveReaderBanner(error: error, freshness: liveSessions.freshnessLabel) { liveSessions.retry() }
+            }
+        }
         .onAppear {
             activity.playback.setVisible(visible, at: Date())
             syncPlayback()
@@ -336,6 +342,13 @@ struct CommandCentreConstellation: View {
         DroneFace(category: drone, size: 56)
             .overlay(alignment: .top) { Text(title).pulsarText(.label).foregroundStyle(droneColor(for: drone)).fixedSize().offset(y: -22) }
     }
+    private func accessibilityLabel(_ source: SessionSource) -> String {
+        "Open details for \(source.label). \(source.activity.rawValue). \(droneNames(sessionID: source.id))"
+    }
+    private func hopLabel(_ hop: RoutingHop) -> String {
+        let direction = hop.kind == .incoming ? "From session · " : "To session · "
+        return direction + hop.timestamp.formatted(date: .omitted, time: .shortened)
+    }
     private func routingList(_ targets: [SessionSource], details: [String: AgentNode]) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -348,12 +361,12 @@ struct CommandCentreConstellation: View {
                             Text(source.status ?? status(details[source.id])).pulsarText(.body)
                             Text(droneNames(sessionID: source.id)).pulsarText(.label)
                             if let hop = snapshot.hops.first(where: { $0.partyID == source.id }) {
-                                Text((hop.kind == .incoming ? "From session · " : "To session · ") + hop.timestamp.formatted(date: .omitted, time: .shortened)).pulsarText(.label)
+                                Text(hopLabel(hop)).pulsarText(.label)
                             } else if let node = details[source.id] {
                                 Text("Last activity " + Date(timeIntervalSince1970: node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened)).pulsarText(.label)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("Open details for " + source.label + ". " + droneNames(sessionID: source.id))
+                    }.buttonStyle(.plain).accessibilityLabel(accessibilityLabel(source))
                 }
             }.padding(16)
         }.background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12))
@@ -402,7 +415,13 @@ struct CommandCentreSessionCard: View {
             FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 40 : 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).truncationMode(.tail)
-                Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                Label(source.activity.rawValue, systemImage: source.activity.symbol)
+                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                    .help(status)
+                if let date = source.lastActivityAt {
+                    Text("\(max(0, Int(Date().timeIntervalSince(date) / 60)))m ago")
+                        .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10).frame(width: size.width, height: size.height)

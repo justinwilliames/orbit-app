@@ -142,8 +142,12 @@ struct AgentBar: View {
 
     private var liveRows: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Live sessions · \(sessions.snapshot.live.count)").font(.caption.bold()).foregroundStyle(.secondary)
+            Text(sessions.snapshot.countLabel).font(.caption.bold()).foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
+            Text(sessions.freshnessLabel).font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 12)
+            if let error = sessions.readerError {
+                LiveReaderBanner(error: error, freshness: sessions.freshnessLabel) { sessions.retry() }
+            }
             if let stopError { Text(stopError).font(.caption).padding(.horizontal, 12) }
             OverlayScrollView {
                 TimelineView(VisibilityTimelineSchedule(active: windowVisible)) { clock in
@@ -170,10 +174,13 @@ struct AgentBar: View {
                                             HStack(spacing: 6) {
                                                 Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
                                                 Spacer(minLength: 0)
-                                                Circle().fill(stateColor(row)).frame(width: 6, height: 6)
+                                                Label(row.activity(now: clock.date, stale: sessions.readerError != nil).rawValue,
+                                                      systemImage: row.activity(now: clock.date, stale: sessions.readerError != nil).symbol)
+                                                    .font(.caption2).foregroundStyle(stateColor(row))
+                                                    .accessibilityLabel(row.activity(now: clock.date, stale: sessions.readerError != nil).rawValue)
                                             }
                                             Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                            Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.tertiary)
+                                            Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.secondary)
                                         }
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain).help("Open session in Pulsar")
@@ -235,10 +242,10 @@ struct AgentBar: View {
         }.padding(.top, 8)
     }
     private func stateColor(_ row: LiveSession) -> Color {
-        switch row.state {
-        case .waiting_on_user: return DesignTokens.warning
-        case .thinking, .tool: return DesignTokens.success
-        case .idle, .ended: return DesignTokens.textTertiary
+        switch row.activity(now: Date(), stale: sessions.readerError != nil) {
+        case .waiting, .stale: return DesignTokens.warning
+        case .working: return DesignTokens.success
+        case .idle, .done: return DesignTokens.textSecondary
         }
     }
     static func titleEmoji(_ title: String) -> String {

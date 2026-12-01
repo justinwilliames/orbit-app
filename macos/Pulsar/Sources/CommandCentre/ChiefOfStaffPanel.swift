@@ -198,6 +198,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     @Published var showSignInHint = false
     @Published var signedIn = false
+    @Published var lastSuccessfulLoad: Date?
+    @Published var offline = false
     @Published var signingOut = false
     @Published var needsReconnect = false
     @Published var hasFinishedInitialLoad = false
@@ -625,11 +627,13 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
+        offline = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut].contains((error as NSError).code)
         if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Orchestrator") }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
+        offline = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut].contains((error as NSError).code)
         if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Orchestrator") }
     }
 
@@ -644,6 +648,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         loading = false
         pasteContextIfReady()
         hasFinishedInitialLoad = true
+        lastSuccessfulLoad = Date(); offline = false
         PulsarPerformance.preloadFinished("Orchestrator")
         Task { await refreshSignIn() }
     }
@@ -697,6 +702,8 @@ struct ChiefOfStaffPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            PaneHealthBanner(pane: "Claude", signedIn: model.signedIn, failed: model.needsReconnect,
+                offline: model.offline, updatedAt: model.lastSuccessfulLoad) { model.goHome() }
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)

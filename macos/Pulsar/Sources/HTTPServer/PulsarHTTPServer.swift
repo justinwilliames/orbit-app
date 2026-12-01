@@ -100,24 +100,9 @@ final class PulsarHTTPServer: @unchecked Sendable {
         let audioQueue = self.audioQueue
         let sseBroadcaster = self.sseBroadcaster
 
-        // RESTART THE LISTENER, AND IF IT WILL NOT COME BACK, DIE LOUDLY.
-        //
-        // This used to run the service once and, on any throw, NSLog and return.
-        // The Task ended, the listener was gone, and the PROCESS STAYED ALIVE —
-        // menu-bar icon present, UI responsive, and every `say.sh` silently doing
-        // nothing because 127.0.0.1:7865 was refusing connections. Reproduced in
-        // this state: process alive 3m58s, `lsof -iTCP:7865 -sTCP:LISTEN` empty,
-        // `curl /health` returning 000, and SIGTERM ignored — only SIGKILL cleared
-        // it. Worse, the LaunchAgent's KeepAlive{SuccessfulExit:false} supervises
-        // the PROCESS, not the service, so it saw a healthy process and never
-        // restarted anything. Pulsar was mute until a human noticed.
-        //
-        // So: retry the bind a few times with backoff (covers the transient case —
-        // a stale socket during a fast relaunch, a port held for a moment by the
-        // instance we just replaced), and if it still will not bind, exit(1). A
-        // non-zero exit is exactly what KeepAlive{SuccessfulExit:false} is waiting
-        // for, so the supervision that already exists does the job with nothing new
-        // to build. Crashing beats lying about being up.
+        Task { @MainActor [weak self] in
+            DaemonHealth.shared.retry = { [weak self] in self?.stop(); self?.start() }
+        }
         serverTask = Task.detached(priority: .userInitiated) {
             let maxAttempts = 5
             for attempt in 1...maxAttempts {
@@ -136,6 +121,9 @@ final class PulsarHTTPServer: @unchecked Sendable {
                 } catch {
                     NSLog("[PulsarHTTP] listener failed (attempt \(attempt)/\(maxAttempts)): \(error)")
                     if Task.isCancelled { return }
+                    await MainActor.run {
+                        DaemonHealth.shared.failure = DaemonHealth.diagnostic(error: String(describing: error), port: port)
+                    }
                     if attempt < maxAttempts {
                         // 0.5s, 1s, 2s, 4s
                         let backoff = UInt64(0.5 * pow(2.0, Double(attempt - 1)) * 1_000_000_000)
@@ -143,9 +131,8 @@ final class PulsarHTTPServer: @unchecked Sendable {
                     }
                 }
             }
-            NSLog("[PulsarHTTP] could not bind 127.0.0.1:\(port) after \(maxAttempts) attempts — "
-                  + "exiting so the LaunchAgent restarts us rather than leaving Pulsar mute")
-            exit(1)
+            // Keep recovery controls alive; Retry starts a fresh listener task.
+
         }
     }
 
@@ -170,7 +157,10 @@ final class PulsarHTTPServer: @unchecked Sendable {
                     configuration: .init(
                         address: .hostname("127.0.0.1", port: port),
                         serverName: "pulsar-http"
-                    )
+                    ),
+                    onServerRunning: { _ in
+                        await MainActor.run { DaemonHealth.shared.failure = nil }
+                    }
                 )
 
                 NSLog("[PulsarHTTP] starting on 127.0.0.1:\(port)")
@@ -194,6 +184,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
     ) {
         // GET /health — parity with Python daemon
         router.get("/health") { _, _ -> Response in
+            await MainActor.run { DaemonHealth.shared.failure = nil }
             return try Self.json(HealthResponse(
                 status: "ok",
                 version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "swift-2.0",
@@ -212,7 +203,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
                             body: .init(byteBuffer: ByteBuffer(string: try snapshot.json())))
         }
         for (path, event) in [("/session/start", "SessionStart"), ("/session/stop", "Stop"),
-                              ("/session/end", "SessionEnd"), ("/tool/pre", "PreToolUse"), ("/tool/post", "PostToolUse")] {
+                              ("/session/end", "SessionEnd"), ("/tool/pre", "PreToolUse"), ("/tool/post", "PostToolUse"), ("/worker/start", "CodexStart"), ("/worker/stop", "CodexStop")] {
             router.post(RouterPath(path)) { request, _ -> Response in
                 let buffer = try await request.body.collect(upTo: 64 * 1024)
                 guard let body = try JSONSerialization.jsonObject(with: Data(buffer: buffer)) as? [String: Any] else {

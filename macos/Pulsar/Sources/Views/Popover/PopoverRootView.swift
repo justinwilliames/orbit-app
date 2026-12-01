@@ -55,12 +55,14 @@ struct PopoverRootView: View {
     // Default to the Team/Roster tab on first open (history is empty then) so
     // new users immediately see the drone roster rather than an empty clock panel.
     // Once history has entries the user has already discovered the app.
+    @ObservedObject private var daemonHealth = DaemonHealth.shared
     @State private var selectedTab: DashboardTab = .roster
     @State private var navigatingForward = true
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            DaemonRecoveryBanner()
             commandCentreButton
             tabPicker
             tabContent
@@ -167,22 +169,28 @@ struct PopoverRootView: View {
 
     private var muteToggle: some View {
         let muted = viewModel.isMuted
+        let modelReady = KokoroModelManager.shared.phase == .installed && VoiceEngine.isReady
+        let label = VoiceReadiness.label(muted: muted, modelReady: modelReady,
+            connected: viewModel.connectionStatus == .connected && daemonHealth.failure == nil)
         return Button {
-            Task { await viewModel.toggleMute() }
+            if !modelReady { selectedTab = .settings }
+            else if daemonHealth.failure != nil { daemonHealth.recover() }
+            else { Task { await viewModel.toggleMute() } }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                Image(systemName: label == "Live" ? "speaker.wave.2.fill" : "exclamationmark.circle")
                     .font(.caption.weight(.semibold))
-                Text(muted ? "Muted" : "Live")
+                Text(label)
                     .font(.caption2.weight(.semibold))
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(muted ? Color.red.opacity(0.18) : Color.green.opacity(0.18), in: Capsule())
-            .overlay(Capsule().strokeBorder(muted ? Color.red.opacity(0.4) : Color.green.opacity(0.4), lineWidth: 0.5))
+            .background(label == "Live" ? Color.green.opacity(0.18) : Color.orange.opacity(0.18), in: Capsule())
+            .overlay(Capsule().strokeBorder(label == "Live" ? Color.green.opacity(0.4) : Color.orange.opacity(0.4), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
-        .help(muted ? "Pulsar is muted — click to unmute." : "Click to mute Pulsar.")
+        .help(label == "Live" ? "Click to mute Pulsar." : label + " — click to recover.")
+        .accessibilityLabel("Voice: " + label)
     }
 
     private var quitButton: some View {
