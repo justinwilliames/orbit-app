@@ -25,6 +25,7 @@ struct SettingsView: View {
                     Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
                 }
                 Divider()
+                ClaudeAccountsView()
                 ClaudeConnectionView()
                 SessionLauncherSettings()
                 Divider()

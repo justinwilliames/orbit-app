@@ -15,6 +15,12 @@ struct NativeChatView: View {
             VStack(spacing: 0) {
                 HStack {
                     Text("Orchestrator").font(.system(size: 13, weight: .semibold))
+                    AccountNameTag(name: model.account.name)
+                    if let url = model.phoneURL {
+                        Link("On your phone", destination: url).font(.system(size: 11))
+                    } else {
+                        Text(model.remoteControlStatus).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button("Actions ⌘K") { actions.toggle() }.keyboardShortcut("k", modifiers: .command)
                 }.padding(12)
@@ -47,6 +53,9 @@ struct NativeChatView: View {
                         Text(model.status + (model.queued.isEmpty ? "" : " · \(model.queued.count) queued"))
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                         Spacer()
+                        if model.waitingForUsageReset {
+                            Button("Use overflow", action: model.useOverflow).disabled(model.busy)
+                        }
                         Button(model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
                             .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -97,7 +106,7 @@ struct NativeChatView: View {
                 Text(entry.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                 if let prompt = entry.permission {
                     HStack {
-                        Button("Allow once") { model.answer(prompt.requestID, allow: true) }
+                        Button("Allow once") { model.answer(prompt.requestID, allow: true) }.disabled(!prompt.canAllow)
                         Button("Deny") { model.answer(prompt.requestID, allow: false) }
                         Text("Defaults to Deny after 60 seconds").font(.system(size: 11)).foregroundStyle(.secondary)
                     }

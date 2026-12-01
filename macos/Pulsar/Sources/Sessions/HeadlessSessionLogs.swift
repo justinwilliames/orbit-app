@@ -34,6 +34,7 @@ struct HeadlessSessionLogPane: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(row.displayTitle).font(.headline)
+                AccountNameTag(name: row.account)
                 Spacer()
                 Button("Copy resume command") {
                     NSPasteboard.general.clearContents()

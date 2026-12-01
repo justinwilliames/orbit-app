@@ -12,6 +12,7 @@ struct SessionSourceChip: View {
                 if let section = source.section {
                     Text(section).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                 }
+                AccountNameTag(name: source.account)
                 if showsTitle {
                     Text(source.label).fontWeight(source.title == nil ? .regular : .semibold)
                         .lineLimit(1).truncationMode(.tail)
@@ -35,5 +36,15 @@ struct HeadlessSessionTag: View {
     var body: some View {
         Text("headless").font(.caption2).foregroundStyle(.secondary)
             .accessibilityLabel("headless")
+    }
+}
+
+/// One secondary account label shared by cards, rows, and the native chat header.
+struct AccountNameTag: View {
+    var name: String?
+    var label: String { ClaudeAccount(name ?? "default")?.label ?? "unknown" }
+    var body: some View {
+        Text(label).font(.caption2).foregroundStyle(.secondary)
+            .accessibilityLabel("Account: " + label)
     }
 }

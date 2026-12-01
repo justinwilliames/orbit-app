@@ -39,13 +39,22 @@ struct ClaudeCLIOutput: Sendable {
 }
 
 protocol ClaudeCLIRunning: Sendable {
-    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput
-    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput
+    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput
+}
+
+extension ClaudeCLIRunning {
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput {
+        await start(executable: executable, arguments: arguments, cwd: cwd, log: log, environment: ChatEnvironment.clean())
+    }
+    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
+        await run(executable: executable, arguments: arguments, cwd: cwd, timeout: timeout, environment: ChatEnvironment.clean())
+    }
 }
 
 struct ClaudeProcessRunner: ClaudeCLIRunning {
     /// Start the real brief without tying its lifetime to a queue scan or a pipe.
-    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput {
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput {
         await Task.detached(priority: .utility) {
             let process = Process()
             do {
@@ -60,8 +69,6 @@ struct ClaudeProcessRunner: ClaudeCLIRunning {
                 process.currentDirectoryURL = cwd
                 process.standardInput = FileHandle.nullDevice
                 process.standardOutput = handle; process.standardError = handle
-                var environment = ProcessInfo.processInfo.environment
-                environment.removeValue(forKey: "CLAUDECODE")
                 process.environment = environment
                 try process.run()
                 try await SafeSleep.sleep(.milliseconds(100))
@@ -71,7 +78,7 @@ struct ClaudeProcessRunner: ClaudeCLIRunning {
         }.value
     }
 
-    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
+    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process(), pipe = Pipe()
@@ -81,9 +88,6 @@ struct ClaudeProcessRunner: ClaudeCLIRunning {
                 process.standardInput = FileHandle.nullDevice
                 process.standardOutput = pipe
                 process.standardError = pipe
-                // An app started by Claude must not accidentally inherit its nested-session marker.
-                var environment = ProcessInfo.processInfo.environment
-                environment.removeValue(forKey: "CLAUDECODE")
                 process.environment = environment
                 do { try process.run() } catch {
                     continuation.resume(returning: ClaudeCLIOutput(status: 126, output: error.localizedDescription)); return
@@ -112,15 +116,23 @@ struct ClaudeCLIStatus: Equatable, Sendable {
     var loggedIn = false
     var authMethod: String?
     var subscription: String?
+    var email: String?
+    var usage: String?
     var verifiedAt: Date?
     var reason: String?
+    var account: ClaudeAccount = .default
+    var accountHome = FileManager.default.homeDirectoryForCurrentUser
 
+    var accountSummary: String {
+        (loggedIn ? "Connected" : "Not connected") + " · Email: " + (email ?? "unknown") +
+            " · Plan: " + (subscription ?? "unknown") + " · Usage: " + (usage ?? "unknown")
+    }
     var verifiedTime: String? {
         guard let verifiedAt else { return nil }
         let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"
         return formatter.string(from: verifiedAt)
     }
-    var loginCommand: String? { path.map { Self.quote($0.path) + " auth login" } }
+    var loginCommand: String? { path.map { account.loginCommand(cli: $0, home: accountHome) } }
     // Double quoting is deliberate: the displayed command is also the exact Terminal command.
     static func quote(_ path: String) -> String {
         "\"" + path.replacingOccurrences(of: "\\", with: "\\\\")
@@ -134,17 +146,26 @@ struct ClaudeCLI: Sendable {
     var resolver = ClaudeCLIResolver()
     var runner: any ClaudeCLIRunning = ClaudeProcessRunner()
 
-    func status(now: Date = Date()) async -> ClaudeCLIStatus {
+    func status(account requested: ClaudeAccount? = nil, now: Date = Date()) async -> ClaudeCLIStatus {
+        let account: ClaudeAccount
+        do {
+            account = try requested ?? ClaudeAccounts(home: resolver.home).selected()
+            try ClaudeAccounts(home: resolver.home).prepare(account)
+        } catch { return ClaudeCLIStatus(verifiedAt: now, reason: "Cannot load workspace account: " + error.localizedDescription) }
+        let environment = account.environment(home: resolver.home)
         guard let path = resolver.resolve() else {
             return ClaudeCLIStatus(verifiedAt: now, reason: "Install Claude desktop or Claude Code to continue.")
         }
-        let auth = await runner.run(executable: path, arguments: ["auth", "status"], cwd: nil, timeout: 15)
+        let auth = await runner.run(executable: path, arguments: ["auth", "status"], cwd: nil, timeout: 15, environment: environment)
         let raw = (try? JSONSerialization.jsonObject(with: Data(auth.output.utf8))) as? [String: Any]
-        let version = await runner.run(executable: path, arguments: ["--version"], cwd: nil, timeout: 10)
+        let version = await runner.run(executable: path, arguments: ["--version"], cwd: nil, timeout: 10, environment: environment)
         let loggedIn = auth.status == 0 && raw?["loggedIn"] as? Bool == true
         return ClaudeCLIStatus(path: path, version: String(version.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)),
             loggedIn: loggedIn, authMethod: raw?["authMethod"] as? String,
             subscription: raw?["subscription"] as? String ?? raw?["subscriptionType"] as? String,
-            verifiedAt: now, reason: loggedIn ? nil : "Claude CLI: not logged in — run claude auth login in Terminal")
+            email: raw?["email"] as? String,
+            usage: raw?["usageStatus"] as? String ?? raw?["limitStatus"] as? String ?? raw?["usage"] as? String,
+            verifiedAt: now, reason: loggedIn ? nil : "Claude account \(account.label): not logged in — run auth login in Terminal",
+            account: account, accountHome: resolver.home)
     }
 }

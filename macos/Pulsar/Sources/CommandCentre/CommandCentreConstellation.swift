@@ -364,6 +364,7 @@ struct CommandCentreConstellation: View {
                     Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(source.label).pulsarText(.title).lineLimit(2)
+                            AccountNameTag(name: source.account)
                             if sessionActivity(source) == .waiting { WaitingOnYou() }
                             else { Text(source.status ?? status(details[source.id])).pulsarText(.body) }
                             Text(droneNames(sessionID: source.id)).pulsarText(.label)
@@ -430,6 +431,7 @@ struct CommandCentreSessionCard: View {
             FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 40 : 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).truncationMode(.tail)
+                AccountNameTag(name: source.account)
                 if source.isHeadless { HeadlessSessionTag() }
                 if needsYou { WaitingOnYou() } else {
                     Label(activity.rawValue, systemImage: activity.symbol)

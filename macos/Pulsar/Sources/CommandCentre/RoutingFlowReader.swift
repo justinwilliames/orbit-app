@@ -7,6 +7,7 @@ struct SessionSource: Hashable, Sendable {
     var sectionEmoji: String? = nil
     var sectionColor: String? = nil
     var isRetired = false
+    var account: String? = nil
     var isHeadless = false
     var isRunning = false
     var isArchived = false
@@ -371,6 +372,7 @@ actor RoutingFlowReader {
         var snapshot = RoutingFlowSnapshot(
             seat: source(seat),
             team: (config["chiefOfStaffSessionId"] as? String).map { source($0) }, sources: sources)
+        snapshot.seat?.account = try? ClaudeAccounts(home: home).orchestrator().name
         // Independent incremental cursors for both command transcripts. A missing
         // Orchestrator transcript must not discard valid Command Centre traffic.
         let commandIDs = Set([snapshot.seat?.id, snapshot.team?.id].compactMap { $0 })

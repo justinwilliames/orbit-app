@@ -566,6 +566,7 @@ private struct AgentTree: View {
 }
 
 struct AgentRow: View {
+    @ObservedObject private var sessions = LiveSessionStore.shared
     let node: AgentNode
 
     var body: some View {
@@ -574,6 +575,7 @@ struct AgentRow: View {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     HStack(spacing: DesignTokens.Space.sm) {
                         Text(SessionTitle.plain(node.title)).pulsarText(.title).lineLimit(1)
+                        AccountNameTag(name: sessions.snapshot.accountName(local: node.id, cli: node.id))
                         RunCount(node: node)
                         if let r = node.region {
                             Text(r).pulsarText(.label)

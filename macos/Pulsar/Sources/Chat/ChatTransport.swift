@@ -6,6 +6,11 @@ enum ChatTransportEvent: Sendable {
     case bytes(Data)
     case exited(Int32)
     case writeFailed
+    case remoteControl(URL)
+    case session(String)
+    case fallback
+    case transcript(Data)
+    case usageLimit
 }
 
 @MainActor
@@ -18,6 +23,8 @@ protocol ChatTransport: AnyObject {
 
 @MainActor
 final class ChatProcessTransport: ChatTransport {
+    private let environment: [String: String]
+    init(environment: [String: String] = ChatEnvironment.clean()) { self.environment = environment }
     private var process: Process?
     private var input: FileHandle?
     private let writes = DispatchQueue(label: "com.pulsar.chat.stdin", qos: .userInitiated)
@@ -29,8 +36,6 @@ final class ChatProcessTransport: ChatTransport {
         child.executableURL = executable
         child.arguments = arguments
         child.currentDirectoryURL = cwd
-        var environment = ProcessInfo.processInfo.environment
-        environment.removeValue(forKey: "CLAUDECODE")
         child.environment = environment
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
         let (stream, continuation) = AsyncStream<ChatTransportEvent>.makeStream()

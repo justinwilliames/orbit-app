@@ -51,6 +51,11 @@ struct Mission: Identifiable, Hashable, Sendable {
     var liveSessions: [LiveSession] = []
     /// The open row's ask when any row waits on the user (e.g. "Waiting on you: yes to upload").
     var waitingOn: String? = nil
+    var accountNames: [String] = []
+    var accountLabels: String {
+        let labels = Set(accountNames.isEmpty ? liveSessions.map(\.accountLabel) : accountNames).sorted()
+        return labels.isEmpty ? "Default" : labels.joined(separator: ", ")
+    }
     var latest: MissionAsk { history.last! }
     var summary: String {
         if let waitingOn { return waitingOn }
@@ -317,6 +322,7 @@ enum MissionEngine {
                 if previous == linkedIDs.count { break }
             }
             mission.liveSessions = live.sessions.filter { linkedIDs.contains($0.id) && $0.isLive(at: now) }.sorted { $0.id < $1.id }
+            mission.accountNames = Set(live.sessions.filter { linkedIDs.contains($0.id) }.map(\.accountLabel)).sorted()
             let latest = mission.latest
             let status = latest.status.lowercased(), line = latest.statusLine.lowercased(), section = latest.section.lowercased()
             let state = status + " " + line + " " + section

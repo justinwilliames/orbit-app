@@ -22,6 +22,7 @@ struct ProgramsBoard: View {
                 ForEach(launcher.queued, id: \.id) { request in
                     HStack {
                         Text(SessionTitle.plain(request.title)).pulsarText(.body)
+                        AccountNameTag(name: request.account)
                         Spacer()
                         Button("Start session") { Task { await launcher.approve(request.id) } }
                     }.padding(.horizontal, 20).padding(.vertical, 6)

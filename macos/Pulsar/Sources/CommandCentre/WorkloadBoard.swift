@@ -70,6 +70,7 @@ final class WorkloadPresentation: ObservableObject {
 }
 
 struct WorkloadCard<Actions: View>: View {
+    @ObservedObject private var sessions = LiveSessionStore.shared
     let item: WorkloadCardItem
     let selected: Bool
     let open: () -> Void
@@ -102,6 +103,12 @@ struct WorkloadCard<Actions: View>: View {
                         }
                     }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if let mission = item.mission {
+                        Text(mission.accountLabels)
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        AccountNameTag(name: sessions.snapshot.accountName(local: item.node.id, cli: item.node.id))
+                    }
                     if !item.summary.isEmpty {
                         Text(item.summary).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }

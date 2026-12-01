@@ -5,6 +5,7 @@ import os
 struct ChatPermission: Equatable {
     var requestID: String
     var input: Data
+    var canAllow = true
 }
 
 struct ChatEntry: Identifiable, Equatable {
@@ -36,19 +37,34 @@ final class NativeChatModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var queued: [String] = []
     @Published private(set) var status = "Ready"
+    @Published private(set) var phoneURL: URL?
+    @Published private(set) var remoteControlStatus = "Connecting phone access…"
     @Published private(set) var sessionID: String?
     @Published private(set) var tools: [String] = []
     @Published private(set) var firstEventMilliseconds: Double?
     @Published private(set) var firstGlyphMilliseconds: Double?
     @Published private(set) var renderGeneration = UUID()
-    private let transport: any ChatTransport
+    @Published private(set) var account: ClaudeAccount = .default
+    @Published private(set) var waitingForUsageReset = false
+    private var transport: any ChatTransport
+    private let injectedTransport: Bool
     private let resolve: () -> URL?
     private let cwd: URL
+    private let accounts: ClaudeAccounts
+    private let overflowRouter: OverflowRouter
+    private var lastPrompt: String?
+    private var overflowHandled = false
     private let permissionTimeout: UInt64
     private var reader: Task<Void, Never>?
     private var permissionTasks: [String: Task<Void, Never>] = [:]
     private var decoder = ChatJSONLines()
     private var connected = false
+    private var transcriptDecoder = ChatJSONLines()
+    private var transcriptUUIDs: Set<String> = []
+    private var completedTranscriptTurns: Set<String> = []
+    private var transcriptTurn: String?
+    private var pendingUser: String?
+    private var usesTranscript: Bool { (transport as? ChatRemoteTransport)?.usesTranscript == true }
     private var generation = UUID()
     private var assistantIndex: Int?
     private var blockTools: [Int: String] = [:]
@@ -58,9 +74,13 @@ final class NativeChatModel: ObservableObject {
     private var signpostID: OSSignpostID?
 
     init(transport: (any ChatTransport)? = nil, cwd: URL = FileManager.default.homeDirectoryForCurrentUser,
-         permissionTimeout: UInt64 = 60_000_000_000, resolve: @escaping () -> URL? = { ClaudeCLIResolver().resolve() }) {
-        self.transport = transport ?? ChatProcessTransport(); self.cwd = cwd
+         accounts: ClaudeAccounts = ClaudeAccounts(), overflowRouter: OverflowRouter = OverflowRouter(),
+         permissionTimeout: UInt64 = 60_000_000_000, resolve: @escaping () -> URL? = { ClaudeCLIResolver().resolveBundled() ?? ClaudeCLIResolver().resolve() }) {
+        self.transport = transport ?? ChatRemoteTransport(); self.cwd = cwd
+        self.accounts = accounts; self.overflowRouter = overflowRouter
+        self.injectedTransport = transport != nil
         self.permissionTimeout = permissionTimeout; self.resolve = resolve
+        if transport == nil { self.account = (try? accounts.orchestrator()) ?? .default }
     }
 
     deinit { reader?.cancel(); for task in permissionTasks.values { task.cancel() } }
@@ -76,8 +96,19 @@ final class NativeChatModel: ObservableObject {
         submit(text)
     }
     private func submit(_ text: String) {
+        guard !waitingForUsageReset else { draft = text; return }
+        if !connected && !injectedTransport {
+            do {
+                let selected = try accounts.orchestrator()
+                if selected != account { changeAccount(selected) }
+                transport = ChatRemoteTransport(workspace: ChatWorkspace(home: accounts.home, account: account))
+            } catch { status = "Check the workspace account in Settings."; draft = text; return }
+        }
         guard let executable = resolve() else { status = "Install Claude Code in Settings."; draft = text; return }
-        entries.append(ChatEntry(kind: .user, text: text))
+        pendingUser = text; lastPrompt = text; overflowHandled = false
+        if !(transport is ChatRemoteTransport) || (connected && !usesTranscript) {
+            entries.append(ChatEntry(kind: .user, text: text))
+        }
         busy = true; status = "Working · Esc to interrupt"
         assistantIndex = nil; blockTools = [:]
         submittedAt = DispatchTime.now().uptimeNanoseconds; eventAt = nil
@@ -86,7 +117,8 @@ final class NativeChatModel: ObservableObject {
         if let id = signpostID { os_signpost(.begin, log: log, name: "ChatSubmitToFirstEvent", signpostID: id) }
         do {
             if !connected {
-                decoder = ChatJSONLines(); generation = UUID()
+                decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines(); generation = UUID()
+                phoneURL = nil; remoteControlStatus = transport is ChatRemoteTransport ? "Connecting phone access…" : "Phone unavailable · stream-json fallback"
                 let token = generation
                 let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: sessionID), cwd: cwd)
                 connected = true
@@ -94,9 +126,16 @@ final class NativeChatModel: ObservableObject {
                     for await event in stream {
                         guard !Task.isCancelled, let self, self.generation == token else { return }
                         switch event {
+                        case .usageLimit: self.usageLimit()
                         case .bytes(let data): self.receive(data)
                         case .exited(let code): self.exited(code)
-                        case .writeFailed: self.fail("Couldn’t write to Claude Code. Send a message to resume.")
+                        case .writeFailed: self.fail("Claude Code I/O failed. Send a message to resume.")
+                        case .session(let id): self.sessionID = id
+                        case .remoteControl(let url): self.phoneURL = url; self.remoteControlStatus = "On your phone"
+                        case .fallback:
+                            self.phoneURL = nil; self.remoteControlStatus = "Phone unavailable · stream-json fallback"
+                            if let text = self.pendingUser { self.entries.append(ChatEntry(kind: .user, text: text)); self.pendingUser = nil }
+                        case .transcript(let data): self.receiveTranscript(data)
                         }
                     }
                 }
@@ -109,6 +148,58 @@ final class NativeChatModel: ObservableObject {
         do { for object in try decoder.append(data) { consume(object) } }
         catch { fail("Claude sent an invalid or oversized stream. The session can be resumed.") }
     }
+    func receiveTranscript(_ data: Data) {
+        do {
+            for object in try transcriptDecoder.append(data) {
+                if ClaudeUsageLimit.isLimit(object) { usageLimit(); return }
+                if let id = object["sessionId"] as? String { sessionID = id }
+                if object["type"] as? String == "system", object["subtype"] as? String == "turn_duration" {
+                    let serialized = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+                    let key = object["uuid"] as? String ?? String(decoding: serialized, as: UTF8.self)
+                    if transcriptUUIDs.insert(key).inserted { completeTranscriptTurn() }
+                    continue
+                }
+                guard let uuid = object["uuid"] as? String,
+                      object["isSidechain"] as? Bool != true, object["isMeta"] as? Bool != true,
+                      let message = object["message"] as? [String: Any] else { continue }
+                let isNew = transcriptUUIDs.insert(uuid).inserted
+                let type = object["type"] as? String
+                let blocks = message["content"] as? [[String: Any]] ?? []
+                let text = message["content"] as? String ?? blocks.compactMap {
+                    $0["type"] as? String == "text" ? $0["text"] as? String : nil
+                }.joined(separator: "\n")
+                if !isNew {
+                    // Some CLI versions append revisions with the same UUID.
+                    // Reconcile the row without duplicating tools/results or turns.
+                    if let index = entries.firstIndex(where: { $0.id == uuid }), !text.isEmpty { entries[index].text = text }
+                    if type == "assistant", message["stop_reason"] as? String == "end_turn" { completeTranscriptTurn() }
+                    continue
+                }
+                if type == "user" {
+                    if !text.isEmpty {
+                        entries.append(ChatEntry(id: uuid, kind: .user, text: text))
+                        transcriptTurn = uuid
+                        pendingUser = nil; busy = true; status = "Working · Esc to interrupt"
+                    }
+                    for block in blocks where block["type"] as? String == "tool_result" { toolResult(block) }
+                } else if type == "assistant" {
+                    assistantIndex = nil
+                    if !text.isEmpty {
+                        firstEvent()
+                        entries.append(ChatEntry(id: uuid, kind: .assistant, text: text, turn: renderGeneration))
+                    }
+                    for block in blocks where block["type"] as? String == "tool_use" { tool(block) }
+                    if message["stop_reason"] as? String == "end_turn" { completeTranscriptTurn() }
+                }
+            }
+        } catch { fail("Claude’s transcript could not be read. Send a message to resume.") }
+    }
+
+    private func completeTranscriptTurn() {
+        guard let turn = transcriptTurn, completedTranscriptTurns.insert(turn).inserted else { return }
+        consume(["type": "result"])
+    }
+
     private func firstEvent() {
         guard busy, eventAt == nil, let submittedAt else { return }
         let now = DispatchTime.now().uptimeNanoseconds; eventAt = now
@@ -125,6 +216,7 @@ final class NativeChatModel: ObservableObject {
         if let id = signpostID { os_signpost(.end, log: log, name: "ChatFirstEventToGlyph", signpostID: id) }
     }
     private func consume(_ object: [String: Any]) {
+        if ClaudeUsageLimit.isLimit(object) { usageLimit(); return }
         let type = object["type"] as? String
         if type == "system", object["subtype"] as? String == "init" {
             sessionID = object["session_id"] as? String ?? sessionID
@@ -219,7 +311,7 @@ final class NativeChatModel: ObservableObject {
             return
         }
         guard !entries.contains(where: { $0.permission?.requestID == id }) else { return }
-        entries.append(ChatEntry(kind: .permission, text: tool, detail: String(decoding: data, as: UTF8.self), permission: ChatPermission(requestID: id, input: data)))
+        entries.append(ChatEntry(kind: .permission, text: tool, detail: String(decoding: data, as: UTF8.self), permission: ChatPermission(requestID: id, input: data, canAllow: request["can_allow_once"] as? Bool ?? true)))
         let timeout = permissionTimeout
         permissionTasks[id] = Task { [weak self] in
             do { try await SafeSleep.sleep(nanoseconds: timeout) } catch { return }
@@ -228,6 +320,7 @@ final class NativeChatModel: ObservableObject {
     }
     func answer(_ id: String, allow: Bool) {
         guard let index = entries.firstIndex(where: { $0.permission?.requestID == id }), let prompt = entries[index].permission else { return }
+        let allow = allow && prompt.canAllow
         do {
             try transport.write(ChatWire.permission(id: id, allow: allow, input: prompt.input))
             entries[index].permission = nil; entries[index].detail = allow ? "Allowed once" : "Denied"
@@ -250,9 +343,51 @@ final class NativeChatModel: ObservableObject {
     func disconnect() {
         denyPending(); transport.stop(); reader?.cancel(); reader = nil
         generation = UUID(); connected = false; busy = false; queued = []; status = "Paused · send to resume"
+        phoneURL = nil; remoteControlStatus = "Phone access paused"
+    }
+    /// Explicit Settings selection is the sole account-change path.
+    func changeAccount(_ account: ClaudeAccount) {
+        guard account != self.account else { return }
+        newConversation(); self.account = account; waitingForUsageReset = false
+    }
+    private func usageLimit() {
+        guard !waitingForUsageReset else { return }
+        waitingForUsageReset = true
+        let message = "Usage limit reached for Claude account \(account.label). Waiting for reset."
+        fail(message)
+        entries.append(ChatEntry(kind: .notice, text: message))
+        if (try? accounts.load().limitAction) == .useOverflow { useOverflow() }
+    }
+    /// Explicit use is also available when the default action is Wait for reset.
+    func useOverflow() {
+        guard waitingForUsageReset, !busy else { return }
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty || !overflowHandled else { return }
+        guard let text = prompt.isEmpty ? lastPrompt : prompt else { return }
+        let policy: ClaudeAccounts.State
+        do { policy = try accounts.load() } catch { status = "Check overflow in Settings. Waiting for reset."; return }
+        if !prompt.isEmpty { entries.append(ChatEntry(kind: .user, text: prompt)); draft = "" }
+        let work = OverflowWork(prompt: text, cwd: cwd, account: account), token = generation
+        busy = true; status = "Checking overflow…"
+        reader = Task { [weak self, overflowRouter] in
+            let result = await overflowRouter.use(work, order: policy.overflow, action: .useOverflow)
+            guard let self, self.generation == token else { return }
+            self.busy = false
+            if let result {
+                self.overflowHandled = true
+                self.status = "Overflow · " + result.source.label + (result.succeeded ? " · completed" : " · failed")
+                self.entries.append(ChatEntry(kind: result.succeeded ? .assistant : .notice, text: result.output, detail: result.source.label))
+            } else { self.status = "No overflow source available. Waiting for reset · " + self.account.label }
+        }
+    }
+    /// Lane R calls this only after the account's usage window resets.
+    func usageWindowDidReset() {
+        waitingForUsageReset = false
+        status = "Ready · \(account.label)"
     }
     func newConversation() {
-        disconnect(); sessionID = nil; entries = []; draft = ""; status = "Ready"
+        lastPrompt = nil; overflowHandled = false
+        disconnect(); sessionID = nil; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }
     private func exited(_ code: Int32) {
         let wasBusy = busy
@@ -264,5 +399,6 @@ final class NativeChatModel: ObservableObject {
         for id in Array(permissionTasks.keys) { cancelPermission(id) }
         transport.stop(); reader?.cancel(); reader = nil; generation = UUID()
         connected = false; busy = false; queued = []; status = message
+        phoneURL = nil; remoteControlStatus = "Phone access stopped"
     }
 }
