@@ -11,7 +11,6 @@ struct CastStageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var presenceTime = Date()
-    @State private var hovered: String?
     @FocusState private var focusedRole: String?
     @Namespace private var heads
     private var stage: String { viewModel.playback.stage.category }
@@ -20,7 +19,7 @@ struct CastStageView: View {
         VStack(spacing: 4) {
             GeometryReader { geometry in
                 let width = geometry.size.width
-                let small: CGFloat = min(40, (width - 48) / 5)
+                let small: CGFloat = CastStageGeometry.homeSize
                 TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active || reduceMotion || !viewModel.playback.isPlaying || viewModel.playback.audibleCategory == nil)) { clock in
                 let time = clock.date.timeIntervalSinceReferenceDate
                 ZStack(alignment: .topLeading) {
@@ -54,22 +53,34 @@ struct CastStageView: View {
                         .zIndex(centre ? 2 : 1)
                         .help("\(drone.role) · Hear about recent work")
                         .focused($focusedRole, equals: drone.category)
-                        .onHover { inside in hovered = inside ? drone.category : nil }
                         .accessibilityLabel(AgentPresentation.shared.personasEnabled ? drone.name : drone.role)
                         .accessibilityValue(speaking ? "Speaking" : presence.queued.first == drone.category ? "Next to speak" : centre ? "Last speaker" : "Home slot \(index + 1)")
                         .accessibilityIdentifier("cast-head-" + drone.category)
                     }
+                    ForEach(DroneRegistry.drones, id: \.category) { drone in
+                        let home = CastStageGeometry.home(category: drone.category, width: width)
+                        let selected = stage == drone.category
+                        Button { viewModel.talk(to: drone.category) } label: {
+                            HStack(spacing: 3) {
+                                if selected { Image(systemName: "checkmark.circle.fill") }
+                                Text(drone.role).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                            .multilineTextAlignment(.leading)
+                            .frame(width: max(60, width / 2 - 52), height: 44, alignment: .leading)
+                        }
+                        .buttonStyle(SecondaryButtonStyle(selected: selected))
+                        .position(x: home.x + width / 4 + 6, y: home.y)
+                        .accessibilityLabel(drone.role)
+                        .accessibilityValue(selected ? "Selected" : "Hear about recent work")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
                     VStack(spacing: 2) {
-                        Text(AgentPresentation.shared.personasEnabled ? DroneRegistry.speaker(for: stage).name : "Selected · " + DroneRegistry.role(for: stage)).font(.system(size: 13, weight: .semibold))
+                        Text("✓ Selected · " + (AgentPresentation.shared.personasEnabled ? DroneRegistry.speaker(for: stage).name : DroneRegistry.role(for: stage))).font(.system(size: 13, weight: .semibold))
                         if AgentPresentation.shared.personasEnabled {
                             Text(DroneRegistry.role(for: stage)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         }
                     }.frame(width: width).position(x: width / 2, y: 150)
-                    if !AgentPresentation.shared.personasEnabled, let role = hovered ?? focusedRole {
-                        Text(DroneRegistry.role(for: role)).font(.system(size: 12, weight: .semibold))
-                            .padding(4).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 4))
-                            .frame(width: width).position(x: width / 2, y: 172)
-                    }
                 }
                 .id(reduceMotion ? stage : "cast")
                 .transition(.opacity)

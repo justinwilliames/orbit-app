@@ -364,8 +364,8 @@ final class UISnapshotHarness: XCTestCase {
                 let mode = personas ? "personas" : "roles"
                 vm.playback.stage.playbackStarted(category: "nova", id: "proof-nova", at: Date())
                 vm.playback.audibleCategory = "nova"
-                let stage = try await mount(CastStageView(viewModel: vm), size: CGSize(width: 300, height: 300))
-                try await capture(stage, surface: "cast-stage-" + mode, size: CGSize(width: 300, height: 300), fixture: "entire cast; Software Engineer on stage; no audio")
+                let stage = try await mount(CastStageView(viewModel: vm), size: CGSize(width: 300, height: 474))
+                try await capture(stage, surface: "cast-stage-" + mode, size: CGSize(width: 300, height: 474), fixture: "entire cast; Software Engineer on stage; no audio")
                 if !personas {
                     let labels = accessibilityLabels(stage.contentView!).joined(separator: "\n")
                     for drone in DroneRegistry.drones { XCTAssertTrue(labels.contains(drone.role), drone.role) }
@@ -602,6 +602,9 @@ final class UISnapshotHarness: XCTestCase {
                         XCTAssertGreaterThan(try XCTUnwrap(workspace.modules[id]).frame.width, 180)
                     }
                     try await capture(window, surface: "modules-preset-" + slug(preset.rawValue), size: size, fixture: "All shipping modules; preset " + preset.rawValue)
+                    if preset == .default && size.width == 1280 {
+                        try await capture(window, surface: "modules-default", size: size, fixture: "Shipping Default preset; public fixture")
+                    }
                     if preset == .default && size.width == 1440 {
                         let missions = try XCTUnwrap(workspace.modules[.missions])
                         XCTAssertTrue(Self.pressAccessibilityButton("Ocean", in: missions.content))
@@ -662,18 +665,14 @@ final class UISnapshotHarness: XCTestCase {
             // Reuse the shipping window: this also proves live switching keeps native hosts mounted.
             let workspaceBefore = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
             let hostsBefore = workspaceBefore.modules.mapValues { ObjectIdentifier($0.content) }
+            XCTAssertTrue(Self.pressAccessibilityButton("Ocean", in: missionModule.content))
+            try await settle(window)
             for theme in ColourTheme.allCases {
                 ThemeStore.shared.selected = theme
                 try await settle(window)
                 try await capture(window, surface: "theme-\(theme.rawValue)", size: size,
                     fixture: "\(theme.name); retained native workspace + cast; isolated sample inbox; web modules hidden")
                 XCTAssertEqual(workspaceBefore.modules.mapValues { ObjectIdentifier($0.content) }, hostsBefore)
-                modules.expand(.map)
-                try await settle(window)
-                try await capture(window, surface: "map-theme-\(theme.rawValue)", size: size,
-                    fixture: "Same live scene; \(theme.name); opaque connectors, names and status at Fit")
-                modules.expand(nil)
-                try await settle(window)
             }
             ThemeStore.shared.selected = .dusk
             try await settle(window)
@@ -685,6 +684,17 @@ final class UISnapshotHarness: XCTestCase {
             modules.expand(nil)
             dispose(window)
             LiveSessionStore.shared.installUISnapshot(originalSessions)
+            modules.apply(.mapFocus)
+            let mapSize = CGSize(width: 1440, height: 900)
+            let mapWindow = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: mapSize, titled: true)
+            for theme in ColourTheme.allCases {
+                ThemeStore.shared.selected = theme
+                try await settle(mapWindow)
+                try await capture(mapWindow, surface: "map-theme-\(theme.rawValue)", size: mapSize,
+                    fixture: "Map focus; same live scene at Fit; bounded sectors, named members and non-colour waiting state")
+            }
+            dispose(mapWindow)
+            ThemeStore.shared.selected = .dusk
             let updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
             let settingsSize = framedSize(content: CGSize(width: 760, height: 680))
             for (section, name) in [(SettingsSection.general, "general"), (.accounts, "accounts"), (.voice, "voice-push-to-talk"), (.providers, "models-providers"), (.panels, "panels"), (.setup, "setup"), (.advanced, "advanced")] {
@@ -1078,7 +1088,7 @@ final class UISnapshotHarness: XCTestCase {
         AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: missions ? fixtureAsks() : []))
         NativeChatModel.shared.installUISnapshot(fixture == "0" ? [] : [
             ChatEntry(kind: .user, text: "Review the sample plan."),
-            ChatEntry(kind: .assistant, text: "The sample plan is ready. Two questions need your review in Missions.")
+            ChatEntry(kind: .assistant, text: "The sample plan is ready. " + UISnapshotWebPage.reviewSummary(snapshot: AnswerInbox.shared.snapshot, live: live, snoozed: AnswerInbox.shared.snoozed))
         ])
         return store
     }
@@ -1400,7 +1410,7 @@ final class UISnapshotHarness: XCTestCase {
         for (page, rect) in pages { page.draw(in: rect) }
         NSGraphicsContext.restoreGraphicsState()
         try assertNonBlank(bitmap, label: surface)
-        let data = try cappedPNG(bitmap, keepSize: Int(size.width) == 1280 || surface.hasPrefix("modules-preset-") || surface.hasPrefix("system-health"))
+        let data = try cappedPNG(bitmap, keepSize: Int(size.width) == 1280 || surface.hasPrefix("map-theme-") || surface.hasPrefix("modules-preset-") || surface.hasPrefix("system-health"))
         let name = "\(surface)-\(appearance)-\(Int(size.width)).png"
         try data.write(to: destination.appendingPathComponent(name), options: .atomic)
         let decoded = try XCTUnwrap(NSBitmapImageRep(data: data))

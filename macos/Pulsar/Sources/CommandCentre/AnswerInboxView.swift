@@ -59,12 +59,20 @@ struct AnswerInboxView: View {
         !snapshot.waiting(local: row.id, cli: row.cliSessionId) && !permissions.pending.contains { $0.session == row.id || $0.session == row.cliSessionId }
     } : [] }
     private var extraAttention: Int { recovery.cards.count + health.snapshot.alerts.count + (scopedAskID == nil && watch.proposal != nil ? 1 : 0) }
-    private var needsCount: Int { rows(.needs).count + waitingSessions.count + permissionPrompts.count + extraAttention }
+    private var needsCount: Int {
+        if scopedAskID == nil {
+            return snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count,
+                hasProposal: watch.proposal != nil, healthCount: health.snapshot.alerts.count, snoozed: inbox.snoozed)
+        }
+        return rows(.needs).count + waitingSessions.count + permissionPrompts.count + extraAttention
+    }
     private var current: InboxAsk? { snapshot.asks.first { $0.id == selected } }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(compact ? "Missions" : "Needs you · \(needsCount)").font(.headline)
+                    // Focus the navigation target, never the container of all controls.
+                    .focusable().focused($keyboardFocused)
                 Spacer()
                 if inbox.unavailable {
                     Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption)
@@ -198,7 +206,6 @@ struct AnswerInboxView: View {
         }
         .padding(compact ? 10 : 16)
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
-        .focusable().focused($keyboardFocused)
         .onAppear {
             if let initialAskID, let ask = snapshot.asks.first(where: { $0.id == initialAskID }) { select(ask) }
             else if compact { selected = rows(.needs).first?.id }
@@ -350,7 +357,10 @@ struct AnswerInboxView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(selected == ask.id ? DesignTokens.accentTint : DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected == ask.id ? DesignTokens.warning : DesignTokens.border))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
+        .overlay(alignment: .leading) {
+            if selected == ask.id { Capsule().fill(DesignTokens.accent).frame(width: 3).padding(.vertical, 10) }
+        }
         .id(ask.id)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ask.mission + ": " + ask.question)

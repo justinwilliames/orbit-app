@@ -479,7 +479,7 @@ final class HotfixTests: XCTestCase {
         XCTAssertFalse(code.contains("Latest"), "The jump pill must stay removed")
         XCTAssertTrue(code.contains("New lines above"), "The map lane jump hook follows wave B transcript order")
         XCTAssertNil(code.range(of: #"\bScrollView\s*\{"#, options: .regularExpression), "Every agent-bar scroll view uses the shared overlay")
-        XCTAssertEqual(code.components(separatedBy: "OverlayScrollView {").count - 1, 2)
+        XCTAssertEqual(code.components(separatedBy: "OverlayScrollView {").count - 1, 3, "Role picker, transcript and live rows scroll independently")
         XCTAssertTrue(code.contains("recentLines.enumerated()"))
         XCTAssertFalse(code.contains("recentLines.reversed()"))
         let overlay = try String(contentsOf: sources.appendingPathComponent("CommandCentre/OverlayScrollView.swift"), encoding: .utf8)

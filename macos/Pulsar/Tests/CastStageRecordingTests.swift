@@ -16,7 +16,7 @@ import XCTest
         let destination = URL(fileURLWithPath: path).appendingPathComponent("visual")
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         let url = destination.appendingPathComponent("cast-two-speaker-swap.gif")
-        let size = CGSize(width: 360, height: 320)
+        let size = CGSize(width: 360, height: 480)
         let animation = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, 120, nil))
         CGImageDestinationSetProperties(animation, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
         let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -75,7 +75,7 @@ private struct MotionFrame: View {
                 }.frame(width: geometry.size.width).position(x: geometry.size.width / 2, y: 150)
                 Text(time >= 3 ? "Idle · last speaker stays" : "Playback starts · speaker takes stage")
                     .font(.system(size: 11)).foregroundStyle(.secondary).frame(width: geometry.size.width)
-                    .position(x: geometry.size.width / 2, y: 302)
+                    .position(x: geometry.size.width / 2, y: 466)
             }
         }
     }

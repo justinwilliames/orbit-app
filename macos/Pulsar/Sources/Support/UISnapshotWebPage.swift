@@ -21,6 +21,11 @@ struct UISnapshotWebPlaceholder: View {
 
 @MainActor
 enum UISnapshotWebPage {
+    /// Fixture prose and Missions consume the same inbox attention state.
+    static func reviewSummary(snapshot: InboxSnapshot, live: LiveSessionsSnapshot, snoozed: [String: Date] = [:]) -> String {
+        let count = snapshot.attentionCount(live, snoozed: snoozed)
+        return count == 0 ? "Nothing needs your review in Missions." : "\(count) \(count == 1 ? "question needs" : "questions need") review in Missions."
+    }
     private final class NoNavigation: NSObject, WKNavigationDelegate {
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {

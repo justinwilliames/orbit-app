@@ -58,7 +58,9 @@ struct AgentBar: View {
                     }
                 }.padding(expanded ? 12 : 8)
                 if embedded || expanded {
-                    head
+                    OverlayScrollView { head }
+                        .frame(idealHeight: CastStageGeometry.height + 36, maxHeight: CastStageGeometry.height + 36)
+                        .accessibilityLabel("Cast role picker")
                     Divider()
                     transcript
                     Divider()

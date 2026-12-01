@@ -75,25 +75,29 @@ struct LiveMapTransform: Equatable {
         // boundaries. Solve occupancy at the exact scale we will draw instead.
         var low: CGFloat = 0.0001
         let upper = max(0.0002, fit(scene.bounds, in: viewport).scale * 4)
-        let step = upper / 64
-        var high = upper
-        // Label collision avoidance can move a name to a nearer slot as scale
-        // increases. Sample first so that local discontinuities cannot trap Fit
-        // below an earlier LOD boundary, then refine the highest fitting interval.
-        for index in stride(from: 64, through: 1, by: -1) {
-            let scale = CGFloat(index) * step
+        let step = upper / 128
+        var high = upper, bestScale = low, bestOccupancy: CGFloat = 0
+        func occupancy(_ scale: CGFloat) -> CGFloat {
             let bounds = scene.visibleBounds(scale: scale, zoom: 1)
-            if max(bounds.width * scale / max(1, viewport.width), bounds.height * scale / max(1, viewport.height)) <= 0.8 {
-                low = scale; high = scale + step; break
+            return max(bounds.width * scale / max(1, viewport.width), bounds.height * scale / max(1, viewport.height))
+        }
+        // Name placement has discrete slots. Search for the fullest fitting
+        // composition, rather than stopping at the first (possibly sparse) slot.
+        for index in stride(from: 128, through: 1, by: -1) {
+            let scale = CGFloat(index) * step, fill = occupancy(scale)
+            if fill <= 0.8 && fill > bestOccupancy {
+                bestScale = scale; bestOccupancy = fill
+                low = scale; high = scale + step
             }
         }
         for _ in 0..<24 {
-            let scale = (low + high) / 2
-            let bounds = scene.visibleBounds(scale: scale, zoom: 1)
-            let occupancy = max(bounds.width * scale / max(1, viewport.width),
-                                bounds.height * scale / max(1, viewport.height))
-            if occupancy <= 0.8 { low = scale } else { high = scale }
+            let scale = (low + high) / 2, fill = occupancy(scale)
+            if fill <= 0.8 {
+                low = scale
+                if fill > bestOccupancy { bestScale = scale; bestOccupancy = fill }
+            } else { high = scale }
         }
+        low = bestScale
         let bounds = scene.visibleBounds(scale: low, zoom: 1)
         return Self(scale: low, offset: CGPoint(x: viewport.midX - bounds.midX * low,
                                                y: viewport.midY - bounds.midY * low))
@@ -145,14 +149,14 @@ struct LiveMapScene {
     }
     struct DisplayNode {
         let node: Node
-        let face: CGRect
-        let card: CGRect?
+        var face: CGRect
+        var card: CGRect?
         let stacked: Bool
         var opacity: Double = 1
         var nameFrame: CGRect? = nil
         var bounds: CGRect { card?.union(face) ?? face }
     }
-    struct StackCount { let owner: String; let hidden: Int; let frame: CGRect }
+    struct StackCount { let owner: String; let hidden: Int; var frame: CGRect }
     struct Presentation {
         let nodes: [DisplayNode]
         let edges: [Edge]
@@ -166,7 +170,8 @@ struct LiveMapScene {
     }
     private let presentationCache = PresentationCache()
     private let geometryCache = PresentationCache()
-    struct Sector { let id: String; let title: String; let start: Double; let sweep: Double; let count: Int; let label: CGPoint }
+    struct Sector { let id: String; let title: String; let start: Double; let sweep: Double; let count: Int; let members: Set<String> }
+    struct DisplaySector { let id: String; let title: String; let frame: CGRect; let heading: CGRect }
     let nodes: [Node]
     var edges: [Edge] { presentation(scale: 1, zoom: 3).edges }
     let sectors: [Sector]
@@ -203,86 +208,90 @@ struct LiveMapScene {
             if parent[row.id] != nil { return CGSize(width: 128, height: 48 + textHeight(LiveMapGraph.title(row), width: 128, size: 12)) }
             return CGSize(width: Self.cardWidth, height: max(120, textHeight(LiveMapGraph.title(row), width: 220, size: 15) + 88))
         }
-        var radii: [String: CGFloat] = [:]
-        func extent(_ row: LiveSession) -> CGFloat {
-            if let cached = radii[row.id] { return cached }
-            let s = size(row), own = hypot(s.width / 2, s.height / 2)
-            let kids = children[row.id] ?? []
-            let childExtent = kids.map(extent).max() ?? 0
-            let orbit = max(own + childExtent + 48, kids.count > 1 ? (childExtent + 24) / sin(.pi / CGFloat(kids.count)) : 0)
-            let radius = kids.isEmpty ? own : orbit + childExtent
-            radii[row.id] = radius
-            return radius
+        // A compact tree occupies its actual rectangular footprint. Recursive orbit
+        // disks made a single grandchild push its whole family far across the canvas.
+        var familySizes: [String: CGSize] = [:]
+        func familySize(_ row: LiveSession) -> CGSize {
+            if let cached = familySizes[row.id] { return cached }
+            let own = size(row), kids = (children[row.id] ?? []).sorted { $0.id < $1.id }
+            let sizes = kids.map(familySize)
+            let result = CGSize(width: own.width + (sizes.isEmpty ? 0 : 56 + (sizes.map(\.width).max() ?? 0)),
+                height: max(own.height, sizes.reduce(0) { $0 + $1.height } + CGFloat(max(0, kids.count - 1)) * 36))
+            familySizes[row.id] = result
+            return result
         }
-        func place(_ row: LiveSession, at p: CGPoint) {
-            let s = size(row)
-            let frame = CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height)
+        func place(_ row: LiveSession, at origin: CGPoint) {
+            let own = size(row), family = familySize(row)
+            let frame = CGRect(x: origin.x, y: origin.y + (family.height - own.height) / 2, width: own.width, height: own.height)
             let satellite = parent[row.id] != nil
             let diameter: CGFloat = satellite ? Self.satelliteSize : 32
-            let face = CGRect(x: satellite ? p.x - diameter / 2 : frame.minX + 16,
-                y: satellite ? frame.minY : frame.minY + 16, width: diameter, height: diameter)
+            let face = CGRect(x: satellite ? frame.midX - diameter / 2 : frame.minX + 16,
+                y: frame.minY + (satellite ? 0 : 16), width: diameter, height: diameter)
             result.append(Node(id: row.id, parent: parent[row.id], frame: frame, face: face,
-                               title: LiveMapGraph.title(row), category: row.castCategory))
-            let kids = children[row.id] ?? []
-            let childExtent = kids.map(extent).max() ?? 0
-            let own = hypot(s.width / 2, s.height / 2)
-            let orbit = max(own + childExtent + 48, kids.count > 1 ? (childExtent + 24) / sin(.pi / CGFloat(kids.count)) : 0)
-            for (index, child) in kids.enumerated() {
-                let angle = kids.count == 1 ? -Double.pi / 4 : -Double.pi / 2 + Double(index) * 2 * .pi / Double(kids.count)
-                place(child, at: CGPoint(x: p.x + cos(angle) * orbit, y: p.y + sin(angle) * orbit))
+                title: LiveMapGraph.title(row), category: row.castCategory))
+            let kids = (children[row.id] ?? []).sorted { $0.id < $1.id }
+            let height = kids.reduce(CGFloat(0)) { $0 + familySize($1).height } + CGFloat(max(0, kids.count - 1)) * 36
+            var y = origin.y + (family.height - height) / 2
+            for child in kids {
+                place(child, at: CGPoint(x: frame.maxX + 56, y: y))
+                y += familySize(child).height + 36
             }
-        }
-        // Pack actual family rectangles, rather than an enclosing orbit disk.
-        // Deep, sparse families otherwise force their parent far from the centre.
-        var footprints: [String: CGRect] = [:]
-        func footprint(_ row: LiveSession) -> CGRect {
-            if let cached = footprints[row.id] { return cached }
-            let s = size(row), kids = children[row.id] ?? []
-            var bounds = CGRect(x: -s.width / 2, y: -s.height / 2, width: s.width, height: s.height)
-            let childExtent = kids.map(extent).max() ?? 0
-            let own = hypot(s.width / 2, s.height / 2)
-            let orbit = max(own + childExtent + 48, kids.count > 1 ? (childExtent + 24) / sin(.pi / CGFloat(kids.count)) : 0)
-            for (index, child) in kids.enumerated() {
-                let angle = kids.count == 1 ? -Double.pi / 4 : -Double.pi / 2 + Double(index) * 2 * .pi / Double(kids.count)
-                bounds = bounds.union(footprint(child).offsetBy(dx: cos(angle) * orbit, dy: sin(angle) * orbit))
-            }
-            footprints[row.id] = bounds
-            return bounds
         }
         let roots = rows.filter { parent[$0.id] == nil }
         let grouped = Dictionary(grouping: roots, by: { $0.mission ?? "unassigned" })
-        var sectorList: [Sector] = [], occupied: [CGRect] = [coreFrame.insetBy(dx: -48, dy: -48)]
+        let keys = grouped.keys.sorted()
+        let groupSizes = keys.map { key -> CGSize in
+            let sizes = grouped[key]!.map(familySize)
+            return CGSize(width: max(300, sizes.map(\.width).max() ?? 0) + 64,
+                height: sizes.reduce(0) { $0 + $1.height } + CGFloat(max(0, sizes.count - 1)) * 56 + 88)
+        }
+        // Shelf packing keeps sectors disjoint and the overview close to the window's
+        // aspect ratio. Their measured display bounds below include every LOD label.
+        let area = groupSizes.reduce(CGFloat(0)) { $0 + $1.width * $1.height }
+        let shelfWidth = max(groupSizes.map(\.width).max() ?? 0, sqrt(area * 1.4))
+        var x: CGFloat = 200, y: CGFloat = 0, shelfHeight: CGFloat = 0
+        var sectorList: [Sector] = []
         let total = max(1, rows.count)
         func itemCount(_ row: LiveSession) -> Int { 1 + (children[row.id] ?? []).reduce(0) { $0 + itemCount($1) } }
         var start = -Double.pi / 2
-        for key in grouped.keys.sorted() {
-            let group = grouped[key]!.sorted { $0.id < $1.id }
+        for (index, key) in keys.enumerated() {
+            let group = grouped[key]!.sorted { $0.id < $1.id }, groupSize = groupSizes[index]
+            if x > 200 && x + groupSize.width > 200 + shelfWidth { x = 200; y += shelfHeight + 64; shelfHeight = 0 }
+            let groupStart = result.count
+            var rowY = y + 56
+            for root in group {
+                place(root, at: CGPoint(x: x + 32, y: rowY))
+                rowY += familySize(root).height + 56
+            }
             let count = group.reduce(0) { $0 + itemCount($1) }
             let sweep = 2 * .pi * Double(count) / Double(total)
-            var used = 0
-            let groupStart = result.count
-            for root in group {
-                let weight = itemCount(root)
-                let angle = start + sweep * (Double(used) + Double(weight) / 2) / Double(count)
-                let rootSize = size(root)
-                var distance: CGFloat = 104 + hypot(rootSize.width / 2, rootSize.height / 2)
-                var p = CGPoint(x: cos(angle) * distance, y: sin(angle) * distance)
-                func disk(_ p: CGPoint) -> CGRect { footprint(root).offsetBy(dx: p.x, dy: p.y).insetBy(dx: -24, dy: -24) }
-                while occupied.contains(where: { $0.intersects(disk(p)) }) {
-                    distance += 64; p = CGPoint(x: cos(angle) * distance, y: sin(angle) * distance)
-                }
-                occupied.append(disk(p)); place(root, at: p)
-                used += weight
-            }
             let title = missions.missions.first { $0.id == key || $0.history.contains { $0.id == key || $0.mission == key } }?.title ?? (key == "unassigned" ? "Live work" : key)
-            let groupBounds = result.dropFirst(groupStart).map(\.frame).reduce(CGRect.null) { $0.union($1) }
             sectorList.append(Sector(id: key, title: (key == "unassigned" ? "LIVE WORK" : (group.contains { LiveMapGraph.title($0) == SessionTitle.plain(title) } ? "MISSION GROUP" : SessionTitle.plain(title).uppercased())) + " · \(count) " + (count == 1 ? "NODE" : "NODES"), start: start, sweep: sweep, count: count,
-                label: CGPoint(x: groupBounds.midX, y: groupBounds.minY - 40)))
-            start += sweep
+                members: Set(result.dropFirst(groupStart).map(\.id))))
+            start += sweep; x += groupSize.width + 64; shelfHeight = max(shelfHeight, groupSize.height)
         }
+        let centreY = (y + shelfHeight) / 2
+        result[0] = Node(id: LiveMapGraph.centreID, parent: nil, frame: coreFrame.offsetBy(dx: 0, dy: centreY),
+            face: CGRect(x: -28, y: centreY - 28, width: 56, height: 56), title: result[0].title, category: "pulsar")
         nodes = result; sectors = sectorList
-        bounds = (result.map(\.frame) + sectorList.map { CGRect(x: $0.label.x - 144, y: $0.label.y - 16, width: 288, height: 32) })
-            .reduce(coreFrame) { $0.union($1) }.insetBy(dx: -8, dy: -8)
+        bounds = result.map(\.frame).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -32, dy: -56)
+    }
+    /// Painted membership regions are measured from the actual LOD, including names
+    /// and collapsed counts, so Fit and the renderer agree about every boundary.
+    func displayedSectors(_ display: Presentation, scale: CGFloat) -> [DisplaySector] {
+        let unit = 1 / scale
+        return sectors.compactMap { sector in
+            let members = display.nodes.filter { sector.members.contains($0.node.id) }
+            guard !members.isEmpty else { return nil }
+            let frames = members.flatMap { [$0.bounds] + ($0.nameFrame.map { [$0] } ?? []) }
+                + display.counts.filter { sector.members.contains($0.owner) }.map(\.frame)
+            let content = frames.reduce(CGRect.null) { $0.union($1) }
+            let frame = content.insetBy(dx: -16 * unit, dy: -16 * unit)
+            let heading = CGRect(x: frame.minX + 8 * unit, y: frame.minY - 28 * unit,
+                width: max(frame.width - 16 * unit, 200 * unit), height: 20 * unit)
+            return DisplaySector(id: sector.id, title: sector.title,
+                frame: CGRect(x: frame.minX, y: heading.minY - 8 * unit, width: max(frame.width, heading.width + 16 * unit), height: frame.maxY - heading.minY + 8 * unit), heading: heading)
+        }
     }
     /// The width is in world units; the minimum is one screen pixel at 1× backing.
     /// Use the short dimension for tiles, diameter for heads, and head size for links.
@@ -317,7 +326,13 @@ struct LiveMapScene {
             if card == nil {
                 let initial = face, gap = 12 / scale
                 func blocked(_ rect: CGRect) -> Bool {
-                    displayed.contains { $0.bounds.insetBy(dx: -gap, dy: -gap).intersects(rect) }
+                    displayed.contains { item in
+                        var bounds = item.bounds
+                        if item.node.id == LiveMapGraph.centreID {
+                            bounds = bounds.union(CGRect(x: item.face.midX - 112 / scale, y: item.face.maxY + 8 / scale, width: 224 / scale, height: 44 / scale))
+                        }
+                        return bounds.insetBy(dx: -gap, dy: -gap).intersects(rect)
+                    }
                         || cards.contains { $0.insetBy(dx: -gap, dy: -gap).intersects(rect) }
                 }
                 var ring = 0
@@ -337,7 +352,10 @@ struct LiveMapScene {
                 let unit = 1 / scale, anchor = item.card ?? item.face
                 var badge = CGRect(x: anchor.midX - 50 * unit, y: anchor.maxY + 8 * unit,
                                    width: 100 * unit, height: 22 * unit)
-                while displayed.contains(where: { $0.bounds.insetBy(dx: -4 * unit, dy: -4 * unit).intersects(badge) }) || counts.contains(where: { $0.frame.intersects(badge) }) {
+                while displayed.contains(where: { item in
+                    let bounds = item.node.id == LiveMapGraph.centreID ? item.bounds.union(CGRect(x: item.face.midX - 112 * unit, y: item.face.maxY + 8 * unit, width: 224 * unit, height: 44 * unit)) : item.bounds
+                    return bounds.insetBy(dx: -4 * unit, dy: -4 * unit).intersects(badge)
+                }) || counts.contains(where: { $0.frame.intersects(badge) }) {
                     badge.origin.y += 26 * unit
                 }
                 counts.append(StackCount(owner: item.node.id, hidden: family.count, frame: badge))
@@ -347,9 +365,6 @@ struct LiveMapScene {
         // names near their head, choosing the first free slot if neighbouring labels
         // would collide. The renderer and tests use these exact rectangles.
         let unit = 1 / scale
-        var labels: [CGRect] = displayed.filter { $0.node.id == LiveMapGraph.centreID }.map {
-            CGRect(x: $0.face.midX - 112 * unit, y: $0.face.maxY + 8 * unit, width: 224 * unit, height: 44 * unit)
-        } + counts.map(\.frame)
         for i in displayed.indices {
             let item = displayed[i]
             guard item.node.id != LiveMapGraph.centreID, item.card == nil else { continue }
@@ -360,8 +375,17 @@ struct LiveMapScene {
                 options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
             let height = max(20 / scale, ceil(measured.height) + 24 / scale)
             var label = CGRect(x: item.face.midX - width / 2, y: item.face.maxY + 8 / scale, width: width, height: height)
+            let membership = sectors.first { $0.members.contains(item.node.id) }?.members ?? []
+            // Other sectors move as complete regions below. Do not let a foreign
+            // label push this name away from its own head before that packing pass.
+            let neighbours = displayed.filter { membership.contains($0.node.id) || $0.node.id == LiveMapGraph.centreID }
+            let nameObstacles = neighbours.compactMap(\.nameFrame)
+                + counts.filter { membership.contains($0.owner) }.map(\.frame)
+                + displayed.filter { $0.node.id == LiveMapGraph.centreID }.map {
+                    CGRect(x: $0.face.midX - 112 * unit, y: $0.face.maxY + 8 * unit, width: 224 * unit, height: 44 * unit)
+                }
             func blocked(_ frame: CGRect) -> Bool {
-                labels.contains { $0.intersects(frame) } || displayed.contains { $0.bounds.insetBy(dx: -2 / scale, dy: -2 / scale).intersects(frame) }
+                nameObstacles.contains { $0.intersects(frame) } || neighbours.contains { $0.bounds.insetBy(dx: -2 / scale, dy: -2 / scale).intersects(frame) }
             }
             let initial = label
             let gap = 8 / scale
@@ -381,7 +405,32 @@ struct LiveMapScene {
                     if let free = candidates.first(where: { !blocked($0) }) { label = free }
                 }
             }
-            displayed[i].nameFrame = label; labels.append(label)
+            displayed[i].nameFrame = label
+        }
+        // Screen-sized labels can grow past the original shelf at overview LOD.
+        // Move the whole owning group together, retaining its tree and a clear gutter.
+        var placed: [CGRect] = []
+        for sector in sectors {
+            let current = Presentation(nodes: displayed, edges: [], counts: counts, expansion: expansion)
+            guard let region = displayedSectors(current, scale: scale).first(where: { $0.id == sector.id }) else { continue }
+            var frame = region.frame
+            while let collision = placed.first(where: { $0.insetBy(dx: -12 * unit, dy: -12 * unit).intersects(frame) }) {
+                frame.origin.y = collision.maxY + 24 * unit
+            }
+            let dy = frame.minY - region.frame.minY
+            if dy != 0 {
+                for i in displayed.indices where sector.members.contains(displayed[i].node.id) {
+                    displayed[i].face = displayed[i].face.offsetBy(dx: 0, dy: dy)
+                    displayed[i].card = displayed[i].card?.offsetBy(dx: 0, dy: dy)
+                    displayed[i].nameFrame = displayed[i].nameFrame?.offsetBy(dx: 0, dy: dy)
+                }
+                for i in counts.indices where sector.members.contains(counts[i].owner) { counts[i].frame.origin.y += dy }
+            }
+            placed.append(frame)
+        }
+        var labels = displayed.compactMap(\.nameFrame) + counts.map(\.frame)
+        if let core = displayed.first(where: { $0.node.id == LiveMapGraph.centreID }) {
+            labels.append(CGRect(x: core.face.midX - 112 * unit, y: core.face.maxY + 8 * unit, width: 224 * unit, height: 44 * unit))
         }
         let obstacles = displayed.map { item -> CGRect in
             let width = Self.keyline(size: item.face.width, scale: scale)
@@ -406,7 +455,7 @@ struct LiveMapScene {
         var frames = display.nodes.flatMap { item in [item.bounds] + (item.nameFrame.map { [$0] } ?? []) }
         frames += display.counts.map(\.frame)
         let unit = 1 / scale
-        frames += sectors.map { CGRect(x: $0.label.x - 144 * unit, y: $0.label.y - 24 * unit, width: 288 * unit, height: 20 * unit) }
+        frames += displayedSectors(display, scale: scale).map(\.frame)
         if let core = display.nodes.first(where: { $0.node.id == LiveMapGraph.centreID }) {
             frames.append(CGRect(x: core.face.midX - 112 * unit, y: core.face.maxY + 8 * unit, width: 224 * unit, height: 44 * unit))
         }

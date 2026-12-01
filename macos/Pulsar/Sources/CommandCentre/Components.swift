@@ -78,8 +78,8 @@ private struct ControlButton: View {
                         in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-                    .strokeBorder(focused || selected ? DesignTokens.accent : kind == .secondary ? DesignTokens.border : .clear,
-                                  lineWidth: focused || selected ? 2 : 1)
+                    .strokeBorder(focused ? DesignTokens.accent : kind == .secondary ? DesignTokens.border : .clear,
+                                  lineWidth: focused ? 2 : 1)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)

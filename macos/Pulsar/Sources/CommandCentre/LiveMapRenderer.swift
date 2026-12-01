@@ -27,6 +27,12 @@ struct LiveMapRenderer {
         context.scaleBy(x: transform.scale, y: transform.scale)
         let display = scene.presentation(scale: transform.scale, zoom: zoom)
         let visible = display.nodes.filter { $0.bounds.intersects(world) || $0.nameFrame?.intersects(world) == true || $0.node.frame.intersects(world) }
+        let sectors = scene.displayedSectors(display, scale: transform.scale)
+        for sector in sectors where sector.frame.intersects(world) {
+            let shape = RoundedRectangle(cornerRadius: 16 / transform.scale).path(in: sector.frame)
+            context.fill(shape, with: .color(DesignTokens.accentTint.opacity(0.35)))
+            context.stroke(shape, with: .color(DesignTokens.textSecondary.opacity(0.35)), lineWidth: width(1))
+        }
         // Explicit painter order: every connector below every card, then ALL heads,
         // then ALL labels. No later session card can cover an earlier agent.
         for edge in display.edges where edge.visible(in: world, stroke: width(LiveMapScene.satelliteSize)) {
@@ -72,16 +78,17 @@ struct LiveMapRenderer {
                 let ring = face.insetBy(dx: -4 - pulse, dy: -4 - pulse)
                 local.stroke(AvatarShape().path(in: ring), with: .color(color.opacity(0.45)), lineWidth: width(ring.width))
             }
-            if selected == node.id || focused == node.id {
+            if selected == node.id {
+                local.fill(Path(ellipseIn: CGRect(x: face.midX - 3 / transform.scale, y: face.minY - 9 / transform.scale, width: 6 / transform.scale, height: 6 / transform.scale)), with: .color(DesignTokens.accent))
+            }
+            if focused == node.id {
                 let ring = face.insetBy(dx: -6, dy: -6)
                 local.stroke(AvatarShape().path(in: ring), with: .color(DesignTokens.accent), lineWidth: width(ring.width))
             }
         }
         // Labels are the final pass, including count chips and mission titles.
-        for sector in scene.sectors {
-            let unit = 1 / transform.scale
-            let label = CGRect(x: sector.label.x - 144 * unit, y: sector.label.y - 24 * unit, width: 288 * unit, height: 20 * unit)
-            if label.intersects(world) { text(sector.title, in: label, font: .system(size: 10 * unit, weight: .bold), color: DesignTokens.accentText, context: &context) }
+        for sector in sectors where sector.heading.intersects(world) {
+            text(sector.title, in: sector.heading, font: .system(size: 10 / transform.scale, weight: .bold), color: DesignTokens.accentText, context: &context)
         }
         for item in visible { labels(item, context: &context) }
         for count in display.counts where count.frame.intersects(world) {

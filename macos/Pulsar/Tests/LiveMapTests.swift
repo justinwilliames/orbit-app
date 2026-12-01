@@ -186,6 +186,26 @@ final class LiveMapTests: XCTestCase {
             }
         }
     }
+    func testSectorBoundsOwnExactlyTheirMembersAtFit() throws {
+        let scene = LiveMapScene(rows: [row("a"), row("b", parent: "a"), row("c", parent: "b"), row("d"), row("e", mission: "Archive")])
+        for size in [CGSize(width: 740, height: 650), CGSize(width: 1280, height: 720)] {
+            let fit = LiveMapTransform.fit(scene: scene, in: CGRect(origin: .zero, size: size))
+            let display = scene.presentation(scale: fit.scale, zoom: 1)
+            let sectors = scene.displayedSectors(display, scale: fit.scale)
+            for sector in sectors {
+                let ownership = try XCTUnwrap(scene.sectors.first { $0.id == sector.id })
+                for item in display.nodes {
+                    let member = ownership.members.contains(item.node.id)
+                    XCTAssertEqual(sector.frame.contains(item.bounds), member, "A bounded region must own exactly its members")
+                    if member, let name = item.nameFrame { XCTAssertTrue(sector.frame.contains(name)) }
+                    if !member { XCTAssertFalse(sector.frame.intersects(item.bounds)) }
+                    XCTAssertFalse(sector.heading.intersects(item.bounds))
+                }
+                for other in sectors where other.id != sector.id { XCTAssertFalse(sector.frame.intersects(other.frame)) }
+            }
+        }
+    }
+
     func testSchemaTwoMissionsUseTargetsAndGroupByMissionNotSection() throws {
         let raw = Data(#"{"schema":2,"asks":[{"id":"ask-a","mission":"Accessibility","question":"Approve the colours?","target":{"session_local_id":"a"},"waiting_on":"user","state":"open"},{"id":"ask-b","mission":"Accessibility","question":"Approve the spacing?","target":{"session_local_id":"b"},"waiting_on":"user","state":"open"}]}"#.utf8)
         let asks = try MissionParser.json(raw, fallbackDate: now)
@@ -266,6 +286,20 @@ final class LiveMapTests: XCTestCase {
         XCTAssertEqual(model.transform, original)
         XCTAssertFalse(model.transform.userAdjusted)
     }
+    func testFindCentersTheDisplayedMemberAfterSectorPacking() async throws {
+        let scene = LiveMapScene(rows: [row("a", mission: "Archive"), row("b"), row("c", parent: "b")])
+        let viewport = CGRect(x: 0, y: 0, width: 740, height: 650), model = LiveMapViewport()
+        model.fit(scene: scene, viewport: viewport, animated: false)
+        let target = try XCTUnwrap(scene.nodes.first { $0.id == "b" })
+        model.jump(to: target, scene: scene, viewport: viewport)
+        try await SafeSleep.sleep(.milliseconds(320))
+        let displayed = try XCTUnwrap(scene.presentation(scale: model.transform.scale, zoom: model.zoom).nodes.first { $0.node.id == target.id })
+        let centre = model.transform.screen(CGPoint(x: displayed.bounds.midX, y: displayed.bounds.midY))
+        XCTAssertEqual(centre.x, viewport.midX, accuracy: 0.01)
+        XCTAssertEqual(centre.y, viewport.midY, accuracy: 0.01)
+        model.stop()
+    }
+
     func testPinchScrollAndSliderShareAnimatedZoomAndLOD() async throws {
         let scene = LiveMapScene(rows: [row("root")] + (0..<5).map { row("child-\($0)", parent: "root") })
         let model = LiveMapViewport(), rect = CGRect(x: 0, y: 0, width: 1280, height: 800)

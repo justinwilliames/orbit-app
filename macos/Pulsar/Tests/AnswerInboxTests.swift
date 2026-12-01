@@ -26,6 +26,22 @@ final class AnswerInboxTests: XCTestCase {
         try JSONEncoder().encode(InboxDocument(schema: 2, updatedAt: "2027-01-15T08:00:00Z", asks: asks))
             .write(to: home.appendingPathComponent(".claude/pulsar/asks.json"), options: .atomic)
     }
+    @MainActor
+    func testFixtureReviewSummaryUsesTheMissionsAttentionState() {
+        let live = LiveSessionsSnapshot()
+        XCTAssertEqual(UISnapshotWebPage.reviewSummary(snapshot: .init(), live: live), "Nothing needs your review in Missions.")
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let asks = (1...3).map { InboxAsk(id: "review-\($0)", version: 1, mission: "Sample", question: "Choose?", kind: .decision,
+            options: ["A", "B"], target: .init(), waiting_on: "user", since: stamp, state: .open, updatedAt: stamp) }
+        let snapshot = InboxSnapshot(asks: asks)
+        for count in 0...3 {
+            let snoozed = Dictionary(uniqueKeysWithValues: asks.prefix(3 - count).map { ($0.id, Date.distantFuture) })
+            XCTAssertEqual(snapshot.attentionCount(live, snoozed: snoozed), count)
+            let summary = UISnapshotWebPage.reviewSummary(snapshot: snapshot, live: live, snoozed: snoozed)
+            XCTAssertTrue(count == 0 ? summary.hasPrefix("Nothing") : summary.hasPrefix("\(count) question"))
+        }
+    }
+
     func testTwoAsksInOneMissionKeepSeparateButtonsAndTargets() async throws {
         let home = try home(), first = ask(), second = ask("ask-two", cli: "cli-two")
         try save([first, second], at: home)

@@ -30,10 +30,12 @@ final class LiveMapViewport: ObservableObject {
         let pendingZoom = (zoomDestination ?? transform).scale / max(0.0001, fitScale)
         zoom(value / pendingZoom, at: point, animated: animated)
     }
-    func jump(to node: LiveMapScene.Node, viewport: CGRect) {
+    func jump(to node: LiveMapScene.Node, scene: LiveMapScene, viewport: CGRect) {
         var destination = transform
         destination.scale = max(fitScale, min(fitScale * 3, 1))
-        destination.offset = CGPoint(x: viewport.midX - node.centre.x * destination.scale, y: viewport.midY - node.centre.y * destination.scale)
+        let item = scene.presentation(scale: destination.scale, zoom: destination.scale / max(0.0001, fitScale), routing: false).nodes.first { $0.node.id == node.id }
+        let anchor = item.map { CGPoint(x: $0.bounds.midX, y: $0.bounds.midY) } ?? node.centre
+        destination.offset = CGPoint(x: viewport.midX - anchor.x * destination.scale, y: viewport.midY - anchor.y * destination.scale)
         destination.userAdjusted = true
         animate(to: destination, enabled: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
@@ -82,6 +84,7 @@ struct LiveMapInput: NSViewRepresentable {
     var zoom: (CGFloat, CGPoint) -> Void
     var coast: (CGSize) -> Void
     var key: (NSEvent) -> Bool
+    var focusChanged: (Bool) -> Void = { _ in }
     func makeNSView(context: Context) -> InputView { let view = InputView(); updateNSView(view, context: context); return view }
     func updateNSView(_ view: InputView, context: Context) { view.input = self }
     final class InputView: NSView {
@@ -94,6 +97,16 @@ struct LiveMapInput: NSViewRepresentable {
         var velocity: CGSize = .zero
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
+        override func becomeFirstResponder() -> Bool {
+            let accepted = super.becomeFirstResponder()
+            if accepted { input?.focusChanged(true) }
+            return accepted
+        }
+        override func resignFirstResponder() -> Bool {
+            let accepted = super.resignFirstResponder()
+            if accepted { input?.focusChanged(false) }
+            return accepted
+        }
         override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self)
             began = convert(event.locationInWindow, from: nil); last = began

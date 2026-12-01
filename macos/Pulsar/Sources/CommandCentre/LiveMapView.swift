@@ -18,6 +18,7 @@ struct LiveMapView: View {
     @State private var bannerHeight: CGFloat = 0
     @State private var detailSize = CGSize(width: 296, height: 220)
     @State private var focused: String?
+    @State private var inputFocused = false
     @State private var showsList = false
     @State private var searching = false
     @State private var query = ""
@@ -52,7 +53,7 @@ struct LiveMapView: View {
             ZStack(alignment: .topLeading) {
                 if !listOnly {
                 LiveMapCanvas(scene: scene, rows: byID, portraits: images, transform: viewport.transform,
-                    selected: selected, focused: focused, stale: live.readerError != nil || metadata.staleReason != nil,
+                    selected: selected, focused: inputFocused ? focused : nil, stale: live.readerError != nil || metadata.staleReason != nil,
                     waiting: Set(current.filter { inbox.snapshot.waiting(local: $0.id, cli: $0.cliSessionId ?? $0.id) }.map(\.id)),
                     visible: visible, replayDate: today ? Date(timeIntervalSince1970: cursor) : nil,
                     viewModel: viewModel, zoom: viewport.zoom)
@@ -68,7 +69,8 @@ struct LiveMapView: View {
                 LiveMapInput(hit: { scene.hit(viewport.transform.world($0), scale: viewport.transform.scale, zoom: viewport.zoom) != nil }, select: { point in
                     selected = scene.hit(viewport.transform.world(point), scale: viewport.transform.scale, zoom: viewport.zoom)?.id; focused = selected
                 }, fit: { fit(available) }, pan: { viewport.pan($0) }, zoom: { viewport.zoom($0, at: $1, animated: visible && !reduceMotion) },
-                   coast: { viewport.coast(velocity: $0) }, key: { key($0, viewport: available) })
+                   coast: { viewport.coast(velocity: $0) }, key: { key($0, viewport: available) },
+                   focusChanged: { inputFocused = $0 })
                     .accessibilityHidden(true)
                 }
                 topControls(listOnly: listOnly)
@@ -106,7 +108,7 @@ struct LiveMapView: View {
             .onChange(of: proxy.size) { _, _ in viewport.update(scene: scene, viewport: available, animated: false) }
             .onChange(of: query) { _, _ in
                 if let node = scene.nodes.first(where: { !query.isEmpty && $0.title.localizedCaseInsensitiveContains(query) }) {
-                    viewport.jump(to: node, viewport: available); selected = node.id
+                    viewport.jump(to: node, scene: scene, viewport: available); selected = node.id
                 }
             }
             .onChange(of: live.snapshot) { _, value in Task { await updateHistory(value) } }
