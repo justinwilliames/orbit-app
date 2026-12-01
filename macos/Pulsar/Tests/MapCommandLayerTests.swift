@@ -358,3 +358,166 @@ extension MapCommandLayerTests {
         }
     }
 }
+
+extension MapCommandLayerTests {
+    func testSatelliteGeometryForOneThreeAndEightSessions() async throws {
+        for count in [1, 3, 8] {
+            for subs in 0...4 {
+                let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "\(count)x\(subs)"]))
+                let flow = await MapFixture.flow(fixture)
+                let topology = MapSessionTopology(snapshot: flow, metadata: fixture)
+                XCTAssertEqual(topology.targets.count, count)
+                XCTAssertEqual(topology.children.values.flatMap { $0 }.count, count * subs)
+                for size in [CGSize(width: 636, height: 600), CGSize(width: 640, height: 600), CGSize(width: 960, height: 600), CGSize(width: 1200, height: 800)] {
+                    let geometry = MapGeometry(size: size, targets: topology.targets, hops: [], children: topology.children, drones: fixture.drones)
+                    XCTAssertEqual(geometry.satellites.count, count * subs, "\(size) / \(count)x\(subs)")
+                    for (index, satellite) in geometry.satellites.enumerated() {
+                        XCTAssertTrue(geometry.bounds.contains(satellite.frame))
+                        for card in geometry.cardFrames { XCTAssertFalse(card.intersects(satellite.frame)) }
+                        for keepOut in geometry.keepOuts { XCTAssertFalse(keepOut.intersects(satellite.occupiedFrame)) }
+                        for step in 0..<720 {
+                            let angle = Double(step) * .pi / 360
+                            let point = CGPoint(x: geometry.centre.x + cos(angle) * geometry.outerRadius,
+                                                y: geometry.centre.y + sin(angle) * geometry.outerRadius)
+                            XCTAssertFalse(satellite.frame.contains(point))
+                        }
+                        for other in geometry.satellites.prefix(index) { XCTAssertFalse(other.frame.intersects(satellite.frame)) }
+                        for route in geometry.routes {
+                            for sample in 0...400 { XCTAssertFalse(satellite.frame.contains(route.point(Double(sample) / 400))) }
+                        }
+                        for other in geometry.satellites where other.id != satellite.id {
+                            for sample in 0...80 { XCTAssertFalse(satellite.frame.contains(other.route.point(Double(sample) / 80))) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testSatelliteOverflowAndChildDroneAttribution() async throws {
+        let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8x7"]))
+        let topology = MapSessionTopology(snapshot: await MapFixture.flow(fixture), metadata: fixture)
+        let geometry = MapGeometry(size: CGSize(width: 640, height: 600), targets: topology.targets, hops: [], children: topology.children)
+        XCTAssertEqual(geometry.satellites.count, 40)
+        XCTAssertEqual(geometry.satellites.filter { $0.overflow == 3 }.count, 8)
+        let child = try XCTUnwrap(geometry.satellites.first { $0.overflow == 0 })
+        let drone = Drone(id: "child-drone", category: "nova", sessionID: child.source.id)
+        let swarm = MapSwarmLayout(geometry: geometry, targets: topology.targets, flights: [.init(drone: drone, started: 0)])
+        let sprite = try XCTUnwrap(swarm.sprites.first)
+        XCTAssertLessThan(hypot(sprite.point.x - child.point.x, sprite.point.y - child.point.y), 28)
+        let hop = RoutingHop(id: "child-reply", timestamp: Date(), kind: .incoming, partyID: child.source.id, summary: "")
+        let traffic = MapTrafficLayout(events: [.init(hop: hop, started: 0)], geometry: geometry, targets: topology.targets, swarm: swarm)
+        XCTAssertEqual(traffic.comets.first?.route?.from, child.route.from)
+        XCTAssertEqual(traffic.comets.first?.route?.to, child.point)
+        for invalid in ["8x", "x3", "8x-1", "8x3x2"] { XCTAssertNil(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": invalid])) }
+    }
+
+    func testChildActivityUsesRunningOrRecentHopAndHonoursExclusions() throws {
+        let now = Date()
+        func node(_ id: String, state: AgentNode.State, children: [AgentNode] = []) -> AgentNode {
+            AgentNode(id: id, title: id, depth: 0, role: .program, region: nil, state: state, detail: "", openPRs: 0,
+                      lastActivityAt: 0, children: children)
+        }
+        let root = node("root", state: .running, children: [node("running", state: .running), node("recent", state: .idle),
+            node("old", state: .idle), node("tucked", state: .running)])
+        var flat = root
+        flat.children = []
+        let metadata = AgentMapSnapshot(sections: [.init(id: "test", name: "Test", roots: [root])], workloadNodes: [flat] + root.children)
+        var flow = RoutingFlowSnapshot(sources: ["root": SessionSource(id: "root", isRunning: true),
+            "tucked": SessionSource(id: "tucked", isRunning: true, isTucked: true)], hops: [
+                .init(id: "recent", timestamp: now.addingTimeInterval(-599), kind: .out, partyID: "recent", summary: ""),
+                .init(id: "old", timestamp: now.addingTimeInterval(-600), kind: .out, partyID: "old", summary: "")])
+        var topology = MapSessionTopology(snapshot: flow, metadata: metadata, now: now)
+        XCTAssertEqual(topology.targets.map(\.id), ["root"])
+        XCTAssertEqual(topology.children["root"]?.map(\.id), ["recent", "running"])
+        flow.sources["root"]?.isArchived = true
+        topology = MapSessionTopology(snapshot: flow, metadata: metadata, now: now)
+        XCTAssertEqual(topology.targets.map(\.id), ["recent", "running"])
+    }
+}
+
+extension MapCommandLayerTests {
+    @MainActor
+    func testSatelliteMapsRenderInBothAppearances() async throws {
+        for name in ["1x4", "3x4", "8x3"] {
+            let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": name]))
+            let flow = await MapFixture.flow(fixture)
+            for width: CGFloat in [640, 1200] {
+                for dark in [false, true] {
+                    let renderer = ImageRenderer(content: MapConstellation(snapshot: flow, metadata: fixture, visible: false)
+                        .frame(width: width, height: 600).environment(\.colorScheme, dark ? .dark : .light))
+                    let image = try XCTUnwrap(renderer.nsImage)
+                    XCTAssertEqual(image.size, CGSize(width: width, height: 600))
+                    if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
+                        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+                        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory)
+                            .appendingPathComponent("map-\(name)-\(Int(width))-\(dark ? "dark" : "light").png"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension MapCommandLayerTests {
+    @MainActor
+    func testBrandAndSeatPortraitCornersAreTransparentInBothModes() throws {
+        for dark in [false, true] {
+            for view in [AnyView(BrandMark(size: 76)), AnyView(BrandMark(size: 18)), AnyView(DroneFace(category: "Orchestrator", size: 56))] {
+                let renderer = ImageRenderer(content: view.environment(\.colorScheme, dark ? .dark : .light))
+                let image = try XCTUnwrap(renderer.nsImage)
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+                for (x, y) in [(0, 0), (bitmap.pixelsWide - 1, 0), (0, bitmap.pixelsHigh - 1), (bitmap.pixelsWide - 1, bitmap.pixelsHigh - 1)] {
+                    XCTAssertLessThan(try XCTUnwrap(bitmap.colorAt(x: x, y: y)).alphaComponent, 0.05)
+                }
+            }
+        }
+    }
+
+    func testCardsHaveEqualAngularSpacingAndAmbientPacketsReachEveryChild() async throws {
+        let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8x3"]))
+        let topology = MapSessionTopology(snapshot: await MapFixture.flow(fixture), metadata: fixture)
+        for size in [CGSize(width: 636, height: 600), CGSize(width: 1200, height: 800)] {
+            let geometry = MapGeometry(size: size, targets: topology.targets, hops: [], children: topology.children)
+            let angles = geometry.points.map { point -> Double in
+                let angle = atan2(point.y - geometry.centre.y, point.x - geometry.centre.x) * 180 / .pi
+                return angle < -20.001 ? angle + 360 : angle
+            }
+            for index in 1..<angles.count { XCTAssertEqual(angles[index] - angles[index - 1], 220.0 / 7, accuracy: 0.001) }
+            let packets = (0..<8).flatMap { geometry.ambientPackets(at: Double($0) * 2.4, limit: 24) }
+            for satellite in geometry.satellites {
+                XCTAssertTrue(packets.contains { $0.route.to == satellite.point && !$0.incoming })
+                XCTAssertTrue(packets.contains { $0.route.to == satellite.point && $0.incoming })
+            }
+            for limit in [0, 4, 24] { XCTAssertLessThanOrEqual(geometry.ambientPackets(at: 4.8, limit: limit).count, limit) }
+        }
+    }
+}
+
+extension MapCommandLayerTests {
+    func testSatelliteAndDroneOrbitsRemainInsideReservedSpace() async throws {
+        let fixture = try XCTUnwrap(MapFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "8x4"]))
+        let topology = MapSessionTopology(snapshot: await MapFixture.flow(fixture), metadata: fixture)
+        let geometry = MapGeometry(size: CGSize(width: 640, height: 600), targets: topology.targets, hops: [],
+                                   children: topology.children, drones: fixture.drones)
+        let swarm = MapSwarmLayout(geometry: geometry, targets: topology.targets,
+                                   flights: fixture.drones.map { .init(drone: $0, started: 0) })
+        XCTAssertEqual(swarm.sprites.count, 8)
+        for satellite in geometry.satellites {
+            XCTAssertEqual(satellite.position(at: 100, reduceMotion: true), satellite.point)
+            for step in 0...80 {
+                let time = Double(step) / 4
+                let node = satellite.position(at: time, reduceMotion: false)
+                XCTAssertTrue(satellite.occupiedFrame.contains(CGRect(x: node.x - 11, y: node.y - 11, width: 22, height: 22)))
+                for sprite in swarm.sprites where sprite.flight.drone.sessionID == satellite.source.id {
+                    let point = sprite.position(at: time + MapPlayback.flightDuration, reduceMotion: false)
+                    let diameter = sprite.diameter
+                    let frame = CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2, width: diameter, height: diameter)
+                    XCTAssertTrue(satellite.occupiedFrame.contains(frame))
+                    for card in geometry.cardFrames { XCTAssertFalse(card.intersects(frame)) }
+                    for keepOut in geometry.keepOuts { XCTAssertFalse(keepOut.intersects(frame)) }
+                }
+            }
+        }
+    }
+}

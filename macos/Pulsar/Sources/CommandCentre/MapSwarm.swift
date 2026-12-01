@@ -82,12 +82,18 @@ struct MapDroneCluster {
     let overflow: Int
     let badge: CGPoint?
 
-    init(anchor: CGPoint, count: Int, visibleCount: Int = 4) {
+    init(anchor: CGPoint, count: Int, visibleCount: Int = 4, satellite: Bool = false) {
         let shown = min(visibleCount, count)
         overflow = max(0, count - shown)
         let slots = shown + (overflow > 0 ? 1 : 0)
-        points = (0..<shown).map { CGPoint(x: anchor.x + CGFloat($0) * 24 - CGFloat(slots - 1) * 12, y: anchor.y) }
-        badge = overflow > 0 ? CGPoint(x: anchor.x + CGFloat(slots - 1) * 12, y: anchor.y) : nil
+        points = (0..<shown).map {
+            if satellite {
+                let angle = Double($0) * .pi * 2 / Double(max(1, shown))
+                return CGPoint(x: anchor.x + cos(angle) * 18, y: anchor.y + sin(angle) * 18)
+            }
+            return CGPoint(x: anchor.x + CGFloat($0) * 24 - CGFloat(slots - 1) * 12, y: anchor.y)
+        }
+        badge = overflow > 0 ? (satellite ? anchor : CGPoint(x: anchor.x + CGFloat(slots - 1) * 12, y: anchor.y)) : nil
     }
 }
 
@@ -96,12 +102,21 @@ struct MapSwarmLayout {
         let flight: MapPlayback.Flight
         let point: CGPoint
         let route: MapGeometry.Route
+        var orbitCentre: CGPoint? = nil
+        var diameter: CGFloat { orbitCentre == nil ? 20 : 12 }
         var id: String { flight.drone.id }
         func position(at time: TimeInterval, reduceMotion: Bool) -> CGPoint {
             if reduceMotion { return point }
             let progress = MapPlayback.easeOutExpo((time - flight.started) / MapPlayback.flightDuration)
             if flight.returning { return route.point(flight.launchProgress * (1 - progress)) }
             if time - flight.started < MapPlayback.flightDuration { return route.point(progress) }
+            if let centre = orbitCentre {
+                let phase = atan2(point.y - centre.y, point.x - centre.x)
+                    + max(0, time - flight.started - MapPlayback.flightDuration) * 1.8
+                let drift = time * 0.6 + Double(centre.x)
+                return CGPoint(x: centre.x + cos(drift) * 2 + cos(phase) * 18,
+                               y: centre.y + sin(drift) * 2 + sin(phase) * 18)
+            }
             // Tiny bounded elliptical orbit in the reserved cluster strip.
             let phase = time * 1.8 + Double(point.x)
             return CGPoint(x: point.x + cos(phase) * MapDroneCluster.orbitAmplitude,
@@ -119,17 +134,19 @@ struct MapSwarmLayout {
     var badges: [Badge] = []
 
     init(geometry: MapGeometry, targets: [SessionSource], flights: [MapPlayback.Flight]) {
-        let displayedIDs = Set(targets.prefix(geometry.points.count).map(\.id))
+        let displayedIDs = Set(targets.prefix(geometry.points.count).map(\.id)).union(geometry.satellites.flatMap(\.sessionIDs))
         let groups = Dictionary(grouping: flights, by: { flight in
-            flight.drone.sessionID.flatMap { displayedIDs.contains($0) ? $0 : nil } ?? ""
+            guard let id = flight.drone.sessionID, displayedIDs.contains(id) else { return "" }
+            return geometry.satellites.first(where: { $0.sessionIDs.contains(id) })?.id ?? id
         })
         for key in groups.keys.sorted() {
             let group = groups[key]!.sorted { $0.drone.id < $1.drone.id }
             let shown = min(4, MapGeometry.droneLimit - sprites.count, group.count)
             let cluster = geometry.cluster(sessionID: key.isEmpty ? nil : key, targets: targets, count: group.count, visibleCount: shown)
             for index in 0..<shown {
+                let satellite = geometry.satellites.first { $0.id == key }
                 let point = cluster.points[index]
-                sprites.append(Sprite(flight: group[index], point: point, route: geometry.flightRoute(to: point)))
+                sprites.append(Sprite(flight: group[index], point: point, route: geometry.flightRoute(to: point), orbitCentre: satellite?.point))
             }
             let hidden = group.count - shown
             if hidden > 0 {
@@ -155,6 +172,7 @@ struct MapTrafficLayout {
         let event: MapPlayback.Event
         let route: MapGeometry.Route?
         let card: CGRect?
+        var arrival: CGPoint? = nil
     }
     let comets: [Comet]
     func activeCount(at time: TimeInterval) -> Int {
@@ -171,25 +189,34 @@ struct MapTrafficLayout {
                     || (hop.droneCategory != nil && drone.category == hop.droneCategory && drone.sessionID == hop.partyID)
             }
             let point = hop.kind == .incoming ? sender?.position(at: event.started, reduceMotion: false) : nil
+            let satellite = geometry.satellites.first { $0.sessionIDs.contains(hop.partyID ?? "") }
             let destination = point ?? index.map { geometry.points[$0] }
-            return Comet(event: event, route: destination.map { geometry.flightRoute(to: $0) },
-                         card: index.map { geometry.cardFrames[$0] })
+            return Comet(event: event, route: satellite?.route ?? destination.map { geometry.flightRoute(to: $0) },
+                         card: satellite?.frame ?? index.map { geometry.cardFrames[$0] }, arrival: satellite?.route.from)
         }
     }
 }
 
 enum MapActivityRenderer {
+    static func connection(_ path: Path, context: inout GraphicsContext, real: Bool) {
+        var glow = context
+        glow.addFilter(.blur(radius: 3))
+        glow.stroke(path, with: .color(DesignTokens.accent.opacity(0.12)), lineWidth: 6)
+        context.stroke(path, with: .color(DesignTokens.accent.opacity(real ? 0.7 : 0.55)),
+                       style: StrokeStyle(lineWidth: real ? 2 : 1.5, lineCap: .round))
+    }
     static func draw(context: inout GraphicsContext, geometry: MapGeometry, swarm: MapSwarmLayout,
                      traffic: MapTrafficLayout, time: TimeInterval, reduceMotion: Bool) {
         for sprite in swarm.sprites {
             let opacity = sprite.opacity(at: time, reduceMotion: reduceMotion)
             guard opacity > 0 else { continue }
             let point = sprite.position(at: time, reduceMotion: reduceMotion)
-            let frame = CGRect(x: point.x - 10, y: point.y - 10, width: 20, height: 20)
+            let diameter = sprite.diameter
+            let frame = CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2, width: diameter, height: diameter)
             var portrait = context
             portrait.opacity = opacity
             let color = sprite.flight.drone.category.map { DroneRegistry.droneColor(for: $0) } ?? DesignTokens.accent
-            let outline = Path(roundedRect: frame, cornerRadius: 20 * DesignTokens.Layout.faceRadiusRatio)
+            let outline = Path(roundedRect: frame, cornerRadius: diameter * DesignTokens.Layout.faceRadiusRatio)
             portrait.clip(to: outline)
             let image = sprite.flight.drone.category.flatMap { MapDronePortraits.images[$0] } ?? Image(systemName: "terminal.fill")
             portrait.draw(image, in: frame)
@@ -236,12 +263,13 @@ enum MapActivityRenderer {
                 }
                 context.stroke(tail, with: .linearGradient(Gradient(colors: [color, color.opacity(0.05)]),
                     startPoint: head, endPoint: previous), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                context.fill(Path(ellipseIn: CGRect(x: head.x - 4, y: head.y - 4, width: 8, height: 8)), with: .color(color))
+                context.fill(Path(ellipseIn: CGRect(x: head.x - 3.5, y: head.y - 3.5, width: 7, height: 7)), with: .color(color))
             }
             if incoming && age >= 0.7 {
                 let progress = (age - 0.7) / 0.5
-                let radius = 48 + progress * 28
-                let frame = CGRect(x: geometry.centre.x - radius, y: geometry.centre.y - radius, width: radius * 2, height: radius * 2)
+                let centre = comet.arrival ?? geometry.centre
+                let radius = comet.arrival == nil ? 48 + progress * 28 : 7 + progress * 10
+                let frame = CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)
                 context.stroke(Path(ellipseIn: frame), with: .color(DesignTokens.accent.opacity(1 - progress)), lineWidth: 3)
             }
         }

@@ -202,7 +202,7 @@ struct AgentMapSnapshot: Equatable, Sendable {
     var needsRequestCount: Int { needs.count }
 
     func source(for ref: String) -> SessionSource? {
-        let nodes = allNodes + allNodes.flatMap(\.olderRuns) + workloadNodes + seatNodes
+        let nodes = requestNodes + seatNodes
         guard let node = nodes.first(where: { $0.matches(sessionRef: ref) }), !node.title.isEmpty else { return nil }
         func contains(_ root: AgentNode) -> Bool {
             root.id == node.id || root.olderRuns.contains { $0.id == node.id } || root.children.contains(where: contains)

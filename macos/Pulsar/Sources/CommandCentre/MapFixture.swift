@@ -5,17 +5,28 @@ enum MapFixture {
     static func snapshot(environment: [String: String] = ProcessInfo.processInfo.environment) -> AgentMapSnapshot? {
         guard let raw = environment["PULSAR_MAP_FIXTURE"] else { return nil }
         let count: Int
+        var subCount = 0
         switch raw {
         case "drones1", "drones3", "traffic": count = 1
         case "two-sessions": count = 2
         default:
-            guard let number = Int(raw), (0...100).contains(number) else { return nil }
+            let parts = raw.split(separator: "x", omittingEmptySubsequences: false)
+            guard (1...2).contains(parts.count), let number = Int(parts[0]), (0...100).contains(number) else { return nil }
+            if parts.count == 2 {
+                guard let children = Int(parts[1]), (0...100).contains(children) else { return nil }
+                subCount = children
+            }
             count = number
         }
+        func node(_ id: String, title: String, depth: Int, children: [AgentNode] = []) -> AgentNode {
+            AgentNode(id: id, title: title, depth: depth, role: .program, region: nil, state: .running,
+                      detail: "Working", statusDetail: "Working", openPRs: 0,
+                      lastActivityAt: Date().timeIntervalSince1970 * 1000, children: children)
+        }
         let nodes = (0..<count).map { index in
-            AgentNode(id: "fixture-\(index)", title: "Session \(index + 1)", depth: 0,
-                      role: .program, region: nil, state: .running, detail: "Working", statusDetail: "Working",
-                      openPRs: 0, lastActivityAt: Date().timeIntervalSince1970 * 1000, children: [])
+            node("fixture-\(index)", title: "Session \(index + 1)", depth: 0, children: (0..<subCount).map { child in
+                node("fixture-\(index)-sub-\(child)", title: "Task \(child + 1)", depth: 1)
+            })
         }
         let sections = [("📁 Work", "#3B82F6"), ("🧪 Research", "#8B5CF6"), ("🌿 Personal", "#14B8A6")]
             .enumerated().map { index, entry in
@@ -33,6 +44,11 @@ enum MapFixture {
                                Drone(id: "fixture-nebula", category: "nebula", sessionID: "fixture-1"),
                                Drone(id: "fixture-sentinel", category: "sentinel", sessionID: "fixture-1")]
         default: break
+        }
+        if subCount > 0 {
+            snapshot.drones = nodes.compactMap { node in
+                node.children.first.map { Drone(id: "drone-" + $0.id, category: "nova", sessionID: $0.id) }
+            }
         }
         return snapshot
     }

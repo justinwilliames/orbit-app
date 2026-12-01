@@ -24,6 +24,7 @@ struct BrandMark: View {
             }
         }
         .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
         .accessibilityLabel("Orbit")
     }
 }

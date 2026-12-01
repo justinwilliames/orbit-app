@@ -28,6 +28,32 @@ struct MapCardLayout {
             // Budget the full cards outside the ring, rather than clamping their centres.
             orbit = max(0, min(size.width / 2 - width - 28, size.height / 2 - height - 28))
             available = []
+            // Equal angles keep the two sides balanced. Budget the drone strip
+            // above each card without shifting the card off its angular slot.
+            if count > 1 {
+                var uniform: [CGRect] = []
+                for index in 0..<count {
+                    let angle = (-20 + 220 * Double(index) / Double(count - 1)) * .pi / 180
+                    let dx = cos(angle), dy = sin(angle)
+                    var low = orbit, high = orbit + width + height
+                    for _ in 0..<24 {
+                        let distance = (low + high) / 2
+                        let nearest = hypot(max(0, abs(dx * distance) - width / 2), max(0, abs(dy * distance) - 28))
+                        if nearest < orbit + Self.ringGap + Self.ringLineWidth / 2 { low = distance }
+                        else { high = distance }
+                    }
+                    let box = CGRect(x: centre.x + dx * high - width / 2,
+                                     y: centre.y + dy * high - 28 - clusterSpace, width: width, height: height)
+                    let bounds = CGRect(origin: .zero, size: size).insetBy(dx: Self.edgeInset, dy: Self.edgeInset)
+                    guard bounds.contains(box), !uniform.contains(where: {
+                        $0.insetBy(dx: -Self.cardGap, dy: -Self.cardGap).intersects(box)
+                    }) else { break }
+                    uniform.append(box)
+                }
+                if uniform.count == count { available = uniform; break }
+                // Prefer smaller, evenly spaced cards before the dense-layout fallback.
+                if count <= 8 && width > 100 { width -= 8; continue }
+            }
             for step in 0...2200 {
                 let angle = (-20 + Double(step) / 10) * .pi / 180
                 let dx = cos(angle), dy = sin(angle)

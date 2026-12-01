@@ -390,6 +390,10 @@ struct DroneFace: View {
             }
         }
     }
+    private var cornerRadius: CGFloat {
+        SeatMarkIdentity(category: category).portraitCategory?.lowercased() == "pulsar"
+            ? DesignTokens.Radius.large : size * DesignTokens.Layout.faceRadiusRatio
+    }
     private var portrait: some View {
         Group {
             if let img = faceImage {
@@ -399,8 +403,8 @@ struct DroneFace: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * DesignTokens.Layout.faceRadiusRatio, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: size * DesignTokens.Layout.faceRadiusRatio, style: .continuous)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .strokeBorder(droneColor(for: category), lineWidth: max(DesignTokens.Layout.border, size / DesignTokens.Layout.faceBorderRatio)))
         .help("\(category.capitalized) · \(droneRole(for: category))")
     }
