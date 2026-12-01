@@ -47,7 +47,7 @@ final class PermissionWaitTests: XCTestCase {
             let engine = LiveSessions(home: try home())
             let now = Date()
             await engine.hook("PreToolUse", body: fixture("PreToolUse"), now: now)
-            await engine.hook("PermissionRequest", body: fixture("PermissionRequest"), now: now)
+            await engine.hook("Notification", body: fixture("Notification"), now: now)
             await engine.refresh(now: now.addingTimeInterval(3601))
             let waiting = await engine.snapshot(now: now.addingTimeInterval(3601))
             XCTAssertEqual(waiting.live.first?.state, .waiting_on_user)
@@ -84,6 +84,23 @@ final class PermissionWaitTests: XCTestCase {
         XCTAssertEqual(InboxSnapshot().waitingSessions(snapshot).first?.waitingDetail, "Read: /project/Sources/Main.swift")
         await engine.stop()
     }
+    func testOrchestratorWithoutMatchingPermissionNotificationIsNeverFlagged() async throws {
+        let engine = LiveSessions(home: try home())
+        var body = fixture("Notification", session: "orchestrator")
+        body["title"] = "Orchestrator"
+        await engine.hook("Notification", body: body)
+        await engine.hook("PermissionRequest", body: body)
+        var snapshot = await engine.snapshot()
+        XCTAssertTrue(InboxSnapshot().waitingSessions(snapshot).isEmpty)
+        await engine.hook("PreToolUse", body: fixture("PreToolUse", session: "orchestrator"))
+        body["message"] = "Claude is waiting for your input"
+        await engine.hook("Notification", body: body)
+        snapshot = await engine.snapshot()
+        XCTAssertTrue(InboxSnapshot().waitingSessions(snapshot).isEmpty)
+        XCTAssertNotEqual(snapshot.sessions.first?.permissionRequested, true)
+        await engine.stop()
+    }
+
     func testDesktopWaitShowsCommandKnownFromTranscriptWithoutHooks() async throws {
         let home = try home(), engine = LiveSessions(home: home)
         let now = Date()

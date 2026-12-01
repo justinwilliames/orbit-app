@@ -122,6 +122,8 @@ struct AnswerInboxView: View {
                                             if card.cause == .spinning {
                                                 Button("Let it continue") { Task { await recovery.letContinue(card.id) } }
                                                 Button("Stop it") { Task { await recovery.stopSpinning(card.id) } }.disabled(!card.canStop)
+                                            } else if card.cause == .endedSession {
+                                                Button("Resume…") { SessionLink.open(card.id) }
                                             } else if card.cause != .permission {
                                                 Button("Resume") { Task { await recovery.refresh(manualID: card.id) } }.disabled(!card.canResume)
                                             }

@@ -246,6 +246,7 @@ actor LiveSessions {
     private var stoppedLaunches = Set<String>()
     private var launchParents: [String: String] = [:]
     private var launchMissions: [String: String] = [:]
+    private var permissionPreTools: [String: (call: LiveSession.ToolCall, at: Date)] = [:]
     private var outputStamps: [String: Date] = [:]
     private var launchAccounts: [String: String] = [:]
     private var accountIndexes: [String: SessionFileIndex] = [:]
@@ -1017,7 +1018,9 @@ actor LiveSessions {
         // launch (1 Dec 2026: 558 historical sessions flooded the bar and pinned the CPU).
         // The file's modification time already covers liveness.
         let stamped = date(raw["timestamp"])
-        let timestamp = min(stamped ?? now, now)
+        // Untimed historical records inherit the actual transcript write time,
+        // never app startup time. They must not refresh recovery/loop eligibility.
+        let timestamp = min(stamped ?? row.recoveryEvidence?.lastGrowthAt ?? .distantPast, now)
         var recovery = row.recoveryEvidence ?? SessionRecoveryEvidence()
         recovery.observe(raw, at: timestamp)
         row.recoveryEvidence = recovery
@@ -1072,7 +1075,18 @@ actor LiveSessions {
 
     /// Hook payloads are the same local JSON objects already used by lifecycle routes.
     func hook(_ event: String, body: [String: Any], now: Date = Date()) async {
-        if event == "Notification", body["notification_type"] as? String != "permission_prompt" { return }
+        let hookSession = body["session_id"] as? String ?? ""
+        if event == "Notification" {
+            guard let pre = permissionPreTools[hookSession],
+                  SessionRecoveryEvidence.recent(pre.at, now: now, window: 3600),
+                  PermissionHookPrompt.matches(body, call: pre.call) else { return }
+        }
+        if event == "PermissionRequest" { return }
+        if event == "PreToolUse" {
+            permissionPreTools[hookSession] = (LiveSession.ToolCall(tool: body["tool_name"] as? String ?? "", input: body["tool_input"] as? [String: Any] ?? [:]), now)
+        } else if ["PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "SessionStart", "Stop", "SessionEnd"].contains(event) {
+            permissionPreTools[hookSession] = nil
+        }
         eventObservedAt = now
         let ref = body["session_ref"] as? String ?? body["session_id"] as? String ?? body["sessionId"] as? String
         // A known session takes the hook signal immediately; disk reconciliation is coalesced.

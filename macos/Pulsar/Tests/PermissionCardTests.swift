@@ -15,10 +15,15 @@ final class PermissionCardTests: XCTestCase {
             "tool_name": "Bash", "input": ["command": command]])
     }
     @MainActor
+    private func seedPrompt(_ center: PermissionCenter, session: String = "permission-fixture", tool: String = "Bash", command: String = "echo READY") {
+        center.observeHook("PreToolUse", body: ["session_id": session, "tool_name": tool, "tool_input": ["command": command]])
+        center.observeHook("Notification", body: ["session_id": session, "notification_type": "permission_prompt", "message": "Claude needs your permission to use " + tool])
+    }
+    @MainActor
     private func waitForCard(_ center: PermissionCenter) async throws -> PermissionPrompt {
         let deadline = Date().addingTimeInterval(4)
-        while center.pending.isEmpty && Date() < deadline { try await SafeSleep.sleep(.milliseconds(10)) }
-        return try XCTUnwrap(center.pending.first)
+        while !center.pending.contains(where: \.hosted) && Date() < deadline { try await SafeSleep.sleep(.milliseconds(10)) }
+        return try XCTUnwrap(center.pending.first(where: \.hosted))
     }
     @MainActor
     func testRequestPreservesAccountBeforeLiveSessionDiscovery() throws {
@@ -39,6 +44,7 @@ final class PermissionCardTests: XCTestCase {
     func testAllowDenyTimeoutAndFeed() async throws {
         for choice in [PermissionCenter.Choice.once, .deny] {
             let home = try home(), center = PermissionCenter(home: home)
+            seedPrompt(center)
             let data = try request(home)
             let task = Task { await center.request(data) }
             let start = Date(), prompt = try await waitForCard(center)
@@ -55,7 +61,9 @@ final class PermissionCardTests: XCTestCase {
             let feed = try String(contentsOf: home.appendingPathComponent(".claude/pulsar/permission-feed.jsonl"), encoding: .utf8)
             let lines = try feed.split(separator: "\n").map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: String]) }
             XCTAssertEqual(lines.map { $0["state"]! }, ["waiting", choice == .once ? "allowed" : "denied"])
-            XCTAssertTrue(lines.allSatisfy { $0["by"] == "user-click" && $0["session"] == "permission-fixture" })
+            XCTAssertNil(lines.first?["by"])
+            XCTAssertEqual(lines.last?["by"], "user-click")
+            XCTAssertTrue(lines.allSatisfy { $0["session"] == "permission-fixture" })
         }
         let home = try home(), center = PermissionCenter(home: home, timeout: 40_000_000)
         let data = try request(home)
@@ -102,6 +110,7 @@ final class PermissionCardTests: XCTestCase {
         var row = LiveSession(id: "local_fixture", cliSessionId: "cli-fixture", title: "Build fixture", state: .waiting_on_user,
             tool: "Bash", startedAt: Date(), lastActivityAt: Date())
         row.permissionRequested = true; row.pendingToolCall = .init(tool: "Bash", input: ["command": "echo READY"])
+        seedPrompt(center, session: "cli-fixture")
         center.observe(LiveSessionsSnapshot(sessions: [row]))
         let prompt = try XCTUnwrap(center.pending.first)
         XCTAssertFalse(prompt.hosted); XCTAssertNil(prompt.exactRule)
@@ -111,7 +120,7 @@ final class PermissionCardTests: XCTestCase {
         XCTAssertEqual(prompt.session, "local_fixture")
         center.observe(LiveSessionsSnapshot(sessions: [row]))
         XCTAssertEqual(center.pending.count, 1)
-        center.observe(LiveSessionsSnapshot())
+        center.observeHook("Stop", body: ["session_id": "cli-fixture"])
         XCTAssertTrue(center.pending.isEmpty)
     }
     @MainActor
@@ -120,6 +129,7 @@ final class PermissionCardTests: XCTestCase {
         var row = LiveSession(id: "local_fixture", cliSessionId: "permission-fixture", title: "Build fixture", state: .waiting_on_user,
             tool: "Bash", startedAt: Date(), lastActivityAt: Date())
         row.permissionRequested = true; row.pendingToolCall = .init(tool: "Bash", input: ["command": "echo READY"])
+        seedPrompt(center)
         center.observe(LiveSessionsSnapshot(sessions: [row]))
         let observed = try XCTUnwrap(center.pending.first)
         let data = try request(home), task = Task { await center.request(data) }
@@ -147,12 +157,68 @@ final class PermissionCardTests: XCTestCase {
         var row = LiveSession(id: "local_fixture", cliSessionId: prompt.session, title: "Build fixture", state: .waiting_on_user,
             tool: "Bash", startedAt: Date(), lastActivityAt: Date().addingTimeInterval(1))
         row.permissionRequested = true; row.pendingToolCall = .init(tool: "Bash", input: ["command": "echo READY"])
+        seedPrompt(center)
         center.observe(LiveSessionsSnapshot(sessions: [row]))
         XCTAssertEqual(center.pending.count, 1)
         XCTAssertFalse(try XCTUnwrap(center.pending.first).hosted)
         center.observeHook("PostToolUse", body: ["session_id": prompt.session])
         XCTAssertTrue(center.pending.isEmpty)
-        XCTAssertEqual(center.prompts.last?.state, "allowed")
+        XCTAssertEqual(center.prompts.last?.state, "denied")
+    }
+
+    @MainActor
+    func testIdleNotificationsAndOrchestratorSnapshotsNeverWritePermissionRows() throws {
+        let home = try home(), center = PermissionCenter(home: home)
+        var orchestrator = LiveSession(id: "orchestrator", cliSessionId: "orchestrator", title: "Orchestrator",
+            state: .waiting_on_user, tool: "Permission", startedAt: Date(), lastActivityAt: Date())
+        orchestrator.permissionRequested = true
+        center.observe(LiveSessionsSnapshot(sessions: [orchestrator]))
+        center.observeHook("PreToolUse", body: ["session_id": "orchestrator", "tool_name": "Bash", "tool_input": ["command": "echo READY"]])
+        center.observeHook("Notification", body: ["session_id": "orchestrator", "notification_type": "idle_prompt", "message": "Claude is waiting for your input"])
+        center.observeHook("Notification", body: ["session_id": "orchestrator", "notification_type": "permission_prompt", "message": "Claude is waiting for your input"])
+        XCTAssertTrue(center.pending.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/pulsar/permission-feed.jsonl").path))
+    }
+
+    @MainActor
+    func testStartupHistoricalTranscriptsWriteZeroPermissionRows() async throws {
+        let home = try home(), center = PermissionCenter(home: home), live = LiveSessions(home: home)
+        let transcript = home.appendingPathComponent(".claude/projects/fixture/historical.jsonl")
+        try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var data = try JSONSerialization.data(withJSONObject: ["type": "assistant", "timestamp": "2026-10-01T00:00:00Z",
+            "message": ["content": [["type": "tool_use", "id": "old", "name": "Bash", "input": ["command": "echo old"]]]]])
+        data.append(10); try data.write(to: transcript)
+        await live.refresh()
+        center.observe(await live.snapshot())
+        center.observe(await live.snapshot())
+        XCTAssertTrue(center.pending.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/pulsar/permission-feed.jsonl").path))
+        await live.stop()
+    }
+
+    @MainActor
+    func testRealPromptRequiresLatestSessionToolAndWritesExactlyOneUnattributedWaitingRow() throws {
+        let home = try home(), center = PermissionCenter(home: home)
+        let notification: [String: Any] = ["session_id": "fixture", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"]
+        center.observeHook("Notification", body: notification) // no PreToolUse
+        center.observeHook("PreToolUse", body: ["session_id": "other", "tool_name": "Bash", "tool_input": ["command": "wrong session"]])
+        center.observeHook("Notification", body: notification)
+        center.observeHook("PreToolUse", body: ["session_id": "fixture", "tool_name": "Bash", "tool_input": [:]])
+        center.observeHook("Notification", body: notification) // empty command
+        center.observeHook("PreToolUse", body: ["session_id": "fixture", "tool_name": "Read", "tool_input": ["file_path": "/tmp/file"]])
+        center.observeHook("Notification", body: notification) // wrong tool
+        XCTAssertTrue(center.pending.isEmpty)
+        center.observeHook("PreToolUse", body: ["session_id": "fixture", "tool_name": "Bash", "tool_input": ["command": "old command"]])
+        center.observeHook("PreToolUse", body: ["session_id": "fixture", "tool_name": "Bash", "tool_input": ["command": "echo READY"]])
+        center.observeHook("Notification", body: notification)
+        center.observeHook("Notification", body: notification)
+        center.observeHook("PostToolUse", body: ["session_id": "fixture"])
+        let data = try Data(contentsOf: home.appendingPathComponent(".claude/pulsar/permission-feed.jsonl"))
+        let lines = try String(decoding: data, as: UTF8.self).split(separator: "\n").map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: String]) }
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines.first?["tool"], "Bash"); XCTAssertEqual(lines.first?["command"], "echo READY")
+        XCTAssertEqual(lines.first?["state"], "waiting"); XCTAssertNil(lines.first?["by"])
+        XCTAssertTrue(center.pending.isEmpty)
     }
 
     @MainActor

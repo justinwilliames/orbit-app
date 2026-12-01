@@ -21,6 +21,7 @@ struct RecoveryProcess: Equatable, Sendable {
 enum RecoveryCause: String, Codable, Sendable {
     case limit = "usage limit", crash = "CLI exited mid-task", hungTool = "hung tool"
     case spinning = "Spinning"
+    case endedSession = "Session ended; Resume?"
     case permission = "permission prompt", backgroundJob = "background job pending", unfinishedPlan = "unfinished plan"
 }
 
@@ -35,12 +36,13 @@ struct RecoveryCard: Identifiable, Equatable, Sendable {
     var history: [String] = []
 }
 
-/// The daemon only resumes existing CLI IDs. Intent and retry budgets survive app restarts.
+/// Recovery requires a live owning CLI. Closed sessions are user-only cards.
 actor StallRecovery {
     static let nudge = "Continue from your plan. Check git status and your task list first; report what you resumed."
     static let setting = "sessionRecovery.enabled"
     private let home: URL
     private let cli: ClaudeCLI
+    private let eligibilityWindow: TimeInterval
     private let timeout: TimeInterval
     private let table: @Sendable () async -> [RecoveryProcess]
     private let terminate: @Sendable (RecoveryProcess) async -> Bool
@@ -91,6 +93,7 @@ actor StallRecovery {
     private var stateURL: URL { directory.appendingPathComponent("recovery.json") }
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, cli: ClaudeCLI = ClaudeCLI(), timeout: TimeInterval = 1200,
+         eligibilityWindow: TimeInterval = SessionRecoveryEvidence.eligibilityWindow,
          latestSessions: (@Sendable () async -> [LiveSession])? = nil,
          enabled: @escaping @Sendable () async -> Bool = { await MainActor.run { UserDefaults.standard.bool(forKey: StallRecovery.setting) } },
          table: @escaping @Sendable () async -> [RecoveryProcess] = { await SessionProcessProbe.shared.recoveryProcesses(fresh: true) },
@@ -102,6 +105,7 @@ actor StallRecovery {
              await SessionProcessProbe.shared.terminateRecoveryProcess(candidate)
          }) {
         self.home = home; self.cli = cli; self.timeout = max(0.001, timeout)
+        self.eligibilityWindow = SessionRecoveryEvidence.boundedWindow(eligibilityWindow)
         self.interrupt = interrupt
         self.enabled = enabled; self.table = table; self.terminate = terminate; self.latestSessions = latestSessions
     }
@@ -136,17 +140,18 @@ actor StallRecovery {
     }
 
     static func canResume(_ row: LiveSession, sessions: [LiveSession], launched: Set<String>, now: Date) -> Bool {
-        guard row.modelRoute == nil || row.modelRoute?.provider == .claude,
+        guard row.cliPID != nil, row.state != .ended, row.recoveryEvidence?.exited != true,
+              row.modelRoute == nil || row.modelRoute?.provider == .claude,
               let cliID = row.cliSessionId, UUID(uuidString: cliID) != nil else { return false }
         return InboxOutbox.canResume(cliID: cliID, localID: !row.isHeadless || row.id.hasPrefix("local_") ? row.id : nil,
             sessions: sessions, launched: launched, now: now)
     }
 
-    private func cause(_ row: LiveSession, evidence e: SessionRecoveryEvidence, idle: Bool) -> RecoveryCause? {
+    private func cause(_ row: LiveSession, evidence e: SessionRecoveryEvidence, idle: Bool, now: Date) -> RecoveryCause? {
         if e.intentionallyStopped { return nil }
         if e.permissionPending || (row.state == .waiting_on_user && !e.turnEnded) { return .permission }
         if row.isRunning && !idle { return nil }
-        if e.limitMessage != nil { return .limit }
+        if e.limitMessage != nil { return e.recentLimit(now: now, window: eligibilityWindow) ? .limit : nil }
         if e.exitStatus.map({ $0 != 0 }) == true || ((e.exited || row.state == .ended) && !e.openTools.isEmpty) { return .crash }
         guard idle else { return nil }
         if !e.openTools.isEmpty, row.cliPID != nil, row.isRunning { return .hungTool }
@@ -164,16 +169,39 @@ actor StallRecovery {
             let processes = await table()
             var next: [RecoveryCard] = []
             var visited = Set<String>()
+            labels = [:]
             let requests = launchRequests()
             // Workers share their owner's CLI ID; only the owning transcript can resume it.
             for row in sessions where !row.isAgent && !row.isArchived && !row.isExcluded
                 && (row.modelRoute == nil || row.modelRoute?.provider == .claude) {
                 guard let id = row.cliSessionId, UUID(uuidString: id) != nil, visited.insert(id).inserted else { continue }
                 var e = row.recoveryEvidence ?? SessionRecoveryEvidence()
+                let own = row.cliPID.flatMap { pid in processes.first { $0.pid == pid } }
+                guard e.eligible(now: now, window: eligibilityWindow, liveProcess: own != nil) else {
+                    progress[id] = nil
+                    continue
+                }
+                guard row.state != .idle else { continue }
+                // A finished turn with a leftover plan is not a stalled operation.
+                if own != nil, row.state != .ended, !e.exited, e.turnEnded,
+                   e.openTools.isEmpty, e.backgroundJobs.isEmpty,
+                   e.limitMessage == nil, !e.permissionPending { continue }
+                // A closed CLI is a new run, even if an old plan/tool is unfinished.
+                // Its card opens the session for the user; neither tick nor manualID runs it.
+                if own == nil || row.state == .ended || e.exited {
+                    guard SessionRecoveryEvidence.recent(e.lastGrowthAt, now: now, window: eligibilityWindow)
+                        || (e.recentLimit(now: now, window: eligibilityWindow)
+                            && SessionRecoveryEvidence.recent(e.exitAt, now: now, window: eligibilityWindow)) else { continue }
+                    if e.recentLimit(now: now, window: eligibilityWindow) || !e.openTools.isEmpty || e.unfinishedPlan || e.overnightPlan || !e.backgroundJobs.isEmpty || e.exitStatus.map({ $0 != 0 }) == true || e.loop?.signals(now: now, window: eligibilityWindow).contains(where: \.isPositive) == true {
+                        next.append(RecoveryCard(id: id, title: row.displayTitle, cause: .endedSession,
+                            detail: "Session ended; Resume?", stuck: false, canResume: false))
+                    }
+                    continue
+                }
                 if let last = budgets[id]?.lastResume,
                    max(row.lastActivityAt, e.lastGrowthAt ?? .distantPast) <= last,
                    budgets[id]?.resumeLimit != nil || budgets[id]?.resumeLimitUnknown == true {
-                    e.limitMessage = "Usage limit"; e.resetAt = budgets[id]?.resumeLimit
+                    e.limitMessage = "Usage limit"; e.limitAt = last; e.resetAt = budgets[id]?.resumeLimit
                 }
                 if let requestID = requests[id], let brief = launchBrief(requestID) {
                     if e.loop == nil { e.loop = SessionLoopEvidence() }
@@ -181,27 +209,18 @@ actor StallRecovery {
                 }
                 if let loop = e.loop, !e.intentionallyStopped, !e.permissionPending,
                    !(row.state == .waiting_on_user && !e.turnEnded) {
-                    let signals = loop.signals(now: now).filter {
-                        $0.kind != .noProgress || row.isRunning || e.unfinishedPlan || !e.openTools.isEmpty
-                    }
-                    if signals.isEmpty, let spin = budgets[id]?.spin, !spin.fingerprint.isEmpty,
-                       loop.lastMarkerAt.map({ $0 > max(spin.progressAt ?? .distantPast, spin.lastNudge ?? .distantPast) }) != true {
-                        if !spin.stopped && spin.continuedUntil.map({ now < $0 }) != true {
-                            next.append(RecoveryCard(id: id, title: row.displayTitle, cause: .spinning, detail: spin.detail,
-                                stuck: spin.nudgeCount >= 2, canResume: false,
-                                canStop: row.isRunning && row.cliPID != nil && Self.canCorrect(row, sessions: sessions, launched: launched, now: now), history: spin.history ?? []))
-                            labels[id] = spin.detail
-                        }
+                    let signals = loop.signals(now: now, window: eligibilityWindow)
+                    if !signals.contains(where: \.isPositive), budgets[id]?.spin != nil {
+                        // An expired loop must not fall through into a hung-tool restart.
                         continue
                     }
-                    if !signals.isEmpty {
+                    if signals.contains(where: \.isPositive) {
                         if let card = try await detectSpin(row, loop: loop, signals: signals, sessions: sessions,
                             processes: processes, launched: launched, now: now) { next.append(card); labels[id] = card.detail }
                         else { labels[id] = budgets[id]?.spin?.detail }
                         continue
                     }
                 }
-                let own = row.cliPID.flatMap { pid in processes.first { $0.pid == pid } }
                 let tree = own.map { [$0] + RecoveryProcess.descendants(of: $0.pid, in: processes) } ?? []
                 var p = progress[id] ?? Progress(activity: max(row.lastActivityAt, e.lastGrowthAt ?? .distantPast))
                 let growth = max(row.lastActivityAt, e.lastGrowthAt ?? .distantPast)
@@ -219,7 +238,8 @@ actor StallRecovery {
                     budget.resumeLimit = nil; budget.resumeLimitUnknown = nil
                 }
                 let idle = (!row.isRunning || own != nil) && now.timeIntervalSince(p.activity) >= timeout
-                guard let cause = cause(row, evidence: e, idle: idle) else {
+                guard !idle || now.timeIntervalSince(p.activity) <= eligibilityWindow,
+                      let cause = cause(row, evidence: e, idle: idle, now: now) else {
                     budget.cause = nil; budget.due = nil; budgets[id] = budget
                     labels[id] = budget.detail.isEmpty ? nil : budget.detail
                     continue
@@ -290,16 +310,23 @@ actor StallRecovery {
         return account
     }
     private func recover(_ row: LiveSession, cause: RecoveryCause, processes: [RecoveryProcess], launched: Set<String>, manual: Bool, now: Date, correction: String? = nil) async throws {
-        guard let id = row.cliSessionId else { return }
+        guard let id = row.cliSessionId, let pid = row.cliPID,
+              let expected = processes.first(where: { $0.pid == pid }),
+              row.state != .ended, row.recoveryEvidence?.exited != true,
+              row.recoveryEvidence?.intentionallyStopped != true else { return }
+        if cause == .limit, row.recoveryEvidence?.recentLimit(now: now, window: eligibilityWindow) != true,
+           !SessionRecoveryEvidence.recent(budgets[id]?.lastResume, now: now, window: eligibilityWindow) { return }
         if !manual, !(await enabled()) { return }
         if cause == .spinning {
             guard budgets[id]?.spin?.stopped != true,
                   budgets[id]?.spin?.continuedUntil.map({ now < $0 }) != true,
-                  await enabled(), let loop = row.recoveryEvidence?.loop, !loop.signals(now: now).isEmpty else { return }
+                  await enabled(), let loop = row.recoveryEvidence?.loop, loop.signals(now: now, window: eligibilityWindow).contains(where: \.isPositive) else { return }
         }
         if let latestSessions {
             let latest = await latestSessions()
             guard let current = latest.first(where: { $0.id == row.id && $0.cliSessionId == id }),
+                  current.cliPID == pid, current.state != .ended, current.state != .idle, current.recoveryEvidence?.exited != true,
+                  (current.recoveryEvidence?.cwd ?? current.cwd) == (row.recoveryEvidence?.cwd ?? row.cwd),
                   !current.isArchived, !current.isExcluded,
                   current.recoveryEvidence?.permissionPending != true,
                   current.recoveryEvidence?.intentionallyStopped != true,
@@ -312,11 +339,15 @@ actor StallRecovery {
                 try log("deferred", id: id, cause: cause, detail: "Session changed before recovery", now: now); return
             }
         }
+        guard let directoryPath = row.recoveryEvidence?.cwd ?? row.cwd, directoryPath.hasPrefix("/"),
+              FileManager.default.fileExists(atPath: directoryPath) else {
+            throw InboxOutbox.Failure("Open session to confirm its working directory")
+        }
         guard let executable = cli.resolver.resolveBundled() ?? cli.resolver.resolve() else {
             throw InboxOutbox.Failure("Connect Claude Code to resume this session")
         }
         let account = try recoveryAccount(row)
-        if let pid = row.cliPID, let expected = processes.first(where: { $0.pid == pid }) {
+        do {
             let fresh = await table()
             guard let root = fresh.first(where: { $0.pid == pid && $0.identity == expected.identity }) else {
                 try log("deferred", id: id, cause: cause, detail: "Owning CLI changed", now: now); return
@@ -384,8 +415,12 @@ actor StallRecovery {
             try log("nudge", id: id, cause: cause, detail: budget.spin?.detail ?? "Nudged", now: now)
             publishSpinDetail(id)
         }
+        // Recheck after all awaits and descendant operations. A dead/reused PID
+        // must never turn this --resume into an unattended new run.
+        let finalProcesses = await table()
+        guard finalProcesses.contains(where: { $0.pid == pid && $0.identity == expected.identity }) else { return }
         let result = await cli.runner.run(executable: executable, arguments: arguments,
-            cwd: row.recoveryEvidence?.cwd.map { URL(fileURLWithPath: $0) }, timeout: cause == .spinning ? 0 : 3600, environment: account.environment(home: home))
+            cwd: URL(fileURLWithPath: directoryPath), timeout: cause == .spinning ? 0 : 3600, environment: account.environment(home: home))
         budget = budgets[id] ?? budget
         var output = SessionRecoveryEvidence(); output.observeOutput(result.output, at: now)
         if output.limitMessage != nil {
@@ -454,7 +489,7 @@ actor StallRecovery {
     }
     private func detectSpin(_ row: LiveSession, loop: SessionLoopEvidence, signals: [LoopSignal], sessions: [LiveSession],
                             processes: [RecoveryProcess], launched: Set<String>, now: Date) async throws -> RecoveryCard? {
-        guard let id = row.cliSessionId else { return nil }
+        guard let id = row.cliSessionId, signals.contains(where: \.isPositive) else { return nil }
         var budget = budgets[id] ?? Budget(), spin = budget.spin ?? SpinBudget()
         if loop.lastMarkerAt.map({ $0 > max(spin.progressAt ?? .distantPast, spin.lastNudge ?? .distantPast) }) == true {
             // A concrete progress marker starts a new episode; the 20-minute clock survives.
@@ -478,11 +513,14 @@ actor StallRecovery {
         let fresh = spin.lastNudge.map { (loop.lastObservedAt ?? .distantPast) > $0 } ?? true
         let judgeDue = spin.lastJudge.map { now.timeIntervalSince($0) >= 1200 } ?? true
         let allowed = Self.canCorrect(row, sessions: sessions, launched: launched, now: now)
-        if await enabled(), !processing.contains(id), !cooldown, fresh, judgeDue, spin.nudgeCount < 2 {
+        if await enabled(), allowed, !processing.contains(id), !cooldown, fresh, judgeDue, spin.nudgeCount < 2 {
             processing.insert(id)
             budgets[id]?.spin?.lastJudge = now
             workers[id] = Task {
-                guard await self.enabled() else { self.finished(id); return }
+                let freshProcesses = await self.table()
+                guard await self.enabled(), let pid = row.cliPID,
+                      let expected = processes.first(where: { $0.pid == pid }),
+                      freshProcesses.contains(where: { $0.pid == pid && $0.identity == expected.identity }) else { self.finished(id); return }
                 do {
                     let account = try self.recoveryAccount(row)
                     let verdict = await LoopVerdict.judge(loop, signals: signals, cli: self.cli, account: account, home: self.home)

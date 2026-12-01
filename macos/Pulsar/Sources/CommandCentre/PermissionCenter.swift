@@ -2,6 +2,22 @@ import Combine
 import Darwin
 import Foundation
 
+/// Only a live Notification following this session's PreToolUse proves a prompt.
+enum PermissionHookPrompt {
+    static func matches(_ body: [String: Any], call: LiveSession.ToolCall?) -> Bool {
+        guard let call, !call.tool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let command = call.command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let message = (body["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if message.lowercased().contains("waiting for your input") { return false }
+        let prefix = "Claude needs your permission to use "
+        if message.hasPrefix(prefix) {
+            let tool = String(message.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: " .:!\n"))
+            return tool == call.tool
+        }
+        return message.isEmpty && body["notification_type"] as? String == "permission_prompt"
+    }
+}
+
 struct PermissionPrompt: Identifiable, Codable, Sendable, Equatable {
     var id: String
     var session: String
@@ -42,7 +58,12 @@ final class PermissionCenter: ObservableObject {
     private let timeout: UInt64
     private var responses: [String: (Data) -> Void] = [:]
     private var timers: [String: Task<Void, Never>] = [:]
-    private var observed: Set<String> = []
+    private struct PreTool {
+        var call: LiveSession.ToolCall
+        var at: Date
+        var reported = false
+    }
+    private var preTools: [String: PreTool] = [:]
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, timeout: UInt64 = 600_000_000_000) {
         self.home = home; self.timeout = timeout
     }
@@ -76,12 +97,8 @@ final class PermissionCenter: ObservableObject {
             ($0.session == session || $0.cliSession == session || $0.session == "local_" + session) }
         let prompt = PermissionPrompt(id: observedPrompt?.id ?? UUID().uuidString, session: observedPrompt?.session ?? session,
             name: SessionTitle.plain(known ?? "Claude session"), tool: tool, command: command, project: project, input: encoded, hosted: true, canAllowOnce: body["can_allow_once"] as? Bool, cliSession: session, account: requestedAccount ?? observedPrompt?.account)
-        if observedPrompt == nil {
-            do { try feed(prompt, state: "waiting", by: "user-click") }
-            catch { self.error = error.localizedDescription; completion(Self.denial("Permission feed unavailable")); return nil }
-        }
         // Upgrade the hook observation in place: one card and one waiting feed
-        // line when PermissionRequest arrives immediately before the MCP call.
+        // line when a permission Notification arrives before the MCP call.
         prompts.removeAll { !$0.hosted && ($0.session == session || $0.cliSession == session || $0.session == "local_" + session) }
         responses[prompt.id] = completion
         prompts.append(prompt)
@@ -136,49 +153,54 @@ final class PermissionCenter: ObservableObject {
         (try? JSONSerialization.data(withJSONObject: ["behavior": "deny", "message": message])) ?? Data()
     }
 
-    /// Desktop/hook waits are observations only: their answers stay in the host.
+    /// Snapshots can enrich a live hook card, but never create audit events.
+    /// In particular, startup transcript replay is not a permission request.
     func observe(_ snapshot: LiveSessionsSnapshot) {
-        let rows = snapshot.sessions.filter { $0.state == .waiting_on_user && $0.hasPendingAttention }
-        var active: Set<String> = []
-        for row in rows {
-            let session = row.cliSessionId ?? row.id
-            guard !prompts.contains(where: { prompt in
-                prompt.hosted && (prompt.session == session || prompt.session == row.id || prompt.cliSession == session) &&
-                    (prompt.state == "waiting" || (prompt.resolvedAt.map { row.lastActivityAt <= $0 } ?? false))
-            }) else { continue }
-            let key = "observed:" + row.id
-            active.insert(key)
-            if observed.contains(key) {
-                if let index = prompts.firstIndex(where: { $0.id == key && $0.state == "waiting" }) {
-                    prompts[index].name = row.displayTitle
-                    prompts[index].tool = row.pendingToolCall?.tool ?? row.tool ?? "Permission"
-                    prompts[index].command = row.pendingToolCall?.command ?? ""
-                }
-                continue
+        for index in prompts.indices where !prompts[index].hosted && prompts[index].state == "waiting" {
+            let prompt = prompts[index]
+            if let row = snapshot.sessions.first(where: { $0.id == prompt.session || $0.cliSessionId == prompt.cliSession }) {
+                prompts[index].name = row.displayTitle
+                prompts[index].session = row.openSessionId
+                prompts[index].account = row.account ?? prompt.account
             }
-            let prompt = PermissionPrompt(id: key, session: row.openSessionId, name: row.displayTitle,
-                tool: row.pendingToolCall?.tool ?? row.tool ?? "Permission", command: row.pendingToolCall?.command ?? "",
-                project: "", input: Data(), hosted: false, cliSession: row.cliSessionId, account: row.account ?? ClaudeAccount.default.name)
-            prompts.removeAll { $0.id == key }
-            prompts.append(prompt); observed.insert(key)
-            do { try feed(prompt, state: "waiting", by: "user-click") } catch { self.error = error.localizedDescription }
         }
-        // An observation disappearing is not proof of Allow or Deny. Never invent
-        // an outcome or answer a desktop prompt; simply remove the stale card.
-        for key in observed.subtracting(active) { prompts.removeAll { $0.id == key && !$0.hosted }; observed.remove(key) }
     }
 
-    func observeHook(_ event: String, body: [String: Any]) {
-        guard event == "PostToolUse", let session = body["session_id"] as? String,
-              let index = prompts.firstIndex(where: { !$0.hosted && $0.state == "waiting" &&
-                  ($0.session == session || $0.session == "local_" + session || $0.cliSession == session) }) else { return }
-        let state = "allowed"
-        do { try feed(prompts[index], state: state, by: "user-click") }
-        catch { self.error = error.localizedDescription }
-        prompts[index].state = state
+    func observeHook(_ event: String, body: [String: Any], now: Date = Date()) {
+        guard let session = body["session_id"] as? String, SessionLink.canOpen(session) else { return }
+        if event == "PreToolUse" {
+            clearObservation(session)
+            let tool = body["tool_name"] as? String ?? ""
+            let call = LiveSession.ToolCall(tool: tool, input: body["tool_input"] as? [String: Any] ?? [:])
+            preTools[session] = PreTool(call: call, at: now)
+            return
+        }
+        if ["PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "SessionStart", "Stop", "SessionEnd"].contains(event) {
+            preTools[session] = nil
+            clearObservation(session)
+            return
+        }
+        guard event == "Notification", var pre = preTools[session], !pre.reported,
+              SessionRecoveryEvidence.recent(pre.at, now: now, window: 3600),
+              PermissionHookPrompt.matches(body, call: pre.call) else { return }
+        let hosted = pending.first { $0.hosted && ($0.session == session || $0.cliSession == session) && $0.tool == pre.call.tool && $0.command == pre.call.command }
+        let prompt = hosted ?? PermissionPrompt(id: UUID().uuidString, session: session,
+            name: SessionTitle.plain(body["title"] as? String ?? "Claude session"),
+            tool: pre.call.tool, command: pre.call.command ?? "", project: body["cwd"] as? String ?? "",
+            input: Data(), hosted: false, cliSession: session, account: body["account"] as? String)
+        do {
+            try feed(prompt, state: "waiting")
+            pre.reported = true; preTools[session] = pre
+            if hosted == nil { prompts.append(prompt) }
+        } catch { self.error = error.localizedDescription }
     }
 
-    private func feed(_ prompt: PermissionPrompt, state: String, by: String) throws {
+    private func clearObservation(_ session: String) {
+        // A completed tool proves the prompt went away, not that a user clicked.
+        prompts.removeAll { !$0.hosted && ($0.session == session || $0.cliSession == session) }
+    }
+
+    private func feed(_ prompt: PermissionPrompt, state: String, by: String? = nil) throws {
         let directory = home.appendingPathComponent(".claude/pulsar")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let file = directory.appendingPathComponent("permission-feed.jsonl")
@@ -188,8 +210,10 @@ final class PermissionCenter: ObservableObject {
         defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else { throw CocoaError(.fileWriteNoPermission) }
-        var line = try JSONSerialization.data(withJSONObject: ["at": ISO8601DateFormatter().string(from: Date()),
-            "session": prompt.session, "tool": prompt.tool, "command": prompt.command, "state": state, "by": by], options: [.sortedKeys])
+        var row = ["at": ISO8601DateFormatter().string(from: Date()),
+            "session": prompt.session, "tool": prompt.tool, "command": prompt.command, "state": state]
+        if state != "waiting", let by { row["by"] = by }
+        var line = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
         line.append(10); try handle.write(contentsOf: line)
     }
     private func persist(_ prompt: PermissionPrompt) throws {

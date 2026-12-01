@@ -22,6 +22,26 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     var permissionMode: String?
     var loop: SessionLoopEvidence?
 
+    static let eligibilitySetting = "sessionRecovery.eligibilityMinutes"
+    static var eligibilityWindow: TimeInterval {
+        let minutes = UserDefaults.standard.object(forKey: eligibilitySetting) as? Double ?? 60
+        return boundedWindow(minutes * 60)
+    }
+    static func boundedWindow(_ seconds: TimeInterval) -> TimeInterval {
+        seconds.isFinite ? min(3600, max(1, seconds)) : 3600
+    }
+    static func recent(_ date: Date?, now: Date, window: TimeInterval) -> Bool {
+        guard let date else { return false }
+        return (0...boundedWindow(window)).contains(now.timeIntervalSince(date))
+    }
+    func eligible(now: Date, window: TimeInterval, liveProcess: Bool) -> Bool {
+        guard !intentionallyStopped else { return false }
+        return liveProcess || Self.recent(lastGrowthAt, now: now, window: window)
+    }
+    func recentLimit(now: Date, window: TimeInterval) -> Bool {
+        limitMessage != nil && Self.recent(limitAt, now: now, window: window)
+    }
+
     var needsMonitoring: Bool {
         !openTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true || loop.map { !$0.signals(now: $0.lastObservedAt ?? .distantPast).isEmpty } == true
     }
@@ -39,6 +59,7 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     }
 
     mutating func observe(_ raw: [String: Any], at: Date, includeLoop: Bool = true) {
+        lastGrowthAt = max(lastGrowthAt ?? .distantPast, at)
         if includeLoop {
             var evidence = loop ?? SessionLoopEvidence()
             evidence.observe(raw, at: at); loop = evidence
@@ -94,7 +115,6 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     }
 
     mutating func hook(_ event: String, body: [String: Any], at: Date) {
-        lastGrowthAt = at
         cwd = body["cwd"] as? String ?? cwd
         permissionMode = body["permission_mode"] as? String ?? permissionMode
         let name = body["tool_name"] as? String ?? "tool"
