@@ -1,0 +1,131 @@
+import AppKit
+import SwiftUI
+
+/// A single observable connection gates every generation/live surface, including fallbacks.
+enum ClaudeFeature: CaseIterable {
+    case missions, commandCentre, liveSessions, sessionLauncher, tapToTalk, codexFallback
+    func isAvailable(status: ClaudeCLIStatus) -> Bool { status.loggedIn }
+}
+
+@MainActor
+final class ClaudeConnection: ObservableObject {
+    static let shared = ClaudeConnection()
+    @Published private(set) var status: ClaudeCLIStatus
+    @Published private(set) var checking = false
+    @Published private(set) var loginError: String?
+    private let cli: ClaudeCLI
+    private var timer: Task<Void, Never>?
+    private var checkTask: Task<ClaudeCLIStatus, Never>?
+    private var observers: [NSObjectProtocol] = []
+
+    init(cli: ClaudeCLI = ClaudeCLI(), status: ClaudeCLIStatus = ClaudeCLIStatus()) {
+        self.cli = cli; self.status = status
+    }
+    var connected: Bool { status.loggedIn }
+    func accept(_ status: ClaudeCLIStatus) {
+        guard (status.verifiedAt ?? .distantPast) >= (self.status.verifiedAt ?? .distantPast) else { return }
+        self.status = status
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+    static let changed = Notification.Name("Pulsar.claudeConnectionChanged")
+
+    func check() async {
+        if let checkTask { accept(await checkTask.value); return }
+        checking = true
+        let cli = self.cli
+        let task = Task { await cli.status() }
+        checkTask = task
+        accept(await task.value)
+        checkTask = nil; checking = false
+    }
+    func start() {
+        guard timer == nil else { return }
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.check()
+                do { try await SafeSleep.sleep(nanoseconds: 900_000_000_000) } catch { return }
+            }
+        }
+        for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in await self?.check() }
+            })
+        }
+    }
+    func copyLogin() {
+        guard let command = status.loginCommand else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(command, forType: .string)
+    }
+    static func terminalScript(command: String) -> String {
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return "tell application \"Terminal\"\nactivate\ndo script \"\(escaped)\"\nend tell"
+    }
+    func openLoginInTerminal() {
+        guard let command = status.loginCommand else { return }
+        var error: NSDictionary?
+        NSAppleScript(source: Self.terminalScript(command: command))?.executeAndReturnError(&error)
+        loginError = error == nil ? nil : "Couldn’t open Terminal. Copy the command and run it there, or allow Pulsar to control Terminal in System Settings → Privacy & Security → Automation."
+    }
+}
+
+struct ClaudeConnectionView: View {
+    @ObservedObject var connection: ClaudeConnection = .shared
+    var blocking = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(blocking ? "Connect Claude Code to see your live agents" : "Claude Code").font(.headline)
+            if connection.connected {
+                Label("Connected" + (connection.status.subscription.map { " · " + $0 } ?? connection.status.authMethod.map { " · " + $0 } ?? ""), systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                if let time = connection.status.verifiedTime { Text("Verified \(time)").font(.caption) }
+            } else {
+                Text("Not connected").font(.subheadline)
+                Text("Claude Code connects Pulsar to your live sessions and starts work with your approval.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(connection.status.path == nil ? "Install the Claude desktop app or Claude Code, then Check again." : "Claude CLI: not logged in — run claude auth login in Terminal")
+                    .font(.caption)
+            }
+            if let path = connection.status.path {
+                Text(path.path).font(.caption.monospaced()).textSelection(.enabled)
+                if !connection.status.version.isEmpty { Text(connection.status.version).font(.caption) }
+                if !connection.connected, let command = connection.status.loginCommand {
+                    Text(command).font(.caption.monospaced()).textSelection(.enabled)
+                    HStack {
+                        Button("Copy") { connection.copyLogin() }
+                        Button("Open in Terminal") { connection.openLoginInTerminal() }
+                    }
+                }
+            } else {
+                Link("Install Claude Code — official instructions", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
+                Link("Get Claude desktop", destination: URL(string: "https://claude.ai/download")!)
+            }
+            if let error = connection.loginError { Text(error).font(.caption) }
+            Button(connection.checking ? "Checking…" : "Check again") { Task { await connection.check() } }.disabled(connection.checking)
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ClaudeConnectionGate<Content: View>: View {
+    @ObservedObject var connection: ClaudeConnection = .shared
+    let feature: ClaudeFeature
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        if feature.isAvailable(status: connection.status) { content() }
+        else { ClaudeConnectionView(connection: connection, blocking: true) }
+    }
+}
+
+struct SessionLauncherSettings: View {
+    @ObservedObject private var service = SessionLauncherService.shared
+    @AppStorage("sessionLauncher.enabled") private var enabled = false
+    @AppStorage("sessionLauncher.hourlyCap") private var cap = 5
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Let the Orchestrator start sessions automatically", isOn: $enabled)
+            Text("Standing approval for the Orchestrator to start sessions without asking each time. Starts are capped and every request and outcome is logged.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let error = service.error { Text(error).font(.caption).textSelection(.enabled) }
+            Stepper("Auto-starts per rolling hour: \(cap)", value: $cap, in: 1...100)
+        }
+    }
+}

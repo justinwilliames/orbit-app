@@ -27,6 +27,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Pulsar opens Terminal to let you sign in to Claude Code when you choose Open in Terminal.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Slack huddles in the Command Centre use the microphone.</string>
 	<key>NSCameraUsageDescription</key>

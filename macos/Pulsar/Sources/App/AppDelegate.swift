@@ -98,6 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let n = snap.needs.count
             NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
         }
+        ClaudeConnection.shared.start()
+        SessionLauncherService.shared.start()
         agentStore.start()
         commandCentre.preload()
         DistributedNotificationCenter.default().addObserver(
@@ -143,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let directLaunchd = getppid() == 1 && !service.hasPrefix("application.") && NSAppleEventManager.shared().currentAppleEvent == nil
         let launch = LaunchPresentation(cleanExit: cleanExit, firstLaunch: firstLaunch,
             launchedByService: env["PULSAR_LAUNCH_AGENT"] == "1" || service == "team.yourorbit.Pulsar" || directLaunchd,
-            headless: env["PULSAR_HEADLESS_RELAUNCH"] == "1")
+            headless: env["PULSAR_HEADLESS_RELAUNCH"] == "1", wasOpen: CommandCentreWindowState().wasOpen)
         defaults.set(true, forKey: "application.hasLaunched")
         try? FileManager.default.removeItem(at: Self.cleanExitMarker)
         launch.present(using: commandCentre)
@@ -162,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        commandCentre.saveWindowState()
         // MLX's default handler traps on unscoped errors during teardown.
         // This callback runs under MLX's lock and must not re-enter MLX.
         MLX.setErrorHandler { _, _ in }

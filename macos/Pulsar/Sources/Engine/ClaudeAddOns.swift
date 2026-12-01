@@ -8,29 +8,8 @@ enum ClaudeAddOns {
 
     // MARK: - Claude CLI
 
-    /// The `claude` CLI: the one Claude desktop ships (newest version), else a
-    /// user-installed one. nil when neither exists.
     static func claudeCLI(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
-        let fm = FileManager.default
-        let base = home.appendingPathComponent("Library/Application Support/Claude/claude-code")
-        var best: (URL, Date)?
-        for v in (try? fm.contentsOfDirectory(atPath: base.path)) ?? [] {
-            for b in (try? fm.contentsOfDirectory(atPath: base.appendingPathComponent(v).path)) ?? [] {
-                let c = base.appendingPathComponent("\(v)/\(b)/claude.app/Contents/MacOS/claude")
-                guard fm.isExecutableFile(atPath: c.path) else { continue }
-                let m = (try? fm.attributesOfItem(atPath: c.path)[.modificationDate] as? Date) ?? .distantPast
-                if best == nil || m > best!.1 { best = (c, m) }
-            }
-        }
-        if let best { return best.0 }
-        for p in [".local/bin/claude", ".claude/local/claude"] {
-            let u = home.appendingPathComponent(p)
-            if fm.isExecutableFile(atPath: u.path) { return u }
-        }
-        for p in ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"] where fm.isExecutableFile(atPath: p) {
-            return URL(fileURLWithPath: p)
-        }
-        return nil
+        ClaudeCLIResolver(home: home).resolve()
     }
 
     struct CLIResult { let status: Int32; let output: String }
@@ -271,6 +250,25 @@ enum ClaudeAddOns {
        sidebar sections by the work's area; never invent or hardcode a name.
        If no section fits, file it under "🛰️" and say so. Nothing stays nested
        under a seat.
+
+    8. The Pulsar Settings toggle “Let the Orchestrator start sessions automatically”
+       is standing approval for new work sessions, without asking via Missions each
+       time. Use Pulsar's request protocol instead of starting those sessions yourself:
+       atomically write ~/.claude/pulsar/session-requests/<unique-id>.json with
+       {id, title, brief (or briefPath), cwd, worktree, model (optional), requested_by}.
+       Use a plain descriptive title (80 characters maximum), a brief of at most
+       20 KB, an existing cwd inside the user's home and files owned by that user
+       with mode at most 0644. The request folder is 0700. Omit model for the CLI
+       default. Read <unique-id>.result.json for started, queued_cap, needs_login,
+       rejected or failed, and its attach/desktop commands. Pulsar enforces the
+       rolling-hour cap and logs every request/outcome. Do not modify result,
+       log.jsonl or launches.json files. queued_cap retries automatically; login
+       issues are fixed by the user in Terminal through Pulsar's Connect Claude Code
+       instructions. Never handle login credentials or bypass CLI permissions.
+       If approval is off, ask the user to enable it in Settings; never change it
+       yourself. A failed/interrupted launch must be checked before making a new
+       request. This protocol creates work sessions only; the permanent-seat rule
+       above still applies.
     """
 
     // MARK: - Helpers

@@ -45,7 +45,7 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     }
 
     let id: String
-    let title: String
+    var title: String
     var depth: Int
     let role: Role
     let region: String?
@@ -224,6 +224,7 @@ struct AgentMapSnapshot: Equatable, Sendable {
         func fill(_ value: AgentNode) -> AgentNode {
             var node = value
             if let row = active[node.id] {
+                node.title = row.displayTitle
                 switch row.state {
                 case .waiting_on_user: node.state = .waiting
                 case .thinking, .tool: node.state = .running

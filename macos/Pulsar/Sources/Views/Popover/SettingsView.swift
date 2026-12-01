@@ -24,6 +24,9 @@ struct SettingsView: View {
                     Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
                 }
                 Divider()
+                ClaudeConnectionView()
+                SessionLauncherSettings()
+                Divider()
                 recoveryBanners
                 voiceSection
                 // Apple-Silicon-only: on Intel the whole section is absent, not

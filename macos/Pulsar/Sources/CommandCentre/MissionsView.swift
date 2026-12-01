@@ -10,6 +10,7 @@ extension WorkloadCardItem {
 }
 
 struct ProgramsBoard: View {
+    @ObservedObject var connection: ClaudeConnection = .shared
     @ObservedObject var store: AgentMapStore
     @ObservedObject var presentation: WorkloadPresentation
     var waitingRequest = 0
@@ -27,6 +28,9 @@ struct ProgramsBoard: View {
         MissionColumn.allCases.map { column in cards(column).map { WorkloadCardItem.mission($0) } }
     }
     var body: some View {
+        ClaudeConnectionGate(connection: connection, feature: .missions) { connectedContent }
+    }
+    private var connectedContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Your work").pulsarText(.title)
@@ -103,7 +107,7 @@ struct ProgramsBoard: View {
                                     ForEach(mission.liveSessions) { session in
                                         VStack(spacing: 3) {
                                             DroneFace(category: session.castCategory, size: session.parentId == nil ? 32 : 28)
-                                            Text(DroneRegistry.speaker(for: session.castCategory).name).font(.caption2)
+                                            Text(session.displayTitle).font(.caption2)
                                         }
                                         .help(session.displayTitle + ": " + session.status)
                                         .accessibilityLabel(session.displayTitle + ", " + session.status)

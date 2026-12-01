@@ -304,7 +304,7 @@ final class MissionsTests: XCTestCase {
         }
         for width: CGFloat in [640, 1200] {
             for dark in [false, true] {
-                try await capture(ProgramsBoard(store: store, presentation: presentation)
+                try await capture(ProgramsBoard(connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)), store: store, presentation: presentation)
                     .environment(\.colorScheme, dark ? .dark : .light), width: width,
                     name: "missions-\(Int(width))-\(dark ? "dark" : "light")", dark: dark)
             }

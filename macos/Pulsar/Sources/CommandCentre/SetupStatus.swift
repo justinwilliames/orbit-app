@@ -49,6 +49,7 @@ struct SetupStatus {
 
     var claudeAppFound = false
     var claudeCLIFound = false
+    var claudeLoggedIn = false
     var orchestratorExists = false
     var seatsReady = false
     var hooksAndSkillsReady = false
@@ -60,7 +61,7 @@ struct SetupStatus {
     var teamSignedIn = false
     var slackSignedIn = false
 
-    var claudeReady: Bool { claudeAppFound && claudeCLIFound }
+    var claudeReady: Bool { claudeCLIFound && claudeLoggedIn }
     var integrationReady: Bool { hooksAndSkillsReady && plugin != .missing }
     var requiredDone: Bool { claudeReady && seatsReady && integrationReady && teamSignedIn }
 
@@ -69,7 +70,8 @@ struct SetupStatus {
         let slack = slack ?? SlackWebModel()
         return await read(home: FileManager.default.homeDirectoryForCurrentUser,
             claudeAppFound: NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) != nil,
-            claudeCLIFound: ClaudeAddOns.claudeCLI() != nil,
+            claudeCLIFound: ClaudeConnection.shared.status.path != nil,
+            claudeLoggedIn: ClaudeConnection.shared.connected,
             pluginInstalled: { await ClaudeAddOns.isPluginInstalled() },
             pluginAvailable: {
                 if ClaudeAddOns.bundledPlugin != nil { return true }
@@ -82,13 +84,14 @@ struct SetupStatus {
     }
 
     @MainActor
-    static func read(home: URL, claudeAppFound: Bool, claudeCLIFound: Bool,
+    static func read(home: URL, claudeAppFound: Bool, claudeCLIFound: Bool, claudeLoggedIn: Bool = false,
                      pluginInstalled: () async -> Bool, pluginAvailable: () async -> Bool,
                      notifications: () async -> UNAuthorizationStatus, microphone: () -> Bool,
                      team: () async -> Bool, slack: () async -> Bool) async -> SetupStatus {
         var status = readFiles(home: home)
         status.claudeAppFound = claudeAppFound
         status.claudeCLIFound = claudeCLIFound
+        status.claudeLoggedIn = claudeLoggedIn
         if await pluginInstalled() { status.plugin = .installed }
         else { status.plugin = await pluginAvailable() ? .missing : .unavailable }
         let authorization = await notifications()

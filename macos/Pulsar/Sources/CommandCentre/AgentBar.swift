@@ -11,12 +11,16 @@ enum AgentBarStatus {
 struct AgentBar: View {
     let viewModel: DashboardViewModel
     @ObservedObject var sessions: LiveSessionStore
+    @ObservedObject private var connection = ClaudeConnection.shared
     @AppStorage("agentBar.expanded") private var expanded = true
     @AppStorage("agentBar.width") private var width = 300.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var windowVisible = false
     @State private var dragWidth: Double?
     @State private var followingTranscript = true
+    @State private var stoppingID: String?
+    @State private var stopBusy = false
+    @State private var stopError: String?
     @State private var collapsedSessions = Set<String>()
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
@@ -49,7 +53,7 @@ struct AgentBar: View {
                     Divider()
                     transcript
                     Divider()
-                    liveRows
+                    ClaudeConnectionGate(feature: .liveSessions) { liveRows }
                 } else {
                     rail
                 }
@@ -110,7 +114,7 @@ struct AgentBar: View {
                                 DroneFace(category: line.category, size: 28)
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack {
-                                        Text(DroneRegistry.speaker(for: line.category).name)
+                                        Text(sessions.title(sessionRef: line.sessionRef, fallback: line.sessionTitle) ?? DroneRegistry.speaker(for: line.category).name)
                                             .font(.caption.bold()).foregroundStyle(droneColor(for: line.category))
                                         Text(SpokenHistory.timeLabel(line.timestamp, now: clock.date))
                                             .font(.caption2).foregroundStyle(.secondary)
@@ -140,6 +144,7 @@ struct AgentBar: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Live sessions · \(sessions.snapshot.live.count)").font(.caption.bold()).foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
+            if let stopError { Text(stopError).font(.caption).padding(.horizontal, 12) }
             OverlayScrollView {
                 TimelineView(VisibilityTimelineSchedule(active: windowVisible)) { clock in
                     // Lazy, so only on-screen rows are built however many sessions are live.
@@ -172,6 +177,27 @@ struct AgentBar: View {
                                         }
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain).help("Open session in Pulsar")
+                                if row.parentId == nil, UUID(uuidString: row.cliSessionId ?? row.id) != nil {
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        if stoppingID == row.id {
+                                            Text("Stop this session?").font(.caption2)
+                                            HStack {
+                                                Button(stopBusy ? "Stopping…" : "Stop") {
+                                                    stopBusy = true
+                                                    Task {
+                                                        defer { stopBusy = false }
+                                                        stopError = await SessionLauncherService.shared.stop(row)
+                                                        stoppingID = nil
+                                                    }
+                                                }
+                                                .disabled(stopBusy)
+                                                Button("Cancel") { stoppingID = nil }.disabled(stopBusy)
+                                            }.font(.caption2)
+                                        } else {
+                                            Button("Stop") { stoppingID = row.id; stopError = nil }.font(.caption2)
+                                        }
+                                    }
+                                }
                             }
                             .overlay(alignment: .leading) {
                                 if depth > 0 {
@@ -199,7 +225,7 @@ struct AgentBar: View {
         VStack(spacing: 10) {
             DroneFace(category: category, size: 30)
                 .modifier(AgentBarPulse(active: windowVisible && viewModel.playback.isPlaying, reduceMotion: reduceMotion))
-            ForEach(sessions.snapshot.rows) { row in
+            ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
                 FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 28 : 32)
                     .modifier(AgentBarPulse(active: windowVisible && sessions.snapshot.live.contains { $0.state == .waiting_on_user }, reduceMotion: reduceMotion))
                     .help(row.displayTitle + ": " + row.status)
