@@ -28,6 +28,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/runtime-python.sh"
+. "$SCRIPT_DIR/session-ref.sh"
 
 # --- Pulsar daemon auth ------------------------------------------------------
 # The app mints a random token into ~/.pulsar/daemon-token (0600) when it starts
@@ -239,8 +240,12 @@ print(json.dumps(out))
 }
 
 post_registration() {
+  local body ref
+  ref="$(pulsar_session_ref "$1")"
+  body=$(printf '%s' "$1" | /usr/bin/jq -c --arg ref "$ref" \
+    '. + (if $ref == "" then {} else {session_ref: $ref} end)')
   pulsar_curl -sf --max-time 2 -X POST -H "Content-Type: application/json" \
-    -d "$1" "$DAEMON/subagent/start" >/dev/null 2>&1 || true
+    -d "$body" "$DAEMON/subagent/start" >/dev/null 2>&1 || true
 }
 
 extract() { # $1 = json, $2 = field

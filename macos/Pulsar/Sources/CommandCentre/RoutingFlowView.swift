@@ -17,7 +17,7 @@ struct RoutingFlowView: View {
         Group {
             if loading { SurfaceLoading(message: "Reading routing…") }
             else {
-                MapConstellation(snapshot: snapshot, metadata: store.snapshot, visible: visible, open: open)
+                CommandCentreConstellation(snapshot: snapshot.includingDrones(store.snapshot), metadata: store.snapshot, visible: visible, open: open)
             }
         }
         .background(FlowWindowVisibility { windowVisible = $0 })
@@ -30,9 +30,8 @@ struct RoutingFlowView: View {
         guard visible else { return }
         while !Task.isCancelled {
             let next: RoutingFlowSnapshot
-            if let fixture = MapFixture.snapshot() {
-                let sources = fixture.requestNodes.map { SessionSource(id: $0.id, title: $0.title, isRunning: true) }
-                next = RoutingFlowSnapshot(sources: Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) }))
+            if let fixture = CommandCentreFixture.snapshot() {
+                next = await CommandCentreFixture.flow(fixture)
             } else {
                 next = await reader.read()
             }

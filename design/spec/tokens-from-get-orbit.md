@@ -31,8 +31,11 @@ Paths are relative to get-orbit; SPEC extensions are identified explicitly.
 
 Compatibility aliases: textPrimary → text; raisedSurface → fill; surfaceRaised → raised; warning → attention; success → done. Space.xxs is retained at 4pt. Typography helpers fall back to system fonts when process registration fails. Title tracking is -0.15pt, body line spacing 6.5pt, eyebrow tracking 1.32pt and uppercase via the text style modifier.
 
-Orbit brand assets (original 1024px PNGs, copied unchanged):
-- Light mode: `~/code/get-orbit/public/images/orbit-icon.png` → `Sources/Resources/Brand/orbit-icon.png` (dark ink).
-- Dark mode: `~/code/get-orbit/public/images/orbit-icon-white.png` → `Sources/Resources/Brand/orbit-icon-white.png` (white).
+Orbit brand asset (original transparent 1024px PNG, copied unchanged):
+- `get-orbit/public/images/orbit-icon-white.png` → `Sources/Resources/Brand/orbit-icon-white.png` in both modes.
+- Light mode: render as a template tinted `DesignTokens.textPrimary`.
+- Dark mode: render the original white mark as-is.
 
-The 112px `orbit-icon-dark.png` is not used. `BrandMark` selects the original by color scheme.
+`orbit-icon.png` is a white mark on an opaque black square, not dark ink; it is removed from the bundle. The 112px `orbit-icon-dark.png` is never used or upscaled. `BrandMark`, the Command Centre core and toolbar have transparent backgrounds and no tile, plate, rounded box or clip shape. Glow, orbit ring and pulse surround the mark. The Orchestrator portrait retains its continuous rounded clip.
+
+The area selector and ⌘3 menu read **Command Centre**. The window title follows the selected area. The core has an accessibility label but no visible title; the command layer is only Orchestrator → core, with one centred straight link and an Orchestrator keep-out circle.

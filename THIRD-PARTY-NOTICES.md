@@ -1495,4 +1495,4 @@ The full icon licence ships in `macos/Pulsar/Sources/Resources/Icons/LICENSE-luc
 - Bricolage Grotesque 500 — SIL OFL 1.1; bundled licence: `macos/Pulsar/Sources/Resources/Fonts/bricolagegrotesque-OFL.txt`.
 - JetBrains Mono — SIL OFL 1.1; bundled licence: `macos/Pulsar/Sources/Resources/Fonts/jetbrainsmono-OFL.txt`.
 
-Orbit marks (Resources/Brand/orbit-icon*.png) © JSTN Consulting Pty Ltd trading as Orbit AI, all rights reserved; included with the owner's permission and not covered by Pulsar's licence.
+Orbit transparent mark (Resources/Brand/orbit-icon-white.png, original 1024px; white in dark mode, template-tinted to textPrimary in light mode) © JSTN Consulting Pty Ltd trading as Orbit AI, all rights reserved; included with the owner's permission and not covered by Pulsar's licence.

@@ -11,8 +11,20 @@ struct SessionSource: Hashable, Sendable {
     var isArchived = false
     var isTucked = false
     var isSuperseded = false
+    var isScheduled = false
+    var lastActivityAt: Date? = nil
+    var status: String? = nil
 
-    var excludedFromFlow: Bool { isRetired || isArchived || isTucked || isSuperseded }
+    func isActive(now: Date = Date()) -> Bool {
+        isRunning || lastActivityAt.map { (0..<600).contains(now.timeIntervalSince($0)) } == true
+    }
+
+    var isReadable: Bool {
+        title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            && status?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    var excludedFromFlow: Bool { isRetired || isArchived || isTucked || isSuperseded || isScheduled }
 
     var label: String { title ?? "source unknown" }
     var openRef: String { id.hasPrefix("local_") ? String(id.dropFirst(6)) : id }
@@ -20,12 +32,14 @@ struct SessionSource: Hashable, Sendable {
 
 struct RoutingHop: Identifiable, Hashable, Sendable {
     enum Kind: Hashable, Sendable { case out, incoming, start }
-    let id: String
+    var id: String
     let timestamp: Date
     let kind: Kind
     var partyID: String?
     var name: String?
     let summary: String
+    var droneID: String? = nil
+    var droneCategory: String? = nil
 }
 
 struct RoutingFlowSnapshot: Equatable, Sendable {
@@ -35,14 +49,25 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
     var hops: [RoutingHop] = []
     var reason: String?
 
-    static let fixedNodes = ["You", "Orchestrator", "Command Centre"]
+    static let fixedNodes = ["Orchestrator", "Command Centre"]
 
     var targets: [SessionSource] {
-        let routed = Set(hops.compactMap(\.partyID))
         return sources.values.filter {
-            !$0.excludedFromFlow && $0.id != seat?.id && $0.id != team?.id
-                && ($0.isRunning || routed.contains($0.id))
+            !$0.excludedFromFlow && $0.isReadable && $0.id != seat?.id && $0.id != team?.id
+                && $0.isActive()
         }.sorted { $0.id < $1.id }
+    }
+
+    /// Live registered work is also evidence of an active session, even before
+    /// the desktop session record's next activity update.
+    func includingDrones(_ metadata: AgentMapSnapshot) -> RoutingFlowSnapshot {
+        var result = self
+        for id in Set(metadata.drones.compactMap(\.sessionID)) {
+            // Registration can mark a known readable record running, never invent a card.
+            guard result.sources[id]?.isReadable == true else { continue }
+            result.sources[id]?.isRunning = true
+        }
+        return result
     }
 
     var status: String { plural(targets.count, "active", "active") }
@@ -50,13 +75,9 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
     mutating func activeOnly(now: Date = Date()) {
         hops = hops.filter {
             let age = now.timeIntervalSince($0.timestamp)
-            return age >= 0 && age < 600 && !source(for: $0).excludedFromFlow
+            guard let id = $0.partyID, let source = sources[id] else { return false }
+            return age >= 0 && age < 600 && !source.excludedFromFlow && source.isReadable && source.isActive(now: now)
         }
-    }
-
-    func source(for hop: RoutingHop) -> SessionSource {
-        if let id = hop.partyID, let source = sources[id] { return source }
-        return SessionSource(id: hop.partyID ?? hop.name ?? "", title: hop.name ?? hop.partyID, section: nil)
     }
 }
 
@@ -73,9 +94,10 @@ actor RoutingFlowReader {
         let scope: String
         let parent: String?
         let isRunning: Bool
+        let lastActivityAt: Date?
+        let status: String?
         let isArchived: Bool
         let routine: String?
-        let createdAt: Double
     }
     /// IDs always win over names. A name is evidence only when it identifies
     /// exactly one desktop session; duplicate titles must never merge sessions.
@@ -116,6 +138,8 @@ actor RoutingFlowReader {
             for value in values where !value.hasPrefix("local_") {
                 if ids.contains("local_" + value) { return "local_" + value }
             }
+            // A missing desktop id is never a title or prefix query.
+            if values.contains(where: { $0.hasPrefix("local_") }) { return nil }
             let normalized = values.map { Self.words($0).joined(separator: " ") }.filter { !$0.isEmpty }
             for (index, candidates) in [(cliIDs, values), (names, values),
                                         (normalizedNames, normalized), (shortNames, normalized)] {
@@ -143,6 +167,17 @@ actor RoutingFlowReader {
     private var lastRead: Date?
     private var lastSnapshot = RoutingFlowSnapshot()
     private var records: [String: CachedRecord] = [:]
+    private struct Cursor {
+        var transcript: URL?
+        var fileIdentity: UInt64?
+        var offset: UInt64 = 0
+        var anchorHash: UInt64?
+        var hops: [RoutingHop] = []
+        var seen = Set<String>()
+        var starts: [String: Int] = [:]
+        var pendingSends: [String: RoutingHop] = [:]
+    }
+    private var cursors: [String: Cursor] = [:]
     private var transcript: URL?
     private var seatID: String?
     private var fileIdentity: UInt64?
@@ -151,6 +186,7 @@ actor RoutingFlowReader {
     private var hops: [RoutingHop] = []
     private var seen = Set<String>()
     private var starts: [String: Int] = [:]
+    private var pendingSends: [String: RoutingHop] = [:]
     private let dates = ISO8601DateFormatter()
     private let fractionalDates: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -177,10 +213,10 @@ actor RoutingFlowReader {
         guard !Task.isCancelled else { return RoutingFlowSnapshot() }
         let config = json(home.appendingPathComponent(".claude/command-centre.json")) ?? [:]
         guard let seat = config["commandCentreSessionId"] as? String, !seat.isEmpty else {
-            reset(); seatID = nil
+            reset(); cursors = [:]; seatID = nil
             return RoutingFlowSnapshot(reason: "No Command Centre seat set")
         }
-        if seatID != seat { reset(); seatID = seat }
+        if seatID != seat { reset(); cursors = [:]; seatID = seat }
         let app = home.appendingPathComponent("Library/Application Support/Claude")
         let all = sessionRecords(in: app.appendingPathComponent("claude-code-sessions"))
         guard !Task.isCancelled else { return RoutingFlowSnapshot() }
@@ -218,20 +254,21 @@ actor RoutingFlowReader {
             resolver.resolve([$0]) ?? $0
         })
         let cleared = (try? TuckAway.load(from: home.appendingPathComponent("Library/Application Support/Pulsar/cleared.json"))) ?? [:]
-        let newestRuns = Dictionary(grouping: byID.values.filter { $0.routine != nil }, by: { $0.routine! })
-            .mapValues { $0.map(\.createdAt).max() ?? 0 }
+        let transcriptFiles = transcriptFiles()
         var sources: [String: SessionSource] = [:]
-        var titleCounts: [String: Int] = [:]
         for record in byID.values.sorted(by: { $0.id < $1.id }) {
-            titleCounts[record.title, default: 0] += 1
-            let count = titleCounts[record.title]!
-            let title = record.title + (count == 1 ? "" : " · \(count)")
+            guard !record.title.isEmpty, let status = record.status else { continue }
+            let title = record.title
+            let transcriptActivity = record.cliIDs.compactMap { cli in
+                transcriptFiles[cli].flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+            }.max()
+            let activity = [record.lastActivityAt, transcriptActivity].compactMap { $0 }.max()
             let group = section(record)
             sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
                                               sectionEmoji: group.emoji, sectionColor: group.color, isRetired: retired.contains(record.id),
-                                              isRunning: record.isRunning || !RecentTranscripts.activeCliIDs().isDisjoint(with: record.cliIDs), isArchived: record.isArchived,
+                                              isRunning: record.isRunning, isArchived: record.isArchived,
                                               isTucked: cleared[record.id]?.tucked == true,
-                                              isSuperseded: record.routine.map { record.createdAt < (newestRuns[$0] ?? 0) } ?? false)
+                                              isScheduled: record.routine != nil, lastActivityAt: activity, status: status)
         }
         func source(_ raw: String) -> SessionSource {
             let id = resolver.resolve([raw]) ?? raw
@@ -240,35 +277,48 @@ actor RoutingFlowReader {
         var snapshot = RoutingFlowSnapshot(
             seat: source(seat),
             team: (config["chiefOfStaffSessionId"] as? String).map { source($0) }, sources: sources)
-        guard let resolvedSeat = resolver.resolve([seat]), let record = byID[resolvedSeat],
-              let cli = record.cliIDs.first, let url = findTranscript(cli: cli) else {
-            reset()
-            snapshot.activeOnly()
-            snapshot.reason = "Transcript not found"
-            return snapshot
-        }
-        do {
-            try appendTranscript(url)
-            // Keep cached transcript hops raw so new records, title changes and
-            // section/retirement edits are reflected on the very next read.
-            snapshot.hops = hops.map { hop in
-                var hop = hop
-                let raw = hop.partyID ?? hop.name ?? ""
-                let id = resolver.resolve([hop.partyID, hop.name].compactMap { $0 }) ?? raw
-                if !id.isEmpty {
-                    hop.partyID = id
-                    if snapshot.sources[id] == nil {
-                        snapshot.sources[id] = SessionSource(id: id, title: hop.name ?? raw, section: nil,
-                                                             isRetired: retired.contains(id), isTucked: cleared[id]?.tucked == true)
+        // Independent incremental cursors for both command transcripts. A missing
+        // Orchestrator transcript must not discard valid Command Centre traffic.
+        let commandIDs = Set([snapshot.seat?.id, snapshot.team?.id].compactMap { $0 })
+        var combined: [RoutingHop] = []
+        var found = false
+        for id in commandIDs.sorted() {
+            guard let record = byID[id] else { continue }
+            // A desktop session can roll to a new CLI transcript; retain each cursor.
+            for cli in Set(record.cliIDs).sorted() {
+                let key = id + ":" + cli
+                load(cursors[key] ?? Cursor())
+                guard let url = transcriptFiles[cli] else { continue }
+                do {
+                    try appendTranscript(url)
+                    found = true
+                    cursors[key] = cursor()
+                    combined += hops.map { raw in
+                        var hop = raw
+                        hop.id = key + ":" + raw.id
+                        // A SendMessage back to either command seat is a report
+                        // from this transcript's owner, rather than an outbound route.
+                        if hop.kind == .out,
+                           let party = resolver.resolve([hop.partyID ?? ""]), commandIDs.contains(party) {
+                            hop = RoutingHop(id: hop.id, timestamp: hop.timestamp, kind: .incoming,
+                                             partyID: id, name: record.title, summary: hop.summary)
+                        }
+                        return hop
                     }
-                }
-                return hop
-            }.sorted {
-                $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp
+                } catch { cursors.removeValue(forKey: key) }
             }
-        } catch {
-            reset()
-            snapshot.reason = "Transcript not found"
+        }
+        if !found { snapshot.reason = "Transcript not found" }
+        snapshot.hops = combined.compactMap { hop -> RoutingHop? in
+            var hop = hop
+            // An explicit id must resolve on its own; a display name cannot rescue
+            // a missing/deleted id or silently route to a similarly named session.
+            guard let id = resolver.resolve([hop.partyID ?? hop.name ?? ""]),
+                  snapshot.sources[id]?.isReadable == true else { return nil }
+            hop.partyID = id
+            return hop
+        }.sorted {
+            $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp
         }
         snapshot.activeOnly()
         return snapshot
@@ -279,65 +329,94 @@ actor RoutingFlowReader {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    private func directories(_ url: URL) -> [URL] {
-        ((try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil,
-                                                       options: [.skipsHiddenFiles])) ?? []).sorted { $0.path < $1.path }
-    }
-
-    /// Same two-level account/org layout and sidebar assignments as AgentMapReader.
-    /// Cache slim metadata rather than retaining Claude's full session records.
+    /// Desktop records may live under nested scopes and worktrees. Index every
+    /// readable session file by its exact sessionId, never by a path/title guess.
     private func sessionRecords(in root: URL) -> [Record] {
         var result: [Record] = []
         var paths = Set<String>()
-        for account in directories(root) {
-            for org in directories(account) {
-                for url in directories(org) where url.lastPathComponent.hasPrefix("local_") && url.pathExtension == "json" {
-                    guard !Task.isCancelled else { return result }
-                    paths.insert(url.path)
-                    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                          let modified = attrs[.modificationDate] as? Date,
-                          let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }
-                    if let hit = records[url.path], hit.modified == modified, hit.size == size {
-                        result.append(hit.record); continue
-                    }
-                    guard let raw = json(url), let id = raw["sessionId"] as? String else { continue }
-                    let record = Record(id: id, title: (raw["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled",
-                                        cliIDs: [raw["cliSessionId"], raw["lastAssistantCliSessionId"]]
-                                            .compactMap { $0 as? String }.filter { !$0.isEmpty },
-                                        names: [raw["title"], raw["name"], raw["shortName"]]
-                                            .compactMap { $0 as? String }.filter { !$0.isEmpty },
-                                        scope: account.lastPathComponent + "/" + org.lastPathComponent,
-                                        parent: raw["lineageDetached"] as? Bool == true ? nil
-                                            : (raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
-                                        isRunning: raw["isRunning"] as? Bool ?? false,
-                                        isArchived: raw["isArchived"] as? Bool ?? false,
-                                        routine: (raw["scheduledTaskId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                                        createdAt: (raw["createdAt"] as? NSNumber)?.doubleValue ?? 0)
-                    records[url.path] = CachedRecord(modified: modified, size: size, record: record)
-                    result.append(record)
-                }
+        let fm = FileManager.default
+        let urls = (fm.enumerator(at: root, includingPropertiesForKeys: nil)?
+            .allObjects as? [URL] ?? []).filter {
+                $0.pathExtension == "json"
+            }.sorted { $0.path < $1.path }
+        for url in urls {
+            guard !Task.isCancelled else { return result }
+            paths.insert(url.path)
+            guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+                  let modified = attrs[.modificationDate] as? Date,
+                  let size = (attrs[.size] as? NSNumber)?.uint64Value else { continue }
+            if let hit = records[url.path], hit.modified == modified, hit.size == size {
+                result.append(hit.record); continue
             }
+            guard let raw = json(url), let id = raw["sessionId"] as? String, !id.isEmpty else { continue }
+            let summary = raw["postTurnSummary"] as? [String: Any] ?? [:]
+            let category = summary["status_category"] as? String
+            let detail = (summary["status_detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let running = raw["isRunning"] as? Bool
+            let activity = (raw["lastActivityAt"] as? NSNumber)?.doubleValue
+            let readableStatus = detail.flatMap { $0.isEmpty ? nil : $0 }
+                ?? category.flatMap { $0.isEmpty ? nil : $0 }
+                ?? running.map { $0 ? "Running" : "Idle" }
+            let scope = url.pathComponents.dropFirst(root.pathComponents.count).prefix(2).joined(separator: "/")
+            let record = Record(id: id,
+                title: (raw["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                cliIDs: [raw["cliSessionId"], raw["lastAssistantCliSessionId"]]
+                    .compactMap { $0 as? String }.filter { !$0.isEmpty },
+                names: [raw["title"], raw["name"], raw["shortName"]]
+                    .compactMap { $0 as? String }.filter { !$0.isEmpty },
+                scope: scope,
+                parent: raw["lineageDetached"] as? Bool == true ? nil
+                    : (raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
+                isRunning: running ?? false,
+                lastActivityAt: activity.map { Date(timeIntervalSince1970: $0 / 1000) },
+                status: readableStatus,
+                isArchived: raw["isArchived"] as? Bool ?? false,
+                routine: (raw["scheduledTaskId"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+            records[url.path] = CachedRecord(modified: modified, size: size, record: record)
+            result.append(record)
         }
         records = records.filter { paths.contains($0.key) }
         return result
     }
 
-    private func findTranscript(cli: String) -> URL? {
-        // Treat the id as a filename, never a path supplied by a record.
-        guard !cli.isEmpty, cli.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+    /// Index once per poll, including worktree transcripts, rather than walking
+    /// the entire projects tree separately for every session's CLI id.
+    private func transcriptFiles() -> [String: URL] {
         let root = home.appendingPathComponent(".claude/projects")
-        if let transcript, transcript.lastPathComponent == cli + ".jsonl",
-           FileManager.default.fileExists(atPath: transcript.path) { return transcript }
-        for project in directories(root) {
-            let url = project.appendingPathComponent(cli + ".jsonl")
-            if FileManager.default.fileExists(atPath: url.path) { return url }
+        var result: [String: URL] = [:]
+        if let files = FileManager.default.enumerator(at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey]) {
+            for case let url as URL in files where url.pathExtension == "jsonl" {
+                guard !Task.isCancelled else { return result }
+                result[url.deletingPathExtension().lastPathComponent] = url
+            }
         }
-        return nil
+        return result
+    }
+
+    private func cursor() -> Cursor {
+        Cursor(transcript: transcript, fileIdentity: fileIdentity, offset: offset, anchorHash: anchorHash,
+               hops: hops, seen: seen, starts: starts, pendingSends: pendingSends)
+    }
+    private func load(_ cursor: Cursor) {
+        transcript = cursor.transcript; fileIdentity = cursor.fileIdentity; offset = cursor.offset
+        anchorHash = cursor.anchorHash; hops = cursor.hops; seen = cursor.seen; starts = cursor.starts; pendingSends = cursor.pendingSends
+    }
+
+    /// Fixtures use the production parser, including duplicate tool/message ids.
+    func parseFixture(_ lines: Data) -> [RoutingHop] {
+        reset()
+        var lineOffset: UInt64 = 0
+        for line in lines.split(separator: 10) {
+            parse(Data(line), at: lineOffset)
+            lineOffset += UInt64(line.count + 1)
+        }
+        return hops
     }
 
     private func reset() {
         transcript = nil; fileIdentity = nil; offset = 0; anchorHash = nil
-        hops = []; seen = []; starts = [:]
+        hops = []; seen = []; starts = [:]; pendingSends = [:]
     }
 
     private func appendTranscript(_ url: URL) throws {
@@ -397,10 +476,14 @@ actor RoutingFlowReader {
         // Results may arrive without a timestamp; correlate using tool_use_id.
         if role == "user" {
             for block in blocks where block["type"] as? String == "tool_result" {
-                guard block["is_error"] as? Bool != true,
-                      let tool = block["tool_use_id"] as? String, let index = starts[tool],
-                      let id = firstMatch("local_[A-Za-z0-9_-]+", in: text(block["content"])) else { continue }
-                hops[index].partyID = id
+                guard let tool = block["tool_use_id"] as? String else { continue }
+                if let send = pendingSends.removeValue(forKey: tool) {
+                    if block["is_error"] as? Bool != true && reportsDelivery(block["content"]) { hops.append(send) }
+                }
+                if block["is_error"] as? Bool != true, let index = starts[tool],
+                   let id = firstMatch("local_[A-Za-z0-9_-]+", in: text(block["content"])) {
+                    hops[index].partyID = id
+                }
             }
         }
         guard let ts = timestamp(raw["timestamp"] ?? message["timestamp"]) else { return }
@@ -412,8 +495,8 @@ actor RoutingFlowReader {
                 let tool = block["id"] as? String ?? "\(messageID):\(index)"
                 if name == "SendMessage", let to = input["to"] as? String, !to.isEmpty {
                     guard seen.insert(tool).inserted else { continue }
-                    hops.append(RoutingHop(id: tool, timestamp: ts, kind: .out, partyID: to,
-                                           summary: String((input["summary"] as? String ?? "").prefix(80))))
+                    pendingSends[tool] = RoutingHop(id: tool, timestamp: ts, kind: .out, partyID: to,
+                                           summary: String((input["summary"] as? String ?? "").prefix(80)))
                 } else if name.contains("start_session") {
                     guard seen.insert(tool).inserted else { continue }
                     starts[tool] = hops.count
@@ -433,9 +516,36 @@ actor RoutingFlowReader {
                 let id = "\(messageID):in:\(index)"
                 guard seen.insert(id).inserted else { continue }
                 hops.append(RoutingHop(id: id, timestamp: ts, kind: .incoming, partyID: from,
-                                       name: attribute("from-name", in: tag).map { String($0.prefix(80)) }, summary: ""))
+                                       name: attribute("from-name", in: tag).map { String($0.prefix(80)) }, summary: "",
+                                       droneID: attribute("agent-id", in: tag) ?? attribute("from-agent-id", in: tag),
+                                       droneCategory: attribute("agent", in: tag) ?? attribute("from-agent", in: tag)))
             }
         }
+    }
+
+    private func reportsDelivery(_ content: Any?) -> Bool {
+        if let string = content as? String {
+            if let data = string.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data), !(json is String) {
+                return reportsDelivery(json)
+            }
+            let value = string.lowercased()
+            let rejected = value.range(of: #"\b(not[ _-]+(?:delivered|queued|found)|error|failed|undelivered)\b"#,
+                                       options: .regularExpression) != nil
+            return !rejected && value.range(of: #"\b(delivered|queued)\b"#, options: .regularExpression) != nil
+        }
+        if let object = content as? [String: Any] {
+            if object["is_error"] as? Bool == true { return false }
+            if let error = object["error"], !(error is NSNull), (error as? Bool) != false { return false }
+            if let status = object["status"] as? String,
+               status.range(of: #"\b(error|failed|not[ _-]+found|not[ _-]+delivered)\b"#,
+                            options: [.regularExpression, .caseInsensitive]) != nil { return false }
+            if object["delivered"] as? Bool == true || object["queued"] as? Bool == true { return true }
+            return object.filter { !["error", "is_error", "delivered", "queued"].contains($0.key) }
+                .values.contains { reportsDelivery($0) }
+        }
+        if let array = content as? [Any] { return array.contains { reportsDelivery($0) } }
+        return false
     }
 
     private func attribute(_ name: String, in tag: String) -> String? {
@@ -453,6 +563,8 @@ actor RoutingFlowReader {
     private func text(_ content: Any?) -> String {
         if let string = content as? String { return string }
         if let blocks = content as? [[String: Any]] { return blocks.compactMap { $0["text"] as? String }.joined(separator: "\n") }
+        if let content, JSONSerialization.isValidJSONObject(content),
+           let data = try? JSONSerialization.data(withJSONObject: content) { return String(decoding: data, as: UTF8.self) }
         return ""
     }
 }

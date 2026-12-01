@@ -68,6 +68,7 @@ struct AgentNode: Identifiable, Hashable, Sendable {
     /// Claude Code (CLI) session ids behind this desktop session — how Pulsar's
     /// sub-agent hooks and spoken lines name it.
     var cliIds: [String] = []
+    var workingDirectories: [String] = []
     /// Named Pulsar agents (sub-agent drones) working in this session right now.
     var agents: [String] = []
     var remoteControl: Bool? = nil
@@ -125,6 +126,12 @@ struct AgentSection: Identifiable, Hashable, Sendable {
 
 struct AgentMapSnapshot: Equatable, Sendable {
     var chiefOfStaff: AgentNode?
+    var drones: [Drone] = []
+
+    /// Exact owning session only; nil is the Command Centre core.
+    func activeDrones(sessionID: String?) -> [Drone] {
+        drones.filter { $0.sessionID == sessionID }.sorted { $0.id < $1.id }
+    }
     var sections: [AgentSection] = []
     var workloadNodes: [AgentNode] = []
     var seatNodes: [AgentNode] = []
@@ -195,7 +202,7 @@ struct AgentMapSnapshot: Equatable, Sendable {
     var needsRequestCount: Int { needs.count }
 
     func source(for ref: String) -> SessionSource? {
-        let nodes = allNodes + allNodes.flatMap(\.olderRuns) + workloadNodes + seatNodes
+        let nodes = requestNodes + seatNodes
         guard let node = nodes.first(where: { $0.matches(sessionRef: ref) }), !node.title.isEmpty else { return nil }
         func contains(_ root: AgentNode) -> Bool {
             root.id == node.id || root.olderRuns.contains { $0.id == node.id } || root.children.contains(where: contains)
@@ -300,6 +307,7 @@ final class AgentMapReader: @unchecked Sendable {
         let openPRs: Int
         let cliSessionId: String?
         let cliIds: [String]
+        let workingDirectories: [String]
         let prs: [PR]
         let proposals: [Proposal]
         let turnOpen: Bool
@@ -433,7 +441,7 @@ final class AgentMapReader: @unchecked Sendable {
                 region: region, state: state(s), detail: s.detail, sourceReport: s.sourceReport, statusDetail: s.statusDetail, openPRs: s.openPRs,
                 prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
-                reviewReady: s.category == "review_ready", cliIds: s.cliIds, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: children)
+                reviewReady: s.category == "review_ready", cliIds: s.cliIds, workingDirectories: s.workingDirectories, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: children)
         }
 
         var snap = AgentMapSnapshot(sessionFileCount: S.count, error: partial ? "Some session records could not be read. Showing last known work." : nil)
@@ -451,12 +459,12 @@ final class AgentMapReader: @unchecked Sendable {
             AgentNode(id: s.id, title: s.title, depth: 0, role: .program, region: nil,
                 state: state(s), detail: s.detail, sourceReport: s.sourceReport, statusDetail: s.statusDetail, openPRs: s.openPRs, prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
-                reviewReady: s.category == "review_ready", cliIds: s.cliIds, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
+                reviewReady: s.category == "review_ready", cliIds: s.cliIds, workingDirectories: s.workingDirectories, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
         }.sorted { $0.lastActivityAt > $1.lastActivityAt }
         snap.seatNodes = excluded.values.map { s in
             AgentNode(id: s.id, title: s.title, depth: 0, role: .orchestrator, region: nil,
                 state: state(s), detail: s.detail, sourceReport: s.sourceReport, statusDetail: s.statusDetail, openPRs: s.openPRs, proposals: s.proposals,
-                lastActivityAt: s.lastActivityAt, cliIds: s.cliIds,
+                lastActivityAt: s.lastActivityAt, cliIds: s.cliIds, workingDirectories: s.workingDirectories,
                 remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: [])
         }
         // Section order from the sidebar config; membership from group assignments.
@@ -579,6 +587,7 @@ final class AgentMapReader: @unchecked Sendable {
             openPRs: prs.filter { ($0["state"] as? String) == "OPEN" }.count,
             cliSessionId: d["cliSessionId"] as? String,
             cliIds: Array(Set([d["cliSessionId"], d["lastAssistantCliSessionId"]].compactMap { $0 as? String })),
+            workingDirectories: [d["cwd"], d["worktreePath"], (d["worktree"] as? [String: Any])?["path"]].compactMap { $0 as? String },
             prs: prs.compactMap { p in
                 (p["prNumber"] as? Int).map { PR(number: $0, url: p["url"] as? String, state: p["state"] as? String ?? "") }
             },
@@ -607,42 +616,60 @@ final class AgentMapReader: @unchecked Sendable {
     }
 }
 
+/// A real process signal. An unattributed process stays on the core and uses
+/// the Codex symbol, never a guessed Pulsar character.
+struct CodexProcess: Equatable, Sendable {
+    let pid: Int
+    var refs: [String] = []
+    var directories: [String] = []
+}
+
 actor CodexProbe {
     private var lastScan: Date?
-    private var cached = Set<String>()
-    private var inFlight: Task<Set<String>, Never>?
+    private var cached: [CodexProcess] = []
 
-    func sessions() async -> Set<String> {
-        if let inFlight { return await inFlight.value }
+    private static func output(_ executable: String, _ arguments: [String]) -> String {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return "" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : ""
+    }
+
+    func processes() -> [CodexProcess] {
         if let lastScan, Date().timeIntervalSince(lastScan) < 15 { return cached }
-        let scan = Task.detached(priority: .utility) {
-            let process = Process()
-            let pipe = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/bin/ps")
-            process.arguments = ["-E", "-ww", "-A", "-o", "pid=,command="]
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { return Set<String>() }
-            // Drain before waiting: the process listing can exceed the pipe buffer.
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return Set<String>() }
-            var ids = Set<String>()
-            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-                guard line.contains("codex"), line.contains("exec") else { continue }
-                for token in line.split(whereSeparator: { $0.isWhitespace }) {
-                    let prefix = "CLAUDE_CODE_HOST_SESSION_ID="
-                    guard token.hasPrefix(prefix) else { continue }
-                    let id = String(token.dropFirst(prefix.count))
-                    if id.hasPrefix("local_"), id.count > "local_".count { ids.insert(id) }
-                }
-            }
-            return ids
+        let listing = Self.output("/bin/ps", ["-E", "-ww", "-A", "-o", "pid=,ppid=,command="])
+        var rows: [Int: (parent: Int, tokens: [String])] = [:]
+        for line in listing.split(separator: "\n") {
+            let fields = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            guard fields.count >= 3, let pid = Int(fields[0]), let parent = Int(fields[1]) else { continue }
+            rows[pid] = (parent, Array(fields.dropFirst(2)))
         }
-        inFlight = scan
-        cached = await scan.value
+        let ids = rows.keys.filter { pid in
+            guard let executable = rows[pid]?.tokens.first else { return false }
+            return URL(fileURLWithPath: executable).lastPathComponent == "codex"
+        }.sorted()
+        cached = ids.map { pid in
+            var refs: [String] = [], directories: [String] = [], visited = Set<Int>()
+            var current = pid
+            while let row = rows[current], visited.insert(current).inserted, visited.count <= 16 {
+                for key in ["CLAUDE_CODE_HOST_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CLAUDE_SESSION_ID="] {
+                    refs += row.tokens.filter { $0.hasPrefix(key) }.map { String($0.dropFirst(key.count)) }
+                }
+                // cwd can contain spaces; lsof's field output preserves it verbatim.
+                if current == pid || ids.contains(current) == false && visited.count <= 3 {
+                    directories += Self.output("/usr/sbin/lsof", ["-a", "-p", String(current), "-d", "cwd", "-Fn"])
+                        .split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+                }
+                current = row.parent
+            }
+            return CodexProcess(pid: pid, refs: refs, directories: directories)
+        }
         lastScan = Date()
-        inFlight = nil
         return cached
     }
 }
@@ -831,23 +858,27 @@ final class AgentMapStore: ObservableObject {
     }
 
     private var polling = false
+    private var refreshPending = false
 
     /// One read of the session files, the drones and Codex, published. The 5s loop and
-    /// refresh() share it, and a second caller while one is running is a no-op.
+    /// refresh() share it; SSE refreshes arriving mid-read coalesce into one follow-up.
     private func pollOnce(priority: TaskPriority = .utility) async {
         guard !polling else { return }
         polling = true
         if snapshot.error != nil && snapshot.requestNodes.isEmpty { loading = true }
-        defer { polling = false }
-        if let fixture = MapFixture.snapshot() {
+        defer {
+            polling = false
+            if refreshPending { refreshPending = false; refresh() }
+        }
+        if let fixture = CommandCentreFixture.snapshot() {
             apply(fixture)
             return
         }
         let reader = self.reader
         let snap = await Task.detached(priority: priority) { reader.build() }.value
         let drones = await DaemonAPI().fetchDrones()
-        let codexSessions = await codexProbe.sessions()
-        apply(Self.attach(drones, to: snap, codexSessions: codexSessions))
+        let codexProcesses = await codexProbe.processes()
+        apply(Self.attach(drones, to: snap, codexProcesses: codexProcesses))
     }
 
     func stop() {
@@ -856,25 +887,55 @@ final class AgentMapStore: ObservableObject {
     }
 
     func refresh() {
+        if polling { refreshPending = true; return }
         Task { await pollOnce(priority: .userInitiated) }
     }
 
     /// Put each in-flight sub-agent drone on the session that spawned it.
-    nonisolated static func attach(_ drones: [DaemonAPI.InFlightDrone], to snap: AgentMapSnapshot, codexSessions: Set<String> = []) -> AgentMapSnapshot {
+    nonisolated static func attach(_ drones: [DaemonAPI.InFlightDrone], to snap: AgentMapSnapshot, codexSessions: Set<String> = [], codexProcesses: [CodexProcess] = []) -> AgentMapSnapshot {
         var bySession: [String: [String]] = [:]
-        for d in drones { if let sid = d.session_id { bySession[sid, default: []].append(d.category) } }
+        for d in drones {
+            for ref in [d.session_ref, d.session_id].compactMap({ $0 }) { bySession[ref, default: []].append(d.category) }
+        }
         func fill(_ n: AgentNode) -> AgentNode {
             var n = n
             n.children = n.children.map(fill)
             n.olderRuns = n.olderRuns.map(fill)
             n.hasClaude = n.state == .running || n.children.contains { $0.hasClaude } || n.olderRuns.contains { $0.hasClaude }
-            n.hasCodex = codexSessions.contains(n.id) || n.children.contains { $0.hasCodex } || n.olderRuns.contains { $0.hasCodex }
+            n.hasCodex = resolvedCodexSessions.contains(n.id) || n.children.contains { $0.hasCodex } || n.olderRuns.contains { $0.hasCodex }
             let refs = [n.id, String(n.id.dropFirst(n.id.hasPrefix("local_") ? 6 : 0))] + n.cliIds
             n.agents = Array(Set(refs.flatMap { bySession[$0] ?? [] }
                 + n.children.flatMap(\.agents) + n.olderRuns.flatMap(\.agents))).sorted()
             return n
         }
         var out = snap
+        let nodes = snap.requestNodes + snap.seatNodes
+        func resolve(_ refs: [String]) -> String? {
+            for ref in refs {
+                let matches = Set(nodes.filter { $0.matches(sessionRef: ref) }.map(\.id))
+                if matches.count == 1 { return matches.first }
+            }
+            return nil
+        }
+        out.drones = drones.map { drone in
+            Drone(id: "subagent:" + drone.agent_id, category: drone.category,
+                  sessionID: resolve([drone.session_ref, drone.session_id].compactMap { $0 }))
+        }
+        out.drones += codexProcesses.map { process in
+            var sessionID = resolve(process.refs)
+            if sessionID == nil {
+                for directory in process.directories {
+                    let path = URL(fileURLWithPath: directory).standardizedFileURL.path
+                    let matches = Set(nodes.filter { node in
+                        node.workingDirectories.contains { URL(fileURLWithPath: $0).standardizedFileURL.path == path }
+                    }.map(\.id))
+                    if matches.count == 1 { sessionID = matches.first; break }
+                    if matches.count > 1 { break }
+                }
+            }
+            return Drone(id: "codex:\(process.pid)", category: nil, sessionID: sessionID)
+        }
+        let resolvedCodexSessions = codexSessions.union(out.drones.filter { $0.category == nil }.compactMap(\.sessionID))
         out.workloadNodes = out.workloadNodes.map(fill)
         out.chiefOfStaff = out.chiefOfStaff.map(fill)
         out.sections = out.sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill), color: $0.color) }

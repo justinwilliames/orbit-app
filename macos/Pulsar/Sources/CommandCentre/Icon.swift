@@ -59,7 +59,7 @@ struct Icon: View {
     }
 }
 
-// RoutingFlowView belongs to the Map lane; preserve its call sites during migration.
+// RoutingFlowView belongs to the Command Centre area; preserve its call sites during migration.
 struct SurfaceLoading: View {
     let message: String
     var body: some View { SkeletonLayout(text: message) }

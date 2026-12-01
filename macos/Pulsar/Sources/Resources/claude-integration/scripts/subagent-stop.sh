@@ -15,6 +15,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/runtime-python.sh"
+. "$SCRIPT_DIR/session-ref.sh"
 
 # --- Pulsar daemon auth ------------------------------------------------------
 # The app mints a random token into ~/.pulsar/daemon-token (0600) when it starts
@@ -44,8 +45,10 @@ FAIL_LOG="${PULSAR_HOOK_LOG:-$HOME/.pulsar/hook-failures.log}"
 input=$(cat 2>/dev/null || true)
 
 AGENT_ID_FALLBACK="$(uuidgen 2>/dev/null || true)"
-BODY=$(printf '%s' "$input" | /usr/bin/jq -c --arg fallback "$AGENT_ID_FALLBACK" \
-  '{agent_id: (.agent_id // .agentId // $fallback)}' 2>/dev/null || true)
+SESSION_REF="$(pulsar_session_ref "$input")"
+BODY=$(printf '%s' "$input" | /usr/bin/jq -c --arg fallback "$AGENT_ID_FALLBACK" --arg ref "$SESSION_REF" \
+  '{agent_id: (.agent_id // .agentId // $fallback)}
+   + (if $ref == "" then {} else {session_ref: $ref} end)' 2>/dev/null || true)
 
 [ -z "$BODY" ] && exit 0
 

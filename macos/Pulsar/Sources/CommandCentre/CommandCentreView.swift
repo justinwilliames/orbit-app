@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Workload", map = "Map" }
+    enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Workload", commandCentre = "Command Centre" }
 
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
@@ -121,13 +121,13 @@ struct CommandCentreView: View {
             // for flexible SwiftUI content and clipped the tabs.
             leading: AnyView(BrandMark(size: DesignTokens.Layout.mark).fixedSize()),
             navigation: AnyView(SegmentedNav(selection: $tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Command Centre", 0)
+                (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.commandCentre, "Command Centre", 0)
             ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
         .background {
             Group {
                 Button("Orchestrator") { tab = .chief }.keyboardShortcut("1", modifiers: .command)
                 Button("Workload") { tab = .programs }.keyboardShortcut("2", modifiers: .command)
-                Button("Command Centre") { tab = .map }.keyboardShortcut("3", modifiers: .command)
+                Button("Command Centre") { tab = .commandCentre }.keyboardShortcut("3", modifiers: .command)
                 Button("Toggle Slack", action: toggleSlack).keyboardShortcut("\\", modifiers: .command)
                 Button("Settings") { showsSettings = true }.keyboardShortcut(",", modifiers: .command)
             }.hidden()
@@ -215,7 +215,7 @@ struct CommandCentreView: View {
             case .programs:
                 if store.loading { SkeletonLayout(text: "Reading workload…") }
                 else { ProgramsBoard(store: store, presentation: workload, waitingRequest: waitingRequest) }
-            case .map:
+            case .commandCentre:
                 RoutingFlowView(store: store, open: { node in
                     tab = .programs
                     let columns = ProgramsBoard.columns(snapshot: store.snapshot, tucked: store.isTucked)
@@ -223,7 +223,6 @@ struct CommandCentreView: View {
                     let item = cards.first { $0.node.id == node.id } ?? WorkloadCardItem(node: node)
                     workload.open(item, in: cards.isEmpty ? [item] : cards)
                 })
-                    .overlay(alignment: .bottomLeading) { mapStats.padding(DesignTokens.Space.twenty) }
             }
         }
 
@@ -297,12 +296,6 @@ struct CommandCentreView: View {
     private func toggleSlack() {
         showSlack.toggle()
         AppLedger.panel(surface: "slack", visible: showSlack)
-    }
-
-    private var mapStats: some View {
-        let live = store.snapshot.activeScope(tucked: store.isTucked)
-        return Text(plural(live.count, "session") + " · " + plural(store.snapshot.runningSessions(tucked: store.isTucked).count, "firing", "firing") + " · " + plural(live.filter { $0.state == .stalled }.count, "stalled", "stalled"))
-            .pulsarText(.mono).foregroundStyle(DesignTokens.textSecondary)
     }
 
     private var headerControls: some View {
@@ -392,6 +385,10 @@ struct DroneFace: View {
             }
         }
     }
+    private var cornerRadius: CGFloat {
+        SeatMarkIdentity(category: category).portraitCategory?.lowercased() == "pulsar"
+            ? DesignTokens.Radius.large : size * DesignTokens.Layout.faceRadiusRatio
+    }
     private var portrait: some View {
         Group {
             if let img = faceImage {
@@ -401,8 +398,8 @@ struct DroneFace: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * DesignTokens.Layout.faceRadiusRatio, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: size * DesignTokens.Layout.faceRadiusRatio, style: .continuous)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .strokeBorder(droneColor(for: category), lineWidth: max(DesignTokens.Layout.border, size / DesignTokens.Layout.faceBorderRatio)))
         .help("\(category.capitalized) · \(droneRole(for: category))")
     }
@@ -473,7 +470,7 @@ struct InkCapsuleButton: ButtonStyle {
     }
 }
 
-// MARK: - Map
+// MARK: - Command Centre
 
 struct AgentMapList: View {
     @ObservedObject var store: AgentMapStore

@@ -35,6 +35,8 @@ struct SpeakingStrip: View {
                              voiceColor: DesignTokens.accent,
                              portraitManager: viewModel.portraitManager,
                              droneName: category)
+                        .clipShape(RoundedRectangle(cornerRadius: category == "pulsar" ? DesignTokens.Radius.large : 20 * 0.22,
+                                                    style: .continuous))
                         .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {

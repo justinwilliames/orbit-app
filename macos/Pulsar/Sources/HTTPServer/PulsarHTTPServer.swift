@@ -290,7 +290,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         // agent is working in which session.
         router.get("/drones") { _, _ -> Response in
             let drones = await audioQueue.inFlightDronesDetailedSnapshot().map {
-                DroneInfo(agent_id: $0.agentId, category: $0.category, session_id: $0.sessionId)
+                DroneInfo(agent_id: $0.agentId, category: $0.category, session_id: $0.sessionId, session_ref: $0.sessionRef)
             }
             return try Self.json(DronesResponse(drones: drones))
         }
@@ -354,7 +354,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
             $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0
         }
 
-        await audioQueue.addInFlightDrone(id: agentId, category: category, sessionId: sessionId)
+        await audioQueue.addInFlightDrone(id: agentId, category: category, sessionId: sessionId, sessionRef: body["session_ref"] as? String)
         let drones = await audioQueue.inFlightDronesSnapshot()
         await Self.broadcastDrones(drones, sseBroadcaster: sseBroadcaster)
         return try Self.json(SubagentResponse(ok: true, drones: drones))
@@ -377,7 +377,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         // the drone doesn't vanish mid-sentence. Either way the snapshot below is
         // the truthful current set (a deferred drone is still present), so it's
         // safe to broadcast + return.
-        let removedNow = await audioQueue.removeInFlightDrone(id: agentId)
+        let removedNow = await audioQueue.removeInFlightDrone(id: agentId, sessionRef: body["session_ref"] as? String)
         let drones = await audioQueue.inFlightDronesSnapshot()
         // Only re-broadcast when the set actually changed now; a deferred removal
         // leaves the set unchanged, and its broadcast comes later from the worker.
@@ -1044,7 +1044,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         return e
     }()
 
-    struct DroneInfo: Encodable { let agent_id: String; let category: String; let session_id: String? }
+    struct DroneInfo: Encodable { let agent_id: String; let category: String; let session_id: String?; let session_ref: String? }
     struct DronesResponse: Encodable { let drones: [DroneInfo] }
 
     nonisolated private static func json<T: Encodable>(

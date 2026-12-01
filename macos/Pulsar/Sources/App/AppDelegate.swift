@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.updateFloatingPanel(isActive: isActive)
         }
 
+        viewModel.onDronesChanged = { [weak self] in self?.agentStore.refresh() }
         viewModel.connect()
 
         // Start the in-process HTTP server. Phase 5 is complete: the Swift
