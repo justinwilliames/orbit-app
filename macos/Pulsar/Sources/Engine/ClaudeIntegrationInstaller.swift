@@ -306,6 +306,10 @@ final class ClaudeIntegrationInstaller {
 
     private let managedHooks: [ManagedHook] = [
         .init(event: "PreToolUse", scriptName: "live-hook.sh", label: "PreToolUse (activity)", timeout: 2, group: .voice),
+        .init(event: "PostToolUse", scriptName: "live-hook.sh", label: "PostToolUse (activity)", timeout: 2, group: .voice),
+        .init(event: "PostToolUseFailure", scriptName: "live-hook.sh", label: "PostToolUseFailure (activity)", timeout: 2, group: .voice),
+        .init(event: "PermissionRequest", scriptName: "live-hook.sh", label: "PermissionRequest (needs you)", timeout: 2, group: .voice),
+        .init(event: "Notification", scriptName: "live-hook.sh", label: "Notification (needs you)", timeout: 2, group: .voice),
         .init(event: "SessionEnd", scriptName: "live-hook.sh", label: "SessionEnd (activity)", timeout: 2, group: .voice),
         .init(event: "Stop", scriptName: "stop-hook.sh", label: "Stop (voice)", timeout: 5, group: .voice),
         .init(event: "Stop", scriptName: "chime.sh", label: "Stop (chime)", timeout: 5, group: .voice),

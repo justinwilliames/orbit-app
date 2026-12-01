@@ -12,6 +12,7 @@ struct AgentBar: View {
     let viewModel: DashboardViewModel
     @ObservedObject var sessions: LiveSessionStore
     @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var recovery = StallRecoveryService.shared
     @ObservedObject private var connection = ClaudeConnection.shared
     @AppStorage("agentBar.expanded") private var expanded = true
     @AppStorage("agentBar.width") private var width = 300.0
@@ -187,6 +188,9 @@ struct AgentBar: View {
                                             }
                                             if state != .waiting {
                                                 Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                            }
+                                            if let label = recovery.labels[row.cliSessionId ?? row.id] {
+                                                Text(label).font(.caption2).foregroundStyle(DesignTokens.warning)
                                             }
                                             Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.secondary)
                                         }

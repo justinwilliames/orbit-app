@@ -23,6 +23,7 @@ struct AnswerInboxView: View {
         _previewExpanded = State(initialValue: previewInitiallyExpanded)
     }
     @ObservedObject private var sessions = LiveSessionStore.shared
+    @ObservedObject private var recovery = StallRecoveryService.shared
     var compact = false
     var waitingRequest = 0
     var initialAskID: String? = nil
@@ -75,7 +76,27 @@ struct AnswerInboxView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if rows(.needs).isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(.vertical, 8) }
+                        if !recovery.cards.isEmpty {
+                            Text("Needs you · session recovery").font(.subheadline.bold())
+                            ForEach(recovery.cards) { card in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text(card.title).font(.headline)
+                                        Spacer()
+                                        if card.stuck { Label("Stuck", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.warning) }
+                                    }
+                                    Text(card.detail).font(.caption).foregroundStyle(DesignTokens.warning)
+                                    HStack {
+                                        if card.cause != .permission {
+                                            Button("Resume") { Task { await recovery.refresh(manualID: card.id) } }.disabled(!card.canResume)
+                                        }
+                                        Button("Open session") { SessionLink.open(card.id) }
+                                    }
+                                }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        if let error = recovery.error { Text(error).font(.caption).foregroundStyle(.red) }
+                        if rows(.needs).isEmpty && recovery.cards.isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(.vertical, 8) }
                         section(.needs)
                         section(.others)
                         DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)

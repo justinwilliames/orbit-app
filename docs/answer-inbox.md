@@ -38,3 +38,8 @@ duplicate, or conflicting IDs disable answers. A changed row, invalid preview
 hash, malformed source, or already-sent answer is refused locally. Approvals are
 always preview-confirmed; there is no feature flag or bypass permission mode.
 Outward approvals use the preview and an explicit confirm step; there is no Touch ID step (decided 1 Dec).
+
+Daemon stall recovery shares this delivery guard. Its separate, off-by-default
+standing approval, evidence detectors, retry budget, and manual Resume cards are
+described in [Daemon session recovery](stall-recovery.md). Recovery never answers
+a permission prompt and always targets the existing CLI session ID.

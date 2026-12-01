@@ -63,6 +63,15 @@ struct ClaudeProcessRunner: ClaudeCLIRunning {
                 var environment = ProcessInfo.processInfo.environment
                 environment.removeValue(forKey: "CLAUDECODE")
                 process.environment = environment
+                process.terminationHandler = { exited in
+                    // The detached CLI can outlive the launcher scan; preserve its actual exit.
+                    let object: [String: Any] = ["status": exited.terminationStatus, "at": ISO8601DateFormatter().string(from: Date())]
+                    do {
+                        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+                        try data.write(to: log.appendingPathExtension("exit.json"), options: .atomic)
+                        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.appendingPathExtension("exit.json").path)
+                    } catch { NSLog("[Pulsar] CLI exit capture failed: %@", error.localizedDescription) }
+                }
                 try process.run()
                 try await SafeSleep.sleep(.milliseconds(100))
                 return ClaudeCLIOutput(status: process.isRunning ? 0 : process.terminationStatus,
