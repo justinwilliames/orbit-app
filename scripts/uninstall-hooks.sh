@@ -103,6 +103,10 @@ MANAGED = [
     ("Stop",             "chime.sh"),
     ("UserPromptSubmit", "turn-start.sh"),
     ("PreToolUse", "live-hook.sh"),
+    ("PostToolUse", "live-hook.sh"),
+    ("PostToolUseFailure", "live-hook.sh"),
+    ("PermissionRequest", "live-hook.sh"),
+    ("Notification", "live-hook.sh"),
     ("SessionEnd", "live-hook.sh"),
     ("SessionStart",     "session-start-voice.sh"),
 ]

@@ -203,7 +203,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
                             body: .init(byteBuffer: ByteBuffer(string: try snapshot.json())))
         }
         for (path, event) in [("/session/start", "SessionStart"), ("/session/stop", "Stop"),
-                              ("/session/end", "SessionEnd"), ("/tool/pre", "PreToolUse"), ("/tool/post", "PostToolUse"), ("/worker/start", "CodexStart"), ("/worker/stop", "CodexStop")] {
+                              ("/session/end", "SessionEnd"), ("/session/permission", "PermissionRequest"), ("/session/notification", "Notification"), ("/tool/pre", "PreToolUse"), ("/tool/post", "PostToolUse"), ("/worker/start", "CodexStart"), ("/worker/stop", "CodexStop")] {
             router.post(RouterPath(path)) { request, _ -> Response in
                 let buffer = try await request.body.collect(upTo: 64 * 1024)
                 guard let body = try JSONSerialization.jsonObject(with: Data(buffer: buffer)) as? [String: Any] else {

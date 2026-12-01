@@ -266,11 +266,15 @@ actor InboxOutbox {
     }
     /// Unknown activity is not evidence of an idle session. Live desktop sessions always stay queued.
     nonisolated static func canResume(_ ask: InboxAsk, sessions: [LiveSession], launched: Set<String>, now: Date) -> Bool {
-        guard let id = ask.target.cli_session_id, SessionLink.canOpen(id) else { return false }
-        let matches = sessions.filter { $0.cliSessionId == id || $0.id == ask.target.session_local_id || $0.id == id }
-        if matches.contains(where: { (ask.target.session_local_id != nil || $0.id.hasPrefix("local_")) && now.timeIntervalSince($0.lastActivityAt) < 600 }) { return false }
+        guard let id = ask.target.cli_session_id else { return false }
+        return canResume(cliID: id, localID: ask.target.session_local_id, sessions: sessions, launched: launched, now: now)
+    }
+    nonisolated static func canResume(cliID id: String, localID: String?, sessions: [LiveSession], launched: Set<String>, now: Date) -> Bool {
+        guard SessionLink.canOpen(id) else { return false }
+        let matches = sessions.filter { $0.cliSessionId == id || $0.id == localID || $0.id == id }
+        if matches.contains(where: { (localID != nil || $0.id.hasPrefix("local_")) && now.timeIntervalSince($0.lastActivityAt) < 600 }) { return false }
         if launched.contains(id) { return true }
-        return !matches.isEmpty && matches.allSatisfy { now.timeIntervalSince($0.lastActivityAt) >= 600 }
+        return !matches.isEmpty && matches.allSatisfy { $0.lastActivityAt != .distantPast && now.timeIntervalSince($0.lastActivityAt) >= 600 }
     }
     func deliver(_ value: InboxAnswer, ask: InboxAsk, sessions: [LiveSession], now: Date = Date()) async {
         let registry = directory.appendingPathComponent("session-requests/launches.json")

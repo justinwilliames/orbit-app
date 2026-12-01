@@ -31,6 +31,8 @@ exit 7
                PULSAR_TOKEN_FILE=str(token), PULSAR_EVENT_CAPTURE=str(capture),
                PULSAR_DAEMON_URL="http://fixture.invalid", PULSAR_BRIEF_CAPTURE=str(root / "brief-capture"))
     events = {"SessionStart": "session/start", "UserPromptSubmit": "session/start", "PreToolUse": "tool/pre",
+              "PostToolUse": "tool/post", "PostToolUseFailure": "tool/post",
+              "PermissionRequest": "session/permission", "Notification": "session/notification",
               "Stop": "session/stop", "SessionEnd": "session/end"}
     for event in events:
         payload = {"hook_event_name": event, "session_id": "fixture-parent", "tool_name": "Read"}
@@ -44,10 +46,10 @@ exit 7
     assert result.returncode == 7, result.returncode
     assert (root / "brief-capture").read_text() == brief.read_text()
     records = [json.loads(line) for line in capture.read_text().splitlines()]
-    assert [record["url"] for record in records[:5]] == ["http://fixture.invalid/" + route for route in events.values()]
-    start, stop = records[5:]
+    assert [record["url"] for record in records[:len(events)]] == ["http://fixture.invalid/" + route for route in events.values()]
+    start, stop = records[len(events):]
     assert start["url"].endswith("/worker/start") and stop["url"].endswith("/worker/stop")
     assert start["body"] == stop["body"]
     assert start["body"]["title"] == "Check the fixture build"
     assert start["body"]["session_id"] == "fixture-parent"
-    print("Live hooks: 5 lifecycle routes, named worker start/stop, parent attribution and exit-code preservation passed (no speech).")
+    print("Live hooks: 9 lifecycle routes, named worker start/stop, parent attribution and exit-code preservation passed (no speech).")

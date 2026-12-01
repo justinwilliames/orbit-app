@@ -122,11 +122,23 @@ struct SessionLauncherSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             NativeChatSettingsView()
+            StallRecoverySettings()
             Toggle("Let the Orchestrator start sessions automatically", isOn: $enabled)
             Text("Standing approval for the Orchestrator to start sessions without asking each time. Starts are capped and every request and outcome is logged.")
                 .font(.caption).foregroundStyle(.secondary)
             if let error = service.error { Text(error).font(.caption).textSelection(.enabled) }
             Stepper("Auto-starts per rolling hour: \(cap)", value: $cap, in: 1...100)
+        }
+    }
+}
+
+struct StallRecoverySettings: View {
+    @AppStorage(StallRecovery.setting) private var enabled = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Recover stalled sessions automatically", isOn: $enabled)
+            Text("Off by default. When enabled, Pulsar sends continuation prompts on your account to the same session, using its permission mode. Detection stays on when disabled; use Resume in Needs you. Permission prompts always need you. Recovery waits 20 minutes without transcript or process progress, and stops after repeated failures.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

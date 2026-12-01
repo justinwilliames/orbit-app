@@ -1,0 +1,166 @@
+import Foundation
+
+/// Evidence belongs to one CLI transcript. Idle alone is never an unfinished task.
+struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
+    var openTools = Set<String>()
+    var backgroundJobs = Set<String>()
+    var toolNames: [String: String] = [:]
+    var unfinishedPlan = false
+    var overnightPlan = false
+    var turnEnded = false
+    var permissionPending = false
+    var permissionAt: Date?
+    var limitMessage: String?
+    var limitAt: Date?
+    var resetAt: Date?
+    var exitStatus: Int32?
+    var exited = false
+    var exitAt: Date?
+    var intentionallyStopped = false
+    var lastGrowthAt: Date?
+    var cwd: String?
+    var permissionMode: String?
+
+    var needsMonitoring: Bool {
+        !openTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true
+    }
+
+    mutating func tool(_ name: String, id: String, input: [String: Any]) {
+        if id != name { openTools.remove(name); backgroundJobs.remove(name); toolNames[name] = nil }
+        openTools.insert(id); toolNames[id] = name; turnEnded = false
+        if name == "AskUserQuestion" { permissionPending = true }
+        if input["run_in_background"] as? Bool == true { backgroundJobs.insert(id) }
+        if name == "update_plan" || name.hasSuffix("__update_plan") || name == "TodoWrite" {
+            let items = input["plan"] as? [[String: Any]] ?? input["todos"] as? [[String: Any]] ?? []
+            unfinishedPlan = items.contains { ["pending", "in_progress"].contains($0["status"] as? String ?? "") }
+            if !unfinishedPlan { overnightPlan = false }
+        }
+    }
+
+    mutating func observe(_ raw: [String: Any], at: Date) {
+        cwd = raw["cwd"] as? String ?? cwd
+        let mode = raw["permissionMode"] as? String ?? raw["permission_mode"] as? String
+        if let mode { permissionMode = mode }
+        if raw["overnight_plan"] as? Bool == true { overnightPlan = true }
+        let type = raw["type"] as? String ?? ""
+        if let exitAt, at > exitAt, ["assistant", "user"].contains(type) { exited = false; exitStatus = nil }
+        let message = raw["message"] as? [String: Any] ?? [:]
+        let role = message["role"] as? String ?? type
+        let blocks = message["content"] as? [[String: Any]] ?? []
+        let text = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
+        if role == "assistant", let limitAt, at > limitAt, !Self.isLimitMessage(text) { limitMessage = nil; resetAt = nil }
+        // Error/result fields are authoritative CLI output, not quoted user/tool text.
+        if (role == "assistant" && (raw["isApiErrorMessage"] as? Bool == true || Self.isLimitMessage(text))) || type == "result" || type == "system" {
+            if let limitAt, at > limitAt { limitMessage = nil; resetAt = nil }
+            observeOutput(text + " " + (raw["result"] as? String ?? "") + " " + (raw["error"] as? String ?? ""), at: at)
+        }
+        if role == "user", !text.isEmpty, !text.contains("<task-notification>") {
+            if at >= (permissionAt ?? .distantPast) { permissionPending = false }
+            limitMessage = nil; resetAt = nil; exited = false; exitStatus = nil
+            if text.lowercased().contains("overnight plan") { overnightPlan = true }
+        }
+        for block in blocks {
+            if block["type"] as? String == "tool_use", let name = block["name"] as? String {
+                tool(name, id: block["id"] as? String ?? name, input: block["input"] as? [String: Any] ?? [:])
+            }
+            if block["type"] as? String == "tool_result", let id = block["tool_use_id"] as? String {
+                openTools.remove(id); toolNames[id] = nil
+                if at >= (permissionAt ?? .distantPast) { permissionPending = false }
+                let result = raw["toolUseResult"] as? [String: Any] ?? [:]
+                if backgroundJobs.contains(id) {
+                    let content = block["content"] as? String ?? ""
+                    let task = result["task_id"] as? String ?? result["taskId"] as? String ?? result["shell_id"] as? String ?? result["backgroundTaskId"] as? String ?? result["agentId"] as? String
+                        ?? Self.backgroundID(content)
+                    if let task { backgroundJobs.remove(id); backgroundJobs.insert(task) }
+                }
+            }
+        }
+        let result = raw["toolUseResult"] as? [String: Any] ?? [:]
+        if let task = result["task_id"] as? String ?? result["taskId"] as? String,
+           ["completed", "failed", "killed"].contains(result["status"] as? String ?? "") { backgroundJobs.remove(task) }
+        if text.contains("<task-notification>"), let start = text.range(of: "<task-id>"),
+           let end = text.range(of: "</task-id>", range: start.upperBound..<text.endIndex),
+           text.contains("<status>completed</status>") || text.contains("<status>failed</status>") {
+            backgroundJobs.remove(String(text[start.upperBound..<end.lowerBound]))
+        }
+        if message["stop_reason"] as? String == "end_turn" || type == "result" || type == "session_end" { turnEnded = true }
+        if type == "session_end" { exited = true; exitAt = at }
+        if let code = raw["exit_code"] as? Int32 { exitStatus = code; exited = true; exitAt = at }
+    }
+
+    mutating func hook(_ event: String, body: [String: Any], at: Date) {
+        lastGrowthAt = at
+        cwd = body["cwd"] as? String ?? cwd
+        permissionMode = body["permission_mode"] as? String ?? permissionMode
+        let name = body["tool_name"] as? String ?? "tool"
+        let id = body["tool_use_id"] as? String ?? name
+        switch event {
+        case "PreToolUse": exited = false; exitStatus = nil; tool(name, id: id, input: body["tool_input"] as? [String: Any] ?? [:])
+        case "PostToolUse", "PostToolUseFailure":
+            permissionPending = false
+            openTools.remove(id)
+            if body["tool_use_id"] == nil {
+                for (key, tool) in toolNames where tool == name { openTools.remove(key); toolNames[key] = nil }
+            }
+            let result = body["tool_response"] as? [String: Any] ?? [:]
+            if let task = result["task_id"] as? String ?? result["backgroundTaskId"] as? String,
+               backgroundJobs.contains(id) { backgroundJobs.remove(id); backgroundJobs.insert(task) }
+        case "PermissionRequest": permissionPending = true; permissionAt = at
+        case "Notification":
+            if body["notification_type"] as? String == "permission_prompt" { permissionPending = true; permissionAt = at }
+        case "UserPromptSubmit", "SessionStart": intentionallyStopped = false; permissionPending = false; turnEnded = false; limitMessage = nil; resetAt = nil
+        case "Stop": turnEnded = true
+        case "SessionEnd": turnEnded = true; exited = true; exitAt = at
+        default: break
+        }
+    }
+
+    private static let limitPhrases = ["usage limit reached", "usage limit exceeded", "usage limit has been reached", "you've hit your limit", "you have hit your limit", "rate limit reached", "out of extra usage"]
+    private static func isLimitMessage(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return limitPhrases.contains { lower.hasPrefix($0) || lower.hasPrefix("claude ai " + $0) || lower.hasPrefix("you're " + $0) }
+    }
+    mutating func observeOutput(_ output: String, at: Date) {
+        let lower = output.lowercased()
+        guard Self.limitPhrases.contains(where: { lower.contains($0) }) else { return }
+        limitMessage = "Usage limit"; limitAt = at
+        resetAt = Self.resetTime(output, now: at)
+    }
+
+    private static func backgroundID(_ text: String) -> String? {
+        let pattern = #"(?i)(?:background (?:with )?(?:ID|task)|agentId)[:\s]+([A-Za-z0-9_-]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range])
+    }
+
+    static func resetTime(_ text: String, now: Date) -> Date? {
+        // ISO timestamps and epoch reset values in structured CLI output.
+        if let regex = try? NSRegularExpression(pattern: #"(?i)(?:(?:reset_at|resetAt|resets_at|resetsAt|reset_time)["\s:]+|usage limit reached\|)(\d{10,13})"#),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let range = Range(match.range(at: 1), in: text), let value = Double(text[range]) {
+            return Date(timeIntervalSince1970: value > 10_000_000_000 ? value / 1000 : value)
+        }
+        for pattern in [#"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)"#] {
+            if let range = text.range(of: pattern, options: .regularExpression) {
+                let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = iso.date(from: String(text[range])) ?? ISO8601DateFormatter().date(from: String(text[range])) { return date }
+            }
+        }
+        let pattern = #"(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern), let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        func group(_ i: Int) -> String? { Range(match.range(at: i), in: text).map { String(text[$0]) } }
+        guard var hour = group(1).flatMap(Int.init), hour <= 23 else { return nil }
+        if let period = group(3)?.lowercased() {
+            guard (1...12).contains(hour) else { return nil }
+            hour = hour % 12 + (period == "pm" ? 12 : 0)
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        if let name = group(4) {
+            guard let zone = TimeZone(identifier: name) ?? TimeZone(abbreviation: name) else { return nil }
+            calendar.timeZone = zone
+        }
+        return calendar.nextDate(after: now, matching: DateComponents(hour: hour, minute: group(2).flatMap(Int.init) ?? 0), matchingPolicy: .nextTime)
+    }
+}

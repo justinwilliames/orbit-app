@@ -64,6 +64,7 @@ actor SessionProcessProbe {
     static let shared = SessionProcessProbe()
     private var lastScan = Date.distantPast
     private var cached: [SessionProcess] = []
+    private var recoveryTable: [RecoveryProcess] = []
     private(set) var readError: String?
 
     /// KERN_PROCARGS2 preserves argument boundaries (including multiword --name).
@@ -97,15 +98,33 @@ actor SessionProcessProbe {
         return (argv, environment)
     }
 
+    static func cpuSeconds(_ text: String) -> Double {
+        let parts = text.split(separator: ":").compactMap { Double($0) }
+        return parts.reduce(0) { $0 * 60 + $1 }
+    }
+    func recoveryProcesses(fresh: Bool = false) -> [RecoveryProcess] { if fresh { lastScan = .distantPast }; _ = processes(); return readError == nil ? recoveryTable : [] }
+    func terminateRecoveryProcess(_ process: RecoveryProcess) -> Bool {
+        // Bypass cache for PID-reuse protection immediately before signalling.
+        let raw = CodexProbe.output("/bin/ps", ["-p", String(process.pid), "-o", "lstart="])
+        let identity = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard process.pid > 1, identity == process.identity else { return false }
+        return Darwin.kill(Int32(process.pid), SIGKILL) == 0
+    }
+
     func processes() -> [SessionProcess] {
         guard Date().timeIntervalSince(lastScan) >= 2 else { return cached }
-        let listing = CodexProbe.output("/bin/ps", ["-ww", "-axo", "pid=,lstart=,comm=,args="])
+        let listing = CodexProbe.output("/bin/ps", ["-ww", "-axo", "pid=,ppid=,time=,lstart=,comm=,args="])
         readError = listing.isEmpty ? "Process discovery unavailable: ps could not be read." : nil
+        // Keep the whole process table from the same scan for per-session CPU/ancestry.
+        // An unreadable table must retain its previous sample, never imply an exit.
+        guard !listing.isEmpty else { return cached }
+        var telemetry: [RecoveryProcess] = []
         cached = listing.split(separator: "\n").compactMap { line in
-            let fields = line.split(maxSplits: 7, whereSeparator: \.isWhitespace).map(String.init)
-            guard fields.count == 8, let pid = Int(fields[0]) else { return nil }
-            let fallback = fields[7].split(whereSeparator: \.isWhitespace).map(String.init)
-            let names = [fields[6], fallback.first ?? ""].map { URL(fileURLWithPath: $0).lastPathComponent }
+            let fields = line.split(maxSplits: 9, whereSeparator: \.isWhitespace).map(String.init)
+            guard fields.count == 10, let pid = Int(fields[0]), let parent = Int(fields[1]) else { return nil }
+            telemetry.append(RecoveryProcess(pid: pid, parent: parent, identity: fields[3...7].joined(separator: " "), cpu: Self.cpuSeconds(fields[2])))
+            let fallback = fields[9].split(whereSeparator: \.isWhitespace).map(String.init)
+            let names = [fields[8], fallback.first ?? ""].map { URL(fileURLWithPath: $0).lastPathComponent }
             guard let kind = names.first(where: { ["claude", "codex"].contains($0) }) else { return nil }
             let own = Self.arguments(pid: Int32(pid))
             var argv = own?.0 ?? fallback
@@ -116,7 +135,7 @@ actor SessionProcessProbe {
                 let registry = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions/\(pid).json")
                 if let data = try? Data(contentsOf: registry), data.count < 65_536,
                    let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                    process = process.applyingRegistry(raw, processStart: fields[1...5].joined(separator: " "))
+                    process = process.applyingRegistry(raw, processStart: fields[3...7].joined(separator: " "))
                 }
             }
             // Only unresolved Claude processes need open-file evidence; no cwd guessing.
@@ -129,6 +148,7 @@ actor SessionProcessProbe {
             }
             return process
         }
+        recoveryTable = telemetry
         lastScan = Date()
         return cached
     }

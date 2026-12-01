@@ -5,6 +5,9 @@ event=$(printf '%s' "$input" | /usr/bin/jq -r '.hook_event_name // ""' 2>/dev/nu
 case "$event" in
   SessionStart|UserPromptSubmit) route=session/start ;;
   PreToolUse) route=tool/pre ;;
+  PostToolUse|PostToolUseFailure) route=tool/post ;;
+  PermissionRequest) route=session/permission ;;
+  Notification) route=session/notification ;;
   Stop) route=session/stop ;;
   SessionEnd) route=session/end ;;
   *) exit 0 ;;
