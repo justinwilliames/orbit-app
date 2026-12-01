@@ -1050,9 +1050,14 @@ final class AgentMapStore: ObservableObject {
             n.olderRuns = n.olderRuns.map(fill)
             n.hasClaude = resolvedClaudeSessions.contains(n.id) || n.state == .running || n.children.contains { $0.hasClaude } || n.olderRuns.contains { $0.hasClaude }
             n.hasCodex = resolvedCodexSessions.contains(n.id) || n.children.contains { $0.hasCodex } || n.olderRuns.contains { $0.hasCodex }
-            let refs = [n.id, String(n.id.dropFirst(n.id.hasPrefix("local_") ? 6 : 0))] + n.cliIds
-            n.agents = Array(Set(refs.flatMap { bySession[$0] ?? [] }
-                + n.children.flatMap(\.agents) + n.olderRuns.flatMap(\.agents))).sorted()
+            let bareID: String = n.id.hasPrefix("local_") ? String(n.id.dropFirst(6)) : n.id
+            var refs: [String] = [n.id, bareID]
+            refs.append(contentsOf: n.cliIds)
+            var agentSet = Set<String>()
+            for ref in refs { agentSet.formUnion(bySession[ref] ?? []) }
+            for child in n.children { agentSet.formUnion(child.agents) }
+            for older in n.olderRuns { agentSet.formUnion(older.agents) }
+            n.agents = agentSet.sorted()
             return n
         }
         var out = snap

@@ -943,8 +943,14 @@ actor LiveSessions {
     }
 
     private static func orderedTranscripts(_ urls: [URL]) -> [URL] {
-        Array(Set(urls)).map { url in (url: url, path: url.path, sub: url.path.contains("/subagents/")) }
-            .sorted { $0.sub == $1.sub ? $0.path < $1.path : !$0.sub }.map(\.url)
+        // Explicit types keep this cheap to type-check; CI's compiler timed out on the inferred form.
+        let unique: [URL] = Array(Set(urls))
+        return unique.sorted { (lhs: URL, rhs: URL) -> Bool in
+            let lhsSub: Bool = lhs.path.contains("/subagents/")
+            let rhsSub: Bool = rhs.path.contains("/subagents/")
+            if lhsSub != rhsSub { return !lhsSub }
+            return lhs.path < rhs.path
+        }
     }
 
     private func finishRefresh() {

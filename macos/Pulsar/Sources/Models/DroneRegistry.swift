@@ -95,11 +95,21 @@ enum DroneRegistry {
         if let explicit, drone(for: explicit) != nil { return explicit.lowercased() }
         let context = ([title, type ?? "", description ?? ""] + toolMix).joined(separator: " ").lowercased()
         let candidates = drones.filter { $0.category != "pulsar" }
-        let matches = candidates.map { drone -> (Drone, Int) in
-            let terms = drone.areas + drone.agentTypes + drone.keywords
-            return (drone, terms.filter { !$0.isEmpty && context.contains($0.lowercased()) }.count)
-        }.sorted { a, b in a.1 == b.1 ? a.0.routingPriority > b.0.routingPriority : a.1 > b.1 }
-        if let best = matches.first, best.1 > 0 { return best.0.category }
+        // Explicit types keep this cheap to type-check; CI's compiler timed out on the inferred form.
+        var scored: [(drone: Drone, score: Int)] = []
+        for drone in candidates {
+            var terms: [String] = drone.areas
+            terms.append(contentsOf: drone.agentTypes)
+            terms.append(contentsOf: drone.keywords)
+            var score = 0
+            for term in terms where !term.isEmpty && context.contains(term.lowercased()) { score += 1 }
+            scored.append((drone: drone, score: score))
+        }
+        let matches: [(drone: Drone, score: Int)] = scored.sorted { (a: (drone: Drone, score: Int), b: (drone: Drone, score: Int)) -> Bool in
+            if a.score != b.score { return a.score > b.score }
+            return a.drone.routingPriority > b.drone.routingPriority
+        }
+        if let best = matches.first, best.score > 0 { return best.drone.category }
         let hash = id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
         return candidates[Int(hash % UInt64(candidates.count))].category
     }
