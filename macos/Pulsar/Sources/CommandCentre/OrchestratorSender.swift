@@ -124,7 +124,7 @@ enum OrchestratorComposer {
 }
 
 /// Frozen authorization: request identity and the instruction the person read.
-struct AcceptedAction: Sendable {
+struct AcceptedAction: Equatable, Sendable {
     let requestID: String
     let context: SessionContext
     var hash: String { AcceptJournal.digest(requestID + "\n" + context.block() + "\n" + context.suggestedReply) }
@@ -243,10 +243,9 @@ final class ComposerCoordinator {
 @MainActor
 final class OrchestratorSender: ObservableObject {
     enum Phase: Equatable {
-        case undoable, sending, sent, unconfirmed, persistenceFailed, notAttempted
+        case sending, sent, unconfirmed, persistenceFailed, notAttempted
         var notice: String {
             switch self {
-            case .undoable: return "Queued for Orchestrator — Undo available"
             case .sending: return "Sending to Orchestrator…"
             case .sent: return "Shown in Orchestrator conversation"
             case .unconfirmed: return "Couldn't confirm — check the Orchestrator"
@@ -259,6 +258,7 @@ final class OrchestratorSender: ObservableObject {
     static let shared = OrchestratorSender()
     @Published private(set) var phases: [String: Phase] = [:]
     @Published private(set) var accepted = Set<String>()
+    @Published private(set) var dismissedRequests = Set<String>()
     @Published private(set) var journalError: String?
     @Published private(set) var entries: [String: AcceptJournal.Entry] = [:]
     private var pending: [String: Task<Void, Never>] = [:]
@@ -307,9 +307,10 @@ final class OrchestratorSender: ObservableObject {
             if legacy != journal.url, FileManager.default.fileExists(atPath: legacy.path) {
                 accepted.formUnion(try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: legacy)))
             }
+            dismissedRequests = accepted
             journalError = nil
         } catch {
-            activity.record(id: "journal-error", kind: "Accept", title: "Orchestrator journal", outcome: "Journal unavailable", showToast: false, retry: { [weak self] in self?.restore() })
+            activity.record(id: "journal-error", kind: "Accept", title: "Orchestrator journal", outcome: "Journal unavailable", retry: { [weak self] in self?.restore() })
             journalError = "Couldn't read or save the Orchestrator journal. Repair the journal and choose Retry journal; uncertain sends remain locked." }
     }
     func canAccept(_ id: String) -> Bool {
@@ -344,26 +345,24 @@ final class OrchestratorSender: ObservableObject {
             activity.record(kind: "Accept", title: context.title, outcome: Phase.persistenceFailed.notice, retry: { [weak self] in self?.restore() })
             return false
         }
-        phases[itemID] = .undoable
-        activity.record(id: entry.id, kind: "Accept", title: context.title, outcome: Phase.undoable.notice,
-                        undo: { [weak self] in self?.undo(itemID) })
+        phases[itemID] = .sending
+        activity.record(id: entry.id, kind: "Accept", title: context.title, outcome: Phase.sending.notice)
         taskNonces[itemID] = nonce
         pending[itemID] = Task { [weak self] in
             guard let self else { return }
             defer { if self.taskNonces[itemID] == nonce { self.pending[itemID] = nil; self.taskNonces[itemID] = nil } }
             do {
-                try await self.delay(.seconds(5))
+                try await self.delay(.zero)
                 guard !Task.isCancelled, self.taskNonces[itemID] == nonce else { return }
                 try await ComposerCoordinator.shared.acquire()
             } catch { return }
             defer { ComposerCoordinator.shared.release() }
-            guard !Task.isCancelled, self.phases[itemID] == .undoable, self.taskNonces[itemID] == nonce, self.journalError == nil else { return }
+            guard !Task.isCancelled, self.phases[itemID] == .sending, self.taskNonces[itemID] == nonce, self.journalError == nil else { return }
             let boundary: (String) throws -> Void = { destination in
-                guard !Task.isCancelled, self.phases[itemID] == .undoable, destination == entry.destination else { throw CancellationError() }
+                guard !Task.isCancelled, self.phases[itemID] == .sending, destination == entry.destination else { throw CancellationError() }
                 entry.state = .dispatched
                 try self.persist(entry) // durable intent before page submission
                 self.phases[itemID] = .sending
-                self.activity.expireUndo(entry.id)
             }
             let outcome: Delivery
             if let deliver = self.deliver {
@@ -379,7 +378,7 @@ final class OrchestratorSender: ObservableObject {
                 return
             }
             switch outcome {
-            case .confirmed: self.accepted.insert(itemID); self.phases[itemID] = .sent
+            case .confirmed: self.accepted.insert(itemID); self.phases[itemID] = .sent; self.finishPresentation(itemID)
             case .unknown: self.phases[itemID] = .unconfirmed
             case .notAttempted: self.phases[itemID] = .notAttempted
             }
@@ -389,20 +388,6 @@ final class OrchestratorSender: ObservableObject {
             self.activity.record(id: entry.id, kind: "Accept", title: context.title, outcome: self.phases[itemID]!.notice, retry: retry)
         }
         return true
-    }
-    func undo(_ id: String) {
-        guard phases[id] == .undoable else { return }
-        pending.removeValue(forKey: id)?.cancel()
-        taskNonces[id] = nil
-        guard var entry = entries.values.first(where: { $0.requestID == id && $0.state == .queued }) else { return }
-        entry.state = .cancelled
-        do {
-            try persist(entry); phases[id] = nil
-            activity.record(id: entry.id, kind: "Accept", title: entry.title ?? "Proposal", outcome: "Undone")
-        } catch {
-            phases[id] = .persistenceFailed
-            activity.record(id: entry.id, kind: "Accept", title: entry.title ?? "Proposal", outcome: Phase.persistenceFailed.notice, retry: { [weak self] in self?.restore() })
-        }
     }
     func checkConversation(_ id: String) {
         guard let entry = entries.values.first(where: { $0.requestID == id && $0.state == .unknown }),
@@ -427,12 +412,23 @@ final class OrchestratorSender: ObservableObject {
                   values?.contains(where: { $0.contains("[pulsar:\(entry.nonce)]") && $0.contains("(via: one-click accept)") }) == true else { return }
             var confirmed = entry; confirmed.state = .confirmed
             do {
-                try self.persist(confirmed); self.accepted.insert(id); self.phases[id] = .sent
+                try self.persist(confirmed); self.accepted.insert(id); self.phases[id] = .sent; self.finishPresentation(id)
                 self.activity.record(id: entry.id, kind: "Accept", title: entry.title ?? "Proposal", outcome: Phase.sent.notice)
             } catch { self.phases[id] = .unconfirmed }
         }
     }
-    func cancelQueued() { for id in Array(phases.keys) where phases[id] == .undoable { undo(id) } }
+    func dismissedAt(_ id: String) -> Double? {
+        guard dismissedRequests.contains(id) else { return nil }
+        return (entries.values.first { $0.requestID == id && $0.state == .confirmed }?
+            .createdAt.timeIntervalSince1970 ?? 0) * 1000
+    }
+
+    private func finishPresentation(_ id: String) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            self?.dismissedRequests.insert(id)
+        }
+    }
 
     static func acceptedText(_ context: SessionContext, nonce: String) -> String {
         context.block() + "\n\nAccepted: " + context.suggestedReply + "\n(via: one-click accept) [pulsar:\(nonce)]"
@@ -449,7 +445,7 @@ final class OrchestratorSender: ObservableObject {
         }.joined(separator: "\n")
     }
 
-    /// Called once per committed Undo group, after local removal has already succeeded.
+    /// Called once per three-second batch, after local removal has already succeeded.
     static func sendRemoved(_ requests: [MarkDoneQueue.Request]) async -> Delivery {
         guard !requests.isEmpty else { return .notAttempted }
         do { try await ComposerCoordinator.shared.acquire() } catch { return .notAttempted }

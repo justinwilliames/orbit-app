@@ -313,7 +313,7 @@ actor RoutingFlowReader {
                                             : (raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
                                         isRunning: raw["isRunning"] as? Bool ?? false,
                                         isArchived: raw["isArchived"] as? Bool ?? false,
-                                        routine: (raw["scheduledTaskId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                                        routine: ScheduledRun.routine(in: raw),
                                         createdAt: (raw["createdAt"] as? NSNumber)?.doubleValue ?? 0)
                     records[url.path] = CachedRecord(modified: modified, size: size, record: record)
                     result.append(record)

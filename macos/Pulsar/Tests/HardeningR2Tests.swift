@@ -90,6 +90,8 @@ final class HardeningR2Tests: XCTestCase {
         restored.accept(action())
         XCTAssertEqual(restored.phases["request"], .unconfirmed)
         XCTAssertEqual(sends, 1)
+        XCTAssertEqual(sender.activity.entries.last?.outcome, OrchestratorSender.Phase.unconfirmed.notice)
+        XCTAssertNotNil(sender.activity.retry[sender.activity.entries.last!.id])
     }
     func testJournalCorruptionAndQueuedWriteFailureFailClosed() throws {
         let journal = temporaryJournal()
@@ -142,26 +144,25 @@ final class HardeningR2Tests: XCTestCase {
         XCTAssertEqual(try journal.read().first?.state, .unknown)
         XCTAssertEqual(sends, 0)
     }
-    func testUndoRemainsAvailableWhileQueuedBehindAnotherSend() async throws {
+    func testConfirmedAcceptWaitsBehindAnotherSendAndCannotDuplicate() async throws {
         let journal = temporaryJournal()
         defer { try? FileManager.default.removeItem(at: journal.url.deletingLastPathComponent()) }
         var release: CheckedContinuation<Void, Never>?
         var sends = 0
-        let sender = OrchestratorSender(journal: journal, delay: { _ in }, deliver: { _, _ in
+        let sender = OrchestratorSender(journal: journal, deliver: { _, _ in
             sends += 1
-            await withCheckedContinuation { release = $0 }
+            if sends == 1 { await withCheckedContinuation { release = $0 } }
             return true
         })
         sender.accept(action("first"))
         try await waitUntil { release != nil }
         sender.accept(action("second"))
-        try await Task.sleep(for: .milliseconds(60))
-        XCTAssertEqual(sender.phases["second"], .undoable)
-        sender.undo("second")
+        sender.accept(action("second"))
+        XCTAssertEqual(sender.phases["second"], .sending)
         release?.resume()
-        try await waitUntil { sender.phases["first"] == .sent }
-        XCTAssertEqual(sends, 1)
-        XCTAssertEqual(try journal.read().first { $0.requestID == "second" }?.state, .cancelled)
+        try await waitUntil { sender.phases["second"] == .sent }
+        XCTAssertEqual(sends, 2)
+        XCTAssertEqual(try journal.read().first { $0.requestID == "second" }?.state, .confirmed)
     }
     func testDispatchBoundaryFailureAndPageFailureHaveDistinctOutcomes() async {
         enum Failure: Error { case fixture }
@@ -545,7 +546,7 @@ extension HardeningR2Tests {
             state: .idle, detail: "", openPRs: 0, lastActivityAt: 100, children: [])
         store.apply(AgentMapSnapshot(workloadNodes: [node], tuckSessions: [.init(id: node.id, state: .idle, activity: 100)]))
         store.remove(node.id)
-        try await waitUntil { activity.toast?.outcome == "Removed locally · queued for Orchestrator" }
+        try await waitUntil { activity.entries.last?.outcome == "Removed locally · queued for Orchestrator" }
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(page.evaluateScript("editor.value")?.toString(), "")
         XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: queue)).map(\.sessionId), [node.id])

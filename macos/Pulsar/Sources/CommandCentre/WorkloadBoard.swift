@@ -91,19 +91,30 @@ final class WorkloadPresentation: ObservableObject {
 struct ProgramsBoard: View {
     @ObservedObject var store: AgentMapStore
     @ObservedObject var presentation: WorkloadPresentation
+    @ObservedObject private var sender = OrchestratorSender.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var waitingRequest = 0
     @State private var expanded = Set<WorkloadColumn>()
     @State private var filter: Filter = .active
+    @State private var displayedColumns: [[WorkloadCardItem]]?
+    @State private var retiringColumns: [WorkloadColumn: UUID] = [:]
     private enum Filter: String, CaseIterable { case active = "Active", tucked = "Tucked away", all = "All" }
 
     @FocusState private var focusedCard: String?
-    static func columns(snapshot: AgentMapSnapshot, tucked: (String) -> Bool, activeOnly: Bool = false, removed: (String) -> Bool = { _ in false }) -> [[WorkloadCardItem]] {
-        let requests = snapshot.requests.filter { !removed($0.session.id) }
+    static func columns(snapshot: AgentMapSnapshot, tucked: (String) -> Bool, activeOnly: Bool = false, removed: (String) -> Bool = { _ in false }, acceptedAt: (String) -> Double? = { _ in nil }) -> [[WorkloadCardItem]] {
+        let allRequests = snapshot.requests
+        let acceptedBySession = Dictionary(grouping: allRequests.filter { acceptedAt($0.id) != nil }, by: { $0.session.id })
+        let exitedIDs = Set(acceptedBySession.compactMap { id, accepted -> String? in
+            let cutoff = accepted.compactMap { acceptedAt($0.id) }.max() ?? 0
+            // A later question/proposal must be able to surface on this session again.
+            return allRequests.contains { $0.session.id == id && acceptedAt($0.id) == nil && $0.since > cutoff } ? nil : id
+        })
+        let requests = allRequests.filter { !removed($0.session.id) && acceptedAt($0.id) == nil && !exitedIDs.contains($0.session.id) }
         let activeIDs = Set(snapshot.activeScope(tucked: tucked).map(\.id))
         let cutoff = Date().timeIntervalSince1970 * 1000 - TuckAway.quietPeriod
         let requestsBySession = Dictionary(grouping: requests, by: { $0.session.id })
         var groups: [WorkloadColumn: [WorkloadCardItem]] = [:]
-        let routines = Dictionary(grouping: snapshot.requestNodes) {
+        let routines = Dictionary(grouping: snapshot.requestNodes.filter { !exitedIDs.contains($0.id) }) {
             ($0.scheduledTaskId ?? $0.id) + (tucked($0.id) ? ":tucked" : $0.state == .archived ? ":archived" : ":active")
         }
         for allRuns in routines.values {
@@ -126,10 +137,10 @@ struct ProgramsBoard: View {
             return (groups[column] ?? []).sorted { $0.since == $1.since ? $0.id < $1.id : $0.since > $1.since }
         }
     }
-    private var columns: [[WorkloadCardItem]] { Self.columns(snapshot: store.snapshot, tucked: store.isTucked, activeOnly: filter == .active, removed: store.isRemoved) }
+    private var columns: [[WorkloadCardItem]] { Self.columns(snapshot: store.snapshot, tucked: store.isTucked, activeOnly: filter == .active, removed: store.isRemoved, acceptedAt: sender.dismissedAt) }
 
     var body: some View {
-        let columns = columns
+        let columns = displayedColumns ?? self.columns
         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
             HStack(spacing: DesignTokens.Space.sm) {
                 ForEach(Filter.allCases, id: \.self) { choice in
@@ -161,7 +172,7 @@ struct ProgramsBoard: View {
             }
             GeometryReader { geometry in
                 let visibleColumns = WorkloadColumn.allCases.enumerated().filter { index, column in
-                    !columns[index].isEmpty && (filter == .all || (filter == .tucked ? column == .tucked : column != .tucked))
+                    (!columns[index].isEmpty || retiringColumns[column] != nil) && (filter == .all || (filter == .tucked ? column == .tucked : column != .tucked))
                 }
                 let layout = WorkloadBoardLayout(width: geometry.size.width, columnCount: visibleColumns.count)
                 ScrollViewReader { proxy in
@@ -213,10 +224,32 @@ struct ProgramsBoard: View {
                 }
             }
         }
-        .onChange(of: columns) { _, updated in presentation.refresh(updated) }
+        .onAppear { displayedColumns = self.columns }
+        .animation(WorkloadPoof.animation(reduceMotion: reduceMotion), value: columns)
+        .onExitCommand { store.confirmation.cancel() }
+        .onChange(of: self.columns) { old, updated in
+            // Keep an emptied column mounted until its last card finishes the exit.
+            // This lets the card (rather than its entire column/header) perform the puff.
+            for (index, column) in WorkloadColumn.allCases.enumerated() {
+                if !updated[index].isEmpty { retiringColumns[column] = nil }
+                else if !old[index].isEmpty {
+                    let token = UUID()
+                    retiringColumns[column] = token
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 150 : 300))
+                        guard retiringColumns[column] == token else { return }
+                        withAnimation(DesignTokens.Motion.animation(reduceMotion: reduceMotion)) {
+                            retiringColumns[column] = nil
+                        }
+                    }
+                }
+            }
+            displayedColumns = updated
+            presentation.refresh(updated)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { _ in store.workloadScrolling(true) }
         .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didEndLiveScrollNotification)) { _ in store.workloadScrolling(false) }
-        .onDisappear { store.workloadScrolling(false) }
+        .onDisappear { store.workloadScrolling(false); store.confirmation.cancel() }
     }
 
     private func columnView(_ column: WorkloadColumn, cards: [WorkloadCardItem], width: CGFloat) -> some View {
@@ -233,19 +266,21 @@ struct ProgramsBoard: View {
                     ForEach(cards) { item in
                         WorkloadCard(item: item, selected: presentation.selection?.id == item.id,
                             open: { presentation.open(item, in: cards) }, focus: $focusedCard) {
-                                // One action row: Chat/Accept on the left, Remove as a quiet trailing action.
-                                HStack(spacing: DesignTokens.Space.sm) {
-                                    if let request = item.requestItems.first { WorkloadActions(item: request) }
-                                    Spacer(minLength: 0)
-                                    WorkloadRemoveButton(id: item.node.id, title: item.node.title, store: store)
-                                }
-                            }.id(item.id).contextMenu { cardMenu(item.node) }
+                                WorkloadActionRow(item: item.requestItems.first ?? item, store: store,
+                                    confirmation: store.confirmation)
+                            }.id(item.id)
+                            .transition(WorkloadPoof.transition(color: sectionColor(item.node.id), reduceMotion: reduceMotion))
+                            .contextMenu { cardMenu(item.node) }
                     }
                 }
             }
         }
         .frame(width: width, alignment: .topLeading)
     }
+    private func sectionColor(_ id: String) -> Color {
+        store.snapshot.source(for: id)?.sectionColor.flatMap { Color(hex: $0) } ?? DesignTokens.accent
+    }
+
     static func countLabel(_ cards: [WorkloadCardItem]) -> String {
         let count = cards.reduce(0) { $0 + $1.allRequests.count }
         return count > 0 ? plural(count, "request") + " across " + plural(cards.count, "session") : plural(cards.count, "session")
@@ -327,42 +362,61 @@ struct WorkloadCard<Actions: View>: View {
     }
 }
 
-private struct WorkloadActions: View {
+struct WorkloadActionRow: View {
     let item: WorkloadCardItem
-    var showsAccept = true
+    @ObservedObject var store: AgentMapStore
+    @ObservedObject var confirmation: WorkloadConfirmation
+    var consolidatesRequests = true
+    var showsRemove = true
     @ObservedObject private var sender = OrchestratorSender.shared
-    var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
-            HStack(spacing: DesignTokens.Space.sm) {
-                Button("Chat") { SessionLink.chat(item.context) }.buttonStyle(SecondaryButtonStyle()).accessibilityLabel("Reply in chat about " + item.node.title)
-                if showsAccept, let action = item.action {
-                    Button("Accept") { sender.accept(action) }
-                        .buttonStyle(SecondaryButtonStyle())
-                        .disabled(!sender.canAccept(item.id))
-                        .accessibilityLabel("Send proposal to Orchestrator: " + item.summary)
-                        .help(item.suggestion.isEmpty ? "No suggested action was reported" : "Send the suggested action to the Orchestrator after five seconds")
-                }
-                Spacer(minLength: 0)
-                if let link = item.need?.link { Link("Open pull request", destination: link).accessibilityLabel("Open pull request for " + item.node.title) }
-            }
+    @FocusState private var confirmFocused: Bool
+    private var pending: WorkloadConfirmation.Pending? {
+        guard let pending = confirmation.pending, pending.sessionID == item.node.id else { return nil }
+        switch pending {
+        case .remove: return showsRemove ? pending : nil
+        case .accept(let action): return consolidatesRequests || action.requestID == item.id ? pending : nil
         }
     }
-}
-
-struct WorkloadRemoveButton: View {
-    let id: String
-    let title: String
-    @ObservedObject var store: AgentMapStore
     var body: some View {
-        if store.canRemove(id) {
-            Button { store.remove(id) } label: {
-                Label { Text("Remove") } icon: { Icon(.circleCheck) }
+        HStack(spacing: DesignTokens.Space.sm) {
+            if let pending {
+                Text(pending.prompt).pulsarText(.label)
+                Button("Confirm") { confirmation.confirm(store: store, sender: sender) }
+                    .focused($confirmFocused)
+                    .accessibilityLabel("Confirm " + pending.prompt.dropLast() + " " + item.node.title)
+                Button("Cancel") { confirmation.cancel() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer(minLength: 0)
+            } else if store.isTucked(item.node.id) {
+                Button("Bring back") { store.bringBack(item.node.id) }
+                Spacer(minLength: 0)
+            } else if sender.phases[item.id] == .sent {
+                Text("Sent ✓").pulsarText(.label).foregroundStyle(DesignTokens.success)
+                    .accessibilityLabel("Sent to Orchestrator")
+                Spacer(minLength: 0)
+            } else {
+                Button("Chat") { SessionLink.chat(item.context) }
+                    .accessibilityLabel("Reply in chat about " + item.node.title)
+                if let action = item.action {
+                    Button("Accept") { confirmation.request(.accept(action)) }
+                        .disabled(!sender.canAccept(item.id))
+                        .help("Confirm the suggested action on this card")
+                }
+                if let link = item.need?.link { Link("Open pull request", destination: link) }
+                Spacer(minLength: 0)
+                if showsRemove, store.canRemove(item.node.id) {
+                    Button("Remove") { confirmation.request(.remove(item.node.id)) }
+                        .disabled(store.tuckError != nil)
+                        .accessibilityLabel("Remove " + item.node.title + " from Workload")
+                        .help("Confirm removal on this card")
+                }
             }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(store.isRemoved(id) || store.tuckError != nil)
-                .accessibilityLabel("Remove " + title + " from Workload")
-                .help("Remove from Workload immediately; Undo is available for five seconds")
         }
+        .buttonStyle(SecondaryButtonStyle())
+        .onChange(of: pending) { _, pending in
+            confirmFocused = pending != nil
+        }
+        .onKeyPress(.escape) { confirmation.cancel() ? .handled : .ignored }
     }
 }
 
@@ -377,13 +431,12 @@ struct WorkloadInspector: View {
                 Text(item.node.title).pulsarText(.title).textSelection(.enabled)
                 Spacer(minLength: DesignTokens.Space.sm)
                 Button("Back") { presentation.close() }.buttonStyle(GhostButtonStyle())
-                    .keyboardShortcut(.cancelAction).focused($focused)
+                    .focused($focused)
             }
             HStack {
                 Button("Previous session") { presentation.move(-1) }
                 Button("Next session") { presentation.move(1) }
                 Spacer(minLength: 0)
-                WorkloadRemoveButton(id: item.node.id, title: item.node.title, store: store)
             }.buttonStyle(SecondaryButtonStyle())
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
@@ -394,7 +447,8 @@ struct WorkloadInspector: View {
                             detail(request.need?.kind.rawValue ?? "Asking", request.summary)
                             Text(relativeTime(request.since)).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
                             if !request.suggestion.isEmpty { detail("Send proposal to Orchestrator", request.suggestion) }
-                            WorkloadActions(item: request)
+                            WorkloadActionRow(item: request, store: store, confirmation: store.confirmation,
+                                consolidatesRequests: false, showsRemove: request.id == item.requestItems.first?.id)
                         }
                     }
                     detail("Source report", sourceReport)
@@ -404,7 +458,7 @@ struct WorkloadInspector: View {
                         Link("Open source report", destination: link).buttonStyle(SecondaryButtonStyle())
                     }
                     Button("Open in Pulsar") { SessionLink.open(item.node) }.buttonStyle(SecondaryButtonStyle())
-                    if item.allRequests.isEmpty { WorkloadActions(item: item) }
+                    if item.allRequests.isEmpty { WorkloadActionRow(item: item, store: store, confirmation: store.confirmation) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -412,7 +466,10 @@ struct WorkloadInspector: View {
         .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.xl))
         .overlay { RoundedRectangle(cornerRadius: DesignTokens.Radius.xl).strokeBorder(DesignTokens.border) }
         .onAppear { focused = true }
-        .onKeyPress(.escape) { presentation.close(); return .handled }
+        .onKeyPress(.escape) {
+            if !store.confirmation.cancel() { presentation.close() }
+            return .handled
+        }
         .accessibilityLabel("Session inspector")
     }
 

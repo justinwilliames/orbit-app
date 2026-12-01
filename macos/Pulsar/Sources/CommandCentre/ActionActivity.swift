@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A single transient presentation, plus a bounded durable history. Restores never show a toast.
+/// Bounded durable activity history. Actions never present transient notifications.
 @MainActor
 final class ActionActivity: ObservableObject {
     struct Entry: Codable, Equatable, Identifiable {
@@ -15,11 +15,8 @@ final class ActionActivity: ObservableObject {
     static let shared = ActionActivity(url: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Pulsar/action-activity.json"))
     @Published private(set) var entries: [Entry] = []
-    @Published private(set) var toast: Entry?
-    private(set) var undo: [String: () -> Void] = [:]
     private(set) var retry: [String: () -> Void] = [:]
     private let url: URL
-    private var dismissal: Task<Void, Never>?
 
     init(url: URL) {
         self.url = url
@@ -35,11 +32,11 @@ final class ActionActivity: ObservableObject {
 
     func restore(id: String, kind: String, title: String, outcome: String, time: Date, retry: (() -> Void)? = nil) {
         if entries.contains(where: { $0.id == id }) { self.retry[id] = retry; return }
-        record(id: id, kind: kind, title: title, outcome: outcome, showToast: false, retry: retry, time: time)
+        record(id: id, kind: kind, title: title, outcome: outcome, retry: retry, time: time)
     }
 
     func record(id: String = UUID().uuidString, kind: String, title: String, outcome: String,
-                showToast: Bool = true, undo: (() -> Void)? = nil, retry: (() -> Void)? = nil,
+                retry: (() -> Void)? = nil,
                 time: Date = Date(), fallbackRequests: [MarkDoneQueue.Request]? = nil, fallbackURL: URL? = nil) {
         let entry = Entry(id: id, time: time, kind: kind, title: title, outcome: outcome,
                           fallbackRequests: fallbackRequests, fallbackURL: fallbackURL)
@@ -47,22 +44,13 @@ final class ActionActivity: ObservableObject {
         entries.append(entry)
         entries.sort { $0.time < $1.time }
         entries = Array(entries.suffix(50))
-        self.undo[id] = undo
         self.retry[id] = retry
         let retained = Set(entries.map(\.id))
-        self.undo = self.undo.filter { retained.contains($0.key) }
         self.retry = self.retry.filter { retained.contains($0.key) }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(entries).write(to: url, options: .atomic)
         } catch { NSLog("[Pulsar] activity save fail") }
-        guard showToast else { return }
-        dismissal?.cancel()
-        toast = entry
-        dismissal = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            self?.dismiss(id)
-        }
     }
 
     func recordFallback(id: String, title: String, requests: [MarkDoneQueue.Request], queue: URL, saved: Bool) {
@@ -81,34 +69,6 @@ final class ActionActivity: ObservableObject {
                 OrchestratorSender.log("remove", "fallback-retry", saved)
                 self?.recordFallback(id: id, title: title, requests: requests, queue: queue, saved: saved)
             }
-        }
-    }
-
-    func dismiss(_ id: String) {
-        if toast?.id == id { toast = nil }
-    }
-    func expireUndo(_ id: String) { undo[id] = nil; objectWillChange.send() }
-}
-
-/// Exactly one toast, mounted as a content overlay. No action feed occupies header space.
-struct ActionToast: View {
-    @ObservedObject var activity: ActionActivity
-    var body: some View {
-        if let entry = activity.toast {
-            HStack(spacing: DesignTokens.Space.sm) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(entry.kind + " · " + entry.title).lineLimit(1)
-                    Text(entry.outcome).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
-                }
-                if let undo = activity.undo[entry.id] { Button("Undo", action: undo) }
-                Button { activity.dismiss(entry.id) } label: { Text("×") }.accessibilityLabel("Dismiss notification")
-            }
-            .pulsarText(.label)
-            .padding(12)
-            .frame(maxWidth: 420, alignment: .trailing)
-            .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
-            .shadow(radius: 6)
-            .accessibilityElement(children: .contain)
         }
     }
 }

@@ -282,41 +282,41 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertNotEqual(AgentMapSnapshot.requestFingerprint("new ask"), AgentMapSnapshot.requestFingerprint("old ask"))
     }
 
-    func testAcceptUndoAndConfirmedPersistence() async throws {
+    func testAcceptConfirmationSendsExactlyOnceAndPersists() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let persistence = AcceptJournal(url: root.appendingPathComponent("accepted.json"))
-        var gate: CheckedContinuation<Void, Never>?
         var calls = 0
-        let sender = OrchestratorSender(journal: persistence, delay: { duration in
-            XCTAssertEqual(duration, .seconds(5))
-            await withCheckedContinuation { gate = $0 }
-        }, deliver: { context, nonce in
+        let sender = OrchestratorSender(journal: persistence, deliver: { context, nonce in
             calls += 1
             XCTAssertFalse(nonce.isEmpty)
             XCTAssertTrue(OrchestratorSender.acceptedText(context, nonce: nonce).contains("Accepted: Implement the suggested action\n(via: one-click accept) [pulsar:"))
             return true
         })
+        let store = AgentMapStore(clearedURL: root.appendingPathComponent("cleared.json"))
         var context = node("first").context
         context.suggestedReply = "Implement the suggested action"
-        sender.accept(AcceptedAction(requestID: "first", context: context))
-        for _ in 0..<100 where gate == nil { await Task.yield() }
-        XCTAssertEqual(sender.phases["first"], .undoable)
-        sender.undo("first")
-        gate?.resume(); gate = nil
-        for _ in 0..<10 { await Task.yield() }
+        let action = AcceptedAction(requestID: "first", context: context)
+        store.confirmation.request(.accept(action))
+        XCTAssertEqual(store.confirmation.pending?.prompt, "Accept?")
+        XCTAssertTrue(store.confirmation.cancel())
+        store.confirmation.confirm(store: store, sender: sender)
         XCTAssertEqual(calls, 0)
-        XCTAssertTrue(try persistence.read().allSatisfy { $0.state == .cancelled })
-        sender.accept(AcceptedAction(requestID: "first", context: context))
-        sender.accept(AcceptedAction(requestID: "first", context: context))
-        for _ in 0..<100 where gate == nil { await Task.yield() }
-        gate?.resume(); gate = nil
-        for _ in 0..<100 where sender.phases["first"] != .sent { await Task.yield() }
+        XCTAssertTrue(try persistence.read().isEmpty)
+        store.confirmation.request(.accept(action))
+        store.confirmation.confirm(store: store, sender: sender)
+        store.confirmation.confirm(store: store, sender: sender)
+        sender.accept(action)
+        for _ in 0..<500 where sender.phases["first"] != .sent { try await Task.sleep(for: .milliseconds(2)) }
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(sender.phases["first"], .sent)
+        XCTAssertFalse(sender.dismissedRequests.contains("first")) // Sent ✓ stays briefly on the card.
         XCTAssertEqual(try persistence.read().filter { $0.state == .confirmed }.map(\.requestID), ["first"])
+        try await Task.sleep(for: .milliseconds(1300))
+        XCTAssertTrue(sender.dismissedRequests.contains("first"))
         let reloaded = OrchestratorSender(journal: persistence)
         XCTAssertFalse(reloaded.canAccept("first"))
+        XCTAssertTrue(reloaded.dismissedRequests.contains("first"))
     }
 
     func testDistinctAcceptsSerializeUseOfPersistentComposer() async throws {
@@ -534,11 +534,11 @@ final class OrchestratorPageInputTests: XCTestCase {
         store.apply(AgentMapSnapshot(workloadNodes: [node], tuckSessions: [.init(id: node.id, state: .idle, activity: 100)]))
         store.remove(node.id)
         let deadline = Date().addingTimeInterval(8)
-        while activity.toast?.outcome != "Removed locally · queued for Orchestrator" && Date() < deadline {
+        while activity.entries.last?.outcome != "Removed locally · queued for Orchestrator" && Date() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(deliveries, 1)
-        XCTAssertEqual(activity.toast?.outcome, "Removed locally · queued for Orchestrator")
+        XCTAssertEqual(activity.entries.last?.outcome, "Removed locally · queued for Orchestrator")
         let empty = try await webView.evaluateJavaScript("!(e.value ?? e.innerText).trim()") as? Bool
         XCTAssertEqual(empty, true)
         XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: queue)).map(\.sessionId), [node.id])

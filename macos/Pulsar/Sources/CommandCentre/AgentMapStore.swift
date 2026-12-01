@@ -566,7 +566,7 @@ final class AgentMapReader: @unchecked Sendable {
         return Slim(
             id: id,
             title: (d["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled",
-            scheduledTaskId: (d["scheduledTaskId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            scheduledTaskId: ScheduledRun.routine(in: d),
             createdAt: (d["createdAt"] as? NSNumber)?.doubleValue ?? 0,
             lastActivityAt: (d["lastActivityAt"] as? NSNumber)?.doubleValue ?? 0,
             isArchived: d["isArchived"] as? Bool ?? false,
@@ -664,8 +664,8 @@ final class AgentMapStore: ObservableObject {
     private var removalActivityID = UUID().uuidString
     private var removalTask: Task<Void, Never>?
     private var removalGeneration = UUID()
+    let confirmation = WorkloadConfirmation()
     private struct Removal {
-        let previous: [String: TuckAway.Record]
         let ids: Set<String>
         let routine: String?
         let request: MarkDoneQueue.Request?
@@ -701,30 +701,33 @@ final class AgentMapStore: ObservableObject {
               let node = snapshot.requestNodes.first(where: { $0.id == id }),
               let session = snapshot.tuckSessions.first(where: { $0.id == id }) else { return }
         let routine = node.scheduledTaskId ?? session.routine
-        let sessions = routine.map { task in snapshot.tuckSessions.filter { $0.routine == task } } ?? [session]
+        let sessions = routine.map { task in snapshot.tuckSessions.filter { $0.id == id || $0.routine == task } } ?? [session]
         let ids = Set(sessions.map(\.id))
-        let previous = cleared.filter { ids.contains($0.key) }
         let now = Date().timeIntervalSince1970 * 1000
         var records = cleared
         for run in sessions {
             records[run.id] = TuckAway.Record(clearedAt: now, rule: "removed", by: "user",
                 activityAtClear: run.activity, keep: false, scheduledTaskId: routine)
         }
-        guard persist(records) else {
-            activity.record(kind: "Remove", title: node.title, outcome: tuckError ?? "Couldn't save removal")
+        guard persist(records, reportError: false) else {
+            activity.record(kind: "Remove", title: node.title, outcome: "Couldn't save removal")
+            return
+        }
+        if routine != nil {
+            activity.record(kind: "Remove", title: node.title, outcome: "Routine dismissed locally")
             return
         }
         if removalGroup.isEmpty { removalActivityID = UUID().uuidString }
-        removalGroup.append(Removal(previous: previous, ids: ids, routine: routine,
+        removalGroup.append(Removal(ids: ids, routine: routine,
             request: routine == nil ? MarkDoneQueue.Request(sessionId: id, title: node.title, requestedAt: now) : nil))
         removalCount = removalGroup.count
         activity.record(id: removalActivityID, kind: "Remove", title: node.title,
-                        outcome: "\(removalCount) removed", undo: { [weak self] in self?.undoRemovals() })
+                        outcome: "Removed locally")
         removalTask?.cancel()
         let generation = UUID()
         removalGeneration = generation
         removalTask = Task { [weak self, removalDelay] in
-            do { try await removalDelay(.seconds(5)) } catch { return }
+            do { try await removalDelay(.seconds(3)) } catch { return }
             guard let self, !Task.isCancelled, self.removalGeneration == generation else { return }
             let requests = self.removalGroup.compactMap(\.request)
             self.removalGroup = []
@@ -734,13 +737,12 @@ final class AgentMapStore: ObservableObject {
             let activity = self.activity
             let activityID = self.removalActivityID
             let title = requests.count == 1 ? requests[0].title : "\(requests.count) sessions"
-            activity.expireUndo(activityID)
             guard !requests.isEmpty else {
                 activity.record(id: activityID, kind: "Remove", title: "Scheduled runs", outcome: "Removed locally")
                 return
             }
             let deliver = self.removalDeliver
-            // Independent task: a later Remove/Undo group cannot cancel a committed batch.
+            // Independent task: later confirmations cannot cancel a committed batch.
             Task {
                 let delivery = await deliver(requests)
                 if delivery == .confirmed {
@@ -755,26 +757,6 @@ final class AgentMapStore: ObservableObject {
                 }
             }
         }
-    }
-
-    func undoRemovals() {
-        guard !removalGroup.isEmpty else { return }
-        var records = cleared
-        for removal in removalGroup.reversed() {
-            for id in removal.ids { records[id] = removal.previous[id] }
-        }
-        guard persist(records) else { return }
-        removalTask?.cancel()
-        removalTask = nil
-        removalGeneration = UUID()
-        removalGroup = []
-        removalCount = 0
-        activity.record(id: removalActivityID, kind: "Remove", title: "Workload", outcome: "Undone")
-    }
-
-    func undoQueuedActions() {
-        undoRemovals()
-        OrchestratorSender.shared.cancelQueued()
     }
 
     @Published private(set) var cleared: [String: TuckAway.Record] = [:]
@@ -794,7 +776,7 @@ final class AgentMapStore: ObservableObject {
         refresh()
     }
 
-    func windowClosed() { windowOpen = false; scrolling = false }
+    func windowClosed() { windowOpen = false; scrolling = false; confirmation.cancel() }
 
     func workloadScrolling(_ active: Bool) {
         scrolling = active
@@ -831,10 +813,13 @@ final class AgentMapStore: ObservableObject {
     }
 
     @discardableResult
-    private func persist(_ records: [String: TuckAway.Record]) -> Bool {
+    private func persist(_ records: [String: TuckAway.Record], reportError: Bool = true) -> Bool {
         guard tuckError == nil else { return false }
         do { try TuckAway.save(records, to: clearedURL); cleared = records; return true }
-        catch { tuckError = "Couldn't save tucked-away sessions: \(error.localizedDescription)"; return false }
+        catch {
+            if reportError { tuckError = "Couldn't save tucked-away sessions: \(error.localizedDescription)" }
+            return false
+        }
     }
 
     private func cancelRemoval(containing id: String, routine: String? = nil) {

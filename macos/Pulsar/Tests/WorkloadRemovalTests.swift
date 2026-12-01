@@ -44,7 +44,7 @@ final class WorkloadRemovalTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = store(root)
         store.apply(snapshot([node(state: .waiting)]))
-        // A busy composer cannot block local Remove or its Undo.
+        // A busy composer cannot block confirmed local Remove.
         try await ComposerCoordinator.shared.acquire()
         defer { ComposerCoordinator.shared.release() }
         store.remove("local_work")
@@ -62,7 +62,7 @@ final class WorkloadRemovalTests: XCTestCase {
         let reloaded = self.store(root)
         reloaded.apply(snapshot([node(state: .waiting)]))
         XCTAssertTrue(activeCards(reloaded).isEmpty)
-        store.undoRemovals()
+        store.bringBack("local_work")
     }
 
     func testLegacyRemovalsMigrateIntoExistingTuckStoreOnce() throws {
@@ -157,12 +157,12 @@ final class WorkloadRemovalTests: XCTestCase {
         XCTAssertEqual(Set(saved.map(\.sessionId)), Set((0..<20).map { "local_\($0)" }))
     }
 
-    func testFailedNormalSendQueuesOnlyAfterUndoWindow() async throws {
+    func testFailedNormalSendQueuesOnlyAfterBatchWindow() async throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }
         var gate: CheckedContinuation<Void, Never>?
         let store = store(root) { duration in
-            XCTAssertEqual(duration, .seconds(5))
+            XCTAssertEqual(duration, .seconds(3))
             await withCheckedContinuation { gate = $0 }
         }
         store.apply(snapshot([node()]))
@@ -178,7 +178,7 @@ final class WorkloadRemovalTests: XCTestCase {
         XCTAssertEqual(queued.map(\.sessionId), ["local_work"])
         XCTAssertEqual(queued.first?.title, "Work \"title\"")
         XCTAssertGreaterThan(queued.first?.requestedAt ?? 0, 0)
-        store.undoRemovals() // expired Undo cannot un-remove the card or delete the queue entry
+        store.bringBack("local_work") // Recovery leaves the append-only fallback intact.
         store.apply(snapshot([node(activity: 101)]))
         XCTAssertFalse(store.isRemoved("local_work"))
         store.bringBack("local_work")
@@ -217,34 +217,24 @@ final class WorkloadRemovalTests: XCTestCase {
         XCTAssertEqual(activeCards(reloaded).first?.node.runCount, 3)
     }
 
-    func testGroupedUndoRestoresNormalSessionsAndEntireRoutineIncludingNewRun() async throws {
+    func testBringBackRestoresRemovedNormalSessionsAndEntireRoutineIncludingNewRun() async throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }
-        var gates: [CheckedContinuation<Void, Never>] = []
-        let store = store(root) { _ in await withCheckedContinuation { gates.append($0) } }
-        let nodes = [node("local_first"), node("local_second"),
-                     node("local_old", routine: "routine"), node("local_new", routine: "routine")]
+        let store = store(root)
+        let nodes = [node("local_first"), node("local_second"), node("local_old", routine: "routine")]
         store.apply(snapshot(nodes))
-        store.keep("local_first")
-        let before = store.cleared
-        for id in ["local_first", "local_second", "local_new"] {
-            store.remove(id)
-            let count = store.removalCount
-            try await waitUntil { gates.count == count }
-        }
-        XCTAssertEqual(store.removalCount, 3)
+        for id in nodes.map(\.id) { store.remove(id) }
         XCTAssertTrue(activeCards(store).isEmpty)
         store.apply(snapshot(nodes + [node("local_future", routine: "routine")]))
         XCTAssertTrue(store.isRemoved("local_future"))
-        store.undoRemovals()
+        XCTAssertEqual(tuckedCards(store).count, 3)
+        store.bringBack("local_future")
+        store.bringBack("local_first")
+        store.bringBack("local_second")
         XCTAssertEqual(store.removalCount, 0)
-        XCTAssertEqual(store.cleared, before)
         XCTAssertEqual(activeCards(store).count, 3)
-        XCTAssertFalse(store.isRemoved("local_future"))
-        for gate in gates { gate.resume() }
-        for _ in 0..<20 { await Task.yield() }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("mark-done-queue.json").path))
-        XCTAssertEqual(try TuckAway.load(from: root.appendingPathComponent("cleared.json")), before)
+        XCTAssertTrue(tuckedCards(store).isEmpty)
+        XCTAssertTrue(try TuckAway.load(from: root.appendingPathComponent("cleared.json")).values.allSatisfy { !$0.tucked })
     }
 
     func testRemovedNormalSessionReturnsOnlyOnItsOwnNewActivityAndCancelsPendingQueue() async throws {
@@ -277,10 +267,12 @@ final class WorkloadRemovalTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let url = root.appendingPathComponent("mark-done-queue.json")
         try Data("malformed".utf8).write(to: url)
-        let store = store(root) { _ in }
+        let activity = ActionActivity(url: root.appendingPathComponent("activity.json"))
+        let store = AgentMapStore(clearedURL: root.appendingPathComponent("cleared.json"), markDoneURL: url,
+            removalDelay: { _ in }, removalDeliver: { _ in .notAttempted }, activity: activity)
         store.apply(snapshot([node()]))
         store.remove("local_work")
-        try await waitUntil { store.removalCount == 0 }
+        try await waitUntil { activity.entries.last?.outcome == "Removed locally · couldn't save fallback" }
         XCTAssertTrue(store.isRemoved("local_work"))
         XCTAssertNil(store.tuckError)
         XCTAssertEqual(try Data(contentsOf: url), Data("malformed".utf8))
@@ -293,7 +285,9 @@ final class WorkloadRemovalTests: XCTestCase {
         store.apply(snapshot([node()]))
         try FileManager.default.createDirectory(at: root.appendingPathComponent("cleared.json"), withIntermediateDirectories: true)
         store.remove("local_work")
-        XCTAssertNotNil(store.tuckError)
+        XCTAssertNil(store.tuckError)
+        let log = ActionActivity(url: root.appendingPathComponent("cleared.json.activity.json"))
+        XCTAssertEqual(log.entries.last?.outcome, "Couldn't save removal")
         XCTAssertFalse(store.isRemoved("local_work"))
         XCTAssertEqual(store.removalCount, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("mark-done-queue.json").path))
@@ -326,31 +320,30 @@ final class WorkloadRemovalTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(saved.first { $0.kind == .remove }).dismissed)
         XCTAssertNil(sender.phases["local_old"])
         XCTAssertTrue(sender.activity.entries.contains { $0.kind == "Remove" })
-        XCTAssertNil(sender.activity.toast)
     }
 
-    func testSingleToastIsAnOverlayAndHeaderHasNoFeedInAnyState() throws {
+    func testNoToastOrUndoInViewTreeAndHistoryRemains() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/CommandCentre")
+        for file in ["CommandCentreView.swift", "WorkloadBoard.swift", "ActionActivity.swift", "OrchestratorSender.swift"] {
+            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            for removed in ["ActionToast", "AcceptStatusBanner", "RemovalStatusBanner", "showToast", "Undo", "undoable"] {
+                XCTAssertFalse(text.contains(removed), "\(removed) in \(file)")
+            }
+        }
         let view = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
-        XCTAssertFalse(view.contains("AcceptStatusBanner"))
-        XCTAssertFalse(view.contains("RemovalStatusBanner"))
-        XCTAssertEqual(view.components(separatedBy: "ActionToast(activity: .shared)").count - 1, 1)
-        XCTAssertTrue(view.contains(".overlay(alignment: .topTrailing)"))
         XCTAssertTrue(view.contains("ActivityLogButton(activity: .shared)"))
         let board = try String(contentsOf: sources.appendingPathComponent("WorkloadBoard.swift"), encoding: .utf8)
         XCTAssertFalse(board.contains("phase.notice"))
+        XCTAssertTrue(board.contains(".onKeyPress(.escape) { confirmation.cancel()"))
+        XCTAssertTrue(board.contains("Button(\"Bring back\")"))
         let panel = try String(contentsOf: sources.appendingPathComponent("ChiefOfStaffPanel.swift"), encoding: .utf8)
         XCTAssertFalse(panel.contains("if let notice = model.pasteNotice"))
-        let component = try String(contentsOf: sources.appendingPathComponent("ActionActivity.swift"), encoding: .utf8)
-        let toast = try XCTUnwrap(component.range(of: "struct ActionToast"))
-        let log = try XCTUnwrap(component.range(of: "struct ActivityLogButton"))
-        XCTAssertFalse(component[toast.lowerBound..<log.lowerBound].contains("ForEach"))
-        XCTAssertTrue(component.contains("if let entry = activity.toast"))
     }
+
 }
 
 extension WorkloadRemovalTests {
-    func testCommittedUndoGroupSendsOneMessageForNormalSessionsOnly() async throws {
+    func testConfirmedBatchSendsOneMessageForNormalSessionsOnly() async throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }
         var gates: [CheckedContinuation<Void, Never>] = []
@@ -361,13 +354,14 @@ extension WorkloadRemovalTests {
             removalDelay: { _ in await withCheckedContinuation { gates.append($0) } },
             removalDeliver: { requests in batches.append(requests); return .confirmed }, activity: activity)
         store.apply(snapshot([node("local_first"), node("local_second"), node("local_run", routine: "routine")]))
-        for id in ["local_first", "local_second", "local_run"] {
+        for id in ["local_first", "local_second"] {
             store.remove(id)
             try await waitUntil { gates.count == store.removalCount }
         }
+        store.remove("local_run")
         XCTAssertTrue(batches.isEmpty)
         for gate in gates { gate.resume() }
-        try await waitUntil { activity.toast?.outcome == "Marked done request sent" }
+        try await waitUntil { activity.entries.last?.outcome == "Marked done request sent" }
         XCTAssertEqual(batches.count, 1)
         XCTAssertEqual(batches[0].map(\.sessionId), ["local_first", "local_second"])
         let text = OrchestratorSender.removedText(batches[0], nonce: "batch")
@@ -376,7 +370,6 @@ extension WorkloadRemovalTests {
         XCTAssertFalse(text.contains("local_run"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("queue.json").path))
         XCTAssertEqual(store.removalCount, 0)
-        XCTAssertNil(activity.undo[activity.toast!.id])
     }
 
     func testBothSendFailureOutcomesAppendFallbackOnceWithoutComposerNotice() async throws {
@@ -390,7 +383,7 @@ extension WorkloadRemovalTests {
                 removalDelay: { _ in }, removalDeliver: { _ in sends += 1; return outcome }, activity: activity)
             store.apply(snapshot([node()]))
             store.remove("local_work")
-            try await waitUntil { activity.toast?.outcome == "Removed locally · queued for Orchestrator" }
+            try await waitUntil { activity.entries.last?.outcome == "Removed locally · queued for Orchestrator" }
             XCTAssertEqual(sends, 1)
             XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: url)).map(\.sessionId), ["local_work"])
             XCTAssertTrue(store.isRemoved("local_work"))
@@ -398,44 +391,51 @@ extension WorkloadRemovalTests {
         }
     }
 
-    func testToastReplacementDismissalHistoryBoundAndRestore() throws {
+    func testActivityHistoryBoundAndRestore() throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("activity.json")
         let activity = ActionActivity(url: url)
-        var undos = 0
         for index in 0..<60 {
-            activity.record(id: "\(index)", kind: ["Accept", "Remove", "Chat"][index % 3], title: "Title \(index)",
-                outcome: "Outcome", undo: { undos += 1 })
-            XCTAssertEqual(activity.toast?.id, "\(index)")
+            activity.record(id: "\(index)", kind: ["Accept", "Remove", "Chat"][index % 3], title: "Title \(index)", outcome: "Outcome", retry: {})
         }
         XCTAssertEqual(activity.entries.count, 50)
         XCTAssertEqual(activity.entries.first?.id, "10")
-        XCTAssertNil(activity.undo["0"])
-        activity.undo["59"]?()
-        XCTAssertEqual(undos, 1)
-        activity.dismiss("58")
-        XCTAssertEqual(activity.toast?.id, "59")
-        activity.expireUndo("59")
-        XCTAssertNil(activity.undo["59"])
-        activity.dismiss("59")
-        XCTAssertNil(activity.toast)
+        XCTAssertNil(activity.retry["0"])
+        XCTAssertNotNil(activity.retry["59"])
         let restored = ActionActivity(url: url)
         XCTAssertEqual(restored.entries, activity.entries)
-        XCTAssertNil(restored.toast)
         XCTAssertEqual(restored.entries.last?.kind, "Chat")
     }
 
-    func testToastAutomaticallyDismissesAfterFiveSeconds() async throws {
+    func testConfirmationCancelAndEscapeHaveNoSideEffectsThenConfirmCommitsBeforeSend() async throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }
-        let activity = ActionActivity(url: root.appendingPathComponent("activity.json"))
-        activity.record(kind: "Accept", title: "Proposal", outcome: "Queued")
-        try await Task.sleep(for: .seconds(4.8))
-        XCTAssertNotNil(activity.toast)
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertNil(activity.toast)
-        XCTAssertEqual(activity.entries.count, 1)
+        var sends = 0
+        let store = AgentMapStore(clearedURL: root.appendingPathComponent("cleared.json"),
+            markDoneURL: root.appendingPathComponent("queue.json"), removalDelay: { _ in }, removalDeliver: { _ in
+                let saved = try? TuckAway.load(from: root.appendingPathComponent("cleared.json"))
+                XCTAssertEqual(saved?["local_work"]?.rule, "removed")
+                sends += 1
+                return .confirmed
+            })
+        let sender = OrchestratorSender(journal: AcceptJournal(url: root.appendingPathComponent("journal.jsonl")))
+        store.apply(snapshot([node()]))
+        let confirmation = store.confirmation
+        confirmation.request(.remove("local_work"))
+        XCTAssertEqual(confirmation.pending?.prompt, "Remove?")
+        XCTAssertFalse(store.isRemoved("local_work"))
+        XCTAssertTrue(confirmation.cancel()) // Same cancellation invoked by Esc and Cancel.
+        confirmation.confirm(store: store, sender: sender)
+        XCTAssertFalse(store.isRemoved("local_work"))
+        XCTAssertFalse(confirmation.cancel())
+        confirmation.request(.remove("local_work"))
+        confirmation.confirm(store: store, sender: sender)
+        XCTAssertNil(confirmation.pending)
+        XCTAssertTrue(store.isRemoved("local_work"))
+        XCTAssertEqual(sends, 0)
+        confirmation.confirm(store: store, sender: sender)
+        try await waitUntil { sends == 1 }
     }
 
     func testOldComposerFailuresAreDismissedOnLaunchAndRemainInLog() throws {
@@ -458,7 +458,6 @@ extension WorkloadRemovalTests {
         XCTAssertNil(sender.journalError)
         XCTAssertTrue(try journal.read().allSatisfy(\.dismissed))
         XCTAssertEqual(sender.activity.entries.count, 2)
-        XCTAssertNil(sender.activity.toast)
         XCTAssertFalse(sender.canAccept("unknown"))
     }
 }
@@ -474,14 +473,13 @@ extension WorkloadRemovalTests {
         let requests = [MarkDoneQueue.Request(sessionId: "local_fixture", title: "Fixture", requestedAt: 100)]
         activity.recordFallback(id: "remove", title: "Fixture", requests: requests, queue: queue, saved: false)
         let restored = ActionActivity(url: log)
-        XCTAssertNil(restored.toast)
         XCTAssertNotNil(restored.retry["remove"])
         restored.retry["remove"]?()
-        try await waitUntil { restored.toast != nil }
+        try await waitUntil { restored.entries.last?.time != activity.entries.last?.time }
         XCTAssertNotNil(restored.retry["remove"])
         try FileManager.default.removeItem(at: queue)
         restored.retry["remove"]?()
-        try await waitUntil { restored.toast?.outcome == "Removed locally · queued for Orchestrator" }
+        try await waitUntil { restored.entries.last?.outcome == "Removed locally · queued for Orchestrator" }
         XCTAssertNil(restored.retry["remove"])
         XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: queue)), requests)
     }
@@ -496,6 +494,81 @@ extension WorkloadRemovalTests {
             activity.restore(id: "old-\(index)", kind: "Accept", title: "Old proposal", outcome: "Dismissed", time: Date(timeIntervalSince1970: 0))
         }
         XCTAssertEqual(activity.entries, latest)
-        XCTAssertEqual(activity.toast?.id, "new-49")
+    }
+}
+
+
+extension WorkloadRemovalTests {
+    func testScheduledRecordLinkageNeverSendsOrQueuesAndDismissesRoutine() async throws {
+        for linkage: [String: Any] in [
+            ["scheduledTaskId": "routine"],
+            ["scheduledTaskId": "routine", "scheduledRunContinued": true],
+            ["scheduledRunContinued": true],
+            ["scheduledTaskId": "", "scheduledRunContinued": true]
+        ] {
+            let root = root()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let directory = root.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/account/scope")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for id in ["local_old", "local_new"] {
+                var raw = linkage
+                raw["sessionId"] = id
+                raw["title"] = "Ordinary title"
+                raw["lastActivityAt"] = 100
+                try JSONSerialization.data(withJSONObject: raw).write(to: directory.appendingPathComponent(id + ".json"))
+            }
+            let queue = root.appendingPathComponent("queue.json")
+            var sends = 0
+            var batchTimers = 0
+            let store = AgentMapStore(clearedURL: root.appendingPathComponent("cleared.json"), markDoneURL: queue,
+                removalDelay: { _ in batchTimers += 1 }, removalDeliver: { _ in sends += 1; return .notAttempted })
+            store.apply(AgentMapReader(home: root).build())
+            XCTAssertNotNil(store.snapshot.tuckSessions.first { $0.id == "local_old" }?.routine)
+            store.confirmation.request(.remove("local_old"))
+            let sender = OrchestratorSender(journal: AcceptJournal(url: root.appendingPathComponent("journal.jsonl")))
+            store.confirmation.confirm(store: store, sender: sender)
+            for _ in 0..<20 { await Task.yield() }
+            XCTAssertTrue(store.isRemoved("local_old"))
+            if linkage["scheduledTaskId"] as? String == "routine" {
+                XCTAssertTrue(store.isRemoved("local_new"))
+                XCTAssertTrue(activeCards(store).isEmpty)
+            }
+            XCTAssertEqual(sends, 0)
+            XCTAssertEqual(batchTimers, 0)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: queue.path))
+        }
+        XCTAssertNil(ScheduledRun.routine(in: ["sessionId": "local_normal", "title": "Scheduled task daily run"]))
+    }
+
+    func testRemovedPendingRequestIsInTuckedFilterAndBringBackRestoresIt() throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = store(root)
+        let pending = node(state: .waiting, activity: Date().timeIntervalSince1970 * 1000)
+        store.apply(snapshot([pending]))
+        XCTAssertFalse(store.snapshot.requests.isEmpty)
+        store.remove(pending.id)
+        XCTAssertTrue(activeCards(store).isEmpty)
+        XCTAssertEqual(tuckedCards(store).map(\.node.id), [pending.id])
+        store.bringBack(pending.id)
+        XCTAssertEqual(activeCards(store).map(\.node.id), [pending.id])
+        XCTAssertTrue(tuckedCards(store).isEmpty)
+    }
+}
+
+
+extension WorkloadRemovalTests {
+    func testAcceptedCardExitsAndANewerRequestCanSurfaceAgain() throws {
+        let now = Date().timeIntervalSince1970 * 1000
+        var session = node(activity: now - 1000)
+        session.proposals = [Proposal(id: "accepted", title: "Proposal", createdAt: now - 1000, instruction: "Do it")]
+        let acceptedID = session.id + ":proposal:accepted"
+        let acceptedAt: (String) -> Double? = { $0 == acceptedID ? now : nil }
+        XCTAssertEqual(ProgramsBoard.columns(snapshot: snapshot([session]), tucked: { _ in false }).flatMap { $0 }.count, 1)
+        XCTAssertTrue(ProgramsBoard.columns(snapshot: snapshot([session]), tucked: { _ in false }, acceptedAt: acceptedAt).flatMap { $0 }.isEmpty)
+        session.proposals.append(Proposal(id: "new", title: "New proposal", createdAt: now + 1, instruction: "New work"))
+        let cards = ProgramsBoard.columns(snapshot: snapshot([session]), tucked: { _ in false }, acceptedAt: acceptedAt).flatMap { $0 }
+        XCTAssertEqual(cards.count, 1)
+        XCTAssertEqual(cards.first?.allRequests.map(\.id), [session.id + ":proposal:new"])
     }
 }
