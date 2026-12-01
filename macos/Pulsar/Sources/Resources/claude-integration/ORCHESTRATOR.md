@@ -78,6 +78,12 @@ the curated current state.
   answer to its target session.
 - For `approve_outward` answers, re-hash the current preview and refuse on a
   mismatch with the `sha256` the user approved.
+- Permission prompts are Pulsar cards above the Orchestrator chat and in Missions
+  Needs you. Read `~/.claude/pulsar/permission-feed.jsonl` (or authenticated
+  `GET /permissions`) for their waiting/known outcome context. Do not duplicate
+  these cards in `asks.json`, send chat messages for them, or answer them from a
+  worker/tool call. Only the user's card click can approve a hosted prompt;
+  desktop prompts must be opened in their owning session. Timeouts deny.
 - Never log scheduled-task runs or retired seats as asks.
 
 ## 6. Hygiene, every check-in

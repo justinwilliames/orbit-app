@@ -24,9 +24,10 @@ private struct MenuBarLabel: View {
     let viewModel: DashboardViewModel
     @ObservedObject var store: AgentMapStore
     @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var sessions = LiveSessionStore.shared
 
     var body: some View {
-        let needs = inbox.snapshot.needsYou.count
+        let needs = inbox.snapshot.attentionCount(sessions.snapshot)
         HStack(spacing: 3) {
             if viewModel.playback.isPlaying {
                 Image(systemName: "waveform")

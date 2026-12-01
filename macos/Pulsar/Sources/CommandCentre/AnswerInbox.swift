@@ -122,6 +122,13 @@ struct InboxSnapshot: Equatable, Sendable {
         return "Sent"
     }
     var needsYou: [InboxAsk] { asks.filter { $0.needsYou && answer(for: $0) == nil } }
+    /// Hook/desktop waits also belong in Needs you, even without an Orchestrator ask.
+    func waitingSessions(_ live: LiveSessionsSnapshot) -> [LiveSession] {
+        live.rows.filter { $0.state == .waiting_on_user }
+    }
+    func attentionCount(_ live: LiveSessionsSnapshot) -> Int {
+        needsYou.count + waitingSessions(live).filter { !waiting(local: $0.id, cli: $0.cliSessionId) }.count
+    }
     func waiting(local: String?, cli: String?) -> Bool {
         needsYou.contains { ask in
             (local != nil && ask.target.session_local_id == local) || (cli != nil && ask.target.cli_session_id == cli)

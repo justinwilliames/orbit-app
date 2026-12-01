@@ -64,6 +64,8 @@ def matches(cmd, target_abs):
     if cmd == target_abs:
         return True
     name = os.path.basename(target_abs)
+    if name == "live-hook.sh":
+        return cmd.endswith("/skills/pulsar/scripts/live-hook.sh")
     return cmd.rstrip("/").endswith("/" + name) or cmd == name
 
 def strip_event(event, target_abs):
@@ -103,6 +105,9 @@ MANAGED = [
     ("Stop",             "chime.sh"),
     ("UserPromptSubmit", "turn-start.sh"),
     ("PreToolUse", "live-hook.sh"),
+    ("PostToolUse", "live-hook.sh"),
+    ("Notification", "live-hook.sh"),
+    ("PermissionRequest", "live-hook.sh"),
     ("SessionEnd", "live-hook.sh"),
     ("SessionStart",     "session-start-voice.sh"),
 ]

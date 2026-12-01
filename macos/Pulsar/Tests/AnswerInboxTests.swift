@@ -261,7 +261,11 @@ final class AnswerInboxTests: XCTestCase {
                 press("\r", command: true)
             case .info: XCTFail("Acceptance fixture must be answerable")
             }
-            try await SafeSleep.sleep(.milliseconds(120))
+            let deadline = Date().addingTimeInterval(2)
+            while inbox.snapshot.answers.count < index + 1 && Date() < deadline {
+                try await SafeSleep.sleep(.milliseconds(10))
+            }
+            try await SafeSleep.sleep(.milliseconds(30))
             XCTAssertEqual(inbox.snapshot.answers.count, index + 1, "Keyboard answer for \(row.id)")
         }
         await inbox.refresh()

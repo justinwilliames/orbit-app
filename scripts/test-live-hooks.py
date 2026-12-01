@@ -2,6 +2,7 @@
 """Offline fixture contract for hook forwarding and Codex lifecycle. No speech."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -31,7 +32,8 @@ exit 7
                PULSAR_TOKEN_FILE=str(token), PULSAR_EVENT_CAPTURE=str(capture),
                PULSAR_DAEMON_URL="http://fixture.invalid", PULSAR_BRIEF_CAPTURE=str(root / "brief-capture"))
     events = {"SessionStart": "session/start", "UserPromptSubmit": "session/start", "PreToolUse": "tool/pre",
-              "Stop": "session/stop", "SessionEnd": "session/end"}
+              "Stop": "session/stop", "SessionEnd": "session/end", "PostToolUse": "tool/post",
+              "Notification": "session/notification", "PermissionRequest": "session/permission"}
     for event in events:
         payload = {"hook_event_name": event, "session_id": "fixture-parent", "tool_name": "Read"}
         result = subprocess.run(["bash", str(repo / "scripts/live-hook.sh")], input=json.dumps(payload),
@@ -44,10 +46,33 @@ exit 7
     assert result.returncode == 7, result.returncode
     assert (root / "brief-capture").read_text() == brief.read_text()
     records = [json.loads(line) for line in capture.read_text().splitlines()]
-    assert [record["url"] for record in records[:5]] == ["http://fixture.invalid/" + route for route in events.values()]
-    start, stop = records[5:]
+    assert [record["url"] for record in records[:len(events)]] == ["http://fixture.invalid/" + route for route in events.values()]
+    start, stop = records[len(events):]
     assert start["url"].endswith("/worker/start") and stop["url"].endswith("/worker/stop")
     assert start["body"] == stop["body"]
     assert start["body"]["title"] == "Check the fixture build"
     assert start["body"]["session_id"] == "fixture-parent"
-    print("Live hooks: 5 lifecycle routes, named worker start/stop, parent attribution and exit-code preservation passed (no speech).")
+    print("Live hooks: 8 lifecycle routes, named worker start/stop, parent attribution and exit-code preservation passed (no speech).")
+
+# Manual installer/uninstaller must preserve foreign hooks, including the same basename.
+with tempfile.TemporaryDirectory(prefix="pulsar-hook-install-") as root:
+    root = Path(root)
+    installed = root / ".claude/skills/pulsar/scripts"
+    shutil.copytree(repo / "scripts", installed)
+    settings = root / ".claude/settings.json"
+    foreign = {event: [{"matcher": "", "hooks": [{"type": "command", "command": "/foreign/live-hook.sh"}]}]
+               for event in ["Notification", "PermissionRequest", "PostToolUse"]}
+    settings.write_text(json.dumps({"hooks": foreign}))
+    install_env = dict(os.environ, HOME=str(root), CLAUDE_SETTINGS=str(settings))
+    def run_installer(name):
+        subprocess.run(["bash", str(installed / name)], env=install_env, capture_output=True, check=True)
+    run_installer("install-hooks.sh")
+    first = json.loads(settings.read_text())
+    run_installer("install-hooks.sh")
+    assert first == json.loads(settings.read_text()), "Install must be idempotent"
+    for event in foreign:
+        commands = [h["command"] for group in first["hooks"][event] for h in group["hooks"]]
+        assert commands == ["/foreign/live-hook.sh", str(installed / "live-hook.sh")]
+    run_installer("uninstall-hooks.sh")
+    assert json.loads(settings.read_text()) == {"hooks": foreign}
+    print("Hook install/uninstall: permission notifications, immediate observation, post-tool clear and foreign ownership passed.")

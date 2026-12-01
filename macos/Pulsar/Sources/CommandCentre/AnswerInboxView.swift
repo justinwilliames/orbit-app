@@ -14,6 +14,7 @@ struct WaitingOnYou: View {
 
 struct AnswerInboxView: View {
     @ObservedObject var inbox: AnswerInbox = .shared
+    @ObservedObject var permissions: PermissionCenter = .shared
     @ObservedObject private var sessions = LiveSessionStore.shared
     var compact = false
     var waitingRequest = 0
@@ -44,6 +45,10 @@ struct AnswerInboxView: View {
             }
         }.filter { initialAskID == nil || $0.id == initialAskID }
     }
+    private var permissionPrompts: [PermissionPrompt] { initialAskID == nil ? permissions.pending : [] }
+    private var waitingSessions: [LiveSession] { initialAskID == nil ? snapshot.waitingSessions(sessions.snapshot).filter { row in
+        !permissions.pending.contains { $0.session == row.id || $0.session == row.cliSessionId }
+    } : [] }
     private var current: InboxAsk? { snapshot.asks.first { $0.id == selected } }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -52,12 +57,13 @@ struct AnswerInboxView: View {
                 Spacer()
                 Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(.secondary)
             }
+            if let error = permissions.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Answer refused: " + error) }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if rows(.needs).isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(.vertical, 8) }
+                        if rows(.needs).isEmpty && waitingSessions.isEmpty && permissionPrompts.isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(.vertical, 8) }
                         section(.needs)
                         section(.others)
                         DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)
@@ -85,7 +91,7 @@ struct AnswerInboxView: View {
                         HStack {
                             Text(row.displayTitle).font(.caption).lineLimit(1)
                             Spacer()
-                            if snapshot.waiting(local: row.id, cli: row.cliSessionId) { WaitingOnYou() }
+                            if row.state == .waiting_on_user || snapshot.waiting(local: row.id, cli: row.cliSessionId) { WaitingOnYou() }
                             else { Text(row.status).font(.caption2).lineLimit(1).foregroundStyle(.secondary) }
                         }
                     }.buttonStyle(.plain)
@@ -146,7 +152,24 @@ struct AnswerInboxView: View {
     }
     @ViewBuilder private func section(_ section: InboxGroup) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if section == .needs || section == .others { Text(section.rawValue + " · \(rows(section).count)").font(.subheadline.bold()) }
+            if section == .needs || section == .others {
+                Text(section.rawValue + " · \(rows(section).count + (section == .needs ? waitingSessions.count + permissionPrompts.count : 0))").font(.subheadline.bold())
+            }
+            if section == .needs {
+                ForEach(permissionPrompts) { PermissionCard(prompt: $0, center: permissions) }
+                ForEach(waitingSessions) { row in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.displayTitle).font(.headline)
+                        WaitingOnYou()
+                        Text(row.waitingDetail).font(.caption).textSelection(.enabled)
+                        Button("Open session") { SessionLink.open(row.openSessionId) }
+                            .disabled(!SessionLink.canOpen(row.openSessionId))
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DesignTokens.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
             ForEach(Array(rows(section).enumerated()), id: \.offset) { _, ask in row(ask) }
         }.id(section)
     }

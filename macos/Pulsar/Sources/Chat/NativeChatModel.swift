@@ -2,19 +2,13 @@ import Foundation
 import Combine
 import os
 
-struct ChatPermission: Equatable {
-    var requestID: String
-    var input: Data
-}
-
 struct ChatEntry: Identifiable, Equatable {
-    enum Kind { case user, assistant, tool, permission, artifact, mission, notice }
+    enum Kind { case user, assistant, tool, artifact, mission, notice }
     var id: String = UUID().uuidString
     var kind: Kind
     var text: String
     var detail = ""
     var url: URL?
-    var permission: ChatPermission?
     var turn: UUID?
 }
 
@@ -46,7 +40,10 @@ final class NativeChatModel: ObservableObject {
     private let cwd: URL
     private let permissionTimeout: UInt64
     private var reader: Task<Void, Never>?
-    private var permissionTasks: [String: Task<Void, Never>] = [:]
+    private var permissionIDs: [String: String] = [:]
+    var pendingPermissionCount: Int { permissionIDs.count }
+    private let permissions: PermissionCenter
+    private var processSessionID = UUID().uuidString
     private var decoder = ChatJSONLines()
     private var connected = false
     private var generation = UUID()
@@ -58,12 +55,13 @@ final class NativeChatModel: ObservableObject {
     private var signpostID: OSSignpostID?
 
     init(transport: (any ChatTransport)? = nil, cwd: URL = FileManager.default.homeDirectoryForCurrentUser,
-         permissionTimeout: UInt64 = 60_000_000_000, resolve: @escaping () -> URL? = { ClaudeCLIResolver().resolve() }) {
+         permissionTimeout: UInt64 = 600_000_000_000, permissions: PermissionCenter? = nil, resolve: @escaping () -> URL? = { ClaudeCLIResolver().resolve() }) {
         self.transport = transport ?? ChatProcessTransport(); self.cwd = cwd
         self.permissionTimeout = permissionTimeout; self.resolve = resolve
+        self.permissions = permissions ?? .shared
     }
 
-    deinit { reader?.cancel(); for task in permissionTasks.values { task.cancel() } }
+    deinit { reader?.cancel() }
 
     func stage(_ context: String) {
         draft = draft.isEmpty ? context : draft + "\n\n" + context
@@ -88,7 +86,7 @@ final class NativeChatModel: ObservableObject {
             if !connected {
                 decoder = ChatJSONLines(); generation = UUID()
                 let token = generation
-                let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: sessionID), cwd: cwd)
+                let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: sessionID, session: processSessionID, cwd: cwd), cwd: cwd)
                 connected = true
                 reader = Task { [weak self] in
                     for await event in stream {
@@ -164,7 +162,7 @@ final class NativeChatModel: ObservableObject {
             cancelPermission(id)
         } else if type == "result" {
             sessionID = object["session_id"] as? String ?? sessionID
-            denyPending()
+            withdrawPending()
             busy = false
             status = object["is_error"] as? Bool == true ? "Claude ended the turn with an error." : "Ready"
             assistantIndex = nil
@@ -213,46 +211,48 @@ final class NativeChatModel: ObservableObject {
     private func permission(_ object: [String: Any]) {
         guard let id = object["request_id"] as? String, let request = object["request"] as? [String: Any] else { return }
         guard request["subtype"] as? String == "can_use_tool", let tool = request["tool_name"] as? String,
-              let input = request["input"] as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]) else {
+              let input = request["input"] as? [String: Any] else {
             // Fail closed for unsupported permission/control requests.
             try? transport.write(ChatWire.line(["type": "control_response", "response": ["subtype": "error", "request_id": id, "error": "Unsupported request"]]))
             return
         }
-        guard !entries.contains(where: { $0.permission?.requestID == id }) else { return }
-        entries.append(ChatEntry(kind: .permission, text: tool, detail: String(decoding: data, as: UTF8.self), permission: ChatPermission(requestID: id, input: data)))
-        let timeout = permissionTimeout
-        permissionTasks[id] = Task { [weak self] in
-            do { try await SafeSleep.sleep(nanoseconds: timeout) } catch { return }
-            self?.answer(id, allow: false)
+        guard permissionIDs[id] == nil else { return }
+        let body: [String: Any] = ["session": sessionID ?? processSessionID, "name": "Orchestrator", "cwd": cwd.path,
+                                   "tool_name": tool, "input": input]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return }
+        let token = generation
+        let cardID = permissions.enqueue(bodyData, timeout: permissionTimeout) { [weak self] response in
+            guard let self, self.connected, self.generation == token else { return }
+            self.permissionIDs.removeValue(forKey: id)
+            do {
+                let answer = try JSONSerialization.jsonObject(with: response)
+                try self.transport.write(ChatWire.line(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": answer]]))
+            } catch { self.fail("Permission response failed. Claude was stopped safely.") }
         }
+        permissionIDs[id] = cardID
     }
     func answer(_ id: String, allow: Bool) {
-        guard let index = entries.firstIndex(where: { $0.permission?.requestID == id }), let prompt = entries[index].permission else { return }
-        do {
-            try transport.write(ChatWire.permission(id: id, allow: allow, input: prompt.input))
-            entries[index].permission = nil; entries[index].detail = allow ? "Allowed once" : "Denied"
-            permissionTasks.removeValue(forKey: id)?.cancel()
-        } catch { fail("Permission response failed. Claude was stopped safely.") }
+        guard let cardID = permissionIDs[id] else { return }
+        permissions.userClicked(cardID, choice: allow ? .once : .deny)
     }
     private func cancelPermission(_ id: String) {
-        permissionTasks.removeValue(forKey: id)?.cancel()
-        if let i = entries.firstIndex(where: { $0.permission?.requestID == id }) { entries[i].permission = nil; entries[i].detail = "Cancelled" }
+        if let cardID = permissionIDs.removeValue(forKey: id) { permissions.withdraw(cardID) }
     }
-    private func denyPending() {
-        for id in entries.compactMap({ $0.permission?.requestID }) { answer(id, allow: false) }
+    private func withdrawPending() {
+        for id in Array(permissionIDs.keys) { cancelPermission(id) }
     }
     func interrupt() {
         guard busy else { return }
-        queued = []; denyPending()
+        queued = []; withdrawPending()
         do { try transport.interrupt(); status = "Interrupt requested" }
         catch { fail("Claude was stopped. Send a message to resume.") }
     }
     func disconnect() {
-        denyPending(); transport.stop(); reader?.cancel(); reader = nil
+        withdrawPending(); transport.stop(); reader?.cancel(); reader = nil
         generation = UUID(); connected = false; busy = false; queued = []; status = "Paused · send to resume"
     }
     func newConversation() {
-        disconnect(); sessionID = nil; entries = []; draft = ""; status = "Ready"
+        disconnect(); sessionID = nil; processSessionID = UUID().uuidString; entries = []; draft = ""; status = "Ready"
     }
     private func exited(_ code: Int32) {
         let wasBusy = busy
@@ -261,7 +261,7 @@ final class NativeChatModel: ObservableObject {
     }
     private func fail(_ message: String) {
         // Closing the pipe denies any unanswered request; never retry an approval.
-        for id in Array(permissionTasks.keys) { cancelPermission(id) }
+        for id in Array(permissionIDs.keys) { cancelPermission(id) }
         transport.stop(); reader?.cancel(); reader = nil; generation = UUID()
         connected = false; busy = false; queued = []; status = message
     }

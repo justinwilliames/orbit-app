@@ -25,6 +25,12 @@ private final class ReplayChatTransport: ChatTransport {
 final class NativeChatTests: XCTestCase {
     private var fixture: URL { URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/native-chat-stream.jsonl") }
     private func data() throws -> Data { try Data(contentsOf: fixture) }
+    @MainActor private func permissionCenter() throws -> PermissionCenter {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("native-permission-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        return PermissionCenter(home: home)
+    }
 
     func testJSONLinesFramesEveryByteIncludingSplitUTF8AndRejectsMalformedAndOversize() throws {
         var decoder = ChatJSONLines(), objects: [[String: Any]] = []
@@ -41,7 +47,7 @@ final class NativeChatTests: XCTestCase {
     @MainActor
     func testReplayStreamingReconciliationToolArtifactMissionAndPermissionWire() async throws {
         let fake = ReplayChatTransport()
-        let model = NativeChatModel(transport: fake, permissionTimeout: 20_000_000, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        let model = NativeChatModel(transport: fake, permissionTimeout: 20_000_000, permissions: try permissionCenter(), resolve: { URL(fileURLWithPath: "/fixture/claude") })
         model.draft = "Fixture only"; model.sendDraft()
         model.receive(try data())
         XCTAssertEqual(model.entries.filter { $0.kind == .assistant }.map(\.text), ["**Hello** from the café.\n\n`Replay only` — no network."])
@@ -51,10 +57,10 @@ final class NativeChatTests: XCTestCase {
         XCTAssertEqual(model.entries.filter { $0.kind == .mission }.first?.text, "Review public fixture")
         XCTAssertEqual(model.tools, ["Read", "Artifact", "SendMessage"])
         XCTAssertEqual(model.sessionID, "00000000-0000-4000-8000-000000000001")
-        // A result closes every unanswered prompt with Deny; never persists approvals.
+        // A result withdraws unanswered controls without manufacturing clicks.
         let responses = fake.writes.compactMap { $0["response"] as? [String: Any] }
-        XCTAssertEqual(responses.count, 3)
-        XCTAssertTrue(responses.allSatisfy { ($0["response"] as? [String: Any])?["behavior"] as? String == "deny" })
+        XCTAssertTrue(responses.isEmpty)
+        XCTAssertEqual(model.pendingPermissionCount, 0)
         XCTAssertFalse(model.busy)
         model.disconnect()
     }
@@ -62,7 +68,7 @@ final class NativeChatTests: XCTestCase {
     @MainActor
     func testAllowOnceDenyTimeoutCancellationAndStagingNeverSends() async throws {
         let fake = ReplayChatTransport()
-        let model = NativeChatModel(transport: fake, permissionTimeout: 20_000_000, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        let model = NativeChatModel(transport: fake, permissionTimeout: 20_000_000, permissions: try permissionCenter(), resolve: { URL(fileURLWithPath: "/fixture/claude") })
         model.stage("Public mission context"); XCTAssertTrue(fake.writes.isEmpty)
         model.sendDraft()
         let lines = try data().split(separator: 10)
@@ -86,7 +92,7 @@ final class NativeChatTests: XCTestCase {
     @MainActor
     func testQueueResumeAndLateGlyphGenerationCannotContaminateNewTurn() throws {
         let fake = ReplayChatTransport()
-        let model = NativeChatModel(transport: fake, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        let model = NativeChatModel(transport: fake, permissions: try permissionCenter(), resolve: { URL(fileURLWithPath: "/fixture/claude") })
         model.draft = "One"; model.sendDraft()
         let oldGeneration = model.renderGeneration
         model.draft = "Two"; model.sendDraft()
@@ -98,7 +104,10 @@ final class NativeChatTests: XCTestCase {
         model.disconnect()
         model.draft = "Resume"; model.sendDraft()
         XCTAssertEqual(Array(try XCTUnwrap(fake.starts.last).suffix(2)), ["--resume", "00000000-0000-4000-8000-000000000001"])
-        XCTAssertEqual(fake.starts.first, ChatWire.arguments(resume: nil))
+        let start = try XCTUnwrap(fake.starts.first)
+        XCTAssertTrue(start.contains("mcp__pulsar_permissions__approve"))
+        XCTAssertTrue(start.contains("--mcp-config"))
+        XCTAssertFalse(start.contains("stdio"))
         for forbidden in ["--bg", "bypassPermissions", "--dangerously-skip-permissions"] {
             XCTAssertFalse(fake.starts.flatMap { $0 }.contains(forbidden))
         }
@@ -148,17 +157,17 @@ final class NativeChatTests: XCTestCase {
         defaults.set(false, forKey: NativeChatSettings.key); XCTAssertFalse(NativeChatSettings.enabled(in: defaults))
         defaults.set(true, forKey: NativeChatSettings.key); XCTAssertTrue(NativeChatSettings.enabled(in: defaults))
         let fake = ReplayChatTransport()
-        let model = NativeChatModel(transport: fake, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        let model = NativeChatModel(transport: fake, permissions: try permissionCenter(), resolve: { URL(fileURLWithPath: "/fixture/claude") })
         model.draft = "Fixture"; model.sendDraft()
         for line in try data().split(separator: 10).prefix(13) { model.receive(Data(line) + Data([10])) }
         model.receive(try ChatWire.line(["type": "control_cancel_request", "request_id": "permission-allow"]))
-        XCTAssertFalse(model.entries.contains { $0.permission?.requestID == "permission-allow" })
+        XCTAssertEqual(model.pendingPermissionCount, 2)
         model.receive(try ChatWire.line(["type": "control_request", "request_id": "unsupported", "request": ["subtype": "future_permission"]]))
         XCTAssertEqual((fake.writes.last?["response"] as? [String: Any])?["subtype"] as? String, "error")
         model.receive(Data("malformed\n".utf8))
         XCTAssertFalse(model.busy); XCTAssertTrue(fake.stopped)
-        XCTAssertTrue(model.entries.allSatisfy { $0.permission == nil })
-        let missing = NativeChatModel(transport: fake, resolve: { nil })
+        XCTAssertEqual(model.pendingPermissionCount, 0)
+        let missing = NativeChatModel(transport: fake, permissions: try permissionCenter(), resolve: { nil })
         missing.draft = "Retain this draft"; missing.sendDraft()
         XCTAssertEqual(missing.draft, "Retain this draft"); XCTAssertFalse(missing.busy)
     }
@@ -196,7 +205,8 @@ final class NativeChatTests: XCTestCase {
         """#
         try Data(script.utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        let model = NativeChatModel(transport: ChatProcessTransport(), cwd: directory, permissionTimeout: 500_000_000, resolve: { executable })
+        let permissions = try permissionCenter()
+        let model = NativeChatModel(transport: ChatProcessTransport(), cwd: directory, permissionTimeout: 500_000_000, permissions: permissions, resolve: { executable })
         let host = NSHostingView(rootView: NativeChatView(model: model).frame(width: 680, height: 650))
         let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 650), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host; window.orderBack(nil)
@@ -217,7 +227,7 @@ final class NativeChatTests: XCTestCase {
         XCTAssertLessThan(render, 100, "Pulsar's own render budget")
         XCTAssertGreaterThan(submit, 0)
         XCTAssertFalse(window.isOnAnyScreen)
-        while model.entries.filter({ $0.permission != nil }).count < 3 && Date() < deadline {
+        while permissions.pending.count < 3 && Date() < deadline {
             try await SafeSleep.sleep(nanoseconds: 1_000_000)
         }
         model.answer("permission-allow", allow: true); model.answer("permission-deny", allow: false)

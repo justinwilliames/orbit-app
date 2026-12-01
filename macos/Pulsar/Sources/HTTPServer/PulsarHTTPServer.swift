@@ -20,11 +20,12 @@ final class PulsarHTTPServer: @unchecked Sendable {
 
     private var serverTask: Task<Void, Error>?
     private let port: Int
+    private let permissions: PermissionCenter?
     let audioQueue = AudioQueueActor()
     let sseBroadcaster = SSEBroadcaster()
 
-    init(port: Int = PulsarHTTPServer.migrationPort) {
-        self.port = port
+    init(port: Int = PulsarHTTPServer.migrationPort, permissions: PermissionCenter? = nil) {
+        self.port = port; self.permissions = permissions
     }
 
     private var droneSweepTask: Task<Void, Never>?
@@ -97,6 +98,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         }
 
         let port = self.port
+        let permissions = self.permissions
         let audioQueue = self.audioQueue
         let sseBroadcaster = self.sseBroadcaster
 
@@ -107,7 +109,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
             let maxAttempts = 5
             for attempt in 1...maxAttempts {
                 do {
-                    try await Self.runServer(port: port,
+                    try await Self.runServer(port: port, permissions: permissions,
                                              audioQueue: audioQueue,
                                              sseBroadcaster: sseBroadcaster)
                     // runService() returning without throwing means a deliberate
@@ -137,7 +139,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
     }
 
     /// One run of the HTTP service. Throws if the listener cannot bind or dies.
-    private static func runServer(port: Int,
+    private static func runServer(port: Int, permissions: PermissionCenter?,
                                   audioQueue: AudioQueueActor,
                                   sseBroadcaster: SSEBroadcaster) async throws {
         do {
@@ -146,8 +148,10 @@ final class PulsarHTTPServer: @unchecked Sendable {
                 // 404s and any endpoint added later. Host allowlist on every
                 // request; X-Pulsar-Token on everything except GET /health.
                 router.add(middleware: DaemonAuthMiddleware(port: port))
+                let permissionCenter = await MainActor.run { permissions ?? PermissionCenter.shared }
                 Self.registerRoutes(
                     on: router,
+                    permissions: permissionCenter,
                     audioQueue: audioQueue,
                     sseBroadcaster: sseBroadcaster
                 )
@@ -175,10 +179,18 @@ final class PulsarHTTPServer: @unchecked Sendable {
         serverTask = nil
     }
 
+    @MainActor static func permissionRequest(_ data: Data, center: PermissionCenter) async -> Data {
+        await center.request(data)
+    }
+    @MainActor static func permissionSnapshot(center: PermissionCenter) throws -> Data {
+        try JSONEncoder().encode(center.prompts)
+    }
+
     // MARK: - Routes
 
     nonisolated private static func registerRoutes(
         on router: Router<BasicRequestContext>,
+        permissions: PermissionCenter,
         audioQueue: AudioQueueActor,
         sseBroadcaster: SSEBroadcaster
     ) {
@@ -197,19 +209,46 @@ final class PulsarHTTPServer: @unchecked Sendable {
             ))
         }
 
+        router.get("/permissions") { _, _ -> Response in
+            let data = try await Self.permissionSnapshot(center: permissions)
+            return Response(status: .ok, headers: [.contentType: "application/json"],
+                            body: .init(byteBuffer: ByteBuffer(bytes: data)))
+        }
+        router.post("/permissions/request") { request, _ -> Response in
+            let buffer = try await request.body.collect(upTo: 4 * 1024 * 1024)
+            let data = await Self.permissionRequest(Data(buffer: buffer), center: permissions)
+            return Response(status: .ok, headers: [.contentType: "application/json"],
+                            body: .init(byteBuffer: ByteBuffer(bytes: data)))
+        }
+        // Absent in normal runs; auth is still required in the opt-in harness.
+        if ProcessInfo.processInfo.environment["PULSAR_PERMISSION_CARD_TEST"] == "1" {
+            router.get("/permissions/test-enabled") { _, _ -> Response in
+                return try Self.json(["enabled": true])
+            }
+            router.post("/permissions/test-answer") { request, _ -> Response in
+                let body = try await Self.decodeBody([String: String].self, from: request)
+                guard let id = body["id"], ["allow", "deny"].contains(body["answer"] ?? "") else {
+                    return try Self.json(ErrorResponse("Invalid test answer"), status: .badRequest)
+                }
+                await permissions.userClicked(id, choice: body["answer"] == "allow" ? .once : .deny)
+                return Response(status: .noContent)
+            }
+        }
+
         router.get("/sessions") { _, _ -> Response in
             let snapshot = await LiveSessions.shared.snapshot()
             return Response(status: .ok, headers: [.contentType: "application/json"],
                             body: .init(byteBuffer: ByteBuffer(string: try snapshot.json())))
         }
         for (path, event) in [("/session/start", "SessionStart"), ("/session/stop", "Stop"),
-                              ("/session/end", "SessionEnd"), ("/tool/pre", "PreToolUse"), ("/tool/post", "PostToolUse"), ("/worker/start", "CodexStart"), ("/worker/stop", "CodexStop")] {
+                              ("/session/end", "SessionEnd"), ("/session/notification", "Notification"), ("/session/permission", "PermissionRequest"), ("/tool/pre", "PreToolUse"), ("/tool/post", "PostToolUse"), ("/worker/start", "CodexStart"), ("/worker/stop", "CodexStop")] {
             router.post(RouterPath(path)) { request, _ -> Response in
                 let buffer = try await request.body.collect(upTo: 64 * 1024)
                 guard let body = try JSONSerialization.jsonObject(with: Data(buffer: buffer)) as? [String: Any] else {
                     return try Self.json(ErrorResponse("Invalid JSON"), status: .badRequest)
                 }
-                await LiveSessions.shared.hook(event, body: body)
+                await permissions.observeHook(event, body: body)
+                await LiveSessions.shared.hook(event == "SessionStart" && body["hook_event_name"] as? String == "UserPromptSubmit" ? "UserPromptSubmit" : event, body: body)
                 return Response(status: .noContent)
             }
         }

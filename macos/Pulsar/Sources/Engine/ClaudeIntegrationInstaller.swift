@@ -83,7 +83,7 @@ final class ClaudeIntegrationInstaller {
     // Files that make up the payload. Kept in lockstep with
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
-        "pulsar-spawn",
+        "pulsar-spawn", "pulsar-permissions", "pulsar-permissions.py",
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
         "subagent-start.sh", "subagent-stop.sh",
@@ -305,6 +305,9 @@ final class ClaudeIntegrationInstaller {
     }
 
     private let managedHooks: [ManagedHook] = [
+        .init(event: "PermissionRequest", scriptName: "live-hook.sh", label: "PermissionRequest (observe only)", timeout: 2, group: .voice),
+        .init(event: "Notification", scriptName: "live-hook.sh", label: "Notification (permission waits)", timeout: 2, group: .voice),
+        .init(event: "PostToolUse", scriptName: "live-hook.sh", label: "PostToolUse (activity)", timeout: 2, group: .voice),
         .init(event: "PreToolUse", scriptName: "live-hook.sh", label: "PreToolUse (activity)", timeout: 2, group: .voice),
         .init(event: "SessionEnd", scriptName: "live-hook.sh", label: "SessionEnd (activity)", timeout: 2, group: .voice),
         .init(event: "Stop", scriptName: "stop-hook.sh", label: "Stop (voice)", timeout: 5, group: .voice),
