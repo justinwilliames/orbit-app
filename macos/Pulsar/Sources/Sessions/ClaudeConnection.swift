@@ -27,6 +27,7 @@ final class ClaudeConnection: ObservableObject {
     func accept(_ status: ClaudeCLIStatus) {
         guard (status.verifiedAt ?? .distantPast) >= (self.status.verifiedAt ?? .distantPast) else { return }
         self.status = status
+        HealthUsageCache.shared.record(status)
         NotificationCenter.default.post(name: Self.changed, object: nil)
     }
     static let changed = Notification.Name("Pulsar.claudeConnectionChanged")

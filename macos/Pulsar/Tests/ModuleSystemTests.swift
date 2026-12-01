@@ -23,7 +23,8 @@ final class ModuleSystemTests: XCTestCase {
     }
     func testDefaultLeadsWithNeedsYouAndCastIsHeaderOnly() {
         let value = ModuleLayout.preset(.default)
-        XCTAssertEqual(value.columns, [[.missions, .cast], [.chat], [.map, .slack]])
+        XCTAssertEqual(value.columns, [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]])
+        XCTAssertTrue(value.hidden.contains(.systemHealth))
         XCTAssertEqual(value.collapsed, [.cast])
         XCTAssertTrue(value.isValid)
         let frames = ModuleWorkspaceView.frames(layout: value, size: CGSize(width: 1280, height: 800))
@@ -88,7 +89,7 @@ final class ModuleSystemTests: XCTestCase {
         XCTAssertEqual(store.layout.columns[0].first, .chat)
         XCTAssertEqual(store.layout.columns[1], [.missions])
         store.drop(.chat, at: .insert(column: 2, before: .slack))
-        XCTAssertEqual(store.layout.columns[2], [.map, .chat, .slack])
+        XCTAssertEqual(store.layout.columns[2], [.map, .chat, .slack, .systemHealth])
         store.drop(.map, at: .insert(column: 1, before: nil))
         XCTAssertEqual(store.layout.columns[1], [.missions, .map])
         let previous = store.layout

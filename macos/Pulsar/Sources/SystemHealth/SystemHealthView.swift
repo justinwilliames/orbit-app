@@ -1,0 +1,225 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class SystemHealthModel: ObservableObject {
+    static let shared = SystemHealthModel()
+    @Published var snapshot = HealthSnapshot()
+    @Published var stopError: String?
+    private var configuredMode: HealthSamplingMode?
+    private let sampler: SystemHealthSampler
+    init(sampler: SystemHealthSampler = .shared) { self.sampler = sampler }
+    func configure(windowOpen: Bool, moduleVisible: Bool) {
+        guard !UISnapshotMode.enabled else { return }
+        let mode: HealthSamplingMode = windowOpen ? (moduleVisible ? .visible : .hidden) : .stopped
+        guard configuredMode != mode else { return }; configuredMode = mode
+        Task { await sampler.configure(mode) { [weak self] in self?.snapshot = $0 } }
+    }
+    func setSessions(_ sessions: [LiveSession]) {
+        let owners = Dictionary(sessions.compactMap { row in row.cliPID.map { ($0, row.id) } }, uniquingKeysWith: { first, _ in first })
+        Task { await sampler.setOwners(owners) }
+    }
+    func stop(_ process: HealthProcess) {
+        Task {
+            let stopped = await sampler.stop(process, confirmed: true)
+            stopError = stopped ? nil : "Could not stop \(process.reading.name). It may have exited or changed."
+        }
+    }
+    static let focusSession = Notification.Name("Pulsar.healthFocusSession")
+    func showSession(_ id: String) {
+        ModuleLayoutStore.shared.reveal(.map)
+        NotificationCenter.default.post(name: Self.focusSession, object: id)
+    }
+}
+
+struct SystemHealthView: View {
+    @ObservedObject var model: SystemHealthModel = .shared
+    @ObservedObject private var sessions = LiveSessionStore.shared
+    @Environment(\.webPanelVisible) private var moduleVisible
+    @State private var windowOpen = false
+    @State private var windowVisible = false
+    @State private var pendingStop: HealthProcess?
+    var fixture = false
+    private var snapshot: HealthSnapshot { model.snapshot }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Label("System Health", systemImage: "waveform.path.ecg").font(.title2.bold())
+                    Spacer(minLength: 0)
+                }
+                Text("Last 10 minutes · one CPU core = 100% for processes")
+                    .font(.caption).foregroundStyle(.secondary)
+                section("Pulsar", subtitle: "Idle budgets · CPU 2% · footprint 400 MB") {
+                    tiles([
+                        metric("CPU", key: "pulsarCPU", value: snapshot.pulsarCPU, limit: 2),
+                        metric("Footprint", key: "footprint", value: snapshot.pulsarFootprint.map { Double($0) }, limit: 400_000_000, bytes: true),
+                        metric("GPU", key: "pulsarGPU", value: snapshot.pulsarGPU, limit: 90)
+                    ])
+                    Text("Per-process GPU utilization is unavailable when the driver exposes only device totals.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                ForEach(snapshot.alerts, id: \.self) { alert in
+                    Label("Needs you · " + alert, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.bold()).foregroundStyle(DesignTokens.warning)
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DesignTokens.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+                if !snapshot.selfSample.isEmpty {
+                    DisclosureGroup("Main-thread self-sample · budget exceeded") {
+                        Text(snapshot.selfSample.joined(separator: "\n")).font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.font(.caption)
+                }
+                section("The Mac", subtitle: "System load and available headroom") {
+                    tiles([
+                        metric("CPU", key: "macCPU", value: snapshot.macCPU, limit: 90),
+                        metric("Memory used", key: "memoryUsed", value: snapshot.raw?.memoryUsed.map { Double($0) }, limit: .infinity, bytes: true),
+                        metric("Memory pressure", key: "pressure", value: snapshot.raw?.pressure.map { Double($0) }, limit: 1, pressure: true),
+                        metric("GPU", key: "gpu", value: snapshot.raw?.gpu, limit: 90)
+                    ])
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), alignment: .leading)], alignment: .leading, spacing: 10) {
+                        detail("Swap used", SystemHealthFormat.bytes(snapshot.raw?.swapUsed))
+                        detail("Thermal", snapshot.raw?.thermal ?? "Unknown")
+                        detail("Disk available", SystemHealthFormat.bytes(snapshot.raw?.diskFree.flatMap { $0 >= 0 ? UInt64($0) : nil }))
+                        detail("Power", (snapshot.raw?.battery.map { String(format: "%.0f%% · ", $0) } ?? "") + (snapshot.raw?.power ?? "Unknown"))
+                    }
+                }
+                section("Agent processes", subtitle: "Runaway: CPU >90% for 5 min or footprint >2 GB") {
+                    if snapshot.processes.isEmpty { Text("No matching processes").font(.callout).foregroundStyle(.secondary) }
+                    ForEach(snapshot.processes) { process in processRow(process) }
+                    if let error = model.stopError { Text(error).font(.caption).foregroundStyle(.red) }
+                }
+                section("Usage headroom", subtitle: "Cached CLI reports · checked at most every 5 min") {
+                    ForEach(snapshot.usage.isEmpty ? ["Claude · unknown", "Codex · unknown"] : snapshot.usage, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
+                }
+            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(DesignTokens.surface)
+        .background(HealthWindowOpen { value in windowOpen = value; configure() })
+        .background(FlowWindowVisibility { value in windowVisible = value; configure() })
+        .onChange(of: moduleVisible) { configure() }
+        .onChange(of: sessions.snapshot.sessions) { _, rows in if !fixture { model.setSessions(rows) } }
+        .onAppear { if !fixture { model.setSessions(sessions.snapshot.sessions); configure() } }
+        .onDisappear { if !fixture { model.configure(windowOpen: false, moduleVisible: false) } }
+        .alert(pendingStop?.confirmation ?? "Stop process?", isPresented: Binding(get: { pendingStop != nil }, set: { if !$0 { pendingStop = nil } })) {
+            Button("Cancel", role: .cancel) { pendingStop = nil }
+            Button("Stop process", role: .destructive) { if let process = pendingStop { model.stop(process) }; pendingStop = nil }
+        } message: { Text("Sends a termination request to this process. Unsaved work may be lost.") }
+    }
+    private func configure() { if !fixture { model.configure(windowOpen: windowOpen, moduleVisible: moduleVisible && windowVisible) } }
+    private func section<Content: View>(_ title: String, subtitle: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline)
+            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            content()
+        }
+    }
+    private func detail(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) { Text(title).font(.caption).foregroundStyle(.secondary); Text(value).font(.callout).fixedSize(horizontal: false, vertical: true) }
+    }
+    private func tiles(_ metrics: [HealthMetric]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
+            ForEach(metrics) { metric in HealthMetricTile(metric: metric, now: snapshot.time) }
+        }
+    }
+    private func metric(_ title: String, key: String?, value: Double?, limit: Double, bytes: Bool = false, pressure: Bool = false) -> HealthMetric {
+        HealthMetric(title: title, value: value, limit: limit, bytes: bytes, pressure: pressure,
+            points: key.flatMap { snapshot.history[$0]?.points(now: snapshot.time) } ?? [])
+    }
+    private func processRow(_ process: HealthProcess) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(process.reading.name).font(.callout.bold())
+                Text("PID \(process.reading.pid)").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            Text("CPU \(SystemHealthFormat.percent(process.cpu)) · \(SystemHealthFormat.bytes(process.reading.footprint)) footprint").font(.caption)
+            Label(process.runaway ? "Runaway · needs review" : "Within runaway limits", systemImage: process.runaway ? "exclamationmark.triangle.fill" : "checkmark.circle")
+                .font(.caption).foregroundStyle(process.runaway ? DesignTokens.warning : DesignTokens.textSecondary)
+            HStack {
+                if let session = process.session { Button("Show session") { model.showSession(session) } }
+                else { Text("Session unknown").font(.caption).foregroundStyle(.secondary) }
+                Spacer(minLength: 0)
+                Button("Stop process", role: .destructive) { pendingStop = process }.disabled(fixture)
+            }
+        }.padding(10).background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct HealthMetric: Identifiable {
+    var title: String
+    var value: Double?
+    var limit: Double
+    var bytes = false
+    var pressure = false
+    var points: [HealthPoint] = []
+    var id: String { title }
+    func formatted(_ value: Double?) -> String {
+        guard let value else { return "Unavailable" }
+        if pressure { return value >= 4 ? "Critical" : value >= 2 ? "Warning" : "Normal" }
+        return bytes ? SystemHealthFormat.bytes(UInt64(max(0, value))) : SystemHealthFormat.percent(value)
+    }
+    var status: String { value.map { $0 > limit ? "Elevated" : "Within range" } ?? "Unavailable" }
+    var color: Color { value == nil ? .secondary : value! > limit ? DesignTokens.warning : DesignTokens.accent }
+}
+struct HealthMetricTile: View {
+    let metric: HealthMetric
+    let now: TimeInterval
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(metric.title).font(.caption).foregroundStyle(.secondary)
+            Text(metric.formatted(metric.value)).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            Label(metric.status, systemImage: metric.value == nil ? "minus.circle" : metric.value! > metric.limit ? "exclamationmark.circle" : "checkmark.circle")
+                .font(.caption2).foregroundStyle(metric.color)
+            if !metric.points.isEmpty {
+                HealthSparkline(points: metric.points, now: now).stroke(metric.color, lineWidth: 1.5).frame(height: 24).accessibilityHidden(true)
+                Text("10m peak · " + metric.formatted(metric.points.compactMap(\.value).max())).font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text("10m peak · Unavailable").font(.caption2).foregroundStyle(.secondary).padding(.top, 29)
+            }
+        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+struct HealthSparkline: Shape {
+    var points: [HealthPoint]
+    var now: TimeInterval
+    func path(in rect: CGRect) -> Path {
+        var path = Path(), connected = false
+        let maximum = max(1, points.compactMap(\.value).max() ?? 1)
+        for point in points {
+            guard let value = point.value else { connected = false; continue }
+            let p = CGPoint(x: rect.minX + max(0, min(1, (point.time - (now - 600)) / 600)) * rect.width,
+                            y: rect.maxY - value / maximum * rect.height)
+            if connected { path.addLine(to: p) } else { path.move(to: p) }; connected = true
+        }
+        return path
+    }
+}
+
+/// Open/closed differs from occlusion: a hidden module still samples at 15s while
+/// the retained Command Centre window is open, and never in menu-bar-only mode.
+struct HealthWindowOpen: NSViewRepresentable {
+    let changed: (Bool) -> Void
+    func makeNSView(context: Context) -> Probe { Probe(changed: changed) }
+    func updateNSView(_ view: Probe, context: Context) { view.changed = changed }
+    static func dismantleNSView(_ view: Probe, coordinator: ()) { view.stop(); view.changed(false) }
+    final class Probe: NSView {
+        var changed: (Bool) -> Void
+        private var observers: [NSObjectProtocol] = []
+        init(changed: @escaping (Bool) -> Void) { self.changed = changed; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow(); stop()
+            guard let window else { changed(false); return }
+            for name in [NSWindow.didUpdateNotification, NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] note in
+                    MainActor.assumeIsolated { self?.changed(note.name != NSWindow.willCloseNotification && window?.isVisible == true) }
+                })
+            }
+            DispatchQueue.main.async { [weak self, weak window] in self?.changed(window?.isVisible == true) }
+        }
+        func stop() { observers.forEach(NotificationCenter.default.removeObserver); observers = [] }
+    }
+}
