@@ -16,6 +16,7 @@ struct AgentBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragWidth: Double?
     @State private var followingTranscript = true
+    @State private var collapsedSessions = Set<String>()
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
     static func speakerCategory(isSpeaking: Bool, agent: String?, last: String = "pulsar") -> String {
@@ -70,20 +71,16 @@ struct AgentBar: View {
         }
         .frame(maxHeight: .infinity)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if expanded { Task { await viewModel.playback.loadSpokenHistory() } }
+        }
     }
 
     private var head: some View {
         VStack(spacing: 6) {
-            if category == "command-centre" {
-                CommandCentreMark(size: 120)
-            } else {
-                PortraitView(voiceName: speakerName,
-                             amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-                             size: 120, voiceColor: color, portraitManager: viewModel.portraitManager,
-                             droneName: category, animated: viewModel.playback.isPlaying)
-                    .clipShape(Circle())
-                    .overlay(Circle().strokeBorder(color, lineWidth: 4))
-            }
+            FaceView(category: category, size: 120,
+                amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
+                portraitManager: viewModel.portraitManager, animated: viewModel.playback.isPlaying)
             Text(speakerName).font(.headline).foregroundStyle(color)
             Text(category == "command-centre" ? "Router" : DroneRegistry.role(for: category))
                 .font(.caption).foregroundStyle(color)
@@ -92,76 +89,107 @@ struct AgentBar: View {
 
     private var transcript: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if viewModel.playback.recentLines.isEmpty {
-                        Text("No spoken lines yet").font(.caption).foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(viewModel.playback.recentLines.reversed())) { line in
-                        HStack(alignment: .top, spacing: 8) {
-                            DroneFace(category: line.category, size: 24)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(DroneRegistry.speaker(for: line.category).name)
-                                    .font(.caption.bold()).foregroundStyle(droneColor(for: line.category))
-                                Text(viewModel.playback.isPlaying && line.id == viewModel.playback.recentLines.first?.id
-                                     ? viewModel.playback.revealedText : line.text)
-                                    .font(.system(size: 13)).textSelection(.enabled)
+            OverlayScrollView {
+                TimelineView(.periodic(from: .now, by: 30)) { clock in
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        Color.clear.frame(height: 1).id("newest")
+                        if viewModel.playback.recentLines.isEmpty {
+                            Text("No spoken lines yet").font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(viewModel.playback.recentLines.enumerated()), id: \.element.id) { index, line in
+                            if SpokenHistory.startsDay(line.timestamp, after: index > 0 ? viewModel.playback.recentLines[index - 1].timestamp : nil) {
+                                HStack {
+                                    Rectangle().frame(height: 1)
+                                    Text(line.timestamp.formatted(date: .abbreviated, time: .omitted)).font(.caption2)
+                                    Rectangle().frame(height: 1)
+                                }.foregroundStyle(.secondary)
                             }
-                        }.id(line.id)
-                    }
-                    Color.clear.frame(height: 1).id("latest")
-                }.padding(12)
+                            HStack(alignment: .top, spacing: 8) {
+                                DroneFace(category: line.category, size: 28)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(DroneRegistry.speaker(for: line.category).name)
+                                            .font(.caption.bold()).foregroundStyle(droneColor(for: line.category))
+                                        Text(SpokenHistory.timeLabel(line.timestamp, now: clock.date))
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Text(viewModel.playback.isPlaying && line.id == viewModel.playback.currentId
+                                         ? viewModel.playback.revealedText : line.text)
+                                        .font(.system(size: 13)).textSelection(.enabled)
+                                }
+                            }.id(line.id)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                    }.padding(12)
+                }
             }
             .background(TranscriptScrollObserver { followingTranscript = false })
             .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { _ in followingTranscript = false })
-            .overlay(alignment: .bottomTrailing) {
-                if !followingTranscript {
-                    Button("Latest") { followingTranscript = true; proxy.scrollTo("latest", anchor: .bottom) }
-                        .buttonStyle(.bordered).controlSize(.mini).padding(8)
-                }
-            }
             .onChange(of: viewModel.playback.recentLines.first?.id) { _, _ in
-                if followingTranscript { proxy.scrollTo("latest", anchor: .bottom) }
+                if followingTranscript { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("newest", anchor: .top) } }
             }
-            .onChange(of: viewModel.playback.revealedText) { _, _ in
-                if viewModel.playback.isPlaying && followingTranscript { proxy.scrollTo("latest", anchor: .bottom) }
-            }
-            .onAppear { proxy.scrollTo("latest", anchor: .bottom) }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: viewModel.playback.recentLines.first?.id)
+            .onAppear { followingTranscript = true; proxy.scrollTo("newest", anchor: .top) }
+            .task { await viewModel.playback.loadSpokenHistory() }
         }.frame(minHeight: 80, maxHeight: .infinity)
     }
 
     private var liveRows: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Live sessions · \(sessions.snapshot.live.count)").font(.caption.bold()).foregroundStyle(.secondary)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(.secondary) }
-                    ForEach(sessions.snapshot.visibleRows) { row in
-                        Button { SessionLink.open(row.openSessionId) } label: {
-                            HStack(alignment: .top, spacing: 8) {
-                                if let drone = row.droneCategory { DroneFace(category: drone, size: 26) }
-                                else { Text(Self.titleEmoji(row.title)).frame(width: 26, height: 26) }
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(row.title).font(.caption.bold()).lineLimit(1)
-                                        Spacer(minLength: 0)
-                                        Circle().fill(stateColor(row)).frame(width: 6, height: 6)
-                                    }
-                                    Text(row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                .padding(.horizontal, 12)
+            OverlayScrollView {
+                TimelineView(.periodic(from: .now, by: 30)) { clock in
+                    VStack(alignment: .leading, spacing: 8) {
+                        if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(.secondary) }
+                        ForEach(sessions.snapshot.rows(collapsed: collapsedSessions)) { row in
+                            let depth = sessions.snapshot.depth(of: row)
+                            let hasChildren = sessions.snapshot.live.contains { $0.parentId == row.id }
+                            HStack(alignment: .center, spacing: 4) {
+                                if hasChildren {
+                                    Button {
+                                        if !collapsedSessions.insert(row.id).inserted { collapsedSessions.remove(row.id) }
+                                    } label: {
+                                        Image(systemName: collapsedSessions.contains(row.id) ? "chevron.right" : "chevron.down")
+                                            .font(.system(size: 9)).frame(width: 12)
+                                    }.buttonStyle(.plain)
+                                        .accessibilityLabel((collapsedSessions.contains(row.id) ? "Expand " : "Collapse ") + row.displayTitle)
+                                }
+                                Button { SessionLink.open(row.openSessionId) } label: {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 28 : 32)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
+                                                Spacer(minLength: 0)
+                                                Circle().fill(stateColor(row)).frame(width: 6, height: 6)
+                                            }
+                                            Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                            Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.tertiary)
+                                        }
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.plain).help("Open session in Pulsar")
+                            }
+                            .overlay(alignment: .leading) {
+                                if depth > 0 {
+                                    Path { path in
+                                        path.move(to: CGPoint(x: -10, y: -8))
+                                        path.addLine(to: CGPoint(x: -10, y: 18))
+                                        path.addLine(to: CGPoint(x: -2, y: 18))
+                                    }.stroke(DesignTokens.border, lineWidth: 1).allowsHitTesting(false)
                                 }
                             }
-                            .padding(.leading, row.parentId == nil ? 0 : 16)
-                            .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                            .help("Open session in Pulsar")
-                            .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity),
+                            .padding(.leading, CGFloat(depth) * 20)
+                            .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                 removal: WorkloadPoof.transition(color: droneColor(for: row.droneCategory), reduceMotion: reduceMotion)))
+                        }
                     }
-                    if sessions.snapshot.overflow > 0 { Text("+\(sessions.snapshot.overflow) more").font(.caption).foregroundStyle(.secondary) }
+                    .padding(.horizontal, 12)
+                    .animation(WorkloadPoof.animation(reduceMotion: reduceMotion), value: sessions.snapshot.visibleRows)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: collapsedSessions)
                 }
-                .animation(WorkloadPoof.animation(reduceMotion: reduceMotion), value: sessions.snapshot.visibleRows)
             }.frame(maxHeight: 300)
-        }.padding(12)
+        }.padding(.vertical, 12)
     }
 
     private var rail: some View {
@@ -169,10 +197,9 @@ struct AgentBar: View {
             DroneFace(category: category, size: 30)
                 .modifier(AgentBarPulse(active: viewModel.playback.isPlaying, reduceMotion: reduceMotion))
             ForEach(sessions.snapshot.rows) { row in
-                Circle().fill(row.droneCategory.map { droneColor(for: $0) } ?? stateColor(row))
-                    .frame(width: 7, height: 7)
+                FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 28 : 32)
                     .modifier(AgentBarPulse(active: sessions.snapshot.live.contains { $0.state == .waiting_on_user }, reduceMotion: reduceMotion))
-                    .help(row.title + ": " + row.status)
+                    .help(row.displayTitle + ": " + row.status)
                     .onTapGesture { SessionLink.open(row.openSessionId) }
             }
             Spacer()
@@ -186,7 +213,7 @@ struct AgentBar: View {
         }
     }
     static func titleEmoji(_ title: String) -> String {
-        title.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || ($0.properties.isEmoji && $0.value > 127) } }).map(String.init) ?? "●"
+        title.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || ($0.properties.isEmoji && $0.value > 127) } }).map(String.init) ?? ""
     }
 }
 
@@ -206,7 +233,7 @@ private struct AgentBarPulse: ViewModifier {
     }
 }
 
-/// Trackpad and mouse-wheel scrollback stop automatic following until Latest is clicked.
+/// Trackpad and mouse-wheel scrollback stop automatic following until the bar is shown again.
 private struct TranscriptScrollObserver: NSViewRepresentable {
     let scrolled: () -> Void
     func makeNSView(context: Context) -> Probe { Probe(scrolled: scrolled) }

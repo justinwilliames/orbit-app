@@ -11,15 +11,17 @@ struct CommandCentreSessionTopology {
         for node in metadata.allNodes + nodes {
             for child in node.children where child.id != node.id { parent[child.id] = node.id }
         }
+        for source in snapshot.sources.values { if let owner = source.parentID { parent[source.id] = owner } }
         let active = snapshot.sources.filter { id, source in
             !source.excludedFromFlow && source.isReadable && source.isActive(now: now)
                 && id != snapshot.seat?.id && id != snapshot.team?.id
         }
+        let seats = Set([snapshot.seat?.id, snapshot.team?.id].compactMap { $0 })
         func owner(of id: String) -> String {
             var current = id, visited: Set<String> = [id]
             var owner = id
             while let ancestor = parent[current], visited.insert(ancestor).inserted {
-                if active[ancestor] != nil { owner = ancestor }
+                if active[ancestor] != nil || seats.contains(ancestor) && snapshot.sources[ancestor]?.isActive(now: now) == true { owner = ancestor }
                 current = ancestor
             }
             return owner

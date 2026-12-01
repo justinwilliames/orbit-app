@@ -255,7 +255,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
                 guard let self else { return }
                 self.seatDebounce?.cancel()
                 self.seatDebounce = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                    do { try await SafeSleep.sleep(nanoseconds: 1_000_000_000) }
                     catch { return }
                     guard let self else { return }
                     self.watchSeatConfig()

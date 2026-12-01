@@ -110,8 +110,9 @@ struct DaemonAPI: Sendable {
         try await get(DaemonSettings.self, url: baseURL.appendingPathComponent("settings"))
     }
 
-    func saveSettings(muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async throws -> SettingsSaveResponse {
+    func saveSettings(voices: String? = nil, muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async throws -> SettingsSaveResponse {
         var body: [String: Any] = [:]
+        if let voices { body["voices"] = voices }
         if let muted { body["muted"] = muted }
         if let expletivesEnabled { body["expletives_enabled"] = expletivesEnabled }
         if let canonEnabled { body["canon_enabled"] = canonEnabled }

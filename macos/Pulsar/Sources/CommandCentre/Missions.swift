@@ -1,0 +1,333 @@
+import Foundation
+
+struct MissionSettings: Equatable, Sendable {
+    var asksLog = "~/.claude/pulsar/asks-log.md"
+    var doneHideHours: Double = 24
+    var parkedDays: Double = 3
+    var prioritisedCap = 5
+    var visibleCap = 15
+
+    static func load(_ defaults: UserDefaults = .standard) -> Self {
+        var value = Self()
+        value.asksLog = defaults.string(forKey: "missions.asksLog") ?? value.asksLog
+        if defaults.object(forKey: "missions.doneHideHours") != nil { value.doneHideHours = max(0, defaults.double(forKey: "missions.doneHideHours")) }
+        if defaults.object(forKey: "missions.parkedDays") != nil { value.parkedDays = max(0, defaults.double(forKey: "missions.parkedDays")) }
+        if defaults.object(forKey: "missions.prioritisedCap") != nil { value.prioritisedCap = max(0, defaults.integer(forKey: "missions.prioritisedCap")) }
+        if defaults.object(forKey: "missions.visibleCap") != nil { value.visibleCap = max(0, defaults.integer(forKey: "missions.visibleCap")) }
+        return value
+    }
+}
+
+struct MissionAsk: Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var words = ""
+    var createdAt: Date
+    var updatedAt: Date
+    var status: String
+    var ownerID: String?
+    var ownerTitle: String?
+    var sessions: [String] = []
+    var section = ""
+    var lastUpdate = ""
+    var question: String?
+    var needsSince: Date?
+    var links: [String] = []
+    var doneAt: Date?
+    var priority: Double?
+    var excluded = false
+    var statusLine: String { lastUpdate.isEmpty ? status : lastUpdate }
+}
+
+enum MissionColumn: String, CaseIterable, Sendable {
+    case waiting = "Waiting on you", active = "Active", prioritised = "Prioritised", done = "Done", parked = "Parked"
+}
+
+struct Mission: Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var history: [MissionAsk]
+    var column: MissionColumn
+    var liveSessions: [LiveSession] = []
+    /// The open row's ask when any row waits on the user (e.g. "Waiting on you: yes to upload").
+    var waitingOn: String? = nil
+    var latest: MissionAsk { history.last! }
+    var summary: String {
+        if let waitingOn { return waitingOn }
+        if let question = latest.question { return question }
+        if column == .active, latest.lastUpdate.isEmpty,
+           let current = liveSessions.max(by: { $0.lastActivityAt < $1.lastActivityAt }),
+           !current.status.isEmpty, current.status != "Ready" { return current.status }
+        return latest.statusLine
+    }
+    var sessionIDs: Set<String> { Set(history.flatMap { $0.sessions + [$0.ownerID].compactMap { $0 } }) }
+    var priority: Double { latest.priority ?? .greatestFiniteMagnitude }
+    static func trimmed(_ text: String, limit: Int = 180) -> String {
+        let words = text.split(whereSeparator: \.isWhitespace)
+        var result = ""
+        for word in words {
+            let next = result.isEmpty ? String(word) : result + " " + word
+            if next.count > limit { return (result.isEmpty ? String(word) : result) + "…" }
+            result = next
+        }
+        return result
+    }
+}
+
+struct MissionBoard: Equatable, Sendable {
+    var missions: [Mission] = []
+    var settings = MissionSettings()
+    var source: String?
+    var error: String?
+    var now = Date.distantPast
+
+    func cards(_ column: MissionColumn, showDone: Bool = false) -> [Mission] {
+        let rows = missions.filter { $0.column == column }
+        if column == .waiting || column == .active || column == .parked { return rows }
+        if column == .done && showDone { return rows }
+        let protectedCount = missions.filter { $0.column == .waiting || $0.column == .active }.count
+        let budget = max(0, settings.visibleCap - protectedCount)
+        if column == .prioritised { return Array(rows.prefix(min(settings.prioritisedCap, budget))) }
+        let priorityCount = cards(.prioritised).count
+        return Array(rows.filter { now.timeIntervalSince($0.latest.doneAt ?? $0.latest.updatedAt) < settings.doneHideHours * 3600 }
+            .prefix(max(0, budget - priorityCount)))
+    }
+    var visible: [Mission] { [MissionColumn.waiting, .active, .prioritised, .done].flatMap { cards($0) } }
+}
+
+enum MissionParser {
+    static func clean(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"[*`_~]"#, with: "", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+    static func date(_ value: Any?) -> Date? {
+        if let number = value as? NSNumber {
+            let seconds = number.doubleValue
+            return Date(timeIntervalSince1970: seconds > 10_000_000_000 ? seconds / 1000 : seconds)
+        }
+        guard let text = value as? String else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return iso.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    }
+    static func json(_ data: Data, fallbackDate: Date) throws -> [MissionAsk] {
+        let raw = try JSONSerialization.jsonObject(with: data)
+        guard let root = raw as? [String: Any], let asks = root["asks"] as? [[String: Any]] else {
+            throw NSError(domain: "Missions", code: 1, userInfo: [NSLocalizedDescriptionKey: "The asks file has no asks array."])
+        }
+        return asks.enumerated().compactMap { index, row in
+            let title = SessionTitle.plain(clean(row["title"] as? String ?? row["words"] as? String ?? ""))
+            guard !title.isEmpty else { return nil }
+            let owner = row["owner"] as? [String: Any] ?? [:]
+            let needs = row["needsUser"] as? [String: Any]
+            let update = row["lastUpdate"] as? [String: Any]
+            let sessions = (row["sessions"] as? [Any] ?? []).compactMap { value -> String? in
+                if let id = value as? String { return id }
+                let object = value as? [String: Any]
+                return object?["sessionId"] as? String ?? object?["id"] as? String
+            }
+            return MissionAsk(id: row["id"] as? String ?? "ask-\(index)", title: title,
+                words: row["words"] as? String ?? "", createdAt: date(row["createdAt"]) ?? fallbackDate,
+                updatedAt: date(row["updatedAt"]) ?? date(update?["at"]) ?? date(row["createdAt"]) ?? fallbackDate,
+                status: clean((row["status"] as? String ?? "").replacingOccurrences(of: "_", with: " ")), ownerID: owner["sessionId"] as? String,
+                ownerTitle: owner["title"] as? String, sessions: sessions, section: row["section"] as? String ?? "",
+                lastUpdate: clean(row["lastUpdate"] as? String ?? update?["text"] as? String ?? ""),
+                question: needs.map { $0["question"] as? String ?? "Waiting for your input" }, needsSince: date(needs?["since"]),
+                links: (row["links"] as? [Any] ?? []).compactMap { ($0 as? String) ?? ($0 as? [String: Any])?["url"] as? String },
+                doneAt: date(row["doneAt"]), priority: (row["priority"] as? NSNumber)?.doubleValue,
+                excluded: ScheduledRun.routine(in: row) != nil || row["isFixture"] as? Bool == true || row["isTest"] as? Bool == true)
+        }
+    }
+
+    static func logDate(_ text: String, relativeTo now: Date) -> Date? {
+        if let iso = date(text) { return iso }
+        // Running logs sometimes intentionally redact the final minute digit as “x”.
+        let text = clean(text).replacingOccurrences(of: "x", with: "0")
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let calendar = Calendar.current
+        let year = calendar.component(.year, from: now)
+        for format in ["yyyy d MMM HH:mm", "yyyy d MMM H:mm", "yyyy d MMM", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+            formatter.dateFormat = format
+            let hasYear = text.range(of: #"^\d{4}-"#, options: .regularExpression) != nil
+            if let date = formatter.date(from: hasYear ? text : "\(year) " + text) {
+                return date.timeIntervalSince(now) > 86400 ? calendar.date(byAdding: .year, value: -1, to: date) : date
+            }
+        }
+        return nil
+    }
+
+    static func markdown(_ text: String, fallbackDate: Date) -> [MissionAsk] {
+        var section = "", rows: [MissionAsk] = []
+        for (index, raw) in text.components(separatedBy: .newlines).enumerated() {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("## ") { section = clean(String(line.dropFirst(3))); continue }
+            guard !section.lowercased().hasPrefix("timeline"), line.hasPrefix("|"), line.hasSuffix("|") else { continue }
+            let cells = line.dropFirst().dropLast().components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard cells.count == 2 || cells.count == 4,
+                  !cells.allSatisfy({ $0.range(of: #"^[\s:-]*$"#, options: .regularExpression) != nil }) else { continue }
+            let ask = clean(cells[cells.count == 4 ? 1 : 0])
+            guard !ask.isEmpty, !["ask", "date"].contains(ask.lowercased()) else { continue }
+            let status = clean(cells.last ?? "")
+            let owner = cells.count == 4 ? clean(cells[2]) : ""
+            let ownerID = cells.count == 4 ? cells[2].range(of: #"(?:local_[\w-]+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,})"#, options: .regularExpression).map { String(cells[2][$0]) } : nil
+            let timestamp = cells.count == 4 ? logDate(cells[0], relativeTo: fallbackDate) ?? fallbackDate : fallbackDate
+            rows.append(MissionAsk(id: "log-\(index)", title: ask, createdAt: timestamp, updatedAt: timestamp,
+                status: status, ownerID: ownerID, ownerTitle: owner.isEmpty ? nil : owner, section: section,
+                lastUpdate: status.isEmpty ? section : status))
+        }
+        return rows
+    }
+}
+
+struct MissionReader: Sendable {
+    var home = FileManager.default.homeDirectoryForCurrentUser
+    func read(settings: MissionSettings, now: Date = Date()) -> MissionBoard {
+        let json = home.appendingPathComponent(".claude/pulsar/asks.json")
+        let configured = settings.asksLog.hasPrefix("~/")
+            ? home.appendingPathComponent(String(settings.asksLog.dropFirst(2)))
+            : URL(fileURLWithPath: settings.asksLog)
+        let candidates = [json, configured, home.appendingPathComponent(".claude/handovers/asks-log.md")]
+        guard let url = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
+            return MissionBoard(settings: settings, now: now)
+        }
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? now
+        do {
+            let data = try Data(contentsOf: url)
+            let asks = try url == json ? MissionParser.json(data, fallbackDate: modified)
+                : MissionParser.markdown(String(decoding: data, as: UTF8.self), fallbackDate: modified)
+            return MissionBoard(missions: MissionEngine.group(asks), settings: settings, source: url.path, now: now)
+        } catch {
+            return MissionBoard(settings: settings, source: url.path, error: error.localizedDescription, now: now)
+        }
+    }
+}
+
+enum MissionEngine {
+    private static let stopWords: Set<String> = ["a", "an", "the", "to", "of", "for", "and", "in", "on", "with", "please", "can", "you", "we", "i", "my", "our", "your", "this", "that"]
+    static func significant(_ text: String) -> [String] {
+        MissionParser.clean(text).lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty && !stopWords.contains($0) }
+    }
+    static func topic(_ text: String) -> String {
+        let clean = MissionParser.clean(text)
+        let cuts = [":", " — ", " -> "].compactMap { clean.range(of: $0)?.lowerBound }
+        if let cut = cuts.min(), cut > clean.startIndex { return String(clean[..<cut]).trimmingCharacters(in: .whitespaces) }
+        let words = clean.split(separator: " ")
+        var count = 0, end = 0
+        for (index, word) in words.enumerated() {
+            if !significant(String(word)).isEmpty { count += 1 }
+            end = index + 1
+            if count == 5 { break }
+        }
+        return words.prefix(end).joined(separator: " ")
+    }
+    static func excludedText(_ text: String) -> Bool {
+        let value = MissionParser.clean(text).lowercased()
+        return value.range(of: #"\b(scheduled[ -]task|scheduled[ -]run|fixture|test[ -]row|test[ -]session|retired[ -]seat)\b"#, options: .regularExpression) != nil
+            || ["orchestrator", "command centre", "command center"].contains(significant(value).joined(separator: " "))
+    }
+    static func group(_ asks: [MissionAsk]) -> [Mission] {
+        var groups: [[MissionAsk]] = []
+        // A row owned by a seat (e.g. the Orchestrator) is still the user's work; only rows that ARE
+        // scheduled runs, fixtures or retired seats are left out.
+        for ask in asks where !ask.excluded && !excludedText(ask.title) {
+            let phrase = topic(ask.title), words = Set(significant(phrase))
+            let matches = groups.indices.filter { index in
+                groups[index].contains { row in
+                    let other = Set(significant(topic(row.title)))
+                    let sameOwner = (ask.ownerID != nil && ask.ownerID == row.ownerID)
+                        || (ask.ownerTitle?.isEmpty == false && ask.ownerTitle == row.ownerTitle)
+                    let overlap = Double(words.intersection(other).count) / Double(max(1, max(words.count, other.count)))
+                    return (!words.isEmpty && significant(phrase) == significant(topic(row.title)))
+                        || (sameOwner && overlap >= 0.6)
+                }
+            }
+            if let first = matches.first {
+                groups[first].append(ask)
+                for index in matches.dropFirst().reversed() { groups[first] += groups.remove(at: index) }
+            } else { groups.append([ask]) }
+        }
+        return groups.map { rows in
+            let ordered = rows.enumerated().sorted { $0.element.updatedAt == $1.element.updatedAt ? $0.offset < $1.offset : $0.element.updatedAt < $1.element.updatedAt }.map(\.element)
+            let titles = rows.map { topic($0.title) }
+            let title = titles.min { $0.count == $1.count ? $0 < $1 : $0.count < $1.count }!
+            let identity = rows.min { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }!.id
+            return Mission(id: "mission:" + identity, title: title, history: ordered, column: .prioritised)
+        }
+    }
+    static func waiting(_ text: String) -> Bool {
+        let value = text.lowercased()
+        return ["your call", "your yes", "needs your test", "waiting on you", "waiting for you"].contains { value.contains($0) }
+            || value.range(of: #"\bapprove\b"#, options: .regularExpression) != nil
+            || value.range(of: #"waiting on (?!a slot\b|slot\b|an agent\b|agent\b|session\b|build\b|ci\b)\S+"#, options: .regularExpression) != nil
+    }
+    static func reconcile(_ source: MissionBoard, live: LiveSessionsSnapshot, excludedIDs: Set<String> = [], now: Date = Date()) -> MissionBoard {
+        func alias(_ id: String) -> String { id.hasPrefix("local_") ? String(id.dropFirst(6)) : id }
+        let excluded = Set(excludedIDs.map(alias)).union(live.sessions.filter(\.isExcluded).flatMap { [$0.id, $0.cliSessionId].compactMap { $0 }.map(alias) })
+        let excludedTitles = Set(live.sessions.filter(\.isExcluded).map { MissionParser.clean($0.title).lowercased() }.filter { !$0.isEmpty })
+        var result = source
+        result.now = now
+        result.missions = source.missions.compactMap { value in
+            var mission = value
+            // Re-filter individual rows before regrouping on the next source refresh.
+            // Rows owned by a seat (the Orchestrator, a retired seat) are the user's work and stay.
+            // Rows owned by a scheduled run (an excluded session that is not a seat) are routine
+            // output and leave.
+            let seats = Set(excludedIDs.map(alias))
+            let routine = live.sessions.filter { $0.isExcluded && !([$0.id, $0.cliSessionId].compactMap { $0 }.map(alias).contains { seats.contains($0) }) }
+            let routineIDs = Set(routine.flatMap { [$0.id, $0.cliSessionId].compactMap { $0 }.map(alias) })
+            let routineTitles = Set(routine.map { MissionParser.clean($0.title).lowercased() }.filter { !$0.isEmpty })
+            _ = excluded; _ = excludedTitles
+            mission.history = mission.history.filter { row in
+                let refs = [row.ownerID].compactMap { $0 } + row.sessions
+                let titleRoutine = row.ownerTitle.map { routineTitles.contains(MissionParser.clean($0).lowercased()) } ?? false
+                return !titleRoutine && !refs.contains { routineIDs.contains(alias($0)) }
+            }
+            guard !mission.history.isEmpty else { return nil }
+            let ids = Set(mission.sessionIDs.map(alias))
+            let titles = Set(mission.history.compactMap(\.ownerTitle).map { MissionParser.clean($0).lowercased() })
+            let owners = live.sessions.filter { !$0.isExcluded }.filter { row in
+                ids.contains(alias(row.id)) || row.cliSessionId.map { ids.contains(alias($0)) } == true
+                    || titles.contains(MissionParser.clean(row.title).lowercased())
+            }
+            var linkedIDs = Set(owners.map(\.id))
+            // Follow descendants as well as the owner, including nested sub-agents.
+            for _ in 0..<live.sessions.count {
+                let children = live.sessions.filter { $0.parentId.map { linkedIDs.contains($0) } == true }
+                let previous = linkedIDs.count
+                linkedIDs.formUnion(children.map(\.id))
+                if previous == linkedIDs.count { break }
+            }
+            mission.liveSessions = live.sessions.filter { linkedIDs.contains($0.id) && $0.isLive(at: now) }.sorted { $0.id < $1.id }
+            let latest = mission.latest
+            let status = latest.status.lowercased(), line = latest.statusLine.lowercased(), section = latest.section.lowercased()
+            let state = status + " " + line + " " + section
+            func isDone(_ row: MissionAsk) -> Bool {
+                [row.status, row.statusLine, row.section].map { $0.lowercased() }
+                    .contains { value in ["done", "merged", "shipped", "landed"].contains { value.hasPrefix($0) } }
+            }
+            // Any still-open row that waits on the user puts the whole mission in Waiting on you,
+            // and that row becomes the card's line, even when a later row is merely queued.
+            let waitingRow = mission.history.last { row in
+                row.question != nil || (!isDone(row) && waiting(row.status + " " + row.statusLine + " " + row.section))
+            }
+            mission.waitingOn = waitingRow.map { $0.question ?? $0.status }
+            if waitingRow != nil { mission.column = .waiting }
+            else if [status, line, section].contains(where: { value in ["done", "merged", "shipped", "landed"].contains { value.hasPrefix($0) } }) { mission.column = .done }
+            else if !mission.liveSessions.isEmpty { mission.column = .active }
+            else if now.timeIntervalSince(latest.updatedAt) >= source.settings.parkedDays * 86400
+                || ["decided against", "deferred", "parked"].contains(where: { state.contains($0) }) { mission.column = .parked }
+            else if ["in progress", "in build", "running"].contains(where: { state.contains($0) })
+                || mission.history.contains(where: { !isDone($0) && $0.status.lowercased().hasPrefix("active") }) { mission.column = .active }
+            else { mission.column = .prioritised }
+            return mission
+        }.sorted {
+            if $0.column == .prioritised && $1.column == .prioritised && $0.priority != $1.priority { return $0.priority < $1.priority }
+            if $0.latest.updatedAt != $1.latest.updatedAt { return $0.latest.updatedAt > $1.latest.updatedAt }
+            return $0.id < $1.id
+        }
+        return result
+    }
+}

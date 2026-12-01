@@ -98,7 +98,7 @@ final class LiveSessionsTests: XCTestCase {
         await engine.refresh(now: now)
         var snapshot = await engine.snapshot(now: now)
         XCTAssertEqual(snapshot.live.count, 1)
-        snapshot = await engine.snapshot(now: now.addingTimeInterval(120.01))
+        snapshot = await engine.snapshot(now: now.addingTimeInterval(600.01))
         XCTAssertTrue(snapshot.live.isEmpty)
         await engine.hook("Stop", body: ["session_id": writer.cli], now: now.addingTimeInterval(1))
         snapshot = await engine.snapshot(now: now.addingTimeInterval(1))
@@ -111,20 +111,22 @@ final class LiveSessionsTests: XCTestCase {
         snapshot = await engine.snapshot(now: now.addingTimeInterval(3))
         XCTAssertEqual(snapshot.live.first?.state, .waiting_on_user)
         try writer.metadata(scheduled: true, now: now)
-        await engine.refresh(now: now)
-        snapshot = await engine.snapshot(now: now)
+        await engine.refresh(now: now.addingTimeInterval(3))
+        snapshot = await engine.snapshot(now: now.addingTimeInterval(3))
         XCTAssertTrue(snapshot.live.isEmpty)
         try writer.metadata(now: now)
         try writer.write(["commandCentreSessionId": writer.desktop], to: writer.home.appendingPathComponent(".claude/command-centre.json"))
-        await engine.refresh(now: now)
-        snapshot = await engine.snapshot(now: now)
-        XCTAssertTrue(snapshot.live.isEmpty)
+        await engine.refresh(now: now.addingTimeInterval(3))
+        snapshot = await engine.snapshot(now: now.addingTimeInterval(3))
+        XCTAssertEqual(snapshot.live.count, 1)
         await engine.stop()
     }
 
     func testIdleDeadlinePublishesRemovalWithoutPolling() async throws {
         let writer = Writer(); defer { writer.clean() }
-        try writer.append(tool: "Read", now: Date().addingTimeInterval(-119.7))
+        let activity = Date().addingTimeInterval(-599.7)
+        try writer.append(tool: "Read", now: activity)
+        try FileManager.default.setAttributes([.modificationDate: activity], ofItemAtPath: writer.transcript.path)
         let engine = LiveSessions(home: writer.home)
         await engine.start()
         let initial = await engine.snapshot()
@@ -266,13 +268,13 @@ final class LiveSessionsTests: XCTestCase {
         XCTAssertEqual(SessionStatusSentence.make(tool: nil, assistant: String(repeating: "x", count: 90)).count, 80)
     }
 
-    func testJSONShapeTwelveRowCapAndSharedFlowMembership() throws {
+    func testJSONShapeAllLiveRowsAndSharedFlowMembership() throws {
         let now = Date()
         let rows = (0..<15).map { index in LiveSession(id: UUID().uuidString, title: "Session \(index)",
             state: .thinking, startedAt: now, lastActivityAt: now, live: true) }
         let snapshot = LiveSessionsSnapshot(sessions: rows)
-        XCTAssertEqual(snapshot.visibleRows.count, 12)
-        XCTAssertEqual(snapshot.overflow, 3)
+        XCTAssertEqual(snapshot.visibleRows.count, 15)
+        XCTAssertEqual(snapshot.overflow, 0)
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(snapshot.json().utf8)) as? [String: Any])
         let sessions = try XCTUnwrap(raw["sessions"] as? [[String: Any]])
         XCTAssertEqual(sessions.count, 15)
@@ -288,7 +290,7 @@ final class LiveSessionsTests: XCTestCase {
         XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: true, agent: "atlas"), "atlas")
         XCTAssertEqual(AgentBar.speakerCategory(isSpeaking: false, agent: "atlas"), "pulsar")
         XCTAssertEqual(AgentBar.titleEmoji("🛠 Build project"), "🛠")
-        XCTAssertEqual(AgentBar.titleEmoji("Session 123"), "●")
+        XCTAssertEqual(AgentBar.titleEmoji("Session 123"), "")
         XCTAssertEqual(AgentBar.clampedWidth(1), 260)
         XCTAssertEqual(AgentBar.clampedWidth(999), 420)
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")

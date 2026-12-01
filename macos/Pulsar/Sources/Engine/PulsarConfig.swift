@@ -6,6 +6,30 @@ import Foundation
 ///
 /// Thread-safe: all mutations go through an NSLock. Call `reload()` after
 /// writing config.json to pick up new values without restarting the app.
+enum VoiceScope: String, CaseIterable, Sendable {
+    case all, orchestrator, mute
+    var label: String {
+        switch self {
+        case .all: return "All sessions (default)"
+        case .orchestrator: return "Orchestrator only"
+        case .mute: return "Mute"
+        }
+    }
+    func allows(sessionRef: String?, orchestratorRef: String?) -> Bool {
+        func normalize(_ value: String?) -> String? {
+            guard let value, !value.isEmpty else { return nil }
+            return value.hasPrefix("local_") ? String(value.dropFirst(6)) : value
+        }
+        switch self {
+        case .all: return true
+        case .mute: return false
+        case .orchestrator:
+            guard let seat = normalize(orchestratorRef) else { return false }
+            return normalize(sessionRef) == seat
+        }
+    }
+}
+
 final class PulsarConfig: @unchecked Sendable {
     static let shared = PulsarConfig()
 
@@ -94,9 +118,13 @@ final class PulsarConfig: @unchecked Sendable {
 
     // MARK: - Config values
 
+    var voiceScope: VoiceScope {
+        VoiceScope(rawValue: lock.withLock { _config["PULSAR_VOICES"] } ?? "all") ?? .all
+    }
+
     var isMuted: Bool {
         let val = lock.withLock { _config["PULSAR_MUTED"] } ?? "0"
-        return ["1", "true", "yes", "on"].contains(val.lowercased())
+        return voiceScope == .mute || ["1", "true", "yes", "on"].contains(val.lowercased())
     }
 
     /// Whether Potty Mouth mode is on. Default OFF (Polite). When ON, canon

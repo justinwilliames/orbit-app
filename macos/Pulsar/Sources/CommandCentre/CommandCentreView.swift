@@ -142,7 +142,7 @@ struct CommandCentreView: View {
             // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses
             // for flexible SwiftUI content and clipped the tabs.
             navigation: AnyView(SegmentedNav(selection: $selection.tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Missions", store.snapshot.needsSessionCount), (.commandCentre, "Command Centre", 0)
+                (.chief, "Orchestrator", 0), (.programs, "Missions", store.missions.cards(.waiting).count), (.commandCentre, "Command Centre", 0)
             ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
         .background {
             Group {
@@ -201,12 +201,14 @@ struct CommandCentreView: View {
         }
         .onChange(of: compactDetail) { _, _ in transferFocus() }
         .environment(viewModel)
-        .task {
+        .task(id: true) {
             let status = await setup.recheck(slack: slack)
             if status.requiredDone { onboardingComplete = true }
             onboardingChecked = true
-            while !onboardingComplete && !onboardingSkipped && !Task.isCancelled {
-                do { try await SafeSleep.sleep(.seconds(3)) } catch { return }
+        }
+        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
+            guard !onboardingComplete && !onboardingSkipped else { return }
+            Task {
                 let status = await setup.recheck(slack: slack)
                 if status.requiredDone { onboardingComplete = true }
             }
@@ -235,11 +237,13 @@ struct CommandCentreView: View {
 
 
     private func openMission(_ node: AgentNode) {
+        guard let mission = store.missions.missions.first(where: { mission in
+            mission.sessionIDs.contains(where: { node.matches(sessionRef: $0) })
+                || mission.history.contains { $0.ownerTitle == node.title }
+        }) else { SessionLink.open(node); return }
         tab = .programs
-        let columns = ProgramsBoard.columns(snapshot: store.snapshot, tucked: store.isTucked)
-        let cards = columns.first { $0.contains { $0.node.id == node.id } } ?? []
-        let item = cards.first { $0.node.id == node.id } ?? WorkloadCardItem(node: node)
-        workload.open(item, in: cards.isEmpty ? [item] : cards)
+        let cards = store.missions.missions.filter { $0.column == mission.column }.map { WorkloadCardItem.mission($0) }
+        workload.open(.mission(mission), in: cards)
     }
 
     private var slackDivider: some View {
@@ -392,46 +396,9 @@ struct StatePill: View {
     }
 }
 
-struct DroneFace: View {
-    let category: String
-    let size: CGFloat
-    static func portraitResourceName(for category: String) -> String? {
-        guard let category = SeatMarkIdentity(category: category).portraitCategory else { return nil }
-        return DroneRegistry.speaker(for: category).portraitAsset
-    }
-    private var faceImage: NSImage? {
-        guard let name = Self.portraitResourceName(for: category) else { return nil }
-        return NSImage(named: name) ?? Bundle.module.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
-    }
-    var body: some View {
-        Group {
-            if SeatMarkIdentity(category: category) == .commandCentre {
-                CommandCentreMark(size: size)
-            } else {
-                portrait
-            }
-        }
-    }
-    private var cornerRadius: CGFloat {
-        SeatMarkIdentity(category: category).portraitCategory?.lowercased() == "pulsar"
-            ? DesignTokens.Radius.large : size * DesignTokens.Layout.faceRadiusRatio
-    }
-    private var portrait: some View {
-        Group {
-            if let img = faceImage {
-                Image(nsImage: img).resizable().interpolation(.high).scaledToFit()
-            } else {
-                Circle().fill(droneColor(for: category))
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(droneColor(for: category), lineWidth: 5)
-            .shadow(color: droneColor(for: category).opacity(0.22), radius: 6))
-        .help("\(DroneRegistry.speaker(for: category).name) · \(droneRole(for: category))")
-    }
-}
+// Compatibility name; every head uses the shared face geometry.
+typealias DroneFace = FaceView
+
 
 /// Visible agents roll up from the session and its descendants.
 struct AgentChips: View {
@@ -569,7 +536,7 @@ struct AgentRow: View {
             AgentCard(drone: node.agents.first, emphasis: node.state == .running) {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     HStack(spacing: DesignTokens.Space.sm) {
-                        Text(node.title).pulsarText(.title).lineLimit(1)
+                        Text(SessionTitle.plain(node.title)).pulsarText(.title).lineLimit(1)
                         RunCount(node: node)
                         if let r = node.region {
                             Text(r).pulsarText(.label)
@@ -600,7 +567,7 @@ struct AgentRow: View {
 // MARK: - Window
 
 @MainActor
-final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuItemValidation {
+final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuItemValidation, WindowPresenting {
     private var window: NSWindow?
     private let store: AgentMapStore
     private let viewModel: DashboardViewModel
@@ -626,6 +593,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     }
 
     func show(activate: Bool = true) {
+        guard activate else { preload(); return }
         if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
             AppLedger.panel(surface: "slack", visible: true)
         }
@@ -636,22 +604,15 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         NSApp.setActivationPolicy(.regular)
         store.windowOpened()
         Task { await setup.recheck(slack: slack) }
-        window.orderFrontRegardless()
+        UserWindowPresentation.show(window, activate: false)
         NotificationCenter.default.post(name: CommandCentreView.windowOpened, object: nil)
-        guard activate else { return }
         // The policy change only takes effect on the next run-loop pass; activating
         // in the same pass leaves the window behind whatever app was frontmost
-        // (seen with the menu-bar button). So bring it forward on the next tick,
-        // and once more shortly after in case the first pass was still too early.
+        // (seen with the menu-bar button). Bring it forward on the next tick.
+        // The deferred request is cancelled when the window has been closed.
         DispatchQueue.main.async {
-            NSApp.activate()
-            window.makeKeyAndOrderFront(nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                if !window.isKeyWindow {
-                    NSApp.activate()
-                    window.makeKeyAndOrderFront(nil)
-                }
-            }
+            guard window.isVisible else { return }
+            UserWindowPresentation.show(window)
         }
     }
 

@@ -157,16 +157,6 @@ struct CommandCentreSwarmLayout {
     }
 }
 
-/// Resolve portrait assets once, outside the animation tick.
-enum CommandCentreDronePortraits {
-    static let images: [String: Image] = Dictionary(uniqueKeysWithValues: DroneRegistry.categories.compactMap { category in
-        guard let name = DroneFace.portraitResourceName(for: category),
-              let url = Bundle.module.url(forResource: name, withExtension: "png"),
-              let image = NSImage(contentsOf: url) else { return nil }
-        return (category, Image(nsImage: image))
-    })
-}
-
 struct CommandCentreTrafficLayout {
     struct Comet {
         let event: CommandCentrePlayback.Event
@@ -207,26 +197,6 @@ enum CommandCentreActivityRenderer {
     }
     static func draw(context: inout GraphicsContext, geometry: CommandCentreGeometry, swarm: CommandCentreSwarmLayout,
                      traffic: CommandCentreTrafficLayout, time: TimeInterval, reduceMotion: Bool) {
-        for sprite in swarm.sprites {
-            let opacity = sprite.opacity(at: time, reduceMotion: reduceMotion)
-            guard opacity > 0 else { continue }
-            let point = sprite.position(at: time, reduceMotion: reduceMotion)
-            let diameter = sprite.diameter
-            let frame = CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2, width: diameter, height: diameter)
-            var portrait = context
-            portrait.opacity = opacity
-            let color = sprite.flight.drone.category.map { DroneRegistry.droneColor(for: $0) } ?? DesignTokens.accent
-            let outline = Path(roundedRect: frame, cornerRadius: diameter * DesignTokens.Layout.faceRadiusRatio)
-            portrait.clip(to: outline)
-            let image = sprite.flight.drone.category.flatMap { CommandCentreDronePortraits.images[$0] } ?? Image(systemName: "terminal.fill")
-            portrait.draw(image, in: frame)
-            var rim = context
-            rim.opacity = opacity
-            var glow = rim
-            glow.addFilter(.blur(radius: 4))
-            glow.stroke(outline, with: .color(color.opacity(0.22)), lineWidth: 7)
-            rim.stroke(Path(roundedRect: frame.insetBy(dx: 2.5, dy: 2.5), cornerRadius: max(0, diameter * DesignTokens.Layout.faceRadiusRatio - 2.5)), with: .color(color), lineWidth: 5)
-        }
         for badge in swarm.badges {
             context.draw(Text("+\(badge.count)").font(.system(size: 11, weight: .semibold)).foregroundColor(DesignTokens.textPrimary), at: badge.point)
         }

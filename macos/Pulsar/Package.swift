@@ -162,14 +162,16 @@ let package = Package(
                               // from the .app bundle's Frameworks dir.
                               "-Xlinker", "-rpath",
                               "-Xlinker", "@executable_path/../Frameworks"])
-            ]
+            ],
+            plugins: [.plugin(name: "SourcePolicyPlugin")]
         ),
+        .plugin(name: "SourcePolicyPlugin", capability: .buildTool(), path: "Plugins/SourcePolicyPlugin"),
         .testTarget(
             name: "PulsarTests",
             dependencies: ["Pulsar"],
             path: "Tests",
-            exclude: ["DroneLifecycleTests.swift"],
-            sources: ["CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift"],
+            exclude: ["DroneLifecycleTests.swift", "Fixtures"],
+            sources: ["OffscreenTestWindow.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

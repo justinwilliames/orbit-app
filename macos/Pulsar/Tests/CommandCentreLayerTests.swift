@@ -437,10 +437,10 @@ extension CommandCentreLayerTests {
                 .init(id: "old", timestamp: now.addingTimeInterval(-600), kind: .out, partyID: "old", summary: "")])
         var topology = CommandCentreSessionTopology(snapshot: flow, metadata: metadata, now: now)
         XCTAssertEqual(topology.targets.map(\.id), ["root"])
-        XCTAssertEqual(topology.children["root"]?.map(\.id), ["recent", "running"])
+        XCTAssertEqual(topology.children["root"]?.map(\.id), ["recent", "running", "tucked"])
         flow.sources["root"]?.isArchived = true
         topology = CommandCentreSessionTopology(snapshot: flow, metadata: metadata, now: now)
-        XCTAssertEqual(topology.targets.map(\.id), ["recent", "running"])
+        XCTAssertEqual(topology.targets.map(\.id), ["recent", "running", "tucked"])
     }
 }
 
@@ -644,14 +644,15 @@ extension CommandCentreLayerTests {
         for id in ["older", "newest"] {
             try fixture.record(id, values: ["isRunning": true, "scheduledTaskId": "routine", "createdAt": id == "older" ? 1 : 2])
         }
+        try fixture.record("continued", values: ["isRunning": true, "scheduledRunContinued": true])
         try fixture.transcript("seat", lines: CommandCentreDiskFixture.send("run", to: "local_newest"))
         let snapshot = await RoutingFlowReader(home: fixture.home, minimumPollInterval: 0).read()
         XCTAssertTrue(snapshot.targets.isEmpty)
         XCTAssertTrue(snapshot.hops.isEmpty)
         var metadata = AgentMapSnapshot()
         metadata.drones = [Drone(id: "routine-drone", category: "nova", sessionID: "local_newest")]
-        XCTAssertTrue(snapshot.includingDrones(metadata).targets.isEmpty)
-        XCTAssertTrue(CommandCentreSessionTopology(snapshot: snapshot, metadata: metadata).targets.isEmpty)
+        XCTAssertEqual(snapshot.includingDrones(metadata).targets.count, 0)
+        XCTAssertEqual(CommandCentreSessionTopology(snapshot: snapshot, metadata: metadata).targets.count, 0)
     }
 
     func testActivityRequiresRunningOrOwnRecordOrTranscriptWithinTenMinutes() async throws {
@@ -756,7 +757,7 @@ extension CommandCentreLayerTests {
         try Data("{}\n".utf8).write(to: projects.appendingPathComponent("cli-quiet.jsonl"))
         try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: projects.appendingPathComponent("cli-quiet.jsonl").path)
         let snapshot = await RoutingFlowReader(home: home, minimumPollInterval: 0).read()
-        XCTAssertEqual(snapshot.targets.map(\.id), ["local_live"], "live transcript counts once; stale and scheduled do not")
+        XCTAssertEqual(snapshot.targets.map(\.id), ["local_live"], "live transcripts count once; scheduled runs and stale sessions stay hidden")
         XCTAssertEqual(snapshot.targets.first?.status, "Working")
     }
 }

@@ -216,7 +216,7 @@ enum DaemonAuth {
     private static var chiefOfStaffSessionId: String?
     private static var speechDropCounts: [String: Int] = [:]
 
-    static func speechDropSource(sessionRef: String?, source: String?) -> String? {
+    static func speechDropSource(sessionRef: String?, source: String?, scope: VoiceScope = PulsarConfig.shared.voiceScope) -> String? {
         commandCentreLock.lock()
         defer { commandCentreLock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
@@ -232,10 +232,8 @@ enum DaemonAuth {
                 chiefOfStaffSessionId = (body["chiefOfStaffSessionId"] as? String).flatMap(normalizedSeatRef)
             }
         }
-        // Fresh installs must still speak until the Orchestrator seat is configured.
-        guard let seat = chiefOfStaffSessionId else { return nil }
         let ref = sessionRef.flatMap(normalizedSeatRef)
-        guard ref != seat else { return nil }
+        guard !scope.allows(sessionRef: ref, orchestratorRef: chiefOfStaffSessionId) else { return nil }
         var label = ref == nil ? "no-ref" : ref == commandCentreSessionId ? "command-centre" : "session"
         if let source, !source.isEmpty, source.count <= 32,
            source.allSatisfy({ $0.isASCII && ($0 >= "a" && $0 <= "z" || $0 == "-") }) {
@@ -266,7 +264,7 @@ enum DaemonAuth {
             "ts": ISO8601DateFormatter().string(from: Date()),
             "status": "muted",
             "muted": true,
-            "reason": "not-pulsar-team",
+            "reason": "voices-setting",
             "source": source,
             "session_ref": sessionRef ?? NSNull(),
         ])
@@ -291,13 +289,16 @@ enum DaemonAuth {
         rawCategory: String?,
         resolvedCategory: String,
         coerced: Bool,
-        voice: String
+        voice: String,
+        id: String? = nil,
+        timestamp: String? = nil
     ) {
         // `raw_category` is JSON null when the caller sent no `agent` at all —
         // distinguishable from the string "pulsar", which means they asked for
         // Pulsar explicitly.
         let record: [String: Any] = [
-            "ts": ISO8601DateFormatter().string(from: Date()),
+            "ts": timestamp ?? ISO8601DateFormatter().string(from: Date()),
+            "id": id ?? NSNull(),
             "text": text,
             "raw_category": rawCategory ?? NSNull(),
             "resolved_category": resolvedCategory,

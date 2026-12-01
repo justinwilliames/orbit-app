@@ -29,7 +29,7 @@ final class PanelKeyEquivalentTests: XCTestCase {
             }.hidden()
             SlackWebView(webView: web)
         }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: root)
         window.makeKeyAndOrderFront(nil)
         web.loadHTMLString("""

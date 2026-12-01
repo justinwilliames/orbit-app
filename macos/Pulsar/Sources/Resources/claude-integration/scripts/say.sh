@@ -59,6 +59,8 @@ TEXT=""
 VOICE=""
 CHANNEL=""
 PRIORITY=false
+TEST_SPEECH=false
+[[ "${PULSAR_TEST_SPEECH:-0}" == "1" ]] && TEST_SPEECH=true
 AGENT=""
 ACTION=""
 LIMIT=50
@@ -74,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     --agent)         AGENT="$2"; shift 2 ;;
     --session)       SESSION="$2"; shift 2 ;;
     --session-ref)   SESSION_REF="$2"; shift 2 ;;
+    --test)          TEST_SPEECH=true; shift ;;
     --priority)      PRIORITY=true; shift ;;
     --cacheable)     shift ;; # Accepted for compatibility; phrase caching is retired.
     --canon)         exit 0 ;; # Retired canned picker; old callers stay silent.
@@ -294,8 +297,8 @@ case "${ACTION:-speak}" in
     BODY=$(/usr/bin/jq -nc \
       --arg text "$SPOKEN_TEXT" --arg voice "$VOICE" --arg channel "$CHANNEL" \
       --arg agent "$AGENT" --arg session_id "$SESSION_ID" --arg session "$SESSION" \
-      --arg session_ref "$SESSION_REF" --argjson priority "$PRIORITY" \
-      '{text: $text}
+      --arg session_ref "$SESSION_REF" --argjson priority "$PRIORITY" --argjson test "$TEST_SPEECH" \
+      '{text: $text, test: $test}
        + (if $voice == "" then {} else {voice: $voice} end)
        + (if $channel == "" then {} else {channel: $channel} end)
        + (if $priority then {priority: true} else {} end)

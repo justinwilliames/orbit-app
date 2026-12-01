@@ -81,9 +81,7 @@ struct PortraitView: View {
     /// The portrait clip/stroke shape — a continuous-curvature squircle (rounded
     /// rect, iOS-style superellipse) rather than a hard circle. Corner radius
     /// scales with `size` so it reads identically at any portrait dimension.
-    private var squircle: RoundedRectangle {
-        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-    }
+    private var squircle: AvatarShape { AvatarShape() }
 
     var body: some View {
         TimelineView(.animation(paused: reduceMotion || !animated)) { timeline in
@@ -111,12 +109,6 @@ struct PortraitView: View {
             }
             .frame(width: size, height: size)
             .clipShape(squircle)
-            .overlay {
-                if amplitude > 0 {
-                    squircle.strokeBorder(droneColor(for: droneName), lineWidth: 5)
-                        .shadow(color: droneColor(for: droneName).opacity(0.4), radius: 6)
-                }
-            }
             .onChange(of: timeline.date) { _, _ in
                 if !reduceMotion { advance(now: t) }
             }

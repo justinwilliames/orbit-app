@@ -29,6 +29,11 @@ cat > "$PLIST_PATH" <<EOF
     <array>
         <string>$EXECUTABLE</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PULSAR_LAUNCH_AGENT</key>
+        <string>1</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

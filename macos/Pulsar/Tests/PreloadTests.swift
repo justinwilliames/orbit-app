@@ -77,7 +77,7 @@ final class PreloadTests: XCTestCase {
         let slack = Selection()
         let counts = Counts()
         counts.loadPages = loadPages
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: Harness(selection: selection, slack: slack, counts: counts))

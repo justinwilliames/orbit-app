@@ -8,6 +8,10 @@ enum SafeSleep {
     static func sleep(_ duration: Duration) async throws {
         let (seconds, attoseconds) = duration.components
         let nanos = max(0, seconds) * 1_000_000_000 + max(0, attoseconds) / 1_000_000_000
-        try await Task<Never, Never>.sleep(nanoseconds: UInt64(nanos))
+        try await sleep(nanoseconds: UInt64(nanos))
+    }
+
+    static func sleep(nanoseconds value: UInt64) async throws {
+        try await Task<Never, Never>.sleep(nanoseconds: value)
     }
 }

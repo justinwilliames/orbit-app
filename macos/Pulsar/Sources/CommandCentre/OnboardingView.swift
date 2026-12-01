@@ -183,13 +183,15 @@ struct OnboardingView: View {
             }
         }
         .onChange(of: complete) { if complete { UserDefaults.standard.set(true, forKey: "onboarding.complete") } }
-        .task {
+        .task(id: true) {
             model.slack = slack
-            while !Task.isCancelled {
+            await model.refresh()
+            if complete { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
+        }
+        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
+            Task {
                 await model.refresh()
-                let finished = complete
-                if finished { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
-                do { try await SafeSleep.sleep(.seconds(3)) } catch { return }
+                if complete { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
             }
         }
     }

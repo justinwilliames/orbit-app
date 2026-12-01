@@ -148,27 +148,6 @@ struct RosterView: View {
     /// the frame image is missing.
     @ViewBuilder
     private func portrait(_ member: CastMember) -> some View {
-        let size: CGFloat = 46
-        let squircle = RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-        Group {
-            if let img = NSImage(named: DroneRegistry.speaker(for: member.id).portraitAsset) {
-                Image(nsImage: img)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                squircle
-                    .fill(member.color.opacity(0.12))
-                    .overlay(
-                        Text(String(member.name.prefix(1)))
-                            .font(.system(size: size * 0.4, weight: .bold))
-                            .foregroundStyle(.primary)
-                    )
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(squircle)
-        .overlay(squircle.strokeBorder(member.color.legible(on: .windowBackgroundColor), lineWidth: 1.5))
-        .shadow(color: member.color.opacity(0.5), radius: 6)
+        FaceView(category: member.id, size: 46)
     }
 }

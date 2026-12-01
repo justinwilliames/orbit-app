@@ -6,6 +6,7 @@ import Foundation
 // nudge from them, pointing users at System Settings to install a voice nothing
 // would ever use.
 struct DaemonSettings: Codable, Sendable {
+    let voices: String?
     let muted: Bool?
     /// Whether Potty Mouth mode is on (true) or Polite (false, default).
     let expletivesEnabled: Bool?
@@ -23,7 +24,7 @@ struct DaemonSettings: Codable, Sendable {
     let kokoroInstalled: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case muted
+        case muted, voices
         case expletivesEnabled = "expletives_enabled"
         case canonEnabled = "canon_enabled"
         case voiceEngine = "voice_engine"
@@ -33,6 +34,7 @@ struct DaemonSettings: Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.voices = try container.decodeIfPresent(String.self, forKey: .voices)
         self.muted = try container.decodeIfPresent(Bool.self, forKey: .muted)
         self.expletivesEnabled = try container.decodeIfPresent(Bool.self, forKey: .expletivesEnabled)
         self.canonEnabled = try container.decodeIfPresent(Bool.self, forKey: .canonEnabled)

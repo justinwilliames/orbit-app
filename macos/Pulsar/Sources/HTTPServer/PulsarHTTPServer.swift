@@ -70,7 +70,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
         let sseBroadcaster = self.sseBroadcaster
         droneSweepTask = Task.detached(priority: .utility) {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await SafeSleep.sleep(nanoseconds: 5_000_000_000)
                 if let trimmed = await audioQueue.sweepStaleDrones() {
                     await Self.broadcastDrones(trimmed, sseBroadcaster: sseBroadcaster)
                 }
@@ -139,7 +139,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
                     if attempt < maxAttempts {
                         // 0.5s, 1s, 2s, 4s
                         let backoff = UInt64(0.5 * pow(2.0, Double(attempt - 1)) * 1_000_000_000)
-                        try? await Task.sleep(nanoseconds: backoff)
+                        try? await SafeSleep.sleep(nanoseconds: backoff)
                     }
                 }
             }
@@ -740,14 +740,22 @@ final class PulsarHTTPServer: @unchecked Sendable {
 
         guard update.muted != nil ||
                 update.expletives_enabled != nil ||
-                update.canon_enabled != nil
+                update.canon_enabled != nil || update.voices != nil
         else {
             return try Self.json(ErrorResponse("No fields to update"), status: .badRequest)
         }
 
         let config = PulsarConfig.shared
 
+        if let voices = update.voices, VoiceScope(rawValue: voices) == nil {
+            return try Self.json(ErrorResponse("Invalid voices setting"), status: .badRequest)
+        }
         do {
+            if let voices = update.voices {
+                try config.set("PULSAR_VOICES", value: voices)
+                if config.isMuted { await audioQueue.muteNow() }
+                else { await audioQueue.resumeAfterUnmute() }
+            }
             if let muted = update.muted {
                 try config.set("PULSAR_MUTED", value: muted ? "1" : "0")
                 // Mute is a real, immediate mute — not just a gate on FUTURE
@@ -891,6 +899,10 @@ final class PulsarHTTPServer: @unchecked Sendable {
         )
     }
 
+    nonisolated static func isTestSpeech(_ body: [String: Any], environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        body["test"] as? Bool == true || environment["PULSAR_TEST_SPEECH"] == "1"
+    }
+
     // MARK: - /speak handler
 
     nonisolated private static func handleSpeak(
@@ -907,6 +919,11 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.json(ErrorResponse("Invalid JSON"), status: .badRequest)
         }
 
+        return try await handleSpeakBody(body, audioQueue: audioQueue, sseBroadcaster: sseBroadcaster)
+    }
+
+    nonisolated static func handleSpeakBody(_ body: [String: Any], audioQueue: AudioQueueActor,
+                                            sseBroadcaster: SSEBroadcaster) async throws -> Response {
         // Validate text
         guard var text = body["text"] as? String, !text.trimmingCharacters(in: .whitespaces).isEmpty else {
             return try Self.json(ErrorResponse("No text provided"), status: .badRequest)
@@ -916,6 +933,10 @@ final class PulsarHTTPServer: @unchecked Sendable {
             return try Self.json(ErrorResponse("Text too long (max \(maxLen) chars)"), status: .badRequest)
         }
 
+        // A test line is accepted before any logging, identity promotion, queue or UI work.
+        if Self.isTestSpeech(body) {
+            return try Self.json(["status": "test-accepted"])
+        }
         let sessionRef = Self.sanitizedSessionRef(body["session_ref"])
         // An authenticated Settings audition is an explicit user action. Keep it
         // on the regular queue while allowing the fixed preview outside a seat.
@@ -923,7 +944,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
             text == "The build is ready. Here is a quick voice preview."
         if !settingsPreview, let source = DaemonAuth.speechDropSource(sessionRef: sessionRef, source: body["source"] as? String) {
             DaemonAuth.appendMutedSpeechRecord(sessionRef: sessionRef, source: source)
-            return try Self.json(["status": "muted", "reason": "not-pulsar-team", "source": source])
+            return try Self.json(["status": "muted", "reason": "voices-setting", "source": source])
         }
 
         // Hard mute — return 200 with muted flag; caller won't retry. Also tell
@@ -1014,20 +1035,6 @@ final class PulsarHTTPServer: @unchecked Sendable {
                 text_preview: String(text.prefix(100)), dropped: true, reason: "busy"))
         }
 
-        // Durable, append-only record of what was actually spoken. /history is
-        // an in-memory 200-item ring wiped at launch (Voyager R2), so it is not
-        // a record of anything. This also captures the category coercion that
-        // /history throws away: a line tagged with a typo'd drone name silently
-        // speaks in Pulsar's voice, and until now left no trace of the typo.
-        let resolvedCategory = isDrone(agentCategory) ? agentCategory!.lowercased() : "pulsar"
-        DaemonAuth.appendSpeechRecord(
-            text: text,
-            rawCategory: agentCategory,
-            resolvedCategory: resolvedCategory,
-            coerced: agentCategory != nil && agentCategory!.lowercased() != resolvedCategory,
-            voice: VoiceEngine.voice(forAgent: agentCategory)
-        )
-
         let idCopy = entryId
         let textCopy = text
         let agentCopy = agentCategory
@@ -1088,6 +1095,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
     nonisolated private static func currentSettings() -> SettingsResponse {
         let config = PulsarConfig.shared
         return SettingsResponse(
+            voices: config.voiceScope.rawValue,
             muted: config.isMuted,
             expletives_enabled: config.expletivesEnabled,
             canon_enabled: config.canonEnabled,
@@ -1342,6 +1350,7 @@ private struct SubagentResponse: Encodable, Sendable {
 }
 
 private struct SettingsResponse: Encodable, Sendable {
+    let voices: String
     let muted: Bool
     let expletives_enabled: Bool
     let canon_enabled: Bool
@@ -1354,6 +1363,7 @@ private struct SettingsResponse: Encodable, Sendable {
 }
 
 private struct SettingsUpdateRequest: Decodable, Sendable {
+    let voices: String?
     let muted: Bool?
     let expletives_enabled: Bool?
     let canon_enabled: Bool?

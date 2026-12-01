@@ -67,7 +67,7 @@ struct HomeView: View {
                 Text(reason).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             case .item(let item):
                 HStack(alignment: .firstTextBaseline) {
-                    Text(item.title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+                    Text(SessionTitle.plain(item.title)).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
                     Spacer(minLength: DesignTokens.Space.sm)
                     if let size = item.size {
                         Text(size).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)).monospaced()

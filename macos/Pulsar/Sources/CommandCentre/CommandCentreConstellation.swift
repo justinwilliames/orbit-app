@@ -81,7 +81,15 @@ struct CommandCentreGeometry {
     let satellites: [CommandCentreSatellite]
     let routedIDs: Set<String>
 
-    init(size: CGSize, targets: [SessionSource], hops: [RoutingHop], children: [String: [SessionSource]] = [:], drones: [Drone] = []) {
+    /// Dense trees grow a scrollable canvas so faces retain their readable diameter.
+    static func canvasSize(_ viewport: CGSize, children: [String: [SessionSource]]) -> CGSize {
+        let heads = children.values.reduce(0) { $0 + min(5, $1.count) }
+        guard heads > 12 else { return viewport }
+        return CGSize(width: max(viewport.width, 1280), height: max(viewport.height, 900))
+    }
+
+    init(size: CGSize, targets: [SessionSource], hops: [RoutingHop], children: [String: [SessionSource]] = [:], drones: [Drone] = [], orchestratorSeat: SessionSource? = nil, routerSeat: SessionSource? = nil) {
+        let size = Self.canvasSize(size, children: children)
         centre = CGPoint(x: size.width / 2, y: size.height / 2)
         bounds = CGRect(origin: .zero, size: size).insetBy(dx: 14, dy: 14)
         let layout = CommandCentreCardLayout(size: size, count: min(Self.nodeLimit, targets.count))
@@ -111,8 +119,14 @@ struct CommandCentreGeometry {
             let angle = Double(step) * .pi / 180
             return CGPoint(x: centre.x + cos(angle) * layout.radius, y: centre.y + sin(angle) * layout.radius)
         }
-        satellites = CommandCentreSatellite.layout(targets: targets, children: children, cards: cardFrames,
-            routes: routes, pathPoints: ringPoints, keepOuts: keepOuts + [
+        let fixedParents = [(orchestratorSeat, orchestrator, CGFloat(28)), (routerSeat, centre, CGFloat(48))]
+            .compactMap { source, point, radius -> (SessionSource, CGRect)? in
+                guard let source, children[source.id]?.isEmpty == false else { return nil }
+                return (source, CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            }
+        satellites = CommandCentreSatellite.layout(targets: Array(targets.prefix(cardFrames.count)) + fixedParents.map { $0.0 }, children: children,
+            cards: cardFrames + fixedParents.map { $0.1 },
+            routes: routes + fixedParents.map { Route(from: centre, to: CGPoint(x: $0.1.midX, y: $0.1.midY)) }, pathPoints: ringPoints, keepOuts: keepOuts + [
                 CGRect(x: centre.x - 88, y: centre.y - 88, width: 176, height: 176),
                 CommandCentreCardLayout.controlFrame(size: size, expanded: true)],
             bounds: CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: max(0, bounds.height - 16)),
@@ -161,6 +175,7 @@ struct CommandCentreConstellation: View {
     var open: (AgentNode) -> Void = { SessionLink.open($0) }
     @State private var showsList = false
     @State private var highlighting = false
+    @State private var highlightGeneration = UUID()
     @ObservedObject private var activity = CommandCentreActivityStore.shared
     private var playback: CommandCentrePlayback { activity.playback }
 
@@ -170,12 +185,14 @@ struct CommandCentreConstellation: View {
         let titles = CommandCentreTitles.labels(for: targets)
         let details = Dictionary((metadata.requestNodes + metadata.seatNodes).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         GeometryReader { proxy in
-            let geometry = CommandCentreGeometry(size: proxy.size, targets: targets, hops: snapshot.hops, children: topology.children, drones: metadata.drones)
+            let canvasSize = CommandCentreGeometry.canvasSize(proxy.size, children: topology.children)
+            let geometry = CommandCentreGeometry(size: canvasSize, targets: targets, hops: snapshot.hops, children: topology.children, drones: metadata.drones, orchestratorSeat: snapshot.team, routerSeat: snapshot.seat)
             let unmappedChildren = topology.children.values.reduce(0) { $0 + $1.count } - geometry.satellites.reduce(0) { $0 + $1.sessionIDs.count }
             let flights = !visible || playback.flights.isEmpty ? metadata.drones.map { CommandCentrePlayback.Flight(drone: $0, started: -1) }
                 : playback.activeFlights(at: playback.time(at: Date()))
             let swarm = CommandCentreSwarmLayout(geometry: geometry, targets: targets, flights: flights)
             let traffic = CommandCentreTrafficLayout(events: playback.events, geometry: geometry, targets: targets, swarm: swarm)
+            ScrollView([.horizontal, .vertical]) {
             ZStack(alignment: .topTrailing) {
                 Canvas { context, _ in
                     let radius = geometry.outerRadius
@@ -221,12 +238,18 @@ struct CommandCentreConstellation: View {
                                                      traffic: traffic, time: time, reduceMotion: reduceMotion)
                         }
                         .accessibilityHidden(true).allowsHitTesting(false)
+                        ForEach(swarm.sprites, id: \.flight.drone.id) { sprite in
+                            FaceView(category: DroneRegistry.assignedCategory(id: sprite.flight.drone.id, explicit: sprite.flight.drone.category), size: max(40, sprite.diameter))
+                                .position(sprite.position(at: playback.time(at: timeline.date), reduceMotion: reduceMotion))
+                                .opacity(sprite.opacity(at: playback.time(at: timeline.date), reduceMotion: reduceMotion))
+                                .allowsHitTesting(false)
+                        }
                     }
                 }.zIndex(1)
                 CommandCentreMark(size: 96, animated: visible && !reduceMotion)
                     .position(geometry.centre).zIndex(2)
                 ForEach(Array(targets.prefix(geometry.points.count).enumerated()), id: \.element.id) { index, source in
-                    Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.id) } } label: {
+                    Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         CommandCentreSessionCard(source: cardSource(source), status: source.status ?? status(details[source.id]),
                                        size: CGSize(width: geometry.cardWidth, height: geometry.cardHeight), displayTitle: titles[source.id])
                     }.buttonStyle(.plain).position(geometry.points[index]).zIndex(2)
@@ -241,18 +264,19 @@ struct CommandCentreConstellation: View {
                     if unmappedChildren > 0 {
                         Button("+\(unmappedChildren) sub-sessions") { showsList = true }.buttonStyle(SecondaryButtonStyle())
                     }
-                    if showsList || voiceOver { routingList(targets.flatMap { [$0] + (topology.children[$0.id] ?? []) }, details: details).frame(width: min(320, proxy.size.width - 32), height: min(440, proxy.size.height - 96)) }
+                    if showsList || voiceOver { routingList(targets.flatMap { [$0] + (topology.children[$0.id] ?? []) } + [snapshot.team?.id, snapshot.seat?.id].compactMap { $0 }.flatMap { topology.children[$0] ?? [] }, details: details).frame(width: min(320, proxy.size.width - 32), height: min(440, proxy.size.height - 96)) }
                 }.fixedSize(horizontal: true, vertical: false)
                     .padding(CommandCentreCardLayout.edgeInset).zIndex(20)
                 VStack {
                     Spacer()
                     HStack {
-                        Text(snapshot.reason.map { "Routing history unavailable: " + $0 } ?? plural(Set(targets.prefix(geometry.points.count).map(\.id)).union(geometry.satellites.flatMap(\.sessionIDs)).count, "active session"))
+                        Text(plural(snapshot.sources.values.filter { !$0.excludedFromFlow && $0.isActive() }.count, "active session"))
                             .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                     }
                 }.padding(.horizontal, 20).padding(.bottom, 12).allowsHitTesting(false)
-            }.frame(width: proxy.size.width, height: proxy.size.height, alignment: .topTrailing)
+            }.frame(width: canvasSize.width, height: canvasSize.height, alignment: .topTrailing)
+            }.defaultScrollAnchor(.center)
         }.background(DesignTokens.surfaceAlt)
         .onAppear {
             activity.playback.setVisible(visible, at: Date())
@@ -263,14 +287,17 @@ struct CommandCentreConstellation: View {
         .onChange(of: metadata.drones) { syncPlayback() }
         .onChange(of: snapshot.hops) { syncPlayback() }
         .task(id: reduceMotion && visible ? playback.events.last?.hop.id : nil) {
+            let generation = UUID()
+            highlightGeneration = generation
             highlighting = false
             guard reduceMotion && visible, let event = playback.events.last else { return }
             let remaining = 0.5 - (playback.time(at: Date()) - event.started)
             guard remaining > 0 else { return }
             highlighting = true
-            do { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
-            catch { return }
-            highlighting = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining) {
+                guard highlightGeneration == generation else { return }
+                highlighting = false
+            }
         }
     }
     private func satelliteNodes(_ geometry: CommandCentreGeometry, details: [String: AgentNode], time: TimeInterval) -> some View {
@@ -278,14 +305,10 @@ struct CommandCentreConstellation: View {
             Button {
                 if satellite.overflow > 0 { showsList = true }
                 else if let node = details[satellite.source.id] { open(node) }
-                else { SessionLink.open(satellite.source.id) }
+                else { SessionLink.open(satellite.source.openRef) }
             } label: {
-                ZStack {
-                    Circle().fill(DesignTokens.cardSurface)
-                    Circle().strokeBorder(DesignTokens.accent.opacity(0.7), lineWidth: 1.5)
-                    if satellite.overflow > 0 { Text("+\(satellite.overflow)").font(.system(size: 9, weight: .semibold)) }
-                    else { Circle().fill(DesignTokens.accent).frame(width: 7, height: 7) }
-                }.frame(width: 22, height: 22)
+                FaceView(category: satellite.source.droneCategory ?? DroneRegistry.assignedCategory(id: satellite.source.id, title: satellite.source.label), size: 40)
+                    .overlay { if satellite.overflow > 0 { Text("+\(satellite.overflow)").font(.system(size: 9, weight: .semibold)).padding(2).background(DesignTokens.cardSurface, in: Capsule()) } }
             }.buttonStyle(.plain).position(satellite.position(at: time, reduceMotion: reduceMotion))
                 .help(satellite.title).accessibilityLabel(satellite.title + ". " + droneNames(sessionID: satellite.source.id))
         }
@@ -319,7 +342,7 @@ struct CommandCentreConstellation: View {
                 Text(droneNames(sessionID: nil)).pulsarText(.body)
                 if targets.isEmpty { Text("No active sessions").pulsarText(.body) }
                 ForEach(targets, id: \.id) { source in
-                    Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.id) } } label: {
+                    Button { if let node = details[source.id] { open(node) } else { SessionLink.open(source.openRef) } } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(source.label).pulsarText(.title).lineLimit(2)
                             Text(source.status ?? status(details[source.id])).pulsarText(.body)
@@ -376,11 +399,7 @@ struct CommandCentreSessionCard: View {
     }
     var body: some View {
         HStack(spacing: 6) {
-            if let emoji = sectionEmoji {
-                Text(emoji).font(.system(size: 12)).frame(width: 22, height: 22)
-                    .background(DesignTokens.controlFill, in: RoundedRectangle(cornerRadius: 5))
-                    .accessibilityLabel(sectionName ?? "")
-            }
+            FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 40 : 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).truncationMode(.tail)
                 Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)

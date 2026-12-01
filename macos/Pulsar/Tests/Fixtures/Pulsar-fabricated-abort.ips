@@ -1,0 +1,2 @@
+{"app_name":"Pulsar","timestamp":"2026-12-01T01:00:00Z","PulsarGitCommit":"abcdef012345"}
+{"captureTime":"2026-12-01T01:00:00Z","bundleInfo":{"CFBundleIdentifier":"example.Pulsar","PulsarGitCommit":"abcdef012345"},"exception":{"type":"EXC_CRASH","signal":"SIGABRT"},"faultingThread":0,"usedImages":[{"name":"libsystem_kernel.dylib"},{"name":"Pulsar"}],"threads":[{"triggered":true,"frames":[{"imageIndex":0,"symbol":"__pthread_kill"},{"imageIndex":1,"symbol":"FixturePlayback.start()","imageOffset":42}]}]}

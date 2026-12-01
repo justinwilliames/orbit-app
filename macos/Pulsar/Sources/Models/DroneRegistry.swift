@@ -93,6 +93,21 @@ enum DroneRegistry {
     static func category(forArea area: String) -> String {
         drones.first { $0.areas.contains(area.lowercased().trimmingCharacters(in: .whitespaces)) }?.category ?? "atlas"
     }
+    /// One assignment for every session surface. Swift's randomized Hasher is unsuitable here.
+    static func assignedCategory(id: String, title: String = "", type: String? = nil,
+                                 description: String? = nil, toolMix: [String] = [], explicit: String? = nil) -> String {
+        if let explicit, drone(for: explicit) != nil { return explicit.lowercased() }
+        let context = ([title, type ?? "", description ?? ""] + toolMix).joined(separator: " ").lowercased()
+        let candidates = drones.filter { $0.category != "pulsar" }
+        let matches = candidates.map { drone -> (Drone, Int) in
+            let terms = drone.areas + drone.agentTypes + drone.keywords
+            return (drone, terms.filter { !$0.isEmpty && context.contains($0.lowercased()) }.count)
+        }.sorted { a, b in a.1 == b.1 ? a.0.routingPriority > b.0.routingPriority : a.1 > b.1 }
+        if let best = matches.first, best.1 > 0 { return best.0.category }
+        let hash = id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        return candidates[Int(hash % UInt64(candidates.count))].category
+    }
+
     static func personalityPrompt(for category: String) -> String {
         guard let p = speaker(for: category).personality else { return "" }
         return [promptPreamble, promptGuardrails, p.bio, p.talk, p.humour, p.examples.joined(separator: "\n")].joined(separator: "\n")

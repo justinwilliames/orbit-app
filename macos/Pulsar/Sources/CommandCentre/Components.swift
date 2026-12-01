@@ -192,13 +192,14 @@ struct UserAvatar: View {
             if let image = photo.image {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
-                Image(systemName: "person.crop.circle.fill")
+                Image(systemName: "person.fill")
                     .resizable().scaledToFit()
                     .foregroundStyle(DesignTokens.accentText)
             }
         }
         .frame(width: size, height: size)
-        .clipShape(Circle())
+        .clipShape(AvatarShape())
+        .overlay { AvatarShape().strokeBorder(DesignTokens.border, lineWidth: FaceGeometry(size: size).ringWidth) }
         .accessibilityLabel("Your photo")
     }
 }

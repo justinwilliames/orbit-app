@@ -32,31 +32,19 @@ final class CommandCentrePolishTests: XCTestCase {
     }
 
     @MainActor
-    func testSessionGroupingShowsNewestAskAndPreservesEveryRequestInInspector() throws {
-        let now = Date().timeIntervalSince1970 * 1000
-        let n = AgentNode(id: "session", title: "Fixture review session", depth: 0, role: .program,
-            region: nil, state: .waiting, detail: "Full current question", openPRs: 0,
-            proposals: [Proposal(id: "old", title: "Earlier proposal", createdAt: now - 9 * 86_400_000, instruction: "Full old instruction"),
-                        Proposal(id: "new", title: "Newest proposal", createdAt: now + 1, instruction: "Full newest instruction")],
-            lastActivityAt: now, children: [])
-        let snapshot = AgentMapSnapshot(workloadNodes: [n])
-        let columns = ProgramsBoard.columns(snapshot: snapshot, tucked: { _ in false })
-        let card = try XCTUnwrap(columns[0].first)
-        XCTAssertEqual(columns.flatMap { $0 }.count, 1)
-        XCTAssertEqual(card.id, n.id)
-        XCTAssertEqual(card.summary, "Proposed a new session: Newest proposal")
-        XCTAssertEqual(ProgramsBoard.countLabel(columns[0]), "3 requests across 1 mission")
-        XCTAssertEqual(snapshot.needsSessionCount, 1)
-        XCTAssertEqual(Set(card.requestItems.compactMap(\.need).map(\.id)), Set(snapshot.requests.map(\.id)))
-        XCTAssertEqual(card.requestItems.map(\.suggestion), ["Full newest instruction", "", "Full old instruction"])
-        XCTAssertEqual(card.requestItems.compactMap(\.action).map(\.requestID), ["session:proposal:new", "session:proposal:old"])
+    func testMissionSelectionRefreshKeepsHistoryAndIdentity() throws {
+        let now = Date()
+        let first = MissionAsk(id: "one", title: "Notebook export: archive", createdAt: now, updatedAt: now, status: "Queued")
+        var later = first
+        later.id = "two"; later.updatedAt = now.addingTimeInterval(1); later.status = "In build"
         let model = WorkloadPresentation()
-        model.open(card, in: columns[0])
-        var updated = n
-        updated.proposals.append(Proposal(id: "later", title: "Later proposal", createdAt: now + 2))
-        model.refresh(ProgramsBoard.columns(snapshot: AgentMapSnapshot(workloadNodes: [updated]), tucked: { _ in false }))
-        XCTAssertEqual(model.selection?.id, n.id)
-        XCTAssertEqual(model.selection?.allRequests.count, 4)
+        let original = try XCTUnwrap(MissionEngine.group([first]).first)
+        model.open(.mission(original), in: [.mission(original)])
+        let updated = try XCTUnwrap(MissionEngine.group([first, later]).first)
+        model.refresh([[.mission(updated)]])
+        XCTAssertEqual(model.selection?.id, original.id)
+        XCTAssertEqual(model.selection?.mission?.history.count, 2)
+        XCTAssertEqual(model.selection?.summary, "In build")
     }
 
     @MainActor
@@ -69,10 +57,6 @@ final class CommandCentrePolishTests: XCTestCase {
         let snapshot = AgentMapSnapshot(workloadNodes: [run("one"), run("two"), run("tucked"), run("archived", state: .archived)])
         let tucked: (String) -> Bool = { $0 == "tucked" }
         XCTAssertEqual(Set(snapshot.activeScope(tucked: tucked).map(\.id)), ["one", "two"])
-        let active = ProgramsBoard.columns(snapshot: snapshot, tucked: tucked, activeOnly: true).flatMap { $0 }
-        XCTAssertEqual(active.count, 1)
-        XCTAssertEqual(active.first?.node.runCount, 2)
-        XCTAssertEqual(Set(active.flatMap { [$0.node.id] + $0.node.olderRuns.map(\.id) }), ["one", "two"])
         XCTAssertEqual(WorkloadCardItem.runLabel(99), "×99")
         XCTAssertEqual(WorkloadCardItem.runLabel(100), "99+")
     }
@@ -155,7 +139,7 @@ final class RedesignFoundationTests: XCTestCase {
 
     func testNativeToolbarFitsWithoutAHeaderLogoAtMinimumWindowWidth() async throws {
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
+        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -196,10 +180,11 @@ final class RedesignFoundationTests: XCTestCase {
         }
     }
 
-    func testOnlyStalledSessionsGoToStalledAndOlderBlocksGoQuiet() {
-        XCTAssertEqual(WorkloadColumn.classify(node("blocked", state: .blocked), needsIDs: [], tucked: false), .quiet)
-        XCTAssertEqual(WorkloadColumn.classify(node("stalled", state: .stalled), needsIDs: [], tucked: false), .stalled)
-        XCTAssertEqual(WorkloadColumn.classify(node("blocked", state: .blocked), needsIDs: ["blocked"], tucked: false), .waiting)
+    @MainActor
+    func testSessionStatesDoNotCreateMissions() {
+        let store = AgentMapStore()
+        store.apply(AgentMapSnapshot(workloadNodes: [node("waiting", state: .waiting), node("running", state: .running)]))
+        XCTAssertTrue(store.missions.missions.isEmpty)
     }
 
     func testInspectorMovesWithinColumnAndClosesWhenItemDisappears() {
@@ -461,7 +446,7 @@ final class OrchestratorPageInputTests: XCTestCase {
     private func fixture(editor: String = "<div class='ProseMirror' contenteditable='true' role='textbox'></div>", mode: String = "success") async throws -> WKWebView {
         let config = WKWebViewConfiguration(); config.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: config)
-        fixtureWindow = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        fixtureWindow = OffscreenTestWindow(contentRect: NSRect(x: -2000, y: -2000, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         fixtureWindow?.contentView = webView
         webView.loadHTMLString("""
             <!doctype html><html><body><main><form>\(editor)<button type="submit" disabled>Send</button></form></main>
@@ -585,11 +570,8 @@ final class FourPolishTests: XCTestCase {
         let fixture = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "3"]))
         let tucked: (String) -> Bool = { $0 == "fixture-1" }
         let running = fixture.runningSessions(tucked: tucked)
-        let moving = ProgramsBoard.columns(snapshot: fixture, tucked: tucked, activeOnly: true)[1]
-        XCTAssertEqual(Set(running.map(\.id)), Set(moving.map(\.node.id)))
         XCTAssertEqual(running.count, fixture.activeScope(tucked: tucked).filter { $0.state == .running }.count)
         XCTAssertEqual(AgentBarStatus.label(activeCount: running.count, speakingDrone: nil), "2 active")
-        XCTAssertEqual(ProgramsBoard.countLabel([moving[0]]), "1 mission")
     }
 
     func testCommandCentreCardsStayInsideAndNeverOverlapAtSplitWindowWidths() {
@@ -703,7 +685,9 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
-        XCTAssertTrue(strip.contains("CommandCentreMark(size: 120)"))
+        XCTAssertTrue(strip.contains("FaceView(category: category, size: 120"))
+        let face = try String(contentsOf: sources.deletingLastPathComponent().appendingPathComponent("Views/Shared/FaceView.swift"), encoding: .utf8)
+        XCTAssertTrue(face.contains("CommandCentreMark(size: size)"))
         for source in [shell, strip] {
             XCTAssertTrue(source.contains("== .commandCentre"))
         }

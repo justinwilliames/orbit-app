@@ -1,4 +1,4 @@
 {
-  "id": "2026-12-01-agent-bar",
-  "summary": "New: a permanent agent bar left of the Orchestrator: who's speaking, what they said, and every live session with one line on what it's doing. Click a row to open it. ⌘⇧A collapses it. The floating heads are gone."
+  "id": "2026-12-01-hotfix-live",
+  "summary": "New: Missions shows your real work, with what's waiting on you first · every session can speak again (Settings → Voices) · the agent bar lists every live session with its helpers nested and named · newest line on top with times · cleaner scrollbars · no more windows popping up."
 }

@@ -122,12 +122,14 @@ final class DashboardViewModel {
         let previousQueuedCount = playback.queuedCount
         let previousCurrentId = playback.currentId
         playback.updateFromVoiceActive(event)
+        if event.type == "clock" { lipSync.synchronize(elapsed: playback.elapsed); return }
+        if event.test == true || event.muted == true { return }
 
         if playback.isPlaying, let voice = event.voice {
             lipSync.start(
                 voiceName: voice,
                 envelope: event.envelope ?? [],
-                chunkMs: event.chunkMs ?? 50
+                chunkMs: event.chunkMs ?? 50, elapsed: playback.elapsed
             )
         } else {
             lipSync.stop()
@@ -295,9 +297,9 @@ final class DashboardViewModel {
         }
     }
 
-    func saveSettings(muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async -> SaveResult {
+    func saveSettings(voices: String? = nil, muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async -> SaveResult {
         do {
-            let response = try await api.saveSettings(muted: muted, expletivesEnabled: expletivesEnabled, canonEnabled: canonEnabled, nativeVoice: nativeVoice)
+            let response = try await api.saveSettings(voices: voices, muted: muted, expletivesEnabled: expletivesEnabled, canonEnabled: canonEnabled, nativeVoice: nativeVoice)
             if let error = response.error {
                 return .failure(error)
             }

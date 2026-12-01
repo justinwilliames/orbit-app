@@ -591,7 +591,7 @@ final class AgentMapReader: @unchecked Sendable {
         let prs = d["prs"] as? [[String: Any]] ?? []
         return Slim(
             id: id,
-            title: (d["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled",
+            title: SessionTitle.plain((d["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled"),
             scheduledTaskId: ScheduledRun.routine(in: d),
             createdAt: (d["createdAt"] as? NSNumber)?.doubleValue ?? 0,
             lastActivityAt: (d["lastActivityAt"] as? NSNumber)?.doubleValue ?? 0,
@@ -697,6 +697,25 @@ actor CodexProbe {
 /// Polls the reader every few seconds off the main thread and publishes the tree.
 @MainActor
 final class AgentMapStore: ObservableObject {
+    @Published private(set) var missions = MissionBoard()
+    private var missionSource = MissionBoard()
+    private var missionLive = LiveSessionsSnapshot()
+    private var missionUpdates: Task<Void, Never>?
+
+    func applyMissionSource(_ source: MissionBoard, live: LiveSessionsSnapshot, now: Date = Date()) {
+        if source.error == nil { missionSource = source }
+        else { missionSource.error = source.error }
+        updateMissions(live: live, now: now)
+    }
+
+    private func updateMissions(live: LiveSessionsSnapshot, now: Date = Date()) {
+        missionLive = live
+        let (config, _) = CommandCentreConfig.load()
+        let excluded = Set(config.retiredSessionIds + [config.commandCentreSessionId, config.chiefOfStaffSessionId].compactMap { $0 }
+            + snapshot.seatNodes.map(\.id) + snapshot.requestNodes.filter { $0.scheduledTaskId != nil }.map(\.id))
+        missions = MissionEngine.reconcile(missionSource, live: live, excludedIDs: excluded, now: now)
+    }
+
     @Published private(set) var snapshot = AgentMapSnapshot()
     @Published private(set) var loading = true
 
@@ -912,13 +931,19 @@ final class AgentMapStore: ObservableObject {
 
     func start() {
         guard pollTask == nil else { return }
+        missionUpdates = Task { [weak self] in
+            for await live in await LiveSessions.shared.updates() {
+                guard let self else { return }
+                self.updateMissions(live: live)
+            }
+        }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollOnce()
                 // Non-generic sleep on purpose: two overlapping polls through the generic
                 // Task.sleep(for:) aborted with "freed pointer was not the last allocation"
                 // (30 Nov 2026). pollOnce() also never overlaps itself now.
-                try? await Task.sleep(nanoseconds: self?.windowOpen == true ? 5_000_000_000 : 20_000_000_000)
+                try? await SafeSleep.sleep(nanoseconds: self?.windowOpen == true ? 5_000_000_000 : 20_000_000_000)
             }
         }
     }
@@ -940,17 +965,21 @@ final class AgentMapStore: ObservableObject {
             apply(fixture)
             return
         }
+        let settings = MissionSettings.load()
+        let source = await Task.detached(priority: priority) { MissionReader().read(settings: settings) }.value
         let reader = self.reader
         let snap = await Task.detached(priority: priority) { reader.build() }.value
         let drones = await DaemonAPI().fetchDrones()
         let codexProcesses = await codexProbe.processes()
         let live = await LiveSessions.shared.snapshot()
+        applyMissionSource(source, live: live)
         apply(Self.attach(drones, to: snap.applyingLive(live), codexProcesses: codexProcesses))
     }
 
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        missionUpdates?.cancel(); missionUpdates = nil
     }
 
     func refresh() {
@@ -1038,6 +1067,7 @@ final class AgentMapStore: ObservableObject {
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                 userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
+        updateMissions(live: missionLive)
         onChange?(snapshot)
     }
 }

@@ -52,7 +52,7 @@ If it returns non-zero, the Pulsar app isn't running. The skill is **dormant for
 
 ### Fresh agent-written speech
 
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register.
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register.
 
 Match the detail to the current finding, blocker, decision or completion. Routine turns still use freshly written context. Humour must come from the work; never reuse a joke from earlier in the session. Pulsar alone may make a reference when the work earns it; drones follow their cast personality.
 

@@ -4,7 +4,8 @@ import Foundation
 @MainActor
 final class PlaybackState {
     struct SpokenLine: Identifiable {
-        let id = UUID()
+        var id = UUID().uuidString
+        var timestamp: Date = .distantPast
         let category: String
         let text: String
     }
@@ -12,6 +13,32 @@ final class PlaybackState {
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
 
     var recentLines: [SpokenLine] = []
+    private var receivedSpeechIDs = Set<String>()
+    private let spokenHistoryURL: URL
+
+    init(spokenHistoryURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pulsar/speech.jsonl")) {
+        self.spokenHistoryURL = spokenHistoryURL
+    }
+
+    func loadSpokenHistory() async { await loadSpokenHistory(from: spokenHistoryURL) }
+
+    /// Re-read on every reveal of the bar. Merge by playback ID so SSE during IO is retained.
+    func loadSpokenHistory(from url: URL) async {
+        let history = await Task.detached(priority: .utility) { SpokenHistory.read(from: url) }.value
+        var merged = recentLines
+        for line in history {
+            if let index = merged.firstIndex(where: { $0.id == line.id }) {
+                merged[index].timestamp = line.timestamp
+                continue
+            }
+            merged.append(SpokenLine(id: line.id, timestamp: line.timestamp, category: line.category, text: line.text))
+        }
+        // Stable ordering preserves legacy log order when old records have no timestamp.
+        recentLines = Array(merged.enumerated().sorted {
+            if $0.element.timestamp != $1.element.timestamp { return $0.element.timestamp > $1.element.timestamp }
+            return $0.offset < $1.offset
+        }.prefix(50).map(\.element))
+    }
     var isPlaying = false
     var currentVoice: String?
     var currentText: String?
@@ -53,6 +80,20 @@ final class PlaybackState {
     private var elapsedTimer: Timer?
 
     func updateFromVoiceActive(_ data: VoiceActiveEvent) {
+        guard data.test != true, data.muted != true else { return }
+        // A delayed audio start may follow the presentation fallback as a clock event.
+        // Keep the transcript's time aligned with the timestamp written by playback.
+        if let id = data.id, let timestamp = data.timestamp,
+           let index = recentLines.firstIndex(where: { $0.id == id }) {
+            recentLines[index].timestamp = SpokenHistory.timestamp(timestamp)
+        }
+        if data.type == "clock" {
+            guard data.id == currentId else { return }
+            elapsed = data.offset ?? elapsed
+            offset = elapsed
+            playbackStartedAt = Date()
+            return
+        }
         stopTimer()
         if data.type == "idle" {
             // Retain the completed text for transcript history. The idle portrait returns to Pulsar.
@@ -68,8 +109,12 @@ final class PlaybackState {
             if let text = data.text, !text.isEmpty,
                !isPlaying || data.id != currentId || text != currentText || Self.resolvedCategory(data.agent) != currentAgentCategory {
                 let category = Self.resolvedCategory(data.agent)
-                recentLines.insert(SpokenLine(category: category, text: text), at: 0)
-                recentLines = Array(recentLines.prefix(50))
+                let id = data.id ?? UUID().uuidString
+                if receivedSpeechIDs.insert(id).inserted && !recentLines.contains(where: { $0.id == id }) {
+                    recentLines.insert(SpokenLine(id: id, timestamp: SpokenHistory.timestamp(data.timestamp), category: category, text: text), at: 0)
+                    recentLines = Array(recentLines.prefix(50))
+                    receivedSpeechIDs = Set(recentLines.map(\.id))
+                }
             }
             isPlaying = true
             currentVoice = data.voice
@@ -85,6 +130,13 @@ final class PlaybackState {
             totalDuration = data.totalDuration
             offset = data.offset ?? 0
             elapsed = data.offset ?? 0
+            if let audioStart = data.audioStartedAt {
+                elapsed = max(elapsed, Date().timeIntervalSince1970 - audioStart)
+                offset = elapsed
+                if ProcessInfo.processInfo.environment["PULSAR_PERF_LOG"] == "1" {
+                    NSLog("[PulsarPerf] text_audio_start_gap_ms=%.2f id=%@ clock=player", (Date().timeIntervalSince1970 - audioStart) * 1000, data.id ?? "")
+                }
+            }
             envelope = data.envelope ?? []
             chunkMs = data.chunkMs ?? 50
             channel = data.channel
@@ -140,6 +192,10 @@ struct VoiceActiveEvent: Codable {
     let agent: String?
     let session: String?
     let sessionRef: String?
+    var timestamp: String? = nil
+    var audioStartedAt: Double? = nil
+    var test: Bool? = nil
+    var muted: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, voice, type, text, duration
@@ -148,6 +204,9 @@ struct VoiceActiveEvent: Codable {
         case chunkMs = "chunk_ms"
         case queued, channel, priority, agent, session
         case sessionRef = "session_ref"
+        case audioStartedAt = "audio_started_at"
+        case timestamp = "ts"
+        case test, muted
     }
 }
 

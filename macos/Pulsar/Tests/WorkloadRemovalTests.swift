@@ -30,13 +30,11 @@ final class WorkloadRemovalTests: XCTestCase {
         }
         XCTFail("Timed out waiting for removal state")
     }
-    private func activeCards(_ store: AgentMapStore) -> [WorkloadCardItem] {
-        ProgramsBoard.columns(snapshot: store.snapshot, tucked: store.isTucked,
-                              activeOnly: true, removed: store.isRemoved).flatMap { $0 }
+    private func activeSessions(_ store: AgentMapStore) -> [AgentNode] {
+        store.snapshot.activeScope(tucked: store.isTucked).filter { !store.isRemoved($0.id) }
     }
-    private func tuckedCards(_ store: AgentMapStore) -> [WorkloadCardItem] {
-        ProgramsBoard.columns(snapshot: store.snapshot, tucked: store.isTucked,
-                              removed: store.isRemoved)[WorkloadColumn.allCases.firstIndex(of: .tucked)!]
+    private func tuckedSessions(_ store: AgentMapStore) -> [AgentNode] {
+        store.snapshot.requestNodes.filter { store.isTucked($0.id) }
     }
 
     func testRemoveIsImmediateLocalPersistentAndDoesNotUseComposer() async throws {
@@ -49,8 +47,8 @@ final class WorkloadRemovalTests: XCTestCase {
         defer { ComposerCoordinator.shared.release() }
         store.remove("local_work")
         store.remove("local_work")
-        XCTAssertTrue(activeCards(store).isEmpty)
-        XCTAssertEqual(tuckedCards(store).map(\.node.id), ["local_work"])
+        XCTAssertTrue(activeSessions(store).isEmpty)
+        XCTAssertEqual(tuckedSessions(store).map(\.id), ["local_work"])
         XCTAssertEqual(store.removalCount, 1)
         let record = try XCTUnwrap(TuckAway.load(from: root.appendingPathComponent("cleared.json"))["local_work"])
         XCTAssertEqual(record.rule, "removed")
@@ -61,7 +59,7 @@ final class WorkloadRemovalTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("removed.json").path))
         let reloaded = self.store(root)
         reloaded.apply(snapshot([node(state: .waiting)]))
-        XCTAssertTrue(activeCards(reloaded).isEmpty)
+        XCTAssertTrue(activeSessions(reloaded).isEmpty)
         store.bringBack("local_work")
     }
 
@@ -193,11 +191,10 @@ final class WorkloadRemovalTests: XCTestCase {
                      node("local_archived", state: .archived, routine: "routine")]
         let store = store(root) { _ in }
         store.apply(snapshot(nodes))
-        XCTAssertEqual(activeCards(store).count, 1)
-        XCTAssertEqual(activeCards(store).first?.node.runCount, 2)
-        XCTAssertEqual(activeCards(store).first?.allRequests.count, 1)
+        XCTAssertEqual(activeSessions(store).count, 2)
+        XCTAssertEqual(store.snapshot.requests.count, 1)
         store.remove("local_old")
-        XCTAssertTrue(activeCards(store).isEmpty)
+        XCTAssertTrue(activeSessions(store).isEmpty)
         for id in nodes.map(\.id) {
             XCTAssertEqual(store.cleared[id]?.scheduledTaskId, "routine")
             XCTAssertTrue(store.isRemoved(id))
@@ -208,13 +205,12 @@ final class WorkloadRemovalTests: XCTestCase {
         let reloaded = self.store(root)
         let future = node("local_future", state: .waiting, activity: 400, routine: "routine")
         reloaded.apply(snapshot(nodes + [future]))
-        XCTAssertTrue(activeCards(reloaded).isEmpty)
-        XCTAssertEqual(tuckedCards(reloaded).count, 1)
-        XCTAssertEqual(tuckedCards(reloaded).first?.node.runCount, 4)
+        XCTAssertTrue(activeSessions(reloaded).isEmpty)
+        XCTAssertEqual(tuckedSessions(reloaded).count, 4)
         reloaded.bringBack("local_future")
         XCTAssertFalse(reloaded.isRemoved("local_old"))
         XCTAssertFalse(reloaded.isRemoved("local_future"))
-        XCTAssertEqual(activeCards(reloaded).first?.node.runCount, 3)
+        XCTAssertEqual(activeSessions(reloaded).count, 3)
     }
 
     func testBringBackRestoresRemovedNormalSessionsAndEntireRoutineIncludingNewRun() async throws {
@@ -224,16 +220,16 @@ final class WorkloadRemovalTests: XCTestCase {
         let nodes = [node("local_first"), node("local_second"), node("local_old", routine: "routine")]
         store.apply(snapshot(nodes))
         for id in nodes.map(\.id) { store.remove(id) }
-        XCTAssertTrue(activeCards(store).isEmpty)
+        XCTAssertTrue(activeSessions(store).isEmpty)
         store.apply(snapshot(nodes + [node("local_future", routine: "routine")]))
         XCTAssertTrue(store.isRemoved("local_future"))
-        XCTAssertEqual(tuckedCards(store).count, 3)
+        XCTAssertEqual(tuckedSessions(store).count, 4)
         store.bringBack("local_future")
         store.bringBack("local_first")
         store.bringBack("local_second")
         XCTAssertEqual(store.removalCount, 0)
-        XCTAssertEqual(activeCards(store).count, 3)
-        XCTAssertTrue(tuckedCards(store).isEmpty)
+        XCTAssertEqual(activeSessions(store).count, 4)
+        XCTAssertTrue(tuckedSessions(store).isEmpty)
         XCTAssertTrue(try TuckAway.load(from: root.appendingPathComponent("cleared.json")).values.allSatisfy { !$0.tucked })
     }
 
@@ -252,7 +248,7 @@ final class WorkloadRemovalTests: XCTestCase {
         store.apply(snapshot([node(activity: 101), node("local_other", activity: 1000)]))
         XCTAssertFalse(store.isRemoved("local_work"))
         XCTAssertEqual(store.removalCount, 0)
-        XCTAssertTrue(activeCards(store).contains { $0.node.id == "local_work" })
+        XCTAssertTrue(activeSessions(store).contains { $0.id == "local_work" })
         gate?.resume()
         for _ in 0..<20 { await Task.yield() }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("mark-done-queue.json").path))
@@ -534,7 +530,7 @@ extension WorkloadRemovalTests {
             XCTAssertTrue(store.isRemoved("local_old"))
             if linkage["scheduledTaskId"] as? String == "routine" {
                 XCTAssertTrue(store.isRemoved("local_new"))
-                XCTAssertTrue(activeCards(store).isEmpty)
+                XCTAssertTrue(activeSessions(store).isEmpty)
             }
             XCTAssertEqual(sends, 0)
             XCTAssertEqual(batchTimers, 0)
@@ -551,27 +547,10 @@ extension WorkloadRemovalTests {
         store.apply(snapshot([pending]))
         XCTAssertFalse(store.snapshot.requests.isEmpty)
         store.remove(pending.id)
-        XCTAssertTrue(activeCards(store).isEmpty)
-        XCTAssertEqual(tuckedCards(store).map(\.node.id), [pending.id])
+        XCTAssertTrue(activeSessions(store).isEmpty)
+        XCTAssertEqual(tuckedSessions(store).map(\.id), [pending.id])
         store.bringBack(pending.id)
-        XCTAssertEqual(activeCards(store).map(\.node.id), [pending.id])
-        XCTAssertTrue(tuckedCards(store).isEmpty)
-    }
-}
-
-
-extension WorkloadRemovalTests {
-    func testAcceptedCardExitsAndANewerRequestCanSurfaceAgain() throws {
-        let now = Date().timeIntervalSince1970 * 1000
-        var session = node(activity: now - 1000)
-        session.proposals = [Proposal(id: "accepted", title: "Proposal", createdAt: now - 1000, instruction: "Do it")]
-        let acceptedID = session.id + ":proposal:accepted"
-        let acceptedAt: (String) -> Double? = { $0 == acceptedID ? now : nil }
-        XCTAssertEqual(ProgramsBoard.columns(snapshot: snapshot([session]), tucked: { _ in false }).flatMap { $0 }.count, 1)
-        XCTAssertTrue(ProgramsBoard.columns(snapshot: snapshot([session]), tucked: { _ in false }, acceptedAt: acceptedAt).flatMap { $0 }.isEmpty)
-        session.proposals.append(Proposal(id: "new", title: "New proposal", createdAt: now + 1, instruction: "New work"))
-        let cards = ProgramsBoard.columns(snapshot: snapshot([session]), tucked: { _ in false }, acceptedAt: acceptedAt).flatMap { $0 }
-        XCTAssertEqual(cards.count, 1)
-        XCTAssertEqual(cards.first?.allRequests.map(\.id), [session.id + ":proposal:new"])
+        XCTAssertEqual(activeSessions(store).map(\.id), [pending.id])
+        XCTAssertTrue(tuckedSessions(store).isEmpty)
     }
 }

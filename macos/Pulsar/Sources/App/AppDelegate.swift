@@ -135,12 +135,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSLog("[Pulsar] AppDelegate finished launching, HTTP server on \(PulsarHTTPServer.migrationPort)")
 
-        // Launching Pulsar opens the Command Centre, not just the menu-bar item. After a
-        // crash (no clean-exit marker: the LaunchAgent restarted us) it opens without taking
-        // focus, so it never jumps over what the user is doing.
+        let defaults = UserDefaults.standard
         let cleanExit = FileManager.default.fileExists(atPath: Self.cleanExitMarker.path)
+        let firstLaunch = !defaults.bool(forKey: "application.hasLaunched")
+        let env = ProcessInfo.processInfo.environment
+        let service = env["XPC_SERVICE_NAME"] ?? env["LAUNCH_JOBKEY_LABEL"] ?? ""
+        let directLaunchd = getppid() == 1 && !service.hasPrefix("application.") && NSAppleEventManager.shared().currentAppleEvent == nil
+        let launch = LaunchPresentation(cleanExit: cleanExit, firstLaunch: firstLaunch,
+            launchedByService: env["PULSAR_LAUNCH_AGENT"] == "1" || service == "team.yourorbit.Pulsar" || directLaunchd,
+            headless: env["PULSAR_HEADLESS_RELAUNCH"] == "1")
+        defaults.set(true, forKey: "application.hasLaunched")
         try? FileManager.default.removeItem(at: Self.cleanExitMarker)
-        commandCentre.show(activate: cleanExit)
+        launch.present(using: commandCentre)
+        CrashCaptureStore.shared.start()
     }
 
     /// Clicking the app (Dock, Finder, Spotlight) while it runs with no window open.
@@ -167,7 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // after we exit. `terminateAll` reaches it via the teardown-safe global
         // registry (no actor await, which might not finish before the process
         // exits). Then stop the HTTP server so no new line can enqueue.
-        LiveAudioProcesses.shared.terminateAll()
+        LiveAudioPlayers.shared.terminateAll()
         httpServer?.stop()
     }
 
@@ -180,8 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showAbout() {
         if let existing = aboutWindow, existing.isVisible {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            UserWindowPresentation.show(existing)
             return
         }
 
@@ -195,8 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: AboutView())
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        UserWindowPresentation.show(window)
         aboutWindow = window
     }
 

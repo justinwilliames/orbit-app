@@ -18,23 +18,22 @@ struct RoutingFlowView: View {
         .background(FlowWindowVisibility { windowVisible = $0 })
         .onAppear { mounted = true }
         .onDisappear { mounted = false }
-        .task { await poll() }
+        .task(id: true) { await refresh() }
+        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
+            Task { await refresh() }
+        }
     }
 
-    private func poll() async {
-        while !Task.isCancelled {
-            let next: RoutingFlowSnapshot
-            if let fixture = CommandCentreFixture.snapshot() {
-                next = await CommandCentreFixture.flow(fixture)
-            } else {
-                next = await reader.read()
-            }
-            guard !Task.isCancelled else { return }
-            if snapshot != next { snapshot = next }
-            PulsarPerformance.preloadFinished("Command Centre")
-            do { try await Task<Never, Never>.sleep(nanoseconds: 3_000_000_000) }
-            catch { return }
+    private func refresh() async {
+        let next: RoutingFlowSnapshot
+        if let fixture = CommandCentreFixture.snapshot() {
+            next = await CommandCentreFixture.flow(fixture)
+        } else {
+            next = await reader.read()
         }
+        guard !Task.isCancelled else { return }
+        if snapshot != next { snapshot = next }
+        PulsarPerformance.preloadFinished("Command Centre")
     }
 }
 

@@ -200,16 +200,9 @@ final class HardeningR2Tests: XCTestCase {
         XCTAssertEqual(snapshot.workloadNodes.count, 36)
         XCTAssertEqual(snapshot.requests.count, 72)
         XCTAssertEqual(Set(snapshot.requests.map(\.id)).count, 72)
-        let columns = ProgramsBoard.columns(snapshot: snapshot, tucked: { _ in true })
-        let waiting = columns[WorkloadColumn.allCases.firstIndex(of: .waiting)!]
-        let quiet = columns[WorkloadColumn.allCases.firstIndex(of: .quiet)!]
-        XCTAssertEqual(Set((waiting + quiet).flatMap(\.allRequests).map(\.id)), Set(snapshot.requests.map(\.id)))
-        XCTAssertEqual(waiting.count, 1)
-        XCTAssertTrue(quiet.isEmpty)
-        XCTAssertEqual(waiting.first?.node.runCount, 36)
-        XCTAssertEqual(waiting.first?.node.olderRuns.count, 35)
-        for card in (waiting + quiet).flatMap(\.requestItems) {
-            if card.need?.kind == .proposal { XCTAssertNotNil(card.action) }
+        for request in snapshot.requests {
+            let card = WorkloadCardItem(node: request.session, need: request)
+            if request.kind == .proposal { XCTAssertNotNil(card.action) }
             else { XCTAssertNil(card.action) }
         }
     }
@@ -227,19 +220,6 @@ final class HardeningR2Tests: XCTestCase {
         XCTAssertEqual(item.action?.requestID, request.id)
         XCTAssertEqual(item.action?.context.suggestedReply, "Full instruction")
         XCTAssertNil(WorkloadCardItem(node: node, section: "Other sessions").namedSection)
-    }
-    func testRoutineBackgroundRunsFoldWithoutLosingRequests() {
-        let now = Date().timeIntervalSince1970 * 1000
-        let nodes = (0..<4).map { index in
-            AgentNode(id: "routine-\(index)", title: "Routine", depth: 0, role: .program, region: nil,
-                state: .running, detail: "", statusDetail: "Doing work", openPRs: 0,
-                lastActivityAt: now - Double(index), scheduledTaskId: "routine", children: [])
-        }
-        let columns = ProgramsBoard.columns(snapshot: AgentMapSnapshot(workloadNodes: nodes), tucked: { _ in false })
-        let cards = columns.flatMap { $0 }
-        XCTAssertEqual(cards.count, 1)
-        XCTAssertEqual(cards.first?.node.runCount, 4)
-        XCTAssertEqual(cards.first?.summary, "Doing work")
     }
     func testCommandCentreGeometryHasGlobalBudgetsAtEveryWindowSize() {
         let targets = (0..<100).map { SessionSource(id: "session-\($0)", title: "A long two-line session label") }
@@ -352,10 +332,10 @@ extension HardeningR2Tests {
         store.apply(known)
         let date = store.snapshot.refreshedAt
         let model = WorkloadPresentation()
-        let cards = ProgramsBoard.columns(snapshot: store.snapshot, tucked: { _ in false })
-        model.open(cards[0][0], in: cards[0])
+        let card = WorkloadCardItem(node: node)
+        model.open(card, in: [card])
         store.apply(AgentMapSnapshot(error: "Source unavailable"))
-        model.refresh(ProgramsBoard.columns(snapshot: store.snapshot, tucked: { _ in false }))
+        model.refresh([store.snapshot.requestNodes.map { WorkloadCardItem(node: $0) }])
         XCTAssertEqual(store.snapshot.requestNodes, [node])
         XCTAssertEqual(store.snapshot.requests.count, 1)
         XCTAssertEqual(store.snapshot.staleReason, "Source unavailable")
@@ -428,7 +408,7 @@ extension HardeningR2Tests {
                     if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
                         // Native hosting captures platform scroll views omitted by ImageRenderer.
                         let host = NSHostingView(rootView: view)
-                        let window = NSWindow(contentRect: NSRect(origin: .zero, size: image.size), styleMask: [.borderless], backing: .buffered, defer: false)
+                        let window = OffscreenTestWindow(contentRect: NSRect(origin: .zero, size: image.size), styleMask: [.borderless], backing: .buffered, defer: false)
                         window.contentView = host
                         host.frame = NSRect(origin: .zero, size: image.size)
                         host.layoutSubtreeIfNeeded()
@@ -490,8 +470,6 @@ extension HardeningR2Tests {
         let snapshot = AgentMapSnapshot(workloadNodes: [review, done])
         XCTAssertEqual(Set(snapshot.needs.map(\.kind)), [.reviewReady, .pr])
         XCTAssertEqual(snapshot.quietNeeds.map(\.kind), [.proposal])
-        let columns = ProgramsBoard.columns(snapshot: snapshot, tucked: { _ in true })
-        XCTAssertEqual(Set(columns.flatMap { $0 }.flatMap(\.allRequests).map(\.id)), Set(snapshot.requests.map(\.id)))
         XCTAssertEqual(snapshot.needsRequestCount, 2)
     }
 }
@@ -511,8 +489,7 @@ extension HardeningR2Tests {
         let snapshot = AgentMapReader(home: home).build()
         XCTAssertEqual(snapshot.sections.flatMap(\.roots).count, 20)
         XCTAssertEqual(snapshot.requests.count, 28)
-        let waiting = ProgramsBoard.columns(snapshot: snapshot, tucked: { _ in false })[0]
-        XCTAssertEqual(Set(waiting.flatMap(\.allRequests).map(\.id)), Set(snapshot.requests.map(\.id)))
+        XCTAssertEqual(Set(snapshot.requests.map { $0.session.id }).count, 28)
     }
     func testRestartCancellationInvalidatesAnOlderProcessQueuedTask() async throws {
         let journal = temporaryJournal()

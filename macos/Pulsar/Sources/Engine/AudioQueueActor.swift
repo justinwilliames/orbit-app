@@ -118,7 +118,7 @@ private func audioDuration(url: URL) async -> Double? {
             // the moment the probe exits normally — an uncancelled timer would
             // otherwise hold this Process alive for 5s past every single line.
             watchdog = Task {
-                try? await Task.sleep(nanoseconds: UInt64(audioDurationTimeoutSeconds * 1_000_000_000))
+                try? await SafeSleep.sleep(nanoseconds: UInt64(audioDurationTimeoutSeconds * 1_000_000_000))
                 guard !Task.isCancelled else { return }
                 if proc.isRunning { proc.terminate() }
             }
@@ -281,43 +281,22 @@ private final class ContinuationBox: @unchecked Sendable {
 
 // MARK: - Live-audio process registry (teardown-safe)
 
-/// Process-global handle to the single live audio child (`afplay` or the `say`
-/// fallback). Lives OUTSIDE the actor so app teardown — `applicationWillTerminate`
-/// on the main actor — can kill the child SYNCHRONOUSLY without awaiting the
-/// actor (the app may `exit()` before an actor hop completes).
-///
-/// WHY THIS EXISTS: a `Process` spawned by the app is an INDEPENDENT child. When
-/// the app process exits, that child (afplay) is NOT auto-killed — it plays the
-/// AIFF to completion, so speech outlived the quit. Registering the live child
-/// here lets `terminateAll()` stop it the instant the app starts tearing down.
-///
-/// Thread-safe via a plain lock; the actor registers/clears its `currentProcess`
-/// here as it spawns/reaps, and teardown calls `terminateAll()`.
-final class LiveAudioProcesses: @unchecked Sendable {
-    static let shared = LiveAudioProcesses()
+/// Synchronous teardown seam for playback owned by the queue actor.
+final class LiveAudioPlayers: @unchecked Sendable {
+    static let shared = LiveAudioPlayers()
     private let lock = NSLock()
-    private var processes: [Process] = []
-
-    func register(_ p: Process) {
-        lock.withLock { processes.append(p) }
-    }
-
-    func unregister(_ p: Process) {
-        lock.withLock { processes.removeAll { $0 === p } }
-    }
-
-    /// Synchronously terminate every live audio child. Called from app teardown
-    /// so speech never outlives the app. Idempotent + best-effort.
+    private var players: [ClockedAudioPlayer] = []
+    func register(_ player: ClockedAudioPlayer) { lock.withLock { players.append(player) } }
+    func unregister(_ player: ClockedAudioPlayer) { lock.withLock { players.removeAll { $0 === player } } }
     func terminateAll() {
-        let live = lock.withLock { let copy = processes; processes.removeAll(); return copy }
-        for p in live where p.isRunning { p.terminate() }
-        if !live.isEmpty { NSLog("[Pulsar] 🛑 terminated \(live.count) live audio process(es) on teardown") }
+        let audio = lock.withLock { let copy = players; players.removeAll(); return copy }
+        audio.forEach { $0.stop() }
     }
 }
 
 // MARK: - AudioQueueActor
 
-/// Serial audio playback queue. One utterance plays at a time via `afplay`.
+/// Serial audio playback queue. One utterance plays at a time on a player clock.
 ///
 /// Entries with a cache-hit arrive with `audioURL` already set; cache-miss
 /// entries arrive with `audioURL = nil`. The HTTP handler races a background
@@ -337,7 +316,8 @@ actor AudioQueueActor {
     /// finished). The stale-waiter purge is gated on this going quiet for a
     /// full staleness window — busy-and-draining never purges, wedged does.
     private var lastDrainProgressAt = Date()
-    private var currentProcess: Process?
+    private var currentPlayer: ClockedAudioPlayer?
+    private var playbackGeneration = 0
     private var currentEntry: AudioEntry?
 
     // Keyed by entry ID. Populated for nil-audioURL entries on enqueue;
@@ -953,7 +933,8 @@ actor AudioQueueActor {
     }
 
     func stopCurrent() {
-        currentProcess?.terminate()
+        currentPlayer?.stop()
+        playbackGeneration += 1
     }
 
     /// Stop speaking NOW and discard everything waiting.
@@ -967,7 +948,8 @@ actor AudioQueueActor {
     func stopAndClear() -> Int {
         let dropped = queue.count
         queue.removeAll()
-        currentProcess?.terminate()
+        currentPlayer?.stop()
+        playbackGeneration += 1
         for (id, cont) in readyContinuations {
             cont.resume()
             readyContinuations.removeValue(forKey: id)
@@ -976,18 +958,11 @@ actor AudioQueueActor {
         return dropped
     }
 
-    /// Immediate mute: terminate the currently-playing audio process (afplay or
-    /// the `say` fallback) RIGHT NOW so a mid-line mute goes quiet within a
-    /// fraction of a second, and drop every still-queued waiter so nothing else
-    /// sounds while muted. The worker's per-entry mute-gate (`playEntry` /
-    /// `speakNative`) is the belt to this braces — it silences any line that was
-    /// already dequeued/in-flight when the mute landed.
-    ///
-    /// Killing `currentProcess` resumes the worker's playback continuation via the
-    /// process terminationHandler; the worker then finds the queue empty (we clear
-    /// it here) and idles. Unmute simply resumes normal behaviour for new lines.
+    /// Stop the player synchronously. The generation invalidates pending start
+    /// work; queued lines remain held until unmute.
     func muteNow() {
-        currentProcess?.terminate()
+        currentPlayer?.stop()
+        playbackGeneration += 1
         // MUTE IS PAUSE, NOT DESTRUCTION (2026-07-30): queued lines are HELD,
         // not dropped — the worker pauses on its next iteration and
         // resumeAfterUnmute() re-arms it. This is what makes the daemon safe to
@@ -1134,12 +1109,13 @@ actor AudioQueueActor {
 
             // A clear ~1s breath BETWEEN lines (not before the first).
             if !firstLine {
-                try? await Task.sleep(nanoseconds: UInt64(Self.interLineGapSeconds * 1_000_000_000))
+                try? await SafeSleep.sleep(nanoseconds: UInt64(Self.interLineGapSeconds * 1_000_000_000))
             }
             firstLine = false
 
             var entry = queue.removeFirst()
             currentEntry = entry
+            let entryGeneration = playbackGeneration
 
             // Resolution may have raced ahead of us — pick up a URL (or a failure)
             // that landed BEFORE we dequeued this entry. This is the common case
@@ -1176,7 +1152,7 @@ actor AudioQueueActor {
                     // `fetchWaitTimeoutSeconds`, resume the continuation
                     // ourselves and skip this entry.
                     Task { [weak self] in
-                        try? await Task.sleep(nanoseconds: Self.fetchWaitTimeoutSeconds * 1_000_000_000)
+                        try? await SafeSleep.sleep(nanoseconds: Self.fetchWaitTimeoutSeconds * 1_000_000_000)
                         await self?.timeoutEntry(id: entryId)
                     }
                 }
@@ -1191,7 +1167,7 @@ actor AudioQueueActor {
                 NSLog("[AudioQueue] ▶️resume \(entryId) → \(entry.audioURL != nil ? "have URL, playing" : "no URL, native fallback")")
             }
 
-            await playEntry(entry)
+            if entryGeneration == playbackGeneration { await playEntry(entry) }
             currentEntry = nil
 
             // After EACH line finishes, fire any deferred drone removals whose
@@ -1242,12 +1218,6 @@ actor AudioQueueActor {
         // can't interleave here (this runs before resume returns to the worker).
     }
 
-    /// Terminate a process if it's still running (effective-end cutoff). Actor-
-    /// isolated so it's serialized with the rest of the queue's process handling.
-    private func terminateIfRunning(_ process: Process) {
-        if process.isRunning { process.terminate() }
-    }
-
     // MARK: - Playback
 
 
@@ -1276,6 +1246,7 @@ actor AudioQueueActor {
     }
 
     private func playEntry(_ entry: AudioEntry) async {
+        let generation = playbackGeneration
         // Mute-gate: a line can reach here AFTER the user muted (it was already
         // dequeued / mid-resolve when the mute landed, so it never hit the
         // upstream /speak enqueue guard). `muteNow` handles the ONE line that was
@@ -1284,21 +1255,15 @@ actor AudioQueueActor {
         if holdIfMuted(entry, stage: "playEntry") { return }
 
         guard !entry.fetchFailed, let audioURL = entry.audioURL else {
-            // ElevenLabs synthesis was unavailable (missing/invalid key,
-            // exhausted quota, or invalid audio). Rather than go mute, speak the
-            // line through the macOS `say` command in a British voice — free, no
-            // ElevenLabs spend. Mute is enforced upstream at /speak (muted
-            // requests never enqueue), so reaching here means the user wants to
-            // hear Pulsar and only the premium voice failed.
-            // NO NATIVE FALLBACK. Kokoro is the only engine (the user, 2026-08-14:
-            // "remove MacOS voices — make Kokoro compulsory"), and this path was a
-            // leftover from the ElevenLabs era that removing the macOS engine from
-            // VoiceEngine did not touch. It spoke failed lines through /usr/bin/say
-            // in Daniel while recording them as failed — so the user heard a macOS
-            // voice with no drone attached to it, which is exactly what it sounds
-            // like: something broken. A line that cannot be spoken in its own
-            // character's voice is now silent and logged, not impersonated.
-            NSLog("[AudioQueue] synth failed for \(entry.id) — line dropped (no fallback engine)")
+            // Synthesis failed before a playable clip existed. Present a text-only
+            // fallback after the same bounded start grace, without recording speech.
+            do { try await SafeSleep.sleep(.milliseconds(300)) } catch { return }
+            guard generation == playbackGeneration, !PulsarConfig.shared.isMuted else { return }
+            await broadcaster.broadcast(event: "voice_active", json: jsonString([
+                "id": entry.id, "voice": entry.voiceLabel, "type": "speak",
+                "text": entry.fullText.isEmpty ? entry.text : entry.fullText,
+                "agent": entry.agentCategory as Any, "duration": 0,
+                "presentation_fallback": true, "queued": queue.count]))
             await broadcastIdleIfQueueEmpty()
             let historyItem = recordHistory(entry: entry, duration: nil, failed: true)
             await broadcaster.broadcast(
@@ -1312,12 +1277,12 @@ actor AudioQueueActor {
         let chunkMs = 50
         let envelope = await Task.detached { extractEnvelope(url: audioURL, chunkMs: chunkMs) }.value
         // The two probes above are the only awaits between the entry-mute gate
-        // and `afplay`, so they are also the only window in which a mute can
+        // and the player, so they are also the only window in which a mute can
         // land on a line that has already passed that gate. Re-check, and hold —
         // otherwise a mute during the probes plays a line into a muted session.
-        if holdIfMuted(entry, stage: "pre-afplay") { return }
-        // Compute where speech actually ends so we can kill afplay before it
-        // plays through ElevenLabs' trailing silence. Falls back to fileDuration
+        guard generation == playbackGeneration else { return }
+        if holdIfMuted(entry, stage: "pre-player") { return }
+        // Compute where speech actually ends to trim long trailing silence. Falls back to fileDuration
         // when the envelope is unusable.
         let effectiveDuration = effectiveSpeechEnd(envelope: envelope, chunkMs: chunkMs, fallback: fileDuration)
         let startDict: [String: Any] = [
@@ -1341,83 +1306,64 @@ actor AudioQueueActor {
             "session": entry.sessionName as Any,
             "session_ref": entry.sessionRef as Any,
         ]
-        await broadcaster.broadcast(event: "voice_active", json: jsonString(startDict))
 
-        NSLog("[AudioQueue] ▶ \(entry.id) '\(entry.text.prefix(60))' eff=\(effectiveDuration ?? -1)s file=\(fileDuration ?? -1)s")
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
-        process.arguments = [audioURL.path]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError  = FileHandle.nullDevice
-        currentProcess = process
-        // Register the live child so app teardown can kill it synchronously —
-        // otherwise afplay outlives the quit and keeps talking.
-        LiveAudioProcesses.shared.register(process)
-        defer { LiveAudioProcesses.shared.unregister(process) }
-
-        do {
-            // Wait for afplay WITHOUT blocking a cooperative-pool thread.
-            //
-            // ROOT CAUSE of the "stops after 2 lines" stall: the old code waited
-            // on `Task.detached { process.waitUntilExit() }`. `waitUntilExit()` is
-            // a BLOCKING syscall, and `Task.detached` runs on Swift's cooperative
-            // thread pool (sized to core count). Every play — plus each /speak's
-            // detached `say` synthesis — parked a pool thread on a blocking wait.
-            // A burst of 7 lines exhausted the pool, so the `cont.resume()` task
-            // (also detached) could never get scheduled → the worker parked
-            // forever with entries still queued and NO further log output. Exactly
-            // the observed symptom.
-            //
-            // Fix: resume the continuation from `process.terminationHandler`
-            // (fired by Foundation off the pool) and arm the effective-end cutoff
-            // with a NON-blocking `Task.sleep`. A resumeOnce guard makes the two
-            // racers (natural exit vs cutoff) safe — the continuation resumes
-            // exactly once. No cooperative thread is ever blocked.
-            let resumeBox = ContinuationBox()
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                resumeBox.cont = cont
-                process.terminationHandler = { _ in
-                    resumeBox.resume()
-                }
-                do {
-                    try process.run()
-                } catch {
-                    process.terminationHandler = nil
-                    resumeBox.resume(throwing: error)
-                    return
-                }
-                // Effective-end cutoff: stop afplay before trailing silence.
-                //
-                // Two corrections, both paid for in clipped final words:
-                //
-                // 1. The timer starts at process.run(), but afplay does not start
-                //    SOUNDING for a few hundred ms — it opens the file and the audio
-                //    device first. Sleeping `cutoff` from launch therefore kills the
-                //    clip ~that much BEFORE its speech actually ends. Add the startup
-                //    allowance so the cutoff is measured against audible time.
-                // 2. Only cut when the trailing silence is worth cutting. The early
-                //    kill was written for a cloud voice that padded every clip with
-                //    dead air; local `say` and Kokoro barely pad at all, so on most
-                //    lines this fired to save a few hundredths of a second and risked
-                //    the last word to do it. Below the floor, let the file finish.
-                let startupAllowance = 0.35
-                let worthCutting = 1.0
-                if let cutoff = effectiveDuration, cutoff > 0,
-                   let fd = fileDuration, fd - cutoff >= worthCutting {
-                    Task { [weak self] in
-                        let deadline = cutoff + startupAllowance
-                        try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
-                        await self?.terminateIfRunning(process)
+        let scheduledAt = Date().timeIntervalSince1970
+        var gate = AudioPresentationGate(scheduledAt: scheduledAt)
+        var player: ClockedAudioPlayer?
+        do { player = try ClockedAudioPlayer(url: audioURL) }
+        catch { NSLog("[AudioQueue] player could not open clip: %@", error.localizedDescription) }
+        currentPlayer = player
+        if let player { LiveAudioPlayers.shared.register(player) }
+        defer { if let player { LiveAudioPlayers.shared.unregister(player) } }
+        let accepted = player?.start() == true
+        var lastClock = scheduledAt
+        var failed = !accepted
+        var loggedSpeech = false
+        while generation == playbackGeneration && !Task.isCancelled {
+            let now = Date().timeIntervalSince1970
+            let elapsed = player?.elapsed ?? 0
+            if let signal = gate.update(now: now, audioElapsed: elapsed) {
+                var payload = startDict
+                let speechTimestamp = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: now))
+                payload["ts"] = speechTimestamp
+                switch signal {
+                case .started(let start), .clock(let start):
+                    payload["audio_started_at"] = start
+                    payload["offset"] = elapsed
+                    if case .clock = signal { payload["type"] = "clock" }
+                    if ProcessInfo.processInfo.environment["PULSAR_PERF_LOG"] == "1" {
+                        NSLog("[PulsarPerf] audio_start_to_event_ms=%.2f id=%@ clock=AVAudioPlayer", (now - start) * 1000, entry.id)
                     }
+                case .fallback:
+                    payload["presentation_fallback"] = true
+                }
+                await broadcaster.broadcast(event: "voice_active", json: jsonString(payload))
+                if gate.observedStart && !loggedSpeech {
+                    loggedSpeech = true
+                    let category = DroneRegistry.resolvedCategory(entry.agentCategory)
+                    DaemonAuth.appendSpeechRecord(text: entry.fullText.isEmpty ? entry.text : entry.fullText,
+                        rawCategory: entry.agentCategory, resolvedCategory: category,
+                        coerced: entry.agentCategory != nil && entry.agentCategory?.lowercased() != category,
+                        voice: VoiceEngine.voice(forAgent: entry.agentCategory), id: entry.id, timestamp: speechTimestamp)
                 }
             }
-            NSLog("[AudioQueue] ⏏️ afplay returned for \(entry.id)")
-        } catch {
-            NSLog("[AudioQueue] afplay launch failed: \(error)")
+            // Periodic samples anchor both text reveal and lip sync to the player,
+            // including device stalls. The UI interpolates only between samples.
+            if gate.observedStart && now - lastClock >= 0.05 {
+                await broadcaster.broadcast(event: "voice_active", json: jsonString([
+                    "id": entry.id, "type": "clock", "offset": elapsed]))
+                lastClock = now
+            }
+            if gate.observedStart && player?.isPlaying != true { break }
+            if !gate.observedStart && now - scheduledAt >= 0.3 && !accepted { break }
+            if !gate.observedStart && now - scheduledAt >= 1 { failed = true; break }
+            if let cutoff = effectiveDuration, let duration = fileDuration,
+               duration - cutoff >= 1, elapsed >= cutoff { player?.stop(); break }
+            if now - scheduledAt > (fileDuration ?? 60) + 5 { failed = true; player?.stop(); break }
+            do { try await SafeSleep.sleep(.milliseconds(5)) } catch { player?.stop(); break }
         }
-
-        currentProcess = nil
+        player?.stop()
+        currentPlayer = nil
 
         // Retain a per-history-item copy keyed by entry id BEFORE temp cleanup,
         // so /history/replay works for EVERY played line — not just the
@@ -1432,7 +1378,7 @@ actor AudioQueueActor {
         }
 
         await broadcastIdleIfQueueEmpty()
-        let historyItem = recordHistory(entry: entry, duration: effectiveDuration, failed: false)
+        let historyItem = recordHistory(entry: entry, duration: effectiveDuration, failed: failed)
         await broadcaster.broadcast(
             event: "history_update",
             json: jsonString(historyPayload(for: historyItem, type: entry.isReplay ? "replay" : "speak"))

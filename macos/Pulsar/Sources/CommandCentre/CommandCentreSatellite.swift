@@ -11,7 +11,7 @@ struct CommandCentreSatellite: Identifiable {
     let titles: [String]
     var id: String { source.id }
     var title: String { overflow > 0 ? "\(overflow) more sub-sessions: " + titles.joined(separator: ", ") : source.label }
-    var frame: CGRect { CGRect(x: point.x - 11, y: point.y - 11, width: 22, height: 22) }
+    var frame: CGRect { CGRect(x: point.x - 20, y: point.y - 20, width: 40, height: 40) }
     var occupiedFrame: CGRect { frame.insetBy(dx: hasDrones ? -15 : -4, dy: hasDrones ? -15 : -4) }
 
     func position(at time: TimeInterval, reduceMotion: Bool) -> CGPoint {
@@ -68,7 +68,7 @@ struct CommandCentreSatellite: Identifiable {
                 let hasDrones = group.contains { droneSessions.contains($0.id) }
                 if cached[hasDrones] == nil {
                     let card = cards[index]
-                    let radius: CGFloat = hasDrones ? 26 : 15
+                    let radius: CGFloat = hasDrones ? 35 : 24
                     var slots: [Slot] = []
                     for gap: CGFloat in [24, 36, 48, 64, 80, 104, 128, 152] {
                         for step in 0..<144 {
@@ -82,7 +82,7 @@ struct CommandCentreSatellite: Identifiable {
                                   !routeSamples.contains(where: { frame.contains($0) }) else { continue }
                             let start = CGPoint(x: min(card.maxX, max(card.minX, point.x)), y: min(card.maxY, max(card.minY, point.y)))
                             let route = CommandCentreGeometry.Route(from: start, to: point)
-                            let obstacles = cards.enumerated().filter { $0.offset != index }.map { $0.element.insetBy(dx: -3, dy: -3) } + keepOuts
+                            let obstacles = cards.enumerated().filter { $0.offset != index }.map { $0.element.insetBy(dx: -3, dy: -3) } + keepOuts.filter { !$0.intersects(card) }
                             guard !obstacles.contains(where: { crosses(route, $0) }) else { continue }
                             slots.append(Slot(point: point, route: route, frame: frame))
                         }

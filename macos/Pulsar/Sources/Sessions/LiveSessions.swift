@@ -3,7 +3,15 @@ import CoreServices
 import Darwin
 import Combine
 
-struct LiveSession: Codable, Equatable, Identifiable, Sendable {
+enum ActiveSessionRule {
+    static let lifetime: TimeInterval = 600
+    static func isActive(lastActivity: Date?, running: Bool = false, now: Date) -> Bool {
+        // Epoch-millisecond records can round a current timestamp slightly into the future.
+        running || lastActivity.map { let age = now.timeIntervalSince($0); return age >= -0.001 && age < lifetime } == true
+    }
+}
+
+struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     enum State: String, Codable, Sendable { case thinking, tool, waiting_on_user, idle, ended }
     var id: String
     var cliSessionId: String?
@@ -17,34 +25,63 @@ struct LiveSession: Codable, Equatable, Identifiable, Sendable {
     var lastActivityAt: Date
     var isArchived = false
     var isExcluded = false
+    var isRetired = false
+    var isRunning = false
     var elapsed: Double = 0
     var live = false
 
+    var castCategory: String { droneCategory ?? DroneRegistry.assignedCategory(id: id, title: title) }
+    var displayTitle: String {
+        id.contains("/agent-") ? DroneRegistry.speaker(for: castCategory).name : SessionTitle.plain(title)
+    }
+    func updatedLabel(now: Date) -> String {
+        let minutes = max(0, Int(now.timeIntervalSince(lastActivityAt) / 60))
+        return minutes == 0 ? "updated now" : "updated \(minutes)m ago"
+    }
+    var sortRank: Int {
+        if state == .waiting_on_user { return 0 }
+        return isRunning || state == .thinking || state == .tool || status == "Working" || status == "Running" ? 1 : 2
+    }
+
     var openSessionId: String { id.contains("/agent-") ? (parentId ?? id) : id }
 
+    static let liveWindow: TimeInterval = 600
+
     func isLive(at now: Date) -> Bool {
-        !isExcluded && !isArchived && state != .ended && now.timeIntervalSince(lastActivityAt) < 120
+        !isExcluded && !isArchived && state != .ended && ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now)
     }
 }
 
 struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     var sessions: [LiveSession] = []
     var live: [LiveSession] { sessions.filter(\.live) }
-    var rows: [LiveSession] {
-        let active = live
+    var rows: [LiveSession] { rows(collapsed: []) }
+    func rows(collapsed: Set<String>) -> [LiveSession] {
+        let active = live.sorted {
+            if $0.sortRank != $1.sortRank { return $0.sortRank < $1.sortRank }
+            if $0.lastActivityAt != $1.lastActivityAt { return $0.lastActivityAt > $1.lastActivityAt }
+            return $0.id < $1.id
+        }
         let ids = Set(active.map(\.id))
         var result: [LiveSession] = [], seen = Set<String>()
         func walk(_ row: LiveSession) {
             guard seen.insert(row.id).inserted else { return }
             result.append(row)
-            active.filter { $0.parentId == row.id }.forEach(walk)
+            if !collapsed.contains(row.id) { active.filter { $0.parentId == row.id }.forEach(walk) }
         }
         active.filter { $0.parentId == nil || !ids.contains($0.parentId!) }.forEach(walk)
-        active.forEach(walk)
         return result
     }
-    var visibleRows: [LiveSession] { Array(rows.prefix(12)) }
-    var overflow: Int { max(0, rows.count - 12) }
+    func depth(of row: LiveSession) -> Int {
+        let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+        var parent = row.parentId, seen: Set<String> = [row.id], depth = 0
+        while let id = parent, seen.insert(id).inserted, let owner = byID[id], owner.live {
+            depth += 1; parent = owner.parentId
+        }
+        return depth
+    }
+    var visibleRows: [LiveSession] { rows }
+    var overflow: Int { 0 }
 
     func json() throws -> String {
         let encoder = JSONEncoder()
@@ -56,8 +93,16 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     func applying(to flow: RoutingFlowSnapshot) -> RoutingFlowSnapshot {
         var result = flow
         result.sources = Dictionary(uniqueKeysWithValues: live.map { row in
-            (row.id, SessionSource(id: row.id, title: row.title, section: nil, isRunning: true,
-                                  lastActivityAt: row.lastActivityAt, status: row.status))
+            var source = flow.sources[row.id] ?? SessionSource(id: row.id, title: row.title, section: nil)
+            source.title = row.displayTitle
+            source.isRunning = true
+            source.lastActivityAt = row.lastActivityAt
+            source.status = row.isRetired ? "retired seat · " + row.status : row.status
+            source.isRetired = row.isRetired
+            source.isArchived = false
+            source.parentID = row.parentId
+            source.droneCategory = row.droneCategory
+            return (row.id, source)
         })
         result.hops = result.hops.filter { $0.partyID.map { result.sources[$0] != nil } == true }
         return result
@@ -175,6 +220,19 @@ actor LiveSessions {
     private var tails: [String: Tail] = [:]
     private var signalAt: [String: Date] = [:]
     private var assistantSentences: [String: String] = [:]
+    private struct CastEvidence {
+        var type: String?
+        var description: String?
+        var explicit: String?
+        var tools = Set<String>()
+    }
+    private var castEvidence: [String: CastEvidence] = [:]
+    private func category(for row: LiveSession, explicit: String? = nil) -> String {
+        let evidence = castEvidence[row.id] ?? CastEvidence()
+        return DroneRegistry.assignedCategory(id: row.id, title: row.title,
+            type: evidence.type, description: evidence.description,
+            toolMix: evidence.tools.sorted(), explicit: explicit ?? evidence.explicit)
+    }
     private var watcher: SessionFileEvents?
     private var debounce: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
@@ -231,7 +289,7 @@ actor LiveSessions {
     private func filesChanged() {
         guard debounce == nil else { return }
         debounce = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 30_000_000)
+            try? await SafeSleep.sleep(nanoseconds: 30_000_000)
             guard !Task.isCancelled else { return }
             await self?.refreshFromEvent()
         }
@@ -251,7 +309,14 @@ actor LiveSessions {
     func snapshot(now: Date = Date()) -> LiveSessionsSnapshot {
         LiveSessionsSnapshot(sessions: sessions.values.map { value in
             var row = value
+            var ancestor = row.parentId, visited: Set<String> = [row.id]
+            while row.id.contains("/agent-"), let id = ancestor, visited.insert(id).inserted, let owner = sessions[id] {
+                row.isExcluded = row.isExcluded || owner.isExcluded
+                row.isArchived = row.isArchived || owner.isArchived
+                ancestor = owner.parentId
+            }
             row.live = row.isLive(at: now)
+            row.title = row.displayTitle
             row.elapsed = max(0, now.timeIntervalSince(row.startedAt))
             return row
         }.sorted { $0.id < $1.id })
@@ -265,8 +330,10 @@ actor LiveSessions {
         repeat {
             refreshAgain = false
             let records = await reader.desktopRecords()
+            let containerIDs = await reader.containerSessionIDs(records: records)
+            let recordStatuses = Set(records.filter { $0.status != nil }.map(\.id))
             let (config, _) = CommandCentreConfig.load(from: home.appendingPathComponent(".claude/command-centre.json"))
-            let excluded = Set([config.commandCentreSessionId, config.chiefOfStaffSessionId].compactMap { $0 } + config.retiredSessionIds)
+            let retired = Set(config.retiredSessionIds)
             var cliOwners: [String: String] = [:]
             for record in records {
                 record.cliIDs.forEach { cliOwners[$0] = record.id }
@@ -280,22 +347,36 @@ actor LiveSessions {
                             sessions[newID] = migrated
                             signalAt[newID] = signalAt[key]
                             assistantSentences[newID] = assistantSentences[key]
+                            castEvidence[newID] = castEvidence[key]
                         }
                         signalAt[key] = nil
                         assistantSentences[key] = nil
+                        castEvidence[key] = nil
                     }
                 }
                 var row = sessions[record.id] ?? LiveSession(id: record.id, cliSessionId: record.cliIDs.first,
                     parentId: record.parent, title: record.title.isEmpty ? "Untitled" : record.title,
                     startedAt: record.startedAt ?? record.lastActivityAt ?? now,
-                    lastActivityAt: record.lastActivityAt ?? .distantPast)
+                    lastActivityAt: record.lastActivityAt.map { min($0, now) } ?? .distantPast)
                 row.title = record.title.isEmpty ? "Untitled" : record.title
                 row.parentId = record.parent
                 row.cliSessionId = record.cliIDs.first
-                row.droneCategory = record.droneCategory ?? config.drones[record.id] ?? row.droneCategory
+                let orchestrator = config.chiefOfStaffSessionId.map { seat in
+                    ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains(seat)
+                } ?? false
+                if let explicit = record.droneCategory ?? config.drones[record.id] ?? (orchestrator ? "pulsar" : nil) {
+                    castEvidence[row.id, default: CastEvidence()].explicit = explicit
+                }
+                row.droneCategory = category(for: row)
                 row.isArchived = record.isArchived
-                row.isExcluded = record.routine != nil || ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains { excluded.contains($0) }
-                if let activity = record.lastActivityAt { row.lastActivityAt = max(row.lastActivityAt, activity) }
+                row.isExcluded = record.routine != nil || (!orchestrator && (record.isContainer || containerIDs.contains(record.id) || record.cliIDs.contains { containerIDs.contains($0) }))
+                row.isRetired = ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains { retired.contains($0) }
+                row.isRunning = record.isRunning
+                if let activity = record.lastActivityAt { row.lastActivityAt = max(row.lastActivityAt, min(activity, now)) }
+                if signalAt[row.id] == nil {
+                    row.state = record.needsUser ? .waiting_on_user : record.isRunning ? .thinking : .idle
+                    row.status = record.status ?? (record.isRunning || row.isLive(at: now) ? "Working" : "Idle")
+                }
                 sessions[row.id] = row
             }
             let root = home.appendingPathComponent(".claude/projects")
@@ -309,13 +390,29 @@ actor LiveSessions {
                     existing.insert(url.path)
                     if sessions[id] == nil {
                         sessions[id] = LiveSession(id: id, cliSessionId: cli, parentId: isSubagent ? owner : nil,
-                            title: isSubagent ? "Sub-agent" : "CLI session", startedAt: now, lastActivityAt: .distantPast)
+                            title: isSubagent ? "Agent" : "CLI session", startedAt: now, lastActivityAt: .distantPast)
                     }
                     if isSubagent, let parent = sessions[owner] {
                         sessions[id]?.isExcluded = parent.isExcluded
                         sessions[id]?.isArchived = parent.isArchived
-                    } else if excluded.contains(cli) { sessions[id]?.isExcluded = true }
+                    }
                     readAppend(url, id: id, now: now)
+                    if let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                       var row = sessions[id] {
+                        row.lastActivityAt = max(row.lastActivityAt, min(modified, now))
+                        sessions[id] = row
+                    }
+                    if var row = sessions[id] {
+                        let metaURL = url.deletingPathExtension().appendingPathExtension("meta.json")
+                        let meta = isSubagent ? ((try? Data(contentsOf: metaURL)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]) : [:]
+                        if let title = meta["description"] as? String, !title.isEmpty { row.title = String(title.prefix(80)) }
+                        var evidence = castEvidence[id] ?? CastEvidence()
+                        evidence.type = meta["agentType"] as? String ?? evidence.type
+                        evidence.description = meta["description"] as? String ?? evidence.description
+                        castEvidence[id] = evidence
+                        row.droneCategory = category(for: row, explicit: isSubagent ? nil : row.droneCategory)
+                        sessions[id] = row
+                    }
                 }
             }
             for row in sessions.values where row.state != .ended {
@@ -323,6 +420,10 @@ actor LiveSessions {
                     owner.lastActivityAt = max(owner.lastActivityAt, row.lastActivityAt)
                     sessions[parent] = owner
                 }
+            }
+            for (id, var row) in sessions where signalAt[id] == nil && !recordStatuses.contains(id) {
+                row.status = row.isLive(at: now) ? "Working" : "Idle"
+                sessions[id] = row
             }
             tails = tails.filter { existing.contains($0.key) }
         } while refreshAgain
@@ -368,7 +469,7 @@ actor LiveSessions {
 
     private func parse(_ data: Data, id: String, now: Date) {
         guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], var row = sessions[id] else { return }
-        let timestamp = Self.date(raw["timestamp"]) ?? now
+        let timestamp = min(Self.date(raw["timestamp"]) ?? now, now)
         // Old prefixes and replayed records cannot undo a newer hook end/start edge.
         guard timestamp >= (signalAt[id] ?? .distantPast) else { return }
         let message = raw["message"] as? [String: Any] ?? [:]
@@ -395,8 +496,16 @@ actor LiveSessions {
                 if !text.isEmpty { row.status = SessionStatusSentence.make(tool: nil, assistant: text) }
             }
         } else {
-            row.state = .thinking; row.tool = nil
+            row.state = .thinking; row.tool = nil; row.status = "Thinking"
         }
+        let description = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
+        var evidence = castEvidence[id] ?? CastEvidence()
+        evidence.type = raw["agent_type"] as? String ?? evidence.type
+        if evidence.description == nil, !description.isEmpty { evidence.description = String(description.prefix(4000)) }
+        evidence.explicit = raw["agent"] as? String ?? evidence.explicit
+        if let tool = row.tool { evidence.tools.insert(tool) }
+        castEvidence[id] = evidence
+        row.droneCategory = category(for: row)
         sessions[id] = row
         if let parent = row.parentId, var owner = sessions[parent], !owner.isArchived, owner.state != .ended {
             owner.lastActivityAt = max(owner.lastActivityAt, row.lastActivityAt)
@@ -409,16 +518,24 @@ actor LiveSessions {
         await refresh(now: now)
         let ref = body["session_ref"] as? String ?? body["session_id"] as? String ?? body["sessionId"] as? String
         let existingAgent = (body["agent_id"] as? String).flatMap { agent in
-            sessions.values.first { $0.id.hasSuffix("/agent-" + agent) }
+            sessions.values.first { $0.id.hasSuffix("/" + (agent.hasPrefix("agent-") ? agent : "agent-" + agent)) }
         }
         guard let ref = ref ?? existingAgent?.parentId, SessionLink.canOpen(ref) else { return }
         let owner = sessions.values.first { $0.id == ref || $0.id == "local_" + ref || ($0.parentId == nil && $0.cliSessionId == ref) }?.id ?? ref
         let agent = (body["agent_id"] as? String).map { $0.hasPrefix("agent-") ? String($0.dropFirst(6)) : $0 }
         let id = event.hasPrefix("Subagent") ? owner + "/agent-" + (agent ?? "unknown") : owner
         var row = sessions[id] ?? LiveSession(id: id, cliSessionId: ref, parentId: event.hasPrefix("Subagent") ? owner : nil,
-            title: event.hasPrefix("Subagent") ? "Sub-agent" : "CLI session", startedAt: now, lastActivityAt: now)
+            title: event.hasPrefix("Subagent") ? "Agent" : "CLI session", startedAt: now, lastActivityAt: now)
         row.lastActivityAt = now
-        row.droneCategory = body["category"] as? String ?? row.droneCategory
+        row.isRunning = false
+        var evidence = castEvidence[id] ?? CastEvidence()
+        evidence.type = body["agent_type"] as? String ?? body["subagent_type"] as? String ?? evidence.type
+        evidence.description = body["description"] as? String ?? evidence.description
+        evidence.explicit = body["category"] as? String ?? evidence.explicit
+        if let tool = body["tool_name"] as? String { evidence.tools.insert(tool) }
+        castEvidence[id] = evidence
+        if let description = body["description"] as? String, !description.isEmpty, id != owner { row.title = String(description.prefix(80)) }
+        row.droneCategory = category(for: row)
         if let parent = sessions[owner], id != owner { row.isExcluded = parent.isExcluded; row.isArchived = parent.isArchived }
         switch event {
         case "Stop", "SubagentStop", "SessionEnd": row.state = .ended; row.tool = nil
@@ -431,6 +548,21 @@ actor LiveSessions {
             row.state = .thinking; row.tool = nil
         }
         sessions[id] = row
+        if event == "PreToolUse", row.tool == "Agent" || row.tool == "Task" {
+            let input = body["tool_input"] as? [String: Any] ?? [:]
+            if let agentID = body["agent_id"] as? String ?? input["agent_id"] as? String {
+                let childID = owner + "/" + (agentID.hasPrefix("agent-") ? agentID : "agent-" + agentID)
+                var child = sessions[childID] ?? LiveSession(id: childID, cliSessionId: row.cliSessionId, parentId: owner,
+                    title: input["description"] as? String ?? "Agent", startedAt: now, lastActivityAt: now)
+                child.lastActivityAt = now; child.state = .thinking
+                var childEvidence = castEvidence[childID] ?? CastEvidence()
+                childEvidence.type = input["subagent_type"] as? String ?? childEvidence.type
+                childEvidence.description = input["prompt"] as? String ?? childEvidence.description
+                castEvidence[childID] = childEvidence
+                child.droneCategory = category(for: child)
+                sessions[childID] = child
+            }
+        }
         signalAt[id] = now
         await publish(now: now)
     }
@@ -446,10 +578,10 @@ actor LiveSessions {
             if let broadcaster, let json = try? next.json() { await broadcaster.broadcast(event: "sessions", json: json) }
         }
         expiry?.cancel(); expiry = nil
-        if let deadline = next.live.map({ $0.lastActivityAt.addingTimeInterval(120) }).min() {
+        if let deadline = next.live.filter({ !$0.isRunning }).map({ $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }).min() {
             let delay = max(0.01, deadline.timeIntervalSince(now))
             expiry = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                try? await SafeSleep.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled else { return }
                 await self?.publish(now: Date())
             }

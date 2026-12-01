@@ -225,12 +225,14 @@ enum ClaudeAddOns {
        Centre… action in Pulsar Settings may retire a configured seat and clear
        its key for replacement. Never reuse `retiredSessionIds` as seats.
        Reuse existing seats; if multiple candidates exist, ask.
+    Session titles are plain words, with no emoji or emoji prefixes.
+
     2. Create or reuse a section named "🛰️". Reuse configured seats; create
        sessions only for unconfigured seats. Keep two DISTINCT Code sessions
        in it, both UNPINNED (use the desktop sidebar/session tools):
-       - "🧭 Orchestrator": the user's voice and front door. It talks with the user
+       - "Orchestrator": the user's voice and front door. It talks with the user
          and delegates routing to Command Centre.
-       - "🛰️ Command Centre": the router for work and agents.
+       - "Command Centre": the router for work and agents.
        If the request limits setup to one seat, create only that seat. This setup
        session may become Orchestrator only if its key is absent, the request
        allows creating it, and this session is not already the router.

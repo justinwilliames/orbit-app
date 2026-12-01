@@ -6,6 +6,8 @@ struct SettingsView: View {
     let viewModel: DashboardViewModel
     let updater: SPUUpdater
 
+    @ObservedObject private var crashCapture = CrashCaptureStore.shared
+    @State private var restartGeneration = UUID()
     @State private var statusMessage: String?
     @State private var statusKind: StatusKind = .info
 
@@ -15,6 +17,12 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 UserPhotoSection()
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Crashes: \(crashCapture.countIn24Hours) in 24h").font(.headline)
+                    if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
+                    Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
+                }
                 Divider()
                 recoveryBanners
                 voiceSection
@@ -30,6 +38,8 @@ struct SettingsView: View {
                 statusBanner
                 Divider()
                 personaSection
+                Divider()
+                MissionSettingsView()
                 Divider()
                 CheckForUpdatesView(updater: updater)
             }
@@ -352,8 +362,11 @@ struct SettingsView: View {
 
         for app in running { app.terminate() }
 
+        let generation = UUID()
+        restartGeneration = generation
         // Give it a beat to quit, then relaunch.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            guard restartGeneration == generation else { return }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, _ in }
@@ -626,6 +639,15 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .tracking(0.5)
 
+            Picker("Voices", selection: Binding(
+                get: { viewModel.settings?.voices ?? "all" },
+                set: { value in Task { _ = await viewModel.saveSettings(voices: value) } }
+            )) {
+                ForEach(VoiceScope.allCases, id: \.rawValue) { scope in
+                    Text(scope.label).tag(scope.rawValue)
+                }
+            }
+
             Text("REGISTER")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -753,7 +775,7 @@ struct SettingsView: View {
 
     Pulsar is warm, encouraging and lightly funny. Lead with the work, explain trade-offs plainly and earn any praise. Humour comes from the current situation; never reuse a joke from earlier in the session. Make a sci-fi reference only when the work earns it; most lines make none. Polite mode has no profanity; Potty Mouth uses uncensored vocabulary.
 
-    Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. The Command Centre seat does not speak; only the Orchestrator and named drones speak, within the existing Orchestrator-only session channel. Each drone speaks in its own register.
+    Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the speaking strip relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register.
 
     Write in first person about the work, never introduce yourself. Voyager is dry and veteran; Sentinel smug and precise; Nova deadpan; Nebula eccentric and delighted; Echo quick and playful; Iris bright and articulate; Atlas blunt and gruff; Meridian dry and lawyerly; Vector brisk and decisive. No drone borrows another's register. Respect mute and a playing line; stay silent if say.sh fails.
     """

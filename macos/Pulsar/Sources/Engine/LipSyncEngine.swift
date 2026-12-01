@@ -19,9 +19,9 @@ final class LipSyncEngine {
     private var paused = false
     private var pauseTime: TimeInterval = 0
 
-    let startDelay: TimeInterval = 0.08
+    let startDelay: TimeInterval = 0
 
-    func start(voiceName: String, envelope: [Float], chunkMs: Int = 50) {
+    func start(voiceName: String, envelope: [Float], chunkMs: Int = 50, elapsed: Double = 0) {
         stop()
         guard !envelope.isEmpty else { return }
         self.envelope = envelope
@@ -31,9 +31,13 @@ final class LipSyncEngine {
         self.lastTickTime = 0
         self.openMs = 0
         self.closingUntil = 0
-        self.startTime = ProcessInfo.processInfo.systemUptime + startDelay
+        self.startTime = ProcessInfo.processInfo.systemUptime - elapsed
         self.isActive = true
         startTimer()
+    }
+
+    func synchronize(elapsed: Double) {
+        startTime = ProcessInfo.processInfo.systemUptime - elapsed
     }
 
     func stop() {

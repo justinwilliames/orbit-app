@@ -11,12 +11,16 @@ struct SessionSource: Hashable, Sendable {
     var isArchived = false
     var isTucked = false
     var isSuperseded = false
+    var isContainer = false
     var isScheduled = false
     var lastActivityAt: Date? = nil
     var status: String? = nil
 
+    var parentID: String? = nil
+    var droneCategory: String? = nil
+
     func isActive(now: Date = Date()) -> Bool {
-        isRunning || lastActivityAt.map { (0..<600).contains(now.timeIntervalSince($0)) } == true
+        ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now)
     }
 
     /// A session needs only a title to be shown; its status line falls back to its activity.
@@ -24,10 +28,16 @@ struct SessionSource: Hashable, Sendable {
         title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
-    var excludedFromFlow: Bool { isRetired || isArchived || isTucked || isSuperseded || isScheduled }
+    var excludedFromFlow: Bool { isArchived || isScheduled || isContainer }
 
-    var label: String { title ?? "source unknown" }
-    var openRef: String { id.hasPrefix("local_") ? String(id.dropFirst(6)) : id }
+    var label: String {
+        if id.contains("/agent-") { return DroneRegistry.speaker(for: droneCategory ?? DroneRegistry.assignedCategory(id: id)).name }
+        return title.map(SessionTitle.plain) ?? "source unknown"
+    }
+    var openRef: String {
+        let ref = id.contains("/agent-") ? (parentID ?? id) : id
+        return ref.hasPrefix("local_") ? String(ref.dropFirst(6)) : ref
+    }
 }
 
 struct RoutingHop: Identifiable, Hashable, Sendable {
@@ -100,6 +110,9 @@ actor RoutingFlowReader {
         let routine: String?
         let startedAt: Date?
         let droneCategory: String?
+        var isContainer = false
+        var needsUser = false
+        var containerReferences: [String] = []
     }
     /// IDs always win over names. A name is evidence only when it identifies
     /// exactly one desktop session; duplicate titles must never merge sessions.
@@ -201,6 +214,41 @@ actor RoutingFlowReader {
         self.minimumPollInterval = minimumPollInterval
     }
 
+    func containerSessionIDs(records supplied: [Record]? = nil) -> Set<String> {
+        let records = supplied ?? desktopRecords()
+        let app = home.appendingPathComponent("Library/Application Support/Claude")
+        let prefs = (json(app.appendingPathComponent("claude_desktop_config.json"))?["preferences"] as? [String: Any])?["epitaxyPrefs"] as? [String: Any] ?? [:]
+        let scopes = prefs["dframe-group-scopes"] as? [String: Any] ?? [:]
+        var ids = Set<String>()
+        func add(_ raw: String) {
+            let id = raw.hasPrefix("code:") ? String(raw.dropFirst(5)) : raw
+            ids.insert(id)
+            ids.insert(id.hasPrefix("local_") ? String(id.dropFirst(6)) : "local_" + id)
+        }
+        for case let slot as [String: Any] in scopes.values {
+            let assignments = slot["assignments"] as? [String: String] ?? [:]
+            let groupIDs = Set((slot["groups"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+            func group(for id: String) -> String? { assignments["code:" + id] ?? assignments[id] }
+            // Desktop versions without explicit host fields encode an area's seat as
+            // the root of same-section spawn chains. Membership alone never hides work.
+            for record in records {
+                guard let gid = group(for: record.id), groupIDs.contains(gid) else { continue }
+                for host in record.containerReferences where host != record.id && group(for: host) == gid { add(host) }
+            }
+            for group in slot["groups"] as? [[String: Any]] ?? [] {
+                for key in ["sessionId", "sessionID", "codeSessionId", "areaSessionId", "containerSessionId", "hostSessionId", "seatSessionId"] {
+                    if let id = group[key] as? String { add(id) }
+                }
+                if let id = group["id"] as? String {
+                    if id.hasPrefix("local_") || id.hasPrefix("code:") { add(id) }
+                    // Some desktop versions key the area's seat assignment by group ID.
+                    if let seat = assignments[id], seat.hasPrefix("code:") || seat.hasPrefix("local_") { add(seat) }
+                }
+            }
+        }
+        return ids
+    }
+
     func read() -> RoutingFlowSnapshot {
         guard !Task.isCancelled else { return lastSnapshot }
         // Shared across tab lifetimes: rapid tab/window changes cannot increase
@@ -233,6 +281,7 @@ actor RoutingFlowReader {
                (kept.lastActivityAt ?? .distantPast) >= (record.lastActivityAt ?? .distantPast) { continue }
             byID[record.id] = record
         }
+        let containerIDs = containerSessionIDs(records: all)
         let resolver = Resolver(byID: byID)
         func section(_ record: Record) -> (label: String?, emoji: String?, color: String?) {
             let slot = scopes[record.scope] as? [String: Any] ?? [:]
@@ -282,7 +331,9 @@ actor RoutingFlowReader {
                                               isTucked: cleared[record.id]?.tucked == true || cleared.values.contains {
                                                   $0.tucked && $0.scheduledTaskId != nil && $0.scheduledTaskId == record.routine
                                               },
-                                              isScheduled: record.routine != nil, lastActivityAt: activity, status: status)
+                                              isContainer: record.isContainer || containerIDs.contains(record.id) || record.cliIDs.contains { containerIDs.contains($0) },
+                                              isScheduled: record.routine != nil, lastActivityAt: activity, status: status, parentID: record.parent,
+                                              droneCategory: DroneRegistry.assignedCategory(id: record.id, title: title, explicit: record.droneCategory))
         }
         func source(_ raw: String) -> SessionSource {
             let id = resolver.resolve([raw]) ?? raw
@@ -373,7 +424,7 @@ actor RoutingFlowReader {
                 ?? running.map { $0 ? "Running" : "Idle" }
             let scope = url.pathComponents.dropFirst(root.pathComponents.count).prefix(2).joined(separator: "/")
             let record = Record(id: id,
-                title: (raw["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                title: SessionTitle.plain(raw["title"] as? String ?? ""),
                 cliIDs: [raw["cliSessionId"], raw["lastAssistantCliSessionId"]]
                     .compactMap { $0 as? String }.filter { !$0.isEmpty },
                 names: [raw["title"], raw["name"], raw["shortName"]]
@@ -387,7 +438,12 @@ actor RoutingFlowReader {
                 isArchived: raw["isArchived"] as? Bool ?? false,
                 routine: ScheduledRun.routine(in: raw),
                 startedAt: (raw["createdAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) },
-                droneCategory: raw["agent"] as? String)
+                droneCategory: raw["agent"] as? String,
+                isContainer: ["isGroup", "isArea", "isGroupHost", "isAreaHost", "isContainer", "isGroupSession", "isAreaSession", "isSectionHost"].contains { raw[$0] as? Bool == true },
+                needsUser: ["needs_input", "review_ready", "needs_action", "waiting", "blocked"].contains(category ?? "") || raw["interruptedAwaitingPerson"] as? Bool == true,
+                containerReferences: [(raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
+                    (raw["previousSpawnedFrom"] as? [String: Any])?["sessionId"] as? String,
+                    (raw["startChain"] as? [String: Any])?["firstSessionId"] as? String].compactMap { $0 })
             records[url.path] = CachedRecord(modified: modified, size: size, record: record)
             result.append(record)
         }
@@ -397,7 +453,12 @@ actor RoutingFlowReader {
 
     /// Shared cached desktop parser for the live session engine.
     func desktopRecords() -> [Record] {
-        sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"))
+        var newest: [String: Record] = [:]
+        for record in sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")) {
+            if let kept = newest[record.id], (kept.lastActivityAt ?? .distantPast) >= (record.lastActivityAt ?? .distantPast) { continue }
+            newest[record.id] = record
+        }
+        return newest.values.sorted { $0.id < $1.id }
     }
 
     /// Index once per poll, including worktree transcripts, rather than walking
