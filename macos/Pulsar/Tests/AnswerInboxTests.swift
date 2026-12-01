@@ -12,7 +12,7 @@ final class AnswerInboxTests: XCTestCase {
     }
     private func ask(_ id: String = "ask-one", cli: String = "cli-one", kind: InboxAsk.Kind = .decision) -> InboxAsk {
         InboxAsk(id: id, version: 1, mission: "Sample mission", question: "Which palette should we use?", kind: kind,
-            options: ["Use ocean", "Use forest"], target: .init(cli_session_id: cli), waiting_on: "justin", since: nil,
+            options: ["Use ocean", "Use forest"], target: .init(cli_session_id: cli), waiting_on: "user", since: nil,
             state: .open, updatedAt: "2027-01-15T08:00:00Z")
     }
     private func outward() -> InboxAsk {
@@ -102,7 +102,7 @@ final class AnswerInboxTests: XCTestCase {
     }
     func testMissingTargetRemainsVisibleAndReplyCanOmitDecisionOptions() async throws {
         let home = try home()
-        let json = #"{"schema":2,"updatedAt":"2027-01-15T08:00:00Z","asks":[{"id":"missing-route","version":1,"mission":"Sample","question":"What should change?","kind":"reply","waiting_on":"justin","state":"open","updatedAt":"2027-01-15T08:00:00Z"}]}"#
+        let json = #"{"schema":2,"updatedAt":"2027-01-15T08:00:00Z","asks":[{"id":"missing-route","version":1,"mission":"Sample","question":"What should change?","kind":"reply","waiting_on":"user","state":"open","updatedAt":"2027-01-15T08:00:00Z"}]}"#
         try Data(json.utf8).write(to: home.appendingPathComponent(".claude/pulsar/asks.json"))
         let snapshot = await InboxOutbox(home: home).load()
         XCTAssertNil(snapshot.error); XCTAssertEqual(snapshot.needsYou.count, 1)
@@ -264,5 +264,15 @@ final class AnswerInboxTests: XCTestCase {
         await inbox.refresh()
         XCTAssertEqual(inbox.snapshot.answers.count, 8, "All eight asks must be answerable with Command-Return and automatic focus advance")
         XCTAssertTrue(inbox.snapshot.needsYou.isEmpty)
+    }
+
+    func testOwnerIsTheUserNeverAHardCodedName() {
+        let defaults = UserDefaults(suiteName: "AskOwner." + UUID().uuidString)!
+        XCTAssertTrue(AskOwner.isUser("user", defaults: defaults, fullName: "Sam Rivera"))
+        XCTAssertTrue(AskOwner.isUser("Sam", defaults: defaults, fullName: "Sam Rivera"))
+        XCTAssertFalse(AskOwner.isUser("Alex", defaults: defaults, fullName: "Sam Rivera"))
+        defaults.set("Alex", forKey: "missions.ownerName")
+        XCTAssertTrue(AskOwner.isUser("alex", defaults: defaults, fullName: "Sam Rivera"))
+        XCTAssertFalse(AskOwner.isUser("", defaults: defaults, fullName: ""))
     }
 }

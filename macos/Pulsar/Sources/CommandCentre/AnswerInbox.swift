@@ -39,7 +39,7 @@ struct InboxAsk: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, version, mission, question, kind, options, target, waiting_on, since, action, preview, state, updatedAt
     }
-    var needsYou: Bool { state == .open && waiting_on == "justin" && kind != .info }
+    var needsYou: Bool { state == .open && AskOwner.isUser(waiting_on) && kind != .info }
     func age(now: Date) -> String {
         guard let date = MissionParser.date(since) else { return "time unknown" }
         let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
@@ -334,5 +334,17 @@ final class AnswerInbox: ObservableObject {
         else if let id = ask.target.cli_session_id, SessionLink.canOpen(id), let executable = ClaudeCLIResolver().resolve() {
             Task { _ = await ClaudeProcessRunner().run(executable: executable, arguments: ["--desktop", "--resume", id], cwd: nil, timeout: 15) }
         }
+    }
+}
+
+/// Who "waiting_on" means is the person using Pulsar: "user", "you" or "me", or their own first
+/// name (the Mac account's, unless set in Settings as missions.ownerName). Anyone else is a colleague.
+enum AskOwner {
+    static func isUser(_ value: String, defaults: UserDefaults = .standard, fullName: String = NSFullUserName()) -> Bool {
+        let v = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["user", "you", "me"].contains(v) { return true }
+        let configured = defaults.string(forKey: "missions.ownerName")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let first = fullName.split(separator: " ").first.map { $0.lowercased() }
+        return !v.isEmpty && (v == configured || v == first)
     }
 }

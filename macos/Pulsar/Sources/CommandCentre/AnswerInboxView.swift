@@ -36,7 +36,7 @@ struct AnswerInboxView: View {
             if snapshot.answer(for: ask) != nil { return group == .done }
             switch group {
             case .needs: return ask.needsYou && snapshot.answer(for: ask) == nil && !snoozed
-            case .others: return ask.state == .open && ask.kind != .info && ask.waiting_on != "justin" && !snoozed
+            case .others: return ask.state == .open && ask.kind != .info && !AskOwner.isUser(ask.waiting_on) && !snoozed
             case .done:
                 if snapshot.answer(for: ask) != nil { return true }
                 return (ask.state == .done || ask.state == .answered) && MissionParser.date(ask.updatedAt).map { Calendar.current.isDateInToday($0) } == true
@@ -165,7 +165,7 @@ struct AnswerInboxView: View {
                 Text(ask.question).font(.headline).lineLimit(expanded == ask.id ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
             if ask.needsYou && snapshot.answer(for: ask) == nil { WaitingOnYou() }
-            else if ask.waiting_on != "justin" { Text("Waiting on " + ask.waiting_on).font(.caption).foregroundStyle(.secondary) }
+            else if !AskOwner.isUser(ask.waiting_on) { Text("Waiting on " + ask.waiting_on).font(.caption).foregroundStyle(.secondary) }
             if let status = snapshot.status(for: ask, now: now) { Text(status).font(.caption.bold()) }
             if ask.kind == .decision {
                 ViewThatFits(in: .horizontal) {

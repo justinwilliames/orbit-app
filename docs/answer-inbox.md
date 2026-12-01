@@ -3,7 +3,7 @@
 The Orchestrator atomically writes `~/.claude/pulsar/asks.json`, schema 2,
 using the ask contract. Mission names are labels only. Keep each ask ID stable,
 bump its version on every change, and provide exact session IDs. Only open asks
-whose `waiting_on` is `justin` appear in Needs you. Colleagues' asks appear in
+whose `waiting_on` is `user` (or `you`, `me`, or the user's own first name: the Mac account's, or Settings → `missions.ownerName`) appear in Needs you. Colleagues' asks appear in
 Waiting on others. The markdown log is read-only history and supplies no actions.
 
 Missions answers each row in place. J/K moves between asks, Command-Return runs
