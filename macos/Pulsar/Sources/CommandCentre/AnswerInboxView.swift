@@ -83,11 +83,11 @@ struct AnswerInboxView: View {
             }
             if !connection.connected && !inbox.unavailable && !compact {
                 ClaudeConnectionView(connection: connection, blocking: true)
-                    .frame(maxWidth: 560).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .frame(maxWidth: 560).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 8))
             }
-            if let error = permissions.error { Text(error).font(.caption).foregroundStyle(.red) }
-            if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(.red) }
-            if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Answer refused: " + error) }
+            if let error = permissions.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
+            if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
+            if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(DesignTokens.danger).accessibilityLabel("Answer refused: " + error) }
             if !inbox.unavailable || !permissionPrompts.isEmpty || !waitingSessions.isEmpty || !recovery.cards.isEmpty || !health.snapshot.alerts.isEmpty || watch.proposal != nil {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -99,7 +99,7 @@ struct AnswerInboxView: View {
                                     Text(alert).font(.callout)
                                     Button("Review System Health") { ModuleLayoutStore.shared.reveal(.systemHealth) }
                                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(DesignTokens.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                                    .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))
                             }
                             if !recovery.cards.isEmpty {
                                 Text("Needs you · session recovery").font(.subheadline.bold())
@@ -130,7 +130,7 @@ struct AnswerInboxView: View {
                                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
                                 }
                             }
-                            if let error = recovery.error { Text(error).font(.caption).foregroundStyle(.red) }
+                            if let error = recovery.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
                             if !inbox.unavailable && needsCount == 0 { Text("Nothing needs you").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 8) }
                             section(.needs)
                             section(.others)
@@ -248,7 +248,7 @@ struct AnswerInboxView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DesignTokens.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
             ForEach(Array(rows(section).enumerated()), id: \.offset) { _, ask in row(ask) }
@@ -309,7 +309,7 @@ struct AnswerInboxView: View {
                     DisclosureGroup("Preview details", isExpanded: $previewExpanded) {
                         if mode != .edit, let text = preview.text {
                             Text(text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                                .padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
                         }
                         if let link = preview.url, let url = URL(string: link), ["https", "http", "file"].contains(url.scheme ?? "") { Link("Open preview", destination: url) }
                         DisclosureGroup("Verification") {
@@ -334,7 +334,7 @@ struct AnswerInboxView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected == ask.id ? DesignTokens.warning.opacity(0.08) : DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
+        .background(selected == ask.id ? DesignTokens.accentTint : DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected == ask.id ? DesignTokens.warning : DesignTokens.border))
         .id(ask.id)
         .accessibilityElement(children: .contain)

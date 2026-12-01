@@ -91,13 +91,13 @@ struct RoutingProposalCard: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 260)
                 }
-                Text("Routing checks passed. Apply saves backups and updates the delegation skills.").font(.caption2).foregroundStyle(.secondary)
+                Text("Routing checks passed. Apply saves backups and updates the delegation skills.").font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                 HStack {
                     Button("Apply") { watch.apply() }
                     Button("Dismiss") { watch.dismiss() }
                 }
-                if let error = watch.error { Text(error).font(.caption).foregroundStyle(.red) }
-            }.padding(16).background(.quaternary, in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 20).padding(.vertical, 6)
+                if let error = watch.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
+            }.padding(16).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 20).padding(.vertical, 6)
         }
     }
 }

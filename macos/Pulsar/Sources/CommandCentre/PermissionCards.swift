@@ -33,21 +33,21 @@ struct PermissionCard: View {
                         .buttonStyle(SecondaryButtonStyle())
                 }
                 Divider()
-                Text("Lasting permission").font(.caption).foregroundStyle(.secondary)
+                Text("Lasting permission").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 if let rule = prompt.exactRule {
                     Button { center.userClicked(prompt.id, choice: .project) } label: {
                         Text("Always allow in \(prompt.project): \(rule)")
                             .font(.caption).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                     }.buttonStyle(GhostButtonStyle())
                 } else {
-                    Text("This request cannot be saved as an exact rule.").font(.caption).foregroundStyle(.secondary)
+                    Text("This request cannot be saved as an exact rule.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 }
             }
             Button("Open session") { SessionLink.open(prompt.session) }
                 .font(.caption).buttonStyle(GhostButtonStyle()).disabled(!SessionLink.canOpen(prompt.session))
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .contain).accessibilityIdentifier("permission-" + prompt.id)
     }
 }

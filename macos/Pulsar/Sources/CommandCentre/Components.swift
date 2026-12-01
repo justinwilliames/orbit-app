@@ -73,7 +73,7 @@ private struct ControlButton: View {
             .font(.system(size: 12, weight: .medium))
             .padding(.horizontal, DesignTokens.Space.sm)
             .frame(minWidth: 28, minHeight: 28)
-            .foregroundStyle(kind == .primary ? .white : selected ? DesignTokens.accentText : DesignTokens.text)
+            .foregroundStyle(kind == .primary ? DesignTokens.onPrimary : selected ? DesignTokens.accentText : DesignTokens.text)
             .background(kind == .primary ? DesignTokens.primaryButtonFill : selected ? DesignTokens.accentTint : kind == .secondary || hovered ? DesignTokens.fill : .clear,
                         in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
             .overlay {
@@ -83,7 +83,7 @@ private struct ControlButton: View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-                    .fill((configuration.isPressed ? DesignTokens.accent : (kind == .primary ? Color.white : DesignTokens.text)).opacity(configuration.isPressed ? 0.18 : hovered && enabled ? 0.06 : 0))
+                    .fill((configuration.isPressed ? DesignTokens.accent : (kind == .primary ? DesignTokens.onPrimary : DesignTokens.text)).opacity(configuration.isPressed ? 0.18 : hovered && enabled ? 0.06 : 0))
                     .allowsHitTesting(false)
             }
             .onHover { hovered = $0 }

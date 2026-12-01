@@ -111,7 +111,7 @@ struct RosterView: View {
                     Text(member.name)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .tracking(0.6)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(DesignTokens.text)
                     if AgentPresentation.shared.personasEnabled {
                     Text("·")
                         .foregroundStyle(DesignTokens.textSecondary)
@@ -120,7 +120,7 @@ struct RosterView: View {
                         .tracking(0.8)
                         // Not the raw accent: it is the only channel carrying this
                         // label and six of ten accents fail WCAG on this surface.
-                        .foregroundStyle(member.color.legible(on: .textBackgroundColor))
+                        .foregroundStyle(member.color)
                 }
                     }
                 Text(member.blurb)
@@ -142,7 +142,7 @@ struct RosterView: View {
                 .fill(member.color.opacity(0.08))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(member.color.legible(on: .windowBackgroundColor), lineWidth: 1)
+                        .strokeBorder(member.color, lineWidth: 1)
                 )
         )
     }

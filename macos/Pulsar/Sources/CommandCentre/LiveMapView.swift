@@ -169,7 +169,7 @@ struct LiveMapView: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DesignTokens.border))
             .background(GeometryReader { geometry in Color.clear.preference(key: LiveMapDetailSize.self, value: geometry.size) })
             .onPreferenceChange(LiveMapDetailSize.self) { detailSize = $0 }
-            .shadow(color: .black.opacity(0.1), radius: 12, y: 4).position(x: x, y: y)
+            .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 12, y: 4).position(x: x, y: y)
             .accessibilityElement(children: .contain).accessibilityLabel("Agent details")
     }
     private func openSession(_ row: LiveSession?) {

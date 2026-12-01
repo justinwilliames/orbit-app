@@ -44,7 +44,7 @@ struct AccountNameTag: View {
     var name: String?
     var label: String { ClaudeAccount(name ?? "default")?.label ?? "unknown" }
     var body: some View {
-        Text(label).font(.caption2).foregroundStyle(.secondary)
+        Text(label).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
             .accessibilityLabel("Account: " + label)
     }
 }

@@ -164,11 +164,11 @@ struct PortraitView: View {
 
     @ViewBuilder private var fallback: some View {
         squircle
-            .fill(voiceColor.opacity(0.12))
+            .fill(DesignTokens.fill)
             .overlay {
                 Text(String(voiceName.prefix(1)).uppercased())
                     .font(.system(size: size * 0.4, weight: .bold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(DesignTokens.text)
             }
     }
 

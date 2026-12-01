@@ -40,20 +40,20 @@ struct ProviderSettingsView: View {
             Text("Model routing").font(.headline)
             Toggle("Watch for new models", isOn: $watchModels)
             Text("Read-only model discovery weekly and at startup when overdue. Changes appear in Missions for review.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Stepper("Trial promotion: \(trialGoodOutcomes) verified good outcomes", value: $trialGoodOutcomes, in: 1...100)
             Button(watch.checking ? "Checking models…" : "Review models and outcomes") { Task { await watch.check(force: true) } }
                 .disabled(watch.checking)
-            if let error = watch.error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error = watch.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
             Text("Fit first. Usage only breaks equal-fit ties. Claude is the only required provider.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             ForEach(store.providers) { provider in
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(name(provider.id)).font(.subheadline)
-                        Text(provider.status).font(.caption).foregroundStyle(.secondary)
+                        Text(provider.status).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                         Text(provider.remaining.map { "\(Int($0 * 100))% usage left" } ?? "Usage left unavailable")
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                         if provider.id == .claude { Text("Opus · Sonnet · Haiku · Fable (metered, explicit only)").font(.caption2) }
                     }
                     Spacer()
@@ -65,7 +65,7 @@ struct ProviderSettingsView: View {
                 }
             }
             Text("API overflow uses each tool’s existing configuration. Pulsar never reads or stores credentials.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             if let error = store.error { Text(error).font(.caption) }
             Button(store.checking ? "Checking providers…" : "Check providers") {
                 Task { await connection.check(); await store.refresh(claude: connection.status) }

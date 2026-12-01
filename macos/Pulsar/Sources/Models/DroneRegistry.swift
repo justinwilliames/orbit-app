@@ -39,16 +39,7 @@ enum DroneRegistry {
         let motion: MotionTrait
         let personality: Personality?
         var voice: String { nativeVoice }
-        var color: Color {
-            Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                let hex = dark ? darkColour : lightColour
-                let value = UInt32(hex.dropFirst(), radix: 16)!
-                return NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,
-                               green: CGFloat((value >> 8) & 255) / 255,
-                               blue: CGFloat(value & 255) / 255, alpha: 1)
-            }))
-        }
+        var color: Color { DesignTokens.castRing(for: category) }
         enum CodingKeys: String, CodingKey {
             case personaName = "name"
             case symbol, tapPrefix, idleLine, role, kokoroVoice, nativeVoice, portraitAsset, mouthFramePrefix,

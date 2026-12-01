@@ -204,7 +204,7 @@ struct SetupView: View {
                             .disabled(model.busy || SetupStatus.seatIDs(home: FileManager.default.homeDirectoryForCurrentUser)[seat.rawValue] == nil)
                     }
                 }
-                Text(model.busy ? "Wait for the current connection operation to finish." : "Replace is available after a workspace session has been created.").font(.caption).foregroundStyle(.secondary)
+                Text(model.busy ? "Wait for the current connection operation to finish." : "Replace is available after a workspace session has been created.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 if let seat = model.replacementSeat {
                     Text("Opens Claude once to create your \(seat.title) seat").font(.system(size: 11))
                     Button("Connect \(seat.title)") {
@@ -227,7 +227,7 @@ struct SetupView: View {
         .scrollContentBackground(.hidden)
         .background(DesignTokens.raised)
         .font(.system(size: 13))
-        .tint(DesignTokens.accent)
+        .tint(DesignTokens.accentText)
         .task { await model.recheck(slack: slack) }
         .alert("Replace \(seatToReplace?.title ?? "seat")?", isPresented: Binding(
             get: { seatToReplace != nil }, set: { if !$0 { seatToReplace = nil } }), presenting: seatToReplace) { seat in
@@ -412,6 +412,6 @@ struct SetupWebPanelSheet: View {
         }
         .padding(DesignTokens.Space.lg)
         .frame(width: DesignTokens.Layout.setupWidth, height: DesignTokens.Layout.minimumWindow)
-        .tint(DesignTokens.accent)
+        .tint(DesignTokens.accentText)
     }
 }

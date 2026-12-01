@@ -131,7 +131,7 @@ struct ModuleHostedContent<Content: View>: View {
     let content: Content
     @State private var windowVisible = false
     var body: some View {
-        content.buttonStyle(SecondaryButtonStyle()).environment(\.webPanelVisible, visibility.visible && windowVisible)
+        content.foregroundStyle(DesignTokens.text).tint(DesignTokens.accentText).background(DesignTokens.surface).buttonStyle(SecondaryButtonStyle()).environment(\.webPanelVisible, visibility.visible && windowVisible)
             .environment(\.moduleVisibility, visibility)
             .allowsHitTesting(visibility.visible).accessibilityHidden(!visibility.visible)
             .background(FlowWindowVisibility { windowVisible = $0 })
@@ -143,7 +143,10 @@ struct ModuleWorkspace: NSViewRepresentable {
     let store: ModuleLayoutStore
     let content: (ModuleID, ModuleVisibility) -> NSView
     func makeNSView(context: Context) -> ModuleWorkspaceView { ModuleWorkspaceView(store: store, content: content) }
-    func updateNSView(_ view: ModuleWorkspaceView, context: Context) {}
+    func updateNSView(_ view: ModuleWorkspaceView, context: Context) {
+        _ = ThemeStore.shared.selected
+        view.refreshColours()
+    }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: ModuleWorkspaceView, context: Context) -> CGSize? {
         // The native layout fills its proposal. Measuring the fitted sizes of its
         // independently hosted children feeds content changes back into window sizing.
@@ -207,6 +210,27 @@ final class ModuleWorkspaceView: NSView {
         let animate = lastExpanded != store.expanded && window?.isVisible == true && window?.occlusionState.contains(.visible) == true && (window?.alphaValue ?? 0) > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         lastExpanded = store.expanded
         arrange(animated: animate)
+    }
+    private var renderedTheme: ColourTheme?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.backgroundColor = DesignTokens.nativeColour(.surface)
+    }
+    func refreshColours() {
+        guard renderedTheme != ThemeStore.shared.selected else { return }
+        renderedTheme = ThemeStore.shared.selected
+        for module in modules.values {
+            module.needsDisplay = true
+            module.header.refreshColours()
+        }
+        dividers.forEach { $0.needsDisplay = true }
+        preview.needsDisplay = true
+        for column in emptyColumns {
+            for label in column.subviews.compactMap({ $0 as? NSTextField }) {
+                label.textColor = DesignTokens.nativeColour(.textSecondary)
+            }
+        }
+        window?.backgroundColor = DesignTokens.nativeColour(.surface)
     }
     /// Pure geometry is shared by rendering, hit testing and regression tests.
     static func frames(layout: ModuleLayout, size: CGSize) -> (columns: [CGRect], modules: [ModuleID: CGRect]) {
@@ -383,7 +407,7 @@ final class ModuleEmptyColumnView: NSView {
         needsLayout = true
         rows.forEach { $0.removeFromSuperview() }; rows = []
         let label = NSTextField(labelWithString: ids.isEmpty ? "No modules in this column" : collapsed ? "Collapsed or hidden modules" : "Hidden modules")
-        label.alignment = .center; label.textColor = .secondaryLabelColor
+        label.alignment = .center; label.textColor = DesignTokens.nativeColour(.textSecondary)
         append(label)
         if ids.isEmpty {
             append(NSButton(title: "Restore Default layout", target: self, action: #selector(restoreDefault)))
@@ -404,9 +428,9 @@ final class ModuleEmptyColumnView: NSView {
 final class ModuleDropPreview: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.controlAccentColor.withAlphaComponent(0.18).setFill()
+        DesignTokens.nativeColour(.accentTint).setFill()
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
-        path.fill(); NSColor.controlAccentColor.setStroke(); path.lineWidth = 2; path.stroke()
+        path.fill(); DesignTokens.nativeColour(.accent).setStroke(); path.lineWidth = 2; path.stroke()
     }
 }
 
@@ -434,7 +458,7 @@ final class ModuleFrameView: NSView {
     }
     required init?(coder: NSCoder) { nil }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
-    override func draw(_ dirtyRect: NSRect) { layer?.borderColor = NSColor.separatorColor.cgColor }
+    override func draw(_ dirtyRect: NSRect) { layer?.borderColor = DesignTokens.nativeColour(.border).cgColor }
     override func layout() {
         super.layout()
         let headerFrame = CGRect(x: 0, y: 0, width: bounds.width, height: ModuleWorkspaceView.headerHeight)
@@ -472,7 +496,7 @@ final class ModuleFrameView: NSView {
 }
 
 @MainActor
-final class ModuleHeaderView: NSVisualEffectView, NSDraggingSource {
+final class ModuleHeaderView: NSView, NSDraggingSource {
     let id: ModuleID
     let store: ModuleLayoutStore
     private let titleLabel: NSTextField
@@ -482,10 +506,9 @@ final class ModuleHeaderView: NSVisualEffectView, NSDraggingSource {
     init(id: ModuleID, store: ModuleLayoutStore) {
         self.id = id; self.store = store; titleLabel = NSTextField(labelWithString: id.title)
         super.init(frame: .zero)
-        material = .sidebar; blendingMode = .withinWindow; state = .active
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingTail
-        handle.textColor = .labelColor; handle.alignment = .center
+        handle.alignment = .center
         handle.setAccessibilityLabel("Drag \(id.title) to move or swap")
         addSubview(handle); addSubview(titleLabel)
         for (symbol, label, action) in [("arrow.up.left.and.arrow.down.right", "Expand", #selector(expand)), ("chevron.down", "Shrink to header", #selector(collapse)), ("xmark", "Hide", #selector(hideModule))] {
@@ -496,8 +519,24 @@ final class ModuleHeaderView: NSVisualEffectView, NSDraggingSource {
         }
     }
     required init?(coder: NSCoder) { nil }
+    private var renderedTheme: ColourTheme?
+    func refreshColours() {
+        guard renderedTheme != ThemeStore.shared.selected else { return }
+        renderedTheme = ThemeStore.shared.selected
+        titleLabel.textColor = DesignTokens.nativeColour(.text)
+        handle.textColor = DesignTokens.nativeColour(.textSecondary)
+        controls.forEach { $0.contentTintColor = DesignTokens.nativeColour(.textSecondary); $0.needsDisplay = true }
+        needsDisplay = true
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+        controls.forEach { $0.needsDisplay = true }
+    }
+    override func draw(_ dirtyRect: NSRect) { DesignTokens.nativeColour(.surfaceAlt).setFill(); bounds.fill() }
     override func layout() {
         super.layout()
+        refreshColours()
         handle.frame = CGRect(x: 0, y: 2, width: 28, height: 28)
         titleLabel.frame = CGRect(x: 28, y: 8, width: max(0, bounds.width - 116), height: 18)
         for (index, button) in controls.enumerated() { button.frame = CGRect(x: bounds.width - CGFloat(3 - index) * 28 - 2, y: 2, width: 28, height: 28) }
@@ -524,8 +563,8 @@ final class ModuleHeaderView: NSVisualEffectView, NSDraggingSource {
         let item = NSPasteboardItem(); item.setString(id.rawValue, forType: ModuleWorkspaceView.dragType)
         let dragging = NSDraggingItem(pasteboardWriter: item)
         let image = NSImage(size: bounds.size)
-        image.lockFocus(); NSColor.windowBackgroundColor.setFill(); bounds.fill();
-        (id.title as NSString).draw(at: CGPoint(x: 28, y: 8), withAttributes: [.font: NSFont.systemFont(ofSize: 12)])
+        image.lockFocus(); DesignTokens.nativeColour(.surface).setFill(); bounds.fill();
+        (id.title as NSString).draw(at: CGPoint(x: 28, y: 8), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: DesignTokens.nativeColour(.text)])
         image.unlockFocus()
         dragging.setDraggingFrame(bounds, contents: image)
         beginDraggingSession(with: [dragging], event: event, source: self)
@@ -545,7 +584,7 @@ final class ModuleIconButton: NSButton {
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
         if hovered || isHighlighted {
-            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.16 : 0.08).setFill()
+            DesignTokens.nativeColour(isHighlighted ? .accentTint : .fill).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
         }
         super.draw(dirtyRect)
@@ -573,7 +612,7 @@ final class ModuleDividerView: NSView {
         }
     }
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.separatorColor.setFill()
+        DesignTokens.nativeColour(.border).setFill()
         switch kind {
         case .columns: CGRect(x: bounds.midX, y: 0, width: 1, height: bounds.height).fill()
         case .rows: CGRect(x: 0, y: bounds.midY, width: bounds.width, height: 1).fill()

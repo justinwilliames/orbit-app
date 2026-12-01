@@ -52,7 +52,7 @@ final class DashboardViewModel {
     }
 
     func voiceColor(for name: String) -> Color {
-        voices.first(where: { $0.name == name })?.swiftUIColor ?? .blue
+        voices.first(where: { $0.name == name })?.swiftUIColor ?? DesignTokens.accentText
     }
 
     // MARK: - Connection

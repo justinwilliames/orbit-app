@@ -40,7 +40,7 @@ struct LiveMapRenderer {
             let state = rows[item.node.id].map(activity) ?? .idle, color = color(item.node, state)
             let path = RoundedRectangle(cornerRadius: 12, style: .continuous).path(in: frame)
             var shadow = context
-            shadow.addFilter(.shadow(color: .black.opacity(0.06), radius: 8, x: 0, y: 3))
+            shadow.addFilter(.shadow(color: DesignTokens.shadow.opacity(0.06), radius: 8, x: 0, y: 3))
             shadow.fill(path, with: .color(DesignTokens.raised))
             context.fill(path, with: .color(DesignTokens.raised))
             // Inset the keyline so its painted bounds remain inside the tile.
@@ -111,7 +111,7 @@ struct LiveMapRenderer {
                 text(SessionStatusSentence.shortened(row.status, limit: 80), in: CGRect(x: frame.minX + 16, y: frame.maxY - 64, width: 268, height: 24),
                      font: .system(size: 12), color: DesignTokens.textSecondary, context: &context)
                 let pill = CGRect(x: frame.minX + 16, y: frame.maxY - 32, width: state == .waiting ? 120 : 72, height: 20)
-                context.fill(Path(roundedRect: pill, cornerRadius: 8), with: .color((state == .waiting ? DesignTokens.warning : DesignTokens.fill).opacity(state == .waiting ? 0.12 : 1)))
+                context.fill(Path(roundedRect: pill, cornerRadius: 8), with: .color(state == .waiting ? DesignTokens.warningTint : DesignTokens.fill))
                 text(state.rawValue, in: pill.insetBy(dx: 6, dy: 2), font: .system(size: 10, weight: .medium), color: state == .waiting ? DesignTokens.warning : DesignTokens.textSecondary, context: &context)
                 let duration = row.state == .ended ? max(0, row.lastActivityAt.timeIntervalSince(row.startedAt)) : max(0, now.timeIntervalSince(row.startedAt))
                 let age = state == .stale ? SessionActivityPresentation(activity: state, lastActivityAt: row.lastActivityAt).timeLabel(now: now) : "\(Int(duration / 60))m"
@@ -135,7 +135,7 @@ struct LiveCapsule: View {
     var body: some View {
         Text("LIVE · \(count)").font(.system(size: 10, weight: .bold)).monospacedDigit()
             .foregroundStyle(DesignTokens.success).padding(.horizontal, 8).padding(.vertical, 4)
-            .background(DesignTokens.success.opacity(0.1), in: Capsule())
+            .background(DesignTokens.successTint, in: Capsule())
             .accessibilityLabel("\(count) live sessions")
     }
 }

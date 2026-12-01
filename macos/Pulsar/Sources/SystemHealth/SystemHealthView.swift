@@ -51,7 +51,7 @@ struct SystemHealthView: View {
                 }
                 }
                 Text("Last 10 minutes · one CPU core = 100% for processes")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 ForEach(snapshot.processes.filter(\.runaway)) { process in processRow(process) }
                 section("Pulsar", subtitle: "Idle budgets · CPU 2% · footprint 400 MB") {
                     tiles([
@@ -60,13 +60,13 @@ struct SystemHealthView: View {
                         metric("GPU", key: "pulsarGPU", value: snapshot.pulsarGPU, limit: 90)
                     ])
                     Text("Per-process GPU utilization is unavailable when the driver exposes only device totals.")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                 }
                 ForEach(snapshot.alerts, id: \.self) { alert in
                     Label("Needs you · " + alert, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.bold()).foregroundStyle(DesignTokens.warning)
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DesignTokens.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))
                 }
                 if !snapshot.selfSample.isEmpty {
                     DisclosureGroup("Main-thread self-sample · budget exceeded") {
@@ -89,9 +89,9 @@ struct SystemHealthView: View {
                     }
                 }
                 section("Agent processes", subtitle: "Runaway: CPU >90% for 5 min or footprint >2 GB") {
-                    if snapshot.processes.isEmpty { Text("No matching processes").font(.callout).foregroundStyle(.secondary) }
+                    if snapshot.processes.isEmpty { Text("No matching processes").font(.callout).foregroundStyle(DesignTokens.textSecondary) }
                     ForEach(snapshot.processes.filter { !$0.runaway }) { process in processRow(process) }
-                    if let error = model.stopError { Text(error).font(.caption).foregroundStyle(.red) }
+                    if let error = model.stopError { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
                 }
                 section("Usage headroom", subtitle: "Cached CLI reports · checked at most every 5 min") {
                     ForEach(snapshot.usage.isEmpty ? ["Claude · unknown", "Codex · unknown"] : snapshot.usage, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
@@ -114,12 +114,12 @@ struct SystemHealthView: View {
     private func section<Content: View>(_ title: String, subtitle: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
-            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            Text(subtitle).font(.caption).foregroundStyle(DesignTokens.textSecondary)
             content()
         }
     }
     private func detail(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) { Text(title).font(.caption).foregroundStyle(.secondary); Text(value).font(.callout).fixedSize(horizontal: false, vertical: true) }
+        VStack(alignment: .leading, spacing: 3) { Text(title).font(.caption).foregroundStyle(DesignTokens.textSecondary); Text(value).font(.callout).fixedSize(horizontal: false, vertical: true) }
     }
     private func tiles(_ metrics: [HealthMetric]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
@@ -134,7 +134,7 @@ struct SystemHealthView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(process.reading.name).font(.callout.bold())
-                Text("PID \(process.reading.pid)").font(.caption).foregroundStyle(.secondary)
+                Text("PID \(process.reading.pid)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: 0)
             }
             Text("CPU \(SystemHealthFormat.percent(process.cpu)) · \(SystemHealthFormat.bytes(process.reading.footprint)) footprint").font(.caption)
@@ -142,9 +142,9 @@ struct SystemHealthView: View {
                 .font(.caption).foregroundStyle(process.runaway ? DesignTokens.warning : DesignTokens.textSecondary)
             HStack {
                 if let session = process.session { Button("Show session") { model.showSession(session) } }
-                else { Text("Session unknown").font(.caption).foregroundStyle(.secondary) }
+                else { Text("Session unknown").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
                 Spacer(minLength: 0)
-                if fixture { Text("Stopping unavailable in this preview").font(.caption2).foregroundStyle(.secondary) }
+                if fixture { Text("Stopping unavailable in this preview").font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
                 Button("Stop process", role: .destructive) { pendingStop = process }.disabled(fixture)
             }
         }.padding(10).background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
@@ -165,22 +165,22 @@ struct HealthMetric: Identifiable {
         return bytes ? SystemHealthFormat.bytes(UInt64(max(0, value))) : SystemHealthFormat.percent(value)
     }
     var status: String { value.map { $0 > limit ? "Elevated" : "Within range" } ?? "Unavailable" }
-    var color: Color { value == nil ? .secondary : value! > limit ? DesignTokens.warning : DesignTokens.accent }
+    var color: Color { value == nil ? DesignTokens.textSecondary : value! > limit ? DesignTokens.warning : DesignTokens.accentText }
 }
 struct HealthMetricTile: View {
     let metric: HealthMetric
     let now: TimeInterval
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(metric.title).font(.caption).foregroundStyle(.secondary)
+            Text(metric.title).font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Text(metric.formatted(metric.value)).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             Label(metric.status, systemImage: metric.value == nil ? "minus.circle" : metric.value! > metric.limit ? "exclamationmark.circle" : "checkmark.circle")
                 .font(.caption2).foregroundStyle(metric.color)
             if !metric.points.isEmpty {
                 HealthSparkline(points: metric.points, now: now).stroke(metric.color, lineWidth: 1.5).frame(height: 24).accessibilityHidden(true)
-                Text("10m peak · " + metric.formatted(metric.points.compactMap(\.value).max())).font(.caption2).foregroundStyle(.secondary)
+                Text("10m peak · " + metric.formatted(metric.points.compactMap(\.value).max())).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
             } else {
-                Text("10m peak · Unavailable").font(.caption2).foregroundStyle(.secondary).padding(.top, 29)
+                Text("10m peak · Unavailable").font(.caption2).foregroundStyle(DesignTokens.textSecondary).padding(.top, 29)
             }
         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))

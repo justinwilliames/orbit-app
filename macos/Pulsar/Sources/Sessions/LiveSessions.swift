@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import CoreServices
 import Darwin
@@ -76,6 +77,15 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
 
     enum Activity: String {
         case working = "Working", waiting = "Waiting on you", idle = "Idle", done = "Done", stale = "Stale"
+        var colour: Color {
+            switch self {
+            case .working: return DesignTokens.working
+            case .waiting: return DesignTokens.waiting
+            case .idle: return DesignTokens.idle
+            case .done: return DesignTokens.done
+            case .stale: return DesignTokens.stale
+            }
+        }
         /// Inbox answers and hook waiting signals share one presentation state.
         func resolving(waitingOnYou: Bool) -> Activity { self == .stale ? .stale : waitingOnYou ? .waiting : self }
         var symbol: String {

@@ -29,7 +29,7 @@ struct DaemonRecoveryBanner: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(failure, forType: .string)
                 }
-            }.padding(8).background(Color.orange.opacity(0.15))
+            }.padding(8).background(DesignTokens.accentTint)
                 .accessibilityElement(children: .contain)
         }
     }

@@ -29,18 +29,18 @@ struct TransportControlsView: View {
                 ZStack(alignment: .leading) {
                     // Track
                     Capsule()
-                        .fill(Color.secondary.opacity(0.2))
+                        .fill(DesignTokens.fill)
                         .frame(height: 4)
 
                     // Fill
                     Capsule()
-                        .fill(Color.accentColor)
+                        .fill(DesignTokens.accent)
                         .frame(width: max(0, geo.size.width * progress), height: 4)
                         .animation(.linear(duration: isDragging ? 0 : 1.0 / 30.0), value: progress)
 
                     // Thumb
                     Circle()
-                        .fill(Color.accentColor)
+                        .fill(DesignTokens.accent)
                         .frame(width: 10, height: 10)
                         .offset(x: max(0, geo.size.width * progress - 5))
                         .animation(.linear(duration: isDragging ? 0 : 1.0 / 30.0), value: progress)
@@ -90,8 +90,8 @@ struct TransportControlsView: View {
                         .font(.title2)
                 }
                 .padding(8)
-                .background(.regularMaterial, in: Circle())
-                .shadow(color: .black.opacity(0.1), radius: 4)
+                .background(DesignTokens.raised, in: Circle())
+                .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4)
 
                 Button {
                     Task { await viewModel.skip() }
@@ -100,8 +100,8 @@ struct TransportControlsView: View {
                         .font(.title2)
                 }
                 .padding(8)
-                .background(.regularMaterial, in: Circle())
-                .shadow(color: .black.opacity(0.1), radius: 4)
+                .background(DesignTokens.raised, in: Circle())
+                .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4)
             }
         }
         .padding(.horizontal, 16)

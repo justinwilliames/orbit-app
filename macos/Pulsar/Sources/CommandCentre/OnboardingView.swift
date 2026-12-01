@@ -196,7 +196,7 @@ struct OnboardingView: View {
                 }
                 if model.current == .slack && !complete {
                     Text("Required: " + OnboardingStep.allCases.filter { !$0.optional && !done($0) }.map(\.title).joined(separator: ", "))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 }
             }
         }
@@ -204,7 +204,7 @@ struct OnboardingView: View {
         .background(DesignTokens.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(settings ? .clear : DesignTokens.border))
         .padding(settings ? 0 : 24)
-        .tint(DesignTokens.accent)
+        .tint(DesignTokens.accentText)
         .onChange(of: setup.busy) {
             if !setup.busy {
                 Task {
@@ -246,7 +246,7 @@ struct OnboardingView: View {
                 Text(fix).font(.system(size: DesignTokens.TypeSize.caption)).textSelection(.enabled)
             }
             actions(step)
-            if !done(step) { Text(blockedReason(step)).font(.caption).foregroundStyle(.secondary) }
+            if !done(step) { Text(blockedReason(step)).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
             if step.optional {
                 Button("Skip") { model.skip(step) }.buttonStyle(GhostButtonStyle())
                     .disabled(model.requesting.contains(step))
@@ -346,7 +346,7 @@ struct OnboardingView: View {
             case .notInstalled, .failed:
                 Button("Download voice (315 MB)") { kokoro.download() }.disabled(!KokoroVoiceClient.isSupported)
                 if !KokoroVoiceClient.isSupported { Text("Voice requires a Mac with Apple silicon.").font(.caption) }
-                if case .failed(let message) = kokoro.phase { Text(message).font(.caption).foregroundStyle(.red) }
+                if case .failed(let message) = kokoro.phase { Text(message).font(.caption).foregroundStyle(DesignTokens.danger) }
             }
         case .notifications:
             HStack {

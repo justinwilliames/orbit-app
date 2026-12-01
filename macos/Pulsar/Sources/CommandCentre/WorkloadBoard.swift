@@ -105,7 +105,7 @@ struct WorkloadCard<Actions: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let mission = item.mission {
                         Text(mission.accountLabels)
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                     } else {
                         AccountNameTag(name: sessions.snapshot.accountName(local: item.node.id, cli: item.node.id))
                     }

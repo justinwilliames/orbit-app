@@ -33,13 +33,13 @@ struct AgentNode: Identifiable, Hashable, Sendable {
         }
         var color: Color {
             switch self {
-            case .running: return DesignTokens.success
-            case .stalled: return DesignTokens.warning
+            case .running: return DesignTokens.working
+            case .stalled: return DesignTokens.stale
             case .waiting: return DesignTokens.warning
             case .blocked: return DesignTokens.danger
             case .done: return DesignTokens.success
-            case .idle: return DesignTokens.textSecondary
-            case .archived: return DesignTokens.textTertiary
+            case .idle: return DesignTokens.idle
+            case .archived: return DesignTokens.stale
             }
         }
     }

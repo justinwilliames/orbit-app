@@ -153,7 +153,7 @@ struct PopoverRootView: View {
         .buttonStyle(SecondaryButtonStyle())
         .font(.system(size: 13)).padding(16)
         .frame(width: 360, height: 600)
-        .background(.regularMaterial)
+        .background(DesignTokens.surface)
         .task { await viewModel.loadSettings() }
     }
     private var modelReady: Bool { KokoroModelManager.shared.phase == .installed && VoiceEngine.isReady }

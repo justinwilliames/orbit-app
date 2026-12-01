@@ -8,10 +8,10 @@ struct UISnapshotWebPlaceholder: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text(label).font(.title2)
-            Text("Offline fixture · web content not loaded").font(.caption).foregroundStyle(.secondary)
-            RoundedRectangle(cornerRadius: 8).fill(.quaternary).frame(height: 24).frame(maxWidth: 360)
-            RoundedRectangle(cornerRadius: 8).fill(.quaternary).frame(height: 180)
-            RoundedRectangle(cornerRadius: 8).fill(.quaternary).frame(height: 64)
+            Text("Offline fixture · web content not loaded").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            RoundedRectangle(cornerRadius: 8).fill(DesignTokens.fill).frame(height: 24).frame(maxWidth: 360)
+            RoundedRectangle(cornerRadius: 8).fill(DesignTokens.fill).frame(height: 180)
+            RoundedRectangle(cornerRadius: 8).fill(DesignTokens.fill).frame(height: 64)
             Spacer(minLength: 0)
         }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(DesignTokens.surfaceAlt)

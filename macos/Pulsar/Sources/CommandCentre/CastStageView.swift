@@ -1,12 +1,7 @@
 import SwiftUI
 
-struct SidebarMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView(); view.material = .sidebar
-        view.blendingMode = .withinWindow; view.state = .active
-        return view
-    }
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+struct SidebarMaterial: View {
+    var body: some View { DesignTokens.surfaceAlt }
 }
 
 /// One stable view per cast identity; only transforms change during a place swap.
@@ -63,7 +58,7 @@ struct CastStageView: View {
                     VStack(spacing: 2) {
                         Text(DroneRegistry.speaker(for: stage).name).font(.system(size: 13, weight: .semibold))
                         if AgentPresentation.shared.personasEnabled {
-                            Text(DroneRegistry.role(for: stage)).font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text(DroneRegistry.role(for: stage)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         }
                     }.frame(width: width).position(x: width / 2, y: 150)
                 }
@@ -73,9 +68,9 @@ struct CastStageView: View {
                 }.animation(active && viewModel.playback.isPlaying && reduceMotion ? .easeOut(duration: 0.2) : nil, value: stage)
             }.frame(height: CastStageGeometry.height)
             if let next = presence.queued.first {
-                Text("Next: " + DroneRegistry.speaker(for: next).name).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("Next: " + DroneRegistry.speaker(for: next).name).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
             }
-            if let error = viewModel.tapToTalk.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+            if let error = viewModel.tapToTalk.error { Text(error).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4)
         .background(SidebarMaterial())

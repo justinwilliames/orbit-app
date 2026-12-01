@@ -94,7 +94,7 @@ struct ClaudeConnectionView: View {
             Text(blocking ? "Connect Claude Code to see your live agents" : "Claude Code").font(.headline)
             if connection.connected {
                 Label("Connected · " + connection.status.account.label + (connection.status.subscription.map { " · " + $0 } ?? connection.status.authMethod.map { " · " + $0 } ?? ""), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(DesignTokens.done)
                 if let time = connection.status.verifiedTime { Text("Verified \(time)").font(.caption) }
             } else {
                 Text("Not connected · " + connection.status.account.label).font(.subheadline)
@@ -118,7 +118,7 @@ struct ClaudeConnectionView: View {
                 Link("Get the Claude app (optional)", destination: URL(string: "https://claude.ai/download")!)
             }
             if let error = connection.loginError { Text(error).font(.caption) }
-            Text(connection.checking ? "Checking connection…" : "Connection checks run automatically.").font(.caption).foregroundStyle(.secondary)
+            Text(connection.checking ? "Checking connection…" : "Connection checks run automatically.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -154,10 +154,10 @@ struct StallRecoverySettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("Recover stalled sessions automatically", isOn: $enabled)
-            Text("Allows continuation prompts and spinning checks on your account.").font(.caption).foregroundStyle(.secondary)
+            Text("Allows continuation prompts and spinning checks on your account.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             DisclosureGroup("Recovery details") {
             Text("Off by default. When enabled, Pulsar sends continuation prompts on your account to the same session, using its permission mode. It also sends compact transcript summaries (up to 4 KB) to Haiku on your account to confirm spinning before a course correction. With recovery off or confirmation unavailable, spinning produces detection cards only. Nudges are limited to one per session per 20 minutes; Stop it requires your click. Permission prompts always need you. Recovery waits 20 minutes without transcript or process progress, and stops after repeated failures.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }.font(.caption)
         }
     }

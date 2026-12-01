@@ -192,20 +192,20 @@ struct ChatArtifactCard: View {
         Button(action: open) {
             HStack(spacing: 14) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+                    RoundedRectangle(cornerRadius: 8).fill(DesignTokens.fill)
                     if let image = preview?.image { Image(nsImage: image).resizable().scaledToFill() }
-                    else { Image(systemName: "doc.richtext").font(.system(size: 28)).foregroundStyle(.secondary) }
+                    else { Image(systemName: "doc.richtext").font(.system(size: 28)).foregroundStyle(DesignTokens.textSecondary) }
                 }.frame(width: 140, height: 84).clipped().allowsHitTesting(false)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(2)
-                    Label("Claude artifact", systemImage: "doc.richtext").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text("Click to expand").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Label("Claude artifact", systemImage: "doc.richtext").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                    Text("Click to expand").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 }
                 Spacer(minLength: 8)
-                Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.secondary)
+                Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(DesignTokens.textSecondary)
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .background(DesignTokens.surface, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.border))
                 .contentShape(Rectangle())
         }.buttonStyle(GhostButtonStyle())
         .accessibilityIdentifier("chat-artifact-card")

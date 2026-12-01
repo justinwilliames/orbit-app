@@ -44,7 +44,7 @@ struct CommandCentreView: View {
                     Text("Finish connecting Pulsar to unlock live work.").font(.caption)
                     Spacer()
                     Button("Finish setup") { onboardingSkipped = false }
-                }.padding(8).background(.thinMaterial)
+                }.padding(8).background(DesignTokens.surfaceAlt)
             }
             if !onboardingComplete && !onboardingSkipped && onboardingPanel != nil {
                 HStack {
@@ -68,7 +68,7 @@ struct CommandCentreView: View {
                                 .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
                         }
                     } else { SkeletonLayout(text: "Checking setup…") }
-                }.background(.regularMaterial)
+                }.background(DesignTokens.raised)
             }
         }
         .background(ModuleToolbar(store: modules, openSettings: showSettings, toggleVoice: { Task { await viewModel.toggleMute() } }))
@@ -108,6 +108,9 @@ struct CommandCentreView: View {
             modules.reveal(.chat)
             if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }
         }
+        .foregroundStyle(DesignTokens.text)
+        .tint(DesignTokens.accentText)
+        .background(DesignTokens.surface)
         .environment(viewModel)
         .onReceive(NotificationCenter.default.publisher(for: ClaudeConnection.changed)) { _ in
             guard !onboardingComplete else { return }
@@ -277,7 +280,7 @@ struct AgentChips: View {
             if speaking { Icon(.audioLines) }
         }
         .padding(.leading, DesignTokens.Space.xxs).padding(.trailing, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xxs)
-        .background(droneColor(for: c).opacity(speaking ? DesignTokens.Opacity.droneSpeaking : DesignTokens.Opacity.droneFill), in: Capsule())
+        .background(DesignTokens.accentTint, in: Capsule())
         .overlay(Capsule().strokeBorder(droneColor(for: c).opacity(speaking ? 1 : 0), lineWidth: DesignTokens.Layout.iconStroke))
         .lineLimit(1).fixedSize()
         .help("\(DroneRegistry.speaker(for: c).name) is working in this session")

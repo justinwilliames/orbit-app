@@ -212,11 +212,7 @@ struct CommandCentreSessionCard: View {
     }
     var sectionAccent: Color? {
         guard let sectionName else { return nil }
-        if let hex = source.sectionColor, let color = Color(hex: hex) { return color }
-        // Sections without a configured colour keep a stable identity across launches.
-        let palette: [Color] = [.blue, .purple, .teal, .orange, .pink, .green]
-        let hash = sectionName.utf8.reduce(0) { ($0 * 31 + Int($1)) % palette.count }
-        return palette[hash]
+        return DesignTokens.castRing(for: DroneRegistry.assignedCategory(id: sectionName))
     }
     var body: some View {
         HStack(spacing: 6) {

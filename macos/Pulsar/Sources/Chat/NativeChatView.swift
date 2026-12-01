@@ -22,7 +22,7 @@ struct NativeChatView: View {
                     if let url = model.phoneURL {
                         Link("On your phone", destination: url).font(.system(size: 11))
                     } else {
-                        Text(model.remoteControlStatus).font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(model.remoteControlStatus).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     }
                     Spacer()
                     Button("Actions ⌘K") { actions.toggle() }.keyboardShortcut("k", modifiers: .command)
@@ -76,7 +76,7 @@ struct NativeChatView: View {
                         }
                     }
                     DisclosureGroup("Diagnostics") {
-                        Text(model.transportDiagnostic).font(.caption2).foregroundStyle(.secondary)
+                        Text(model.transportDiagnostic).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                     }.font(.caption)
                 }.padding(12)
             }
@@ -87,7 +87,7 @@ struct NativeChatView: View {
         .overlay {
             if let link = model.openedLink {
                 ZStack {
-                    Color.black.opacity(0.15).contentShape(Rectangle())
+                    DesignTokens.shadow.opacity(0.15).contentShape(Rectangle())
                     ChatLinkSheet(link: link, makeWebView: makeLinkWebView,
                                   didLoadTitle: { model.artifactPageLoaded(link.url, title: $0) }, close: closeLink)
                         .padding(24)
@@ -135,7 +135,7 @@ struct NativeChatView: View {
                     Text(entry.detail).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 }
                 Spacer()
-            }.padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            }.padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
         case .notice: Text(entry.text).foregroundStyle(DesignTokens.textSecondary)
         }
     }
@@ -228,7 +228,10 @@ struct ChatMarkdown: NSViewRepresentable {
     func updateNSView(_ view: ChatGlyphTextView, context: Context) {
         context.coordinator.openLink = openLink; view.delegate = context.coordinator
         view.didDraw = didDraw
-        if view.source != text {
+        if view.source != text || view.theme != ThemeStore.shared.selected {
+            view.linkTextAttributes = [.foregroundColor: DesignTokens.nativeColour(.accentText), .underlineStyle: NSUnderlineStyle.single.rawValue]
+            view.insertionPointColor = DesignTokens.nativeColour(.accentText)
+            view.theme = ThemeStore.shared.selected
             view.source = text
             view.textStorage?.setAttributedString(Self.markdown(text))
             view.needsDisplay = true
@@ -266,20 +269,21 @@ struct ChatMarkdown: NSViewRepresentable {
             if code { font = .monospacedSystemFont(ofSize: 12, weight: .regular) }
             if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
             if run.inlinePresentationIntent?.contains(.emphasized) == true { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: DesignTokens.nativeColour(.text)]
             if block != previousBlock && !prefix.isEmpty { output.append(NSAttributedString(string: prefix, attributes: attributes)) }
             let piece = NSMutableAttributedString(attributedString: NSAttributedString(AttributedString(parsed[run.range])))
             piece.addAttributes(attributes, range: NSRange(location: 0, length: piece.length))
             output.append(piece)
             previousBlock = block
         }
-        if output.length == 0 { output.append(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])) }
+        if output.length == 0 { output.append(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: DesignTokens.nativeColour(.text)])) }
         return output
     }
 }
 
 final class ChatGlyphTextView: NSTextView {
     var source = ""
+    var theme: ColourTheme?
     var didDraw: (() -> Void)?
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -311,6 +315,11 @@ struct ChatComposer: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let view = scroll.documentView as? ChatComposerTextView else { return }
+        if view.theme != ThemeStore.shared.selected {
+            view.theme = ThemeStore.shared.selected
+            view.textColor = DesignTokens.nativeColour(.text)
+            view.insertionPointColor = DesignTokens.nativeColour(.accentText)
+        }
         view.send = send; view.interrupt = interrupt
         if view.composerVisible != focused {
             view.composerVisible = focused
@@ -329,11 +338,12 @@ struct ChatComposer: NSViewRepresentable {
 }
 
 final class ChatComposerTextView: NSTextView {
+    var theme: ColourTheme?
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if string.isEmpty {
             ("Message Orchestrator…" as NSString).draw(at: CGPoint(x: 10, y: 10), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
+                .font: NSFont.systemFont(ofSize: 13), .foregroundColor: DesignTokens.nativeColour(.textSecondary)])
         }
     }
 
@@ -372,7 +382,7 @@ struct ChatLinkSheet: View {
                 Image(systemName: "doc.richtext")
                 Text(link.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 Spacer()
-                Text(link.url.host ?? "").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(link.url.host ?? "").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
             }.padding(14)
             Divider()
@@ -380,8 +390,8 @@ struct ChatLinkSheet: View {
         }
         .background(DesignTokens.surface, in: RoundedRectangle(cornerRadius: 12))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
-        .shadow(radius: 16)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.border))
+        .shadow(color: DesignTokens.shadow.opacity(0.33), radius: 16)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-artifact-sheet")
         .onExitCommand(perform: close)

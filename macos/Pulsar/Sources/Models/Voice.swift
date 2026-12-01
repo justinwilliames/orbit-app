@@ -7,7 +7,7 @@ struct Voice: Codable, Identifiable, Hashable {
     let style: String
 
     var swiftUIColor: Color {
-        Color(hex: color) ?? .blue
+        DesignTokens.accentText
     }
 }
 

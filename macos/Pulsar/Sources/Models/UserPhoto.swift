@@ -85,7 +85,7 @@ final class UserPhoto: ObservableObject {
             throw PhotoError.invalidImage
         }
         let bounds = CGRect(x: 0, y: 0, width: context.width, height: context.height)
-        context.setFillColor(NSColor.white.cgColor)
+        context.setFillColor(DesignTokens.nativeColour(.onPrimary).cgColor)
         context.fill(bounds)
         context.interpolationQuality = .high
         context.draw(cropped, in: bounds)

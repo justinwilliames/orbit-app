@@ -87,6 +87,8 @@ struct AgentBar: View {
             }
         }
         .frame(maxHeight: .infinity)
+        .foregroundStyle(DesignTokens.text)
+        .tint(DesignTokens.accentText)
         .background(FlowWindowVisibility { windowVisible = $0 })
         .animation(reduceMotion || !windowVisible ? nil : .easeInOut(duration: 0.2), value: expanded)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
@@ -99,7 +101,7 @@ struct AgentBar: View {
             CastStageView(viewModel: viewModel, active: windowVisible && moduleVisible)
             if talk.isListening { Label("Listening", systemImage: "mic.fill").font(.caption) }
             if meeting.isMuted { Text("Muted · in a meeting").font(.caption) }
-            if let notice = talk.notice { Text(notice).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled) }
+            if let notice = talk.notice { Text(notice).font(.caption2).foregroundStyle(DesignTokens.textSecondary).textSelection(.enabled) }
         }
     }
 
@@ -128,7 +130,7 @@ struct AgentBar: View {
                                     MinuteTimelineText(active: windowVisible && moduleVisible) { SpokenHistory.timeLabel(line.timestamp, now: $0) }
                                         .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                 }
-                                if let status = line.status { Text(status).font(.caption2).foregroundStyle(.secondary) }
+                                if let status = line.status { Text(status).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
                                 Text(viewModel.playback.isPlaying && line.id == viewModel.playback.currentId
                                      ? viewModel.playback.revealedText : line.text)
                                     .font(.system(size: 13)).textSelection(.enabled)
@@ -201,7 +203,7 @@ struct AgentBar: View {
                                         if state != .waiting && state != .stale {
                                             Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                                         }
-                                        Text(row.routeLine).font(.caption2).foregroundStyle(.secondary).lineLimit(1).help(row.routeLine)
+                                        Text(row.routeLine).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(row.routeLine)
                                         if let label = recovery.labels[row.cliSessionId ?? row.id] {
                                             Text(label).font(.caption2).foregroundStyle(DesignTokens.warning)
                                         }
@@ -274,11 +276,7 @@ struct AgentBar: View {
             waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId)).activity
     }
     private func stateColor(_ activity: LiveSession.Activity) -> Color {
-        switch activity {
-        case .waiting, .stale: return DesignTokens.warning
-        case .working: return DesignTokens.success
-        case .idle, .done: return DesignTokens.textSecondary
-        }
+        activity.colour
     }
     static func titleEmoji(_ title: String) -> String {
         title.first(where: { $0.unicodeScalars.contains { $0.properties.isEmojiPresentation || ($0.properties.isEmoji && $0.value > 127) } }).map(String.init) ?? ""

@@ -85,9 +85,7 @@ final class PortraitManager {
         let size = NSSize(width: 128, height: 128)
         let letter = String(voiceName.prefix(1)).uppercased()
 
-        let colors: [NSColor] = [.systemBlue, .systemPurple, .systemTeal, .systemOrange, .systemPink, .systemGreen]
-        let colorIndex = abs(voiceName.hashValue) % colors.count
-        let color = colors[colorIndex]
+        let color = DesignTokens.nativeColour(.primaryButtonFill)
 
         let img = NSImage(size: size)
         img.lockFocus()
@@ -98,7 +96,7 @@ final class PortraitManager {
 
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 56, weight: .bold),
-            .foregroundColor: NSColor.white,
+            .foregroundColor: DesignTokens.nativeColour(.onPrimary),
         ]
         let str = NSAttributedString(string: letter, attributes: attrs)
         let strSize = str.size()

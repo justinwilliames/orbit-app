@@ -121,9 +121,10 @@ struct ModuleToolbar: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
+        let theme = ThemeStore.shared.selected
         context.coordinator.actions.settings = openSettings; context.coordinator.actions.voice = toggleVoice
         DispatchQueue.main.async { [weak view, coordinator = context.coordinator] in
-            if let window = view?.window { coordinator.install(on: window) }
+            if let window = view?.window { coordinator.install(on: window); coordinator.refreshColours(theme: theme) }
         }
     }
     @MainActor final class Coordinator: NSObject, NSToolbarDelegate {
@@ -138,6 +139,15 @@ struct ModuleToolbar: NSViewRepresentable {
             toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
             window.title = "Pulsar"; window.titleVisibility = .visible
         }
+        private var renderedTheme: ColourTheme?
+        func refreshColours(theme: ColourTheme) {
+            guard renderedTheme != theme else { return }
+            renderedTheme = theme
+            for item in toolbar?.items ?? [] {
+                (item.view as? NSButton)?.contentTintColor = DesignTokens.nativeColour(.text)
+                item.view?.needsDisplay = true
+            }
+        }
         func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace] + identifiers }
         func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
         func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -148,7 +158,7 @@ struct ModuleToolbar: NSViewRepresentable {
             if index == 1 || index == 2 {
                 let popup = ModuleToolbarPopup(frame: CGRect(x: 0, y: 0, width: index == 2 ? 154 : 100, height: 28), pullsDown: true)
                 popup.controlTitle = index == 2 ? "Layout" : "+ Modules"
-                popup.contentTintColor = .labelColor
+                popup.contentTintColor = DesignTokens.nativeColour(.text)
                 popup.addItem(withTitle: index == 2 ? "Layout" : "+ Modules")
                 let menu = popup.menu!
                 menu.title = index == 2 ? "Layout popup" : "Modules popup"
@@ -156,13 +166,13 @@ struct ModuleToolbar: NSViewRepresentable {
                 menu.delegate = actions
                 popup.setAccessibilityLabel(index == 2 ? "Layout presets" : "Restore modules")
                 for menuItem in popup.itemArray {
-                    menuItem.attributedTitle = NSAttributedString(string: menuItem.title, attributes: [.foregroundColor: NSColor.labelColor])
+                    menuItem.attributedTitle = NSAttributedString(string: menuItem.title, attributes: [.foregroundColor: DesignTokens.nativeColour(.text)])
                 }
                 item.view = popup
             } else {
                 let button = ModuleToolbarButton(title: item.label, image: NSImage(systemSymbolName: index == 0 ? "speaker.wave.2" : "gearshape", accessibilityDescription: item.label)!, target: actions, action: index == 0 ? #selector(ModuleMenu.toggleVoice) : #selector(ModuleMenu.openSettings))
-                button.contentTintColor = .labelColor
-                button.attributedTitle = NSAttributedString(string: item.label, attributes: [.foregroundColor: NSColor.labelColor, .font: NSFont.systemFont(ofSize: 13, weight: .medium)])
+                button.contentTintColor = DesignTokens.nativeColour(.text)
+                button.attributedTitle = NSAttributedString(string: item.label, attributes: [.foregroundColor: DesignTokens.nativeColour(.text), .font: NSFont.systemFont(ofSize: 13, weight: .medium)])
                 button.bezelStyle = NSButton.BezelStyle.texturedRounded; button.frame.size = CGSize(width: 90, height: 28)
                 item.view = button
             }
@@ -176,9 +186,9 @@ struct ModuleToolbar: NSViewRepresentable {
 private enum ModuleToolbarDrawing {
     static func draw(title: String, symbol: NSImage?, popup: Bool, in bounds: CGRect, enabled: Bool, pressed: Bool) {
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
-        (pressed ? NSColor.selectedControlColor : NSColor.controlBackgroundColor).setFill(); shape.fill()
-        NSColor.separatorColor.setStroke(); shape.lineWidth = 1; shape.stroke()
-        let color = enabled ? NSColor.labelColor : NSColor.disabledControlTextColor
+        (pressed ? DesignTokens.nativeColour(.accentTint) : DesignTokens.nativeColour(.fill)).setFill(); shape.fill()
+        DesignTokens.nativeColour(.border).setStroke(); shape.lineWidth = 1; shape.stroke()
+        let color = enabled ? DesignTokens.nativeColour(.text) : DesignTokens.nativeColour(.textTertiary)
         let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 13, weight: .medium)]
         let textSize = (title as NSString).size(withAttributes: attributes)
         let leading: CGFloat = symbol == nil ? 10 : 28

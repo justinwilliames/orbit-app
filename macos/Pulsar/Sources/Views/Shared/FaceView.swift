@@ -42,7 +42,7 @@ struct FaceView: View {
                 shape.fill(droneColor(for: resolved).opacity(0.12))
                 Image(systemName: AgentPresentation.symbol(for: resolved))
                     .font(.system(size: size * 0.42, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(DesignTokens.text)
             } else if SeatMarkIdentity(category: category) == .commandCentre {
                 CommandCentreMark(size: size)
             } else if let portraitManager {

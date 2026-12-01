@@ -538,6 +538,9 @@ final class UISnapshotHarness: XCTestCase {
             defaults.removePersistentDomain(forName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")
             try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
         }
+        let previousTheme = ThemeStore.shared.selected
+        defer { ThemeStore.shared.selected = previousTheme }
+        ThemeStore.shared.selected = .dusk
         _ = NSApplication.shared
         try await captureNativeModuleWorkspace()
     }
@@ -627,6 +630,18 @@ final class UISnapshotHarness: XCTestCase {
                 wrappedSessions.sessions[index].title = "Garden planner spring review"
             }
             LiveSessionStore.shared.installUISnapshot(wrappedSessions)
+            // Reuse the shipping window: this also proves live switching keeps native hosts mounted.
+            let workspaceBefore = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
+            let hostsBefore = workspaceBefore.modules.mapValues { ObjectIdentifier($0.content) }
+            for theme in ColourTheme.allCases {
+                ThemeStore.shared.selected = theme
+                try await settle(window)
+                try await capture(window, surface: "theme-\(theme.rawValue)", size: size,
+                    fixture: "\(theme.name); retained native workspace + cast; isolated sample inbox; web modules hidden")
+                XCTAssertEqual(workspaceBefore.modules.mapValues { ObjectIdentifier($0.content) }, hostsBefore)
+            }
+            ThemeStore.shared.selected = .dusk
+            try await settle(window)
             modules.expand(.map)
             try await settle(window)
             XCTAssertEqual(workspace.modules[.map]?.frame, workspace.bounds.insetBy(dx: 8, dy: 8))
@@ -648,7 +663,11 @@ final class UISnapshotHarness: XCTestCase {
             SettingsWindowAction.shared.section = .general
 
         }
-
+        let themeEntries = entries.filter { $0.surface.hasPrefix("theme-") }
+        XCTAssertEqual(Set(themeEntries.map(\.name)).count, 20)
+        try themeEntries.map { $0.name }.sorted().joined(separator: "\n").appending("\n")
+            .write(to: destination.appendingPathComponent("THEMES.txt"), atomically: true, encoding: .utf8)
+        print("NATIVE_MODULE_SNAPSHOTS: \(entries.count) at \(destination.path)")
     }
 
     private func captureWaveBStates() async throws {
@@ -1239,6 +1258,12 @@ final class UISnapshotHarness: XCTestCase {
                 XCTAssertTrue(renderedSegments.contains(text), "Missing Voice / Push-to-talk control: " + text)
             }
         }
+        if surface == "settings-window-general" {
+            for text in ["agent names and personas", "generate lines with your claude cli", "appearance", "colour theme",
+                "claude code", "connected", "allows continuation prompts and spinning checks on your account.", "recovery details"] {
+                XCTAssertTrue(renderedSegments.contains(text), "Missing General control across scroll segments: " + text)
+            }
+        }
     }
 
     private func scrollHorizontalToEnd(_ window: OffscreenTestWindow) async throws {
@@ -1385,7 +1410,7 @@ final class UISnapshotHarness: XCTestCase {
             if surface.hasSuffix("-01") {
                 switch section {
                 case "general":
-                    expected += ["claude code", "connected", "allows continuation prompts and spinning checks on your account.", "recovery details"]
+                    expected += ["agents", "agent names and personas", "appearance", "colour theme", "claude code", "connected"]
                     for forbidden in ["install claude code", "get claude desktop", "off by default. when enabled"] where text.contains(forbidden) {
                         throw ContentError(message: "Connected General must keep installation help and recovery details demoted: " + forbidden)
                     }

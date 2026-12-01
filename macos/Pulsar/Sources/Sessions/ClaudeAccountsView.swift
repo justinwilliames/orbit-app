@@ -25,7 +25,7 @@ struct ClaudeAccountsView: View {
                     Task { await connection.check() }
                 }
             }
-            Text("Changing the Orchestrator home starts a new conversation.").font(.caption).foregroundStyle(.secondary)
+            Text("Changing the Orchestrator home starts a new conversation.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             ForEach(names, id: \.self) { value in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -35,9 +35,9 @@ struct ClaudeAccountsView: View {
                         if value != "default" { Button("Remove…") { removing = value } }
                     }
                     Text(statuses[value]?.accountSummary ?? "Email: unknown · Plan: unknown · Usage: unknown")
-                        .foregroundStyle(.secondary).textSelection(.enabled)
+                        .foregroundStyle(DesignTokens.textSecondary).textSelection(.enabled)
                     if statuses[value]?.usesConfiguredAPI == true {
-                        Text("API billing configured in CLI · billed per use").foregroundStyle(.secondary)
+                        Text("API billing configured in CLI · billed per use").foregroundStyle(DesignTokens.textSecondary)
                     }
                 }.font(.caption)
             }
@@ -51,7 +51,7 @@ struct ClaudeAccountsView: View {
                 Button(checking ? "Checking…" : "Check accounts") { Task { await refresh() } }.disabled(checking)
             }
             Text("Login opens the CLI in Terminal with this account’s own config directory. Pulsar stores account names and routing only. Plan, email and usage are read-only CLI reports; unavailable fields show unknown.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Divider()
             Text("Work assignment").font(.subheadline)
             accountPicker("Default worker account", value: state.selected) { value in perform { try store.select(ClaudeAccount(value)!) } }
@@ -71,7 +71,7 @@ struct ClaudeAccountsView: View {
                 Button("Add rule") { perform { try store.map(prefix, to: ClaudeAccount(mappingAccount)!); prefix = "" } }.disabled(prefix.isEmpty)
             }
             Text("Longest folder prefix wins; otherwise the default worker account is used. For example: ~/code/client-project → Work; ~/code/side-project → Personal. Queued and running sessions keep their assigned account.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Divider()
             Text("Overflow").font(.subheadline)
             Picker("On a usage limit", selection: Binding(get: { state.limitAction }, set: { action in
@@ -80,7 +80,7 @@ struct ClaudeAccountsView: View {
             ForEach(Array(state.overflow.enumerated()), id: \.element) { index, source in
                 HStack {
                     Text("\(index + 1). \(source.label)")
-                    Text(availability[source] ?? "unknown").foregroundStyle(.secondary)
+                    Text(availability[source] ?? "unknown").foregroundStyle(DesignTokens.textSecondary)
                     Spacer()
                     Button("↑") { moveOverflow(index, by: -1) }.disabled(index == 0).accessibilityLabel("Move up")
                     Button("↓") { moveOverflow(index, by: 1) }.disabled(index == state.overflow.count - 1).accessibilityLabel("Move down")
@@ -93,7 +93,7 @@ struct ClaudeAccountsView: View {
                 }
             }
             Text("When the mapped account hits its limit, Wait for reset pauses work. Use overflow tries the ordered available sources: an API key configured in the CLI itself (billed per use; Pulsar only detects it), Codex, or local models. An empty or unavailable overflow list waits for reset. Pulsar never automatically moves work to another subscription account to get around a usage limit. Switching a workspace to another account is a manual choice in Settings only.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             if let error { Text(error).font(.caption) }
             if let error = connection.loginError { Text(error).font(.caption) }
         }.padding(12).task { await refresh() }

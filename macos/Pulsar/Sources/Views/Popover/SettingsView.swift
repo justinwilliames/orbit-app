@@ -30,6 +30,9 @@ struct SettingsView: View {
         }.pickerStyle(.segmented).labelsHidden()
         sectionContent
         }
+        .foregroundStyle(DesignTokens.text)
+        .tint(DesignTokens.accentText)
+        .background(DesignTokens.surface)
         .font(.system(size: 13))
         .buttonStyle(SecondaryButtonStyle())
         .padding(16)
@@ -41,6 +44,7 @@ struct SettingsView: View {
         case .general:
             Form {
                 identityPreferences
+                ThemePicker()
                 UserPhotoSection()
                 ClaudeConnectionView()
                 SessionLauncherSettings()
@@ -121,7 +125,7 @@ struct SettingsView: View {
                     }
                 } }))
             Text("When off, agents use role titles, SF Symbols and a shared neutral voice.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Toggle("Generate lines with your Claude CLI", isOn: Binding(
                 get: { AgentPresentation.shared.generateLines },
                 set: { enabled in Task {
@@ -131,7 +135,7 @@ struct SettingsView: View {
                     }
                 } }))
             Text("Sends recent status sentences to your own Claude account when you tap an agent. Off by default. Falls back to a local status template after four seconds.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             statusBanner
         }
     }
@@ -211,7 +215,7 @@ struct SettingsView: View {
                     // position used to mean "speak in macOS voices" — the exact
                     // behaviour this build removes.
                     Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(DesignTokens.done)
                         .font(.system(size: 13))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Voice ready")
@@ -234,7 +238,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(message)
                         .font(.caption2)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(DesignTokens.danger)
                         .fixedSize(horizontal: false, vertical: true)
                     Button { kokoro.download() } label: {
                         Label("Try again", systemImage: "arrow.clockwise")
@@ -292,9 +296,9 @@ struct SettingsView: View {
                     .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled())
                 }
             }
-            if !KokoroVoiceClient.isInstalled() { Text("Download the voice model before choosing or previewing voices.").font(.caption).foregroundStyle(.secondary) }
-            if kokoro.isBusy { Text("Wait for the voice download to finish before previewing.").font(.caption).foregroundStyle(.secondary) }
-            if let voiceError { Text(voiceError).font(.caption).foregroundStyle(.red) }
+            if !KokoroVoiceClient.isInstalled() { Text("Download the voice model before choosing or previewing voices.").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if kokoro.isBusy { Text("Wait for the voice download to finish before previewing.").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if let voiceError { Text(voiceError).font(.caption).foregroundStyle(DesignTokens.danger) }
         }
         .confirmationDialog("Download this voice?", isPresented: $confirmVoiceDownload, titleVisibility: .visible) {
             Button("Download voice (about 510 KB)") {
@@ -708,7 +712,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func doneBadge(_ label: String) -> some View {
         HStack(spacing: 5) {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.done)
             Text(label).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
         }
     }
@@ -786,7 +790,7 @@ struct SettingsView: View {
             if viewModel.settings?.muted == true {
                 recoveryBanner(icon: "speaker.slash.fill",
                                text: "Pulsar is muted — no voice will play.",
-                               actionLabel: "Unmute", tint: .secondary) {
+                               actionLabel: "Unmute", tint: DesignTokens.textSecondary) {
                     Task { await viewModel.toggleMute() }
                 }
             }
@@ -803,7 +807,7 @@ struct SettingsView: View {
                 recoveryBanner(icon: "exclamationmark.triangle.fill",
                                text: "No voice model installed — Pulsar cannot speak. "
                                    + "Download the voice model below.",
-                               actionLabel: "Download", tint: .red) {
+                               actionLabel: "Download", tint: DesignTokens.danger) {
                     kokoro.download()
                 }
             }
@@ -820,7 +824,7 @@ struct SettingsView: View {
                 .controlSize(.small)
         }
         .padding(8)
-        .background(tint.opacity(0.10))
+        .background(DesignTokens.accentTint)
         .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
@@ -844,19 +848,13 @@ struct SettingsView: View {
         }
     }
 
-    private var statusBackground: Color {
-        switch statusKind {
-        case .ok: return .green.opacity(0.15)
-        case .error: return .red.opacity(0.15)
-        case .info: return .blue.opacity(0.10)
-        }
-    }
+    private var statusBackground: Color { DesignTokens.accentTint }
 
     private var statusForeground: Color {
         switch statusKind {
-        case .ok: return .green
-        case .error: return .red
-        case .info: return .secondary
+        case .ok: return DesignTokens.done
+        case .error: return DesignTokens.danger
+        case .info: return DesignTokens.textSecondary
         }
     }
 
