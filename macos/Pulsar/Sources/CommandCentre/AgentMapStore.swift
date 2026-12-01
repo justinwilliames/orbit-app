@@ -363,7 +363,7 @@ final class AgentMapReader: @unchecked Sendable {
     }
     private let lock = NSLock()
     private var cache: BoundedCache<String, (mtime: Date, size: Int, slim: Slim?)>
-    func releaseCaches() { lock.lock(); defer { lock.unlock() }; cache.removeAll() }
+    func releaseCaches() { lock.lock(); defer { lock.unlock() }; cache.removeAll(); lastMetadataSnapshot = nil }
     var cachedRecordCount: Int { lock.lock(); defer { lock.unlock() }; return cache.count }
 
     private func json(_ url: URL) -> [String: Any]? {
@@ -373,11 +373,28 @@ final class AgentMapReader: @unchecked Sendable {
         }
     }
 
-    func build() -> AgentMapSnapshot { autoreleasepool { buildOnPool() } }
+    private var lastMetadataSnapshot: AgentMapSnapshot?
+    private var lastMetadataCheck = Date.distantPast
+    private var metadataStamp: [Date?] = []
+    private var metadataCursor: UInt64 = 0
 
-    private func buildOnPool() -> AgentMapSnapshot {
+    func build(live: LiveSessionsSnapshot? = nil) -> AgentMapSnapshot { autoreleasepool { buildOnPool(live: live) } }
+
+    private func buildOnPool(live: LiveSessionsSnapshot?) -> AgentMapSnapshot {
         lock.lock()
         defer { lock.unlock() }
+        if let live {
+            // Desktop metadata has its own events; transcript activity is already in LiveSessions.
+            let changes = recordIndex.changes(since: metadataCursor)
+            metadataCursor = changes.cursor
+            let stamp = [configURL, appDir.appendingPathComponent("config.json"), appDir.appendingPathComponent("claude_desktop_config.json")].map {
+                (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date
+            }
+            if let cached = lastMetadataSnapshot, changes.paths?.isEmpty == true, stamp == metadataStamp,
+               Date().timeIntervalSince(lastMetadataCheck) < 60 { return cached.applyingLive(live) }
+            metadataStamp = stamp
+            lastMetadataCheck = Date()
+        }
         let (config, _) = CommandCentreConfig.load(from: configURL)
         let sessionsDir = appDir.appendingPathComponent("claude-code-sessions")
         let acct = json(appDir.appendingPathComponent("config.json"))?["lastKnownAccountUuid"] as? String
@@ -450,16 +467,17 @@ final class AgentMapReader: @unchecked Sendable {
         for s in S.values {
             if let p = s.parent, S[p] != nil { kids[p, default: []].append(s.id) }
         }
-        func live(_ id: String) -> Bool {
+        func included(_ id: String) -> Bool {
             guard let s = S[id] else { return false }
-            return !s.isArchived || (kids[id] ?? []).contains(where: live)
+            return !s.isArchived || (kids[id] ?? []).contains(where: included)
         }
 
         let regionRegex: NSRegularExpression? = config.regions.isEmpty ? nil : try? NSRegularExpression(
             pattern: "\\b(" + config.regions.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + ")\\b")
         let now = Date().timeIntervalSince1970 * 1000
 
-        let activeCLI = RecentTranscripts.activeCliIDs(candidates: Set(S.values.filter { !$0.isArchived }.flatMap(\.cliIds)), index: transcriptIndex)
+        let activeCLI = live.map { Set($0.live.compactMap(\.cliSessionId)) }
+            ?? RecentTranscripts.activeCliIDs(candidates: Set(S.values.filter { !$0.isArchived }.flatMap(\.cliIds)), index: transcriptIndex)
 
         func state(_ s: Slim) -> AgentNode.State {
             if s.isArchived { return .archived }
@@ -477,7 +495,7 @@ final class AgentMapReader: @unchecked Sendable {
 
         var seen = Set<String>()
         func node(_ id: String, depth: Int) -> AgentNode? {
-            guard !seen.contains(id), let s = S[id], live(id) else { return nil }
+            guard !seen.contains(id), let s = S[id], included(id) else { return nil }
             seen.insert(id)
             let region = regionRegex.flatMap { re -> String? in
                 let r = NSRange(s.title.startIndex..., in: s.title)
@@ -578,7 +596,9 @@ final class AgentMapReader: @unchecked Sendable {
         for s in S.values {
             if let taskId = s.scheduledTaskId { runCounts[taskId, default: 0] += 1 }
         }
-        return Self.collapse(snap, runCounts: runCounts)
+        let result = Self.collapse(snap, runCounts: runCounts)
+        if live != nil { lastMetadataSnapshot = result }
+        return live.map { result.applyingLive($0) } ?? result
     }
 
     private static func collapse(_ snap: AgentMapSnapshot, runCounts: [String: Int]) -> AgentMapSnapshot {
@@ -981,11 +1001,11 @@ final class AgentMapStore: ObservableObject {
         let settings = MissionSettings.load()
         let source = await Task.detached(priority: priority) { MissionReader().read(settings: settings) }.value
         let reader = self.reader
-        let snap = await Task.detached(priority: priority) { reader.build() }.value
+        let live = await LiveSessions.shared.publishedSnapshot()
+        let snap = await Task.detached(priority: priority) { reader.build(live: live) }.value
         let drones = await DaemonAPI().fetchDrones()
         let codexProcesses = await codexProbe.processes()
         let claudeProcesses = await claudeProbe.processes()
-        let live = await LiveSessions.shared.snapshot()
         applyMissionSource(source, live: live)
         apply(Self.attach(drones, to: snap.applyingLive(live), codexProcesses: codexProcesses, claudeProcesses: claudeProcesses))
     }

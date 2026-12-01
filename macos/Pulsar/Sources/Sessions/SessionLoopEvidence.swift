@@ -39,6 +39,13 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
     var progressVersion = 0
     var completedPlanItems = 0
     var seen: [String] = []
+    // Derived once per accepted appended record. Optional for older persisted snapshots.
+    private var structuralSignals: [LoopSignal]?
+    private var recentTokens: Int?
+    var needsMonitoring: Bool {
+        guard let lastObservedAt else { return false }
+        return !(structuralSignals ?? makeStructuralSignals()).isEmpty || noProgress(now: lastObservedAt, minutes: 10, tokens: 20_000) != nil
+    }
 
     static func clip(_ text: String, bytes: Int) -> String {
         var result = String(decoding: text.utf8.prefix(bytes), as: UTF8.self)
@@ -46,6 +53,7 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
         return result
     }
     mutating func setBrief(_ text: String) {
+        structuralSignals = nil
         let full = Self.clip(text, bytes: 20_480)
         brief = Self.clip(full, bytes: 1600)
         scopePaths = Array(Self.pathReferences(full).prefix(64))
@@ -73,6 +81,10 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
         let data = (try? JSONSerialization.data(withJSONObject: raw, options: [.sortedKeys])) ?? Data()
         let key = Self.hash(String(decoding: data, as: UTF8.self))
         guard !seen.contains(key), lastObservedAt.map({ at >= $0 }) != false else { return }
+        defer {
+            structuralSignals = makeStructuralSignals()
+            recentTokens = events.reduce(0) { $0 + $1.tokens }
+        }
         seen.append(key); seen = Array(seen.suffix(256))
         lastObservedAt = at
         if lastProgressAt == nil { lastProgressAt = at }
@@ -128,7 +140,7 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
                         failures[key, default: 0] += 1
                         if isTest { tests[error, default: 0] += 1 }
                     } else {
-                        failures = failures.filter { !$0.key.hasPrefix(identity + " → ") }
+                        for key in failures.keys where key.hasPrefix(identity + " → ") { failures[key] = nil }
                     }
                     if cmd.range(of: #"(^|[\s;&|])(sleep|watch)\s|\bpoll\b"#, options: .regularExpression) != nil || ["taskoutput", "sleep", "wait", "poll"].contains(name) { polls += 1 }
                     if !failed && ["read", "read_file"].contains(name) && output.utf8.count >= 16_384 { reads[call.path, default: 0] += 1 }
@@ -168,6 +180,20 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
 
     func signals(now: Date, minutes: Double = 10, tokens: Int = 20_000) -> [LoopSignal] {
         guard let lastObservedAt, now.timeIntervalSince(lastObservedAt) <= 1800 else { return [] }
+        let fixed = structuralSignals ?? makeStructuralSignals()
+        var result = fixed.filter { $0.kind != .scopeDrift }
+        if let signal = noProgress(now: now, minutes: minutes, tokens: tokens) { result.append(signal) }
+        result += fixed.filter { $0.kind == .scopeDrift }
+        return Array(result.prefix(12))
+    }
+
+    private func noProgress(now: Date, minutes: Double, tokens: Int) -> LoopSignal? {
+        let spent = recentTokens ?? events.reduce(0) { $0 + $1.tokens }
+        guard events.count >= 6, let lastProgressAt, now.timeIntervalSince(lastProgressAt) >= minutes * 60 || spent >= tokens else { return nil }
+        return .init(kind: .noProgress, evidence: "No commit, passing test, file written or completed plan step for \(Int(now.timeIntervalSince(lastProgressAt) / 60)) minutes; \(spent) recent tokens")
+    }
+
+    private func makeStructuralSignals() -> [LoopSignal] {
         var result: [LoopSignal] = []
         for (key, count) in failures.sorted(by: { $0.key < $1.key }) where count >= 3 { result.append(.init(kind: .repeatedFailure, evidence: "\(key) failed \(count)x")) }
         for (key, count) in tests.sorted(by: { $0.key < $1.key }) where count >= 3 { result.append(.init(kind: .failingTest, evidence: "Same test/build failure \(count)x: \(key)")) }
@@ -179,10 +205,6 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
             if reversals >= 3 { result.append(.init(kind: .editPingPong, evidence: "\(path): same region reversed \(reversals)x")) }
         }
         if polls >= 5 { result.append(.init(kind: .polling, evidence: "Polling/sleep calls \(polls)x without progress")) }
-        let spent = events.reduce(0) { $0 + $1.tokens }
-        if events.count >= 6, let lastProgressAt, now.timeIntervalSince(lastProgressAt) >= minutes * 60 || spent >= tokens {
-            result.append(.init(kind: .noProgress, evidence: "No commit, passing test, file written or completed plan step for \(Int(now.timeIntervalSince(lastProgressAt) / 60)) minutes; \(spent) recent tokens"))
-        }
         var drift: [String: Int] = [:]
         if let brief {
             let areas = scopePaths ?? Self.pathReferences(brief)

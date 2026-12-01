@@ -36,7 +36,8 @@ struct RoutingFlowView: View {
         } else if let fixture = CommandCentreFixture.snapshot() {
             next = await CommandCentreFixture.flow(fixture)
         } else {
-            next = await reader.read()
+            let live = await LiveSessions.shared.publishedSnapshot()
+            next = await reader.read(live: live)
         }
         guard !Task.isCancelled else { return }
         if snapshot != next { snapshot = next }

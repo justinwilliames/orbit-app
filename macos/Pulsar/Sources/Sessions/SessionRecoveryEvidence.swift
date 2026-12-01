@@ -23,7 +23,7 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     var loop: SessionLoopEvidence?
 
     var needsMonitoring: Bool {
-        !openTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true || loop.map { !$0.signals(now: $0.lastObservedAt ?? .distantPast).isEmpty } == true
+        !openTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true || loop?.needsMonitoring == true
     }
 
     mutating func tool(_ name: String, id: String, input: [String: Any]) {

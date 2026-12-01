@@ -237,6 +237,7 @@ actor LiveSessions {
     private let tailRetention: TimeInterval
     private var sessions: [String: LiveSession] = [:]
     private var castWork: [CastWorkEvent] = []
+    private var latestCastWork: [String: CastWorkEvent] = [:]
     private var readerError: String?
     private var desktopGeneration: UInt64 = 0
     private var desktopCache: (generation: UInt64, records: [RoutingFlowReader.Record])?
@@ -250,6 +251,13 @@ actor LiveSessions {
         var lastLiveAt = Date.distantPast
     }
     private var tails: [String: Tail] = [:]
+    // Evict buffers, not append positions. A full reconciliation must never replay an
+    // unchanged history just because more than 256 sessions have been seen.
+    private var checkpoints: [String: Tail] = [:]
+    private struct ReadStamp: Equatable {
+        var inode: UInt64; var size: UInt64; var modified: Date; var sessionID: String
+    }
+    private var readStamps: [String: ReadStamp] = [:]
     private struct NameStamp: Equatable { let inode: UInt64; let size: UInt64 }
     private var inspectedNames: [String: NameStamp] = [:]
     private var transcriptStats: [String: [FileAttributeKey: Any]] = [:]
@@ -265,6 +273,7 @@ actor LiveSessions {
     private var promptSummaries: [String: String] = [:]
     private var firstBriefs: [String: String] = [:]
     private var desktopTitles: [String: String] = [:]
+    private var lastDesktopRecords: [String: RoutingFlowReader.Record] = [:]
     private var launchTitles: [String: String] = [:]
     private var launchRequests: [String: String] = [:]
     private var stoppedLaunches = Set<String>()
@@ -274,6 +283,15 @@ actor LiveSessions {
     private var launchAccounts: [String: String] = [:]
     private var accountIndexes: [String: SessionFileIndex] = [:]
     private var accountCursors: [String: UInt64] = [:]
+    private var metadataDirty = true
+    private var lastMetadataRefresh = Date.distantPast
+    private var cachedCLIOwners: [String: String] = [:]
+    private var cachedAccounts: [String] = []
+    private var lastCandidates = Set<String>()
+    private var snapshotTitles: [String: (title: String, category: String?, display: String)] = [:]
+    private var attentionRecords: [String: RoutingFlowReader.Record] = [:]
+    private(set) var refreshTimings: [Double] = []
+    private(set) var transcriptFilesProcessed = 0
 
     func recordLaunched(_ record: LaunchedSession) async {
         launchTitles[record.sessionId] = record.title
@@ -405,7 +423,6 @@ actor LiveSessions {
     /// run so the last change is never lost. A busy feed must not pin a CPU core.
     private let minRefreshInterval: TimeInterval
     private var lastRefreshStart = Date.distantPast
-    private var transcriptCursor: UInt64 = 0
     private var lastFullTranscriptCheck = Date.distantPast
     /// Last seen modification time per candidate transcript; pruned to the current candidates.
     private var transcriptModified: [String: Date] = [:]
@@ -438,11 +455,12 @@ actor LiveSessions {
         let desktop = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions").path
         let launches = home.appendingPathComponent(".claude/pulsar/session-requests").path
         let config = home.appendingPathComponent(".claude/command-centre.json").path
-        let accounts = home.appendingPathComponent("Library/Application Support/Pulsar").path
+        let accounts = home.appendingPathComponent("Library/Application Support/Pulsar/accounts").path
+        let accountSettings = ClaudeAccounts(home: home).file.path
         watcher = SessionFileEvents(roots: Array(Set(roots))) { [weak self] paths in
             let canonical = paths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
-            guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config || $0.hasPrefix(launches) || $0.hasPrefix(accounts)
-                || projects.hasPrefix($0 + "/") || desktop.hasPrefix($0 + "/") }) else { return }
+            guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config || $0.hasPrefix(launches) || $0.hasPrefix(accounts) || $0 == accountSettings
+                || projects.hasPrefix($0 + "/") || desktop.hasPrefix($0 + "/") || accounts.hasPrefix($0 + "/") }) else { return }
             Task { await self?.filesChanged(canonical) }
         }
         watcher?.update(roots: watchRoots)
@@ -463,7 +481,7 @@ actor LiveSessions {
         }
     }
 
-    private func scheduleRefreshFromProcesses() { scheduleRefresh() }
+    private func scheduleRefreshFromProcesses() { metadataDirty = true; scheduleRefresh() }
 
     private var watchRoots: [URL] {
         [home.appendingPathComponent(".claude/projects"),
@@ -483,26 +501,36 @@ actor LiveSessions {
     }
 
     private func invalidateFiles(_ paths: [String]) {
+        let transcriptRoots = [home.appendingPathComponent(".claude/projects").path]
+            + accountIndexes.keys.compactMap { ClaudeAccount($0)?.projects(home: home).path }
+        if paths.contains(where: { path in !transcriptRoots.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) }) {
+            metadataDirty = true
+        }
         let desktop = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions").path
         if paths.contains(where: { $0 == desktop || $0.hasPrefix(desktop + "/") || desktop.hasPrefix($0 + "/") }) {
             desktopGeneration &+= 1; desktopCache = nil
         }
         for path in paths {
-            for key in transcriptStats.keys where key == path || key.hasPrefix(path + "/") { transcriptStats[key] = nil }
+            if path.hasSuffix(".jsonl") { transcriptStats[path] = nil }
+            else { for key in transcriptStats.keys where key == path || key.hasPrefix(path + "/") { transcriptStats[key] = nil } }
         }
     }
     func indexFilesChanged(_ paths: [String]) async {
-        invalidateFiles(paths)
-        for index in accountIndexes.values { index.changed(paths) }
-        await reader.filesChanged(paths)
+        var indexed = paths
+        for path in paths where path.hasSuffix(".meta.json") {
+            let transcript = String(path.dropLast(".meta.json".count)) + ".jsonl"
+            readStamps[transcript] = nil
+            indexed.append(transcript)
+        }
+        invalidateFiles(indexed)
+        for index in accountIndexes.values { index.changed(indexed) }
+        await reader.filesChanged(indexed)
     }
 
     private func filesChanged(_ paths: [String]) async {
         eventObservedAt = Date()
         watcher?.update(roots: watchRoots)
-        invalidateFiles(paths)
-        for index in accountIndexes.values { index.changed(paths) }
-        await reader.filesChanged(paths)
+        await indexFilesChanged(paths)
         scheduleRefresh()
     }
     /// Runs a refresh soon: after a short settle when idle, otherwise once the interval since
@@ -531,28 +559,57 @@ actor LiveSessions {
     private func recordCastWork(_ row: LiveSession, at now: Date) {
         guard !row.isExcluded, !row.isArchived, !row.status.isEmpty else { return }
         let event = CastWorkEvent(category: row.castCategory, sessionID: row.id, sentence: row.status, timestamp: now)
-        if castWork.last(where: { $0.sessionID == row.id }) != event { castWork.append(event) }
+        guard latestCastWork[row.id] != event else { return }
+        latestCastWork[row.id] = event
+        castWork.append(event)
         castWork = Array(castWork.filter { now.timeIntervalSince($0.timestamp) < 7200 }.suffix(400))
     }
 
+    /// The last published value is shared by background readers without rebuilding all rows.
+    /// Elapsed labels are derived by the UI; the publisher updates liveness at its deadline.
+    func publishedSnapshot() -> LiveSessionsSnapshot { lastPublished }
+
     func snapshot(now: Date = Date()) -> LiveSessionsSnapshot {
-        LiveSessionsSnapshot(sessions: sessions.values.map { value in
-            var row = value
-            var ancestor = row.parentId, visited: Set<String> = [row.id]
-            while row.isAgent, let id = ancestor, visited.insert(id).inserted, let owner = sessions[id] {
-                row.account = row.account ?? owner.account
-                row.isExcluded = row.isExcluded || owner.isExcluded
-                row.isArchived = row.isArchived || owner.isArchived
-                ancestor = owner.parentId
-            }
-            if !row.isAgent, let parent = row.parentId, launchParents[row.cliSessionId ?? row.id] == nil,
-               sessions[parent]?.isLive(at: now) != true { row.parentId = nil }
-            row.account = row.account ?? launchAccounts[row.cliSessionId ?? row.id]
-            row.live = !row.title.isEmpty && row.isLive(at: now)
-            row.title = row.displayTitle
-            row.elapsed = max(0, now.timeIntervalSince(row.startedAt))
-            return row
-        }.filter { !$0.title.isEmpty }.sorted { $0.id < $1.id }, castWork: castWork.filter { now.timeIntervalSince($0.timestamp) < 7200 }, readerError: readerError, eventObservedAt: eventObservedAt)
+        LiveSessionsSnapshot(sessions: sessions.values.map { presentationRow($0, now: now) }
+            .filter { !$0.title.isEmpty }.sorted { $0.id < $1.id },
+            castWork: castWork.filter { now.timeIntervalSince($0.timestamp) < 7200 }, readerError: readerError, eventObservedAt: eventObservedAt)
+    }
+
+    private func presentationRow(_ value: LiveSession, now: Date) -> LiveSession {
+        var row = value
+        var ancestor = row.parentId, visited: Set<String> = [row.id]
+        while row.isAgent, let id = ancestor, visited.insert(id).inserted, let owner = sessions[id] {
+            row.account = row.account ?? owner.account
+            row.isExcluded = row.isExcluded || owner.isExcluded
+            row.isArchived = row.isArchived || owner.isArchived
+            ancestor = owner.parentId
+        }
+        if !row.isAgent, let parent = row.parentId, launchParents[row.cliSessionId ?? row.id] == nil,
+           sessions[parent]?.isLive(at: now) != true { row.parentId = nil }
+        row.account = row.account ?? launchAccounts[row.cliSessionId ?? row.id]
+        row.live = !row.title.isEmpty && row.isLive(at: now)
+        if let cached = snapshotTitles[row.id], cached.title == row.title, cached.category == row.droneCategory {
+            row.title = cached.display
+        } else {
+            let display = row.displayTitle
+            snapshotTitles[row.id] = (row.title, row.droneCategory, display)
+            row.title = display
+        }
+        row.elapsed = max(0, now.timeIntervalSince(row.startedAt))
+        return row
+    }
+
+    private func incrementalSnapshot(ids: Set<String>, now: Date) -> LiveSessionsSnapshot {
+        guard sessions.count == lastPublished.sessions.count,
+              lastPublished.sessions.allSatisfy({ sessions[$0.id] != nil }) else { return snapshot(now: now) }
+        var next = lastPublished
+        next.sessions = next.sessions.map { previous in
+            if ids.contains(previous.id), let row = sessions[previous.id] { return presentationRow(row, now: now) }
+            var row = previous; row.elapsed = max(0, now.timeIntervalSince(row.startedAt)); return row
+        }
+        next.castWork = castWork.filter { now.timeIntervalSince($0.timestamp) < 7200 }
+        next.readerError = readerError; next.eventObservedAt = eventObservedAt
+        return next
     }
 
     /// Await an in-progress coalesced read as well as a newly requested one.
@@ -573,6 +630,24 @@ actor LiveSessions {
         let audit = ProcessInfo.processInfo.environment["PULSAR_LIVE_LAYER_AUDIT"] == "1"
         let auditStart = Date()
         lastRefreshStart = Date()
+        refreshAgain = false
+        if watcher != nil, !metadataDirty, now.timeIntervalSince(lastMetadataRefresh) < 60 {
+            var changed = await reader.changedTranscriptURLs()
+            for (name, index) in accountIndexes {
+                let (cursor, updates) = index.changedURLs(since: accountCursors[name] ?? 0)
+                accountCursors[name] = cursor
+                changed += updates
+            }
+            if !changed.isEmpty {
+                let files = Self.orderedTranscripts(changed)
+                let ids = await refreshTranscripts(files, cliOwners: cachedCLIOwners, accounts: cachedAccounts, now: now)
+                await publish(now: now, changedIDs: ids)
+            }
+            finishRefresh()
+            return
+        }
+        metadataDirty = false
+        lastMetadataRefresh = now
         do {
             refreshAgain = false
             readerError = nil
@@ -599,7 +674,7 @@ actor LiveSessions {
                 records = cache.records
             } else {
                 let generation = desktopGeneration
-                records = await reader.desktopRecords()
+                records = await reader.desktopRecords(trustEvents: watcher != nil)
                 readerError = await reader.liveReadError
                 if watcher != nil, readerError == nil, generation == desktopGeneration {
                     desktopCache = (generation, records)
@@ -675,9 +750,10 @@ actor LiveSessions {
                     row.state = record.needsUser ? .waiting_on_user : .idle
                     row.status = record.status == "Running" && !record.needsUser ? "Idle" : record.status ?? "Idle"
                 }
-                recordCastWork(row, at: row.lastActivityAt)
+                if lastDesktopRecords[record.id] != record { recordCastWork(row, at: row.lastActivityAt) }
                 sessions[row.id] = row
             }
+            lastDesktopRecords = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
             // Process identity is independent of OS ancestry. A named running CLI
             // remains a candidate even when its transcript is older than the live window.
             let processes = await processProvider()
@@ -739,103 +815,22 @@ actor LiveSessions {
                 accountCursors[name] = cursor
                 known += index.files(cliIDs: candidates) + updates
             }
+            cachedCLIOwners = cliOwners
+            cachedAccounts = accounts
+            attentionRecords = Dictionary(uniqueKeysWithValues: records.filter(\.needsUser).map { ($0.id, $0) })
             // Parents before children, including nested worktree project scopes.
             // Keys computed once per file (URL.path allocates; the comparator ran it n log n times).
-            let files = Array(Set(changed + known))
-                .map { url -> (url: URL, path: String, sub: Bool) in let path = url.path; return (url, path, path.contains("/subagents/")) }
-                .sorted { $0.sub == $1.sub ? $0.path < $1.path : !$0.sub }
-                .map(\.url)
-            // Cold transcripts (no file event since the last pass, last write 10+ minutes ago, no
-            // open tail) can't have become active, so they skip the stat. A full pass runs at
-            // least once a minute, and whenever the index can't vouch for its events.
-            let (changedTranscripts, transcriptCursor) = await reader.transcriptChanges(since: self.transcriptCursor)
-            self.transcriptCursor = transcriptCursor
-            let trustTranscriptEvents = changedTranscripts != nil && Date().timeIntervalSince(lastFullTranscriptCheck) < 60
-            if !trustTranscriptEvents { lastFullTranscriptCheck = Date() }
-            let auditIndex = Date()
-            var existing = Set<String>()
-            for (index, url) in files.enumerated() {
-                // Let a hook publish immediately while a cold index is warming.
-                if index % 32 == 0 { await Task.yield() }
-                let isSubagent = url.deletingLastPathComponent().lastPathComponent == "subagents"
-                let cli = isSubagent ? url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent : url.deletingPathExtension().lastPathComponent
-                let owner = cliOwners[cli] ?? cli
-                let id = isSubagent ? owner + "/" + url.deletingPathExtension().lastPathComponent : owner
-                existing.insert(url.path)
-                let folderAccount = accounts.first { url.path.hasPrefix(ClaudeAccount($0)!.projects(home: home).path + "/") }
-                if folderAccount == nil, trustTranscriptEvents, let changedTranscripts, !changedTranscripts.contains(url.path), tails[url.path] == nil,
-                   let known = transcriptModified[url.path], Date().timeIntervalSince(known) > 600,
-                   !ActiveSessionRule.isActive(lastActivity: min(known, now), now: now) { continue }
-                guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                      let modified = attributes[.modificationDate] as? Date else { continue }
-                transcriptStats[url.path] = attributes
-                transcriptModified[url.path] = modified
-                // Named headless CLI work has no desktop record. Discover from indexed
-                // transcripts once, then read only appended bytes on filesystem events.
-                if !isSubagent, sessions[owner] == nil,
-                   ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) {
-                    let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-                    let stamp = NameStamp(inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0, size: size)
-                    if inspectedNames[url.path] != stamp {
-                        indexTitle(url, id: owner); inspectedNames[url.path] = stamp
-                    }
-                    if let name = knownTitle(for: owner) {
-                        sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: name,
-                            startedAt: modified, lastActivityAt: modified, isHeadless: desktopTitles[owner] == nil)
-                    }
-                }
-                if isSubagent, sessions[owner] == nil, ActiveSessionRule.isActive(lastActivity: modified, now: now) {
-                    let parentURL = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathExtension("jsonl")
-                    indexTitle(parentURL, id: owner)
-                    sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: title(for: owner),
-                        startedAt: modified, lastActivityAt: modified, isHeadless: desktopTitles[owner] == nil)
-                }
-                sessions[owner]?.account = folderAccount ?? launchAccounts[cli] ?? "default"
-                guard let parent = sessions[owner], !parent.isArchived, !parent.isExcluded else { continue }
-                // Old subagents and old disk tails have no live work to contribute.
-                guard parent.isRunning || !isSubagent || ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) || tails[url.path] != nil else { continue }
-                if sessions[id] == nil {
-                    sessions[id] = LiveSession(id: id, cliSessionId: cli, parentId: isSubagent ? owner : nil,
-                        title: title(for: id, cli: cli), startedAt: now, lastActivityAt: .distantPast)
-                }
-                if isSubagent {
-                    let agent = url.deletingPathExtension().lastPathComponent
-                    directoryAgentIDs.insert(id)
-                    let owners = directoryAgentIDs.filter { $0.hasSuffix("/" + agent) }
-                    agentOwners[agent] = owners.count == 1 ? owner : nil
-                    // Repair a previously misattributed hook immediately from disk evidence.
-                    for key in Array(sessions.keys) where key != id && key.hasSuffix("/" + agent) && !directoryAgentIDs.contains(key) {
-                        if let old = sessions.removeValue(forKey: key), old.lastActivityAt > (sessions[id]?.lastActivityAt ?? .distantPast) {
-                            var child = old; child.id = id; child.parentId = owner; child.cliSessionId = cli
-                            sessions[id] = child
-                            if let signal = signalAt[key] { signalAt[id] = max(signalAt[id] ?? .distantPast, signal) }
-                        }
-                        signalAt[key] = nil
-                    }
-                    sessions[id]?.parentId = owner
-                    sessions[id]?.isExcluded = parent.isExcluded
-                    sessions[id]?.isArchived = parent.isArchived
-                }
-                readAppend(url, id: id, now: now)
-                if var row = sessions[id] {
-                    row.account = folderAccount ?? launchAccounts[cli] ?? "default"
-                    if !isSubagent { row.isHeadless = desktopTitles[id] == nil && (processHeadless[id] ?? true) }
-                    // Transcript/process names take precedence over session-record titles.
-                    if !isSubagent, let name = knownTitle(for: id, cli: cli) { row.title = name }
-                    row.lastActivityAt = max(row.lastActivityAt, min(modified, now))
-                    // Subagent descriptions are optional; never retain metadata dictionaries.
-                    if isSubagent {
-                        let metaURL = url.deletingPathExtension().appendingPathExtension("meta.json")
-                        let meta = ((try? Data(contentsOf: metaURL)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }) ?? [:]
-                        var evidence = castEvidence[id] ?? CastEvidence()
-                        evidence.type = meta["agentType"] as? String ?? evidence.type
-                        evidence.description = (meta["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
-                        castEvidence[id] = evidence
-                    }
-                    row.droneCategory = category(for: row, explicit: isSubagent ? nil : row.droneCategory)
-                    sessions[id] = row
-                }
+            let fullTranscriptPass = watcher == nil || now.timeIntervalSince(lastFullTranscriptCheck) >= 60
+            let newCandidates = candidates.subtracting(lastCandidates)
+            lastCandidates = candidates
+            let selected = fullTranscriptPass ? known : known.filter { url in
+                transcriptModified[url.path] == nil || newCandidates.contains(url.deletingPathExtension().lastPathComponent)
             }
+            let files = Self.orderedTranscripts(changed + selected)
+            if fullTranscriptPass { lastFullTranscriptCheck = now }
+            let auditIndex = Date()
+            let existing = Set((changed + known).map(\.path))
+            await refreshTranscripts(files, cliOwners: cliOwners, accounts: accounts, now: now)
             if audit {
                 print("LAUDIT detail_ms records", Int(auditRecords.timeIntervalSince(auditStart) * 1000),
                     "merge", Int(auditMerged.timeIntervalSince(auditRecords) * 1000),
@@ -862,7 +857,9 @@ actor LiveSessions {
                 row.status = row.isLive(at: now) ? "Working" : "Idle"
                 sessions[id] = row
             }
-            if !trustTranscriptEvents { transcriptModified = transcriptModified.filter { existing.contains($0.key) } }
+            transcriptModified = transcriptModified.filter { existing.contains($0.key) }
+            readStamps = readStamps.filter { existing.contains($0.key) }
+            checkpoints = checkpoints.filter { existing.contains($0.key) }
             transcriptStats = transcriptStats.filter { existing.contains($0.key) }
             inspectedNames = inspectedNames.filter { existing.contains($0.key) }
             tails = tails.filter { path, tail in
@@ -909,6 +906,8 @@ actor LiveSessions {
             castEvidence = castEvidence.filter { retained.contains($0.key) }
             transcriptTitles = transcriptTitles.filter { retained.contains($0.key) }
             promptSummaries = promptSummaries.filter { retained.contains($0.key) }
+            snapshotTitles = snapshotTitles.filter { retained.contains($0.key) }
+            latestCastWork = latestCastWork.filter { retained.contains($0.key) }
             if tails.count > 256 {
                 tails = Dictionary(uniqueKeysWithValues: tails.sorted { $0.value.lastLiveAt > $1.value.lastLiveAt }.prefix(256).map { ($0.key, $0.value) })
             }
@@ -928,6 +927,20 @@ actor LiveSessions {
             }
         }
         await publish(now: now)
+        finishRefresh()
+    }
+
+    private static func orderedTranscripts(_ urls: [URL]) -> [URL] {
+        Array(Set(urls)).map { url in (url: url, path: url.path, sub: url.path.contains("/subagents/")) }
+            .sorted { $0.sub == $1.sub ? $0.path < $1.path : !$0.sub }.map(\.url)
+    }
+
+    private func finishRefresh() {
+        if tails.count > 256 {
+            tails = Dictionary(uniqueKeysWithValues: tails.sorted { $0.value.lastLiveAt > $1.value.lastLiveAt }.prefix(256).map { ($0.key, $0.value) })
+        }
+        refreshTimings.append(Date().timeIntervalSince(lastRefreshStart) * 1000)
+        if refreshTimings.count > 512 { refreshTimings.removeFirst(refreshTimings.count - 512) }
         refreshing = false
         let waiters = refreshWaiters; refreshWaiters.removeAll(keepingCapacity: true)
         for waiter in waiters { waiter.resume() }
@@ -935,13 +948,130 @@ actor LiveSessions {
         if refreshAgain { scheduleRefresh() }
     }
 
-    private func readAppend(_ url: URL, id: String, now: Date) {
+    /// The normal event path: only changed files enter this loop. Recovery and loop evidence
+    /// consume the append cursor's new lines; unchanged sessions never replay their histories.
+    @discardableResult
+    private func refreshTranscripts(_ files: [URL], cliOwners: [String: String], accounts: [String], now: Date) async -> Set<String> {
+        var changedIDs = Set<String>()
+        for (index, url) in files.enumerated() {
+            // Let a hook publish immediately while a cold index is warming.
+            if index % 32 == 0 { await Task.yield() }
+            let isSubagent = url.deletingLastPathComponent().lastPathComponent == "subagents"
+            let cli = isSubagent ? url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent : url.deletingPathExtension().lastPathComponent
+            let owner = cliOwners[cli] ?? cli
+            let id = isSubagent ? owner + "/" + url.deletingPathExtension().lastPathComponent : owner
+            let folderAccount = accounts.first { url.path.hasPrefix(ClaudeAccount($0)!.projects(home: home).path + "/") }
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let modified = attributes[.modificationDate] as? Date else { continue }
+            transcriptFilesProcessed += 1
+            transcriptStats[url.path] = attributes
+            transcriptModified[url.path] = modified
+            // Named headless CLI work has no desktop record. Discover from indexed
+            // transcripts once, then read only appended bytes on filesystem events.
+            if !isSubagent, sessions[owner] == nil,
+               ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) {
+                let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+                let stamp = NameStamp(inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0, size: size)
+                if inspectedNames[url.path] != stamp {
+                    indexTitle(url, id: owner); inspectedNames[url.path] = stamp
+                }
+                if let name = knownTitle(for: owner) {
+                    sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: name,
+                        startedAt: modified, lastActivityAt: modified, isHeadless: desktopTitles[owner] == nil)
+                }
+            }
+            if isSubagent, sessions[owner] == nil, ActiveSessionRule.isActive(lastActivity: modified, now: now) {
+                let parentURL = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathExtension("jsonl")
+                indexTitle(parentURL, id: owner)
+                sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: title(for: owner),
+                    startedAt: modified, lastActivityAt: modified, isHeadless: desktopTitles[owner] == nil)
+            }
+            sessions[owner]?.account = folderAccount ?? launchAccounts[cli] ?? "default"
+            guard let parent = sessions[owner], !parent.isArchived, !parent.isExcluded else { continue }
+            // Old subagents and old disk tails have no live work to contribute.
+            guard parent.isRunning || !isSubagent || ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) || tails[url.path] != nil else { continue }
+            if sessions[id] == nil {
+                sessions[id] = LiveSession(id: id, cliSessionId: cli, parentId: isSubagent ? owner : nil,
+                    title: title(for: id, cli: cli), startedAt: now, lastActivityAt: .distantPast)
+            }
+            if isSubagent {
+                let agent = url.deletingPathExtension().lastPathComponent
+                directoryAgentIDs.insert(id)
+                let owners = directoryAgentIDs.filter { $0.hasSuffix("/" + agent) }
+                agentOwners[agent] = owners.count == 1 ? owner : nil
+                // Repair a previously misattributed hook immediately from disk evidence.
+                for key in Array(sessions.keys) where key != id && key.hasSuffix("/" + agent) && !directoryAgentIDs.contains(key) {
+                    if let old = sessions.removeValue(forKey: key), old.lastActivityAt > (sessions[id]?.lastActivityAt ?? .distantPast) {
+                        var child = old; child.id = id; child.parentId = owner; child.cliSessionId = cli
+                        sessions[id] = child
+                        if let signal = signalAt[key] { signalAt[id] = max(signalAt[id] ?? .distantPast, signal) }
+                    }
+                    signalAt[key] = nil
+                }
+                sessions[id]?.parentId = owner
+                sessions[id]?.isExcluded = parent.isExcluded
+                sessions[id]?.isArchived = parent.isArchived
+            }
+            let stamp = ReadStamp(inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0,
+                size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0, modified: modified, sessionID: id)
+            if readStamps[url.path] == stamp { continue }
+            if let previous = readStamps[url.path], previous.inode == stamp.inode, previous.size == stamp.size, previous.modified != stamp.modified {
+                tails[url.path] = nil; checkpoints[url.path] = nil
+            }
+            if readAppend(url, id: id, now: now) { readStamps[url.path] = stamp }
+            changedIDs.insert(id); changedIDs.insert(owner)
+            if var row = sessions[id] {
+                row.account = folderAccount ?? launchAccounts[cli] ?? "default"
+                if !isSubagent { row.isHeadless = desktopTitles[id] == nil && (processHeadless[id] ?? true) }
+                // Transcript/process names take precedence over session-record titles.
+                if !isSubagent, let name = knownTitle(for: id, cli: cli) { row.title = name }
+                row.lastActivityAt = max(row.lastActivityAt, min(modified, now))
+                // Subagent descriptions are optional; never retain metadata dictionaries.
+                if isSubagent {
+                    let metaURL = url.deletingPathExtension().appendingPathExtension("meta.json")
+                    let meta = ((try? Data(contentsOf: metaURL)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }) ?? [:]
+                    var evidence = castEvidence[id] ?? CastEvidence()
+                    evidence.type = meta["agentType"] as? String ?? evidence.type
+                    evidence.description = (meta["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
+                    castEvidence[id] = evidence
+                }
+                row.droneCategory = category(for: row, explicit: isSubagent ? nil : row.droneCategory)
+                sessions[id] = row
+                if let parent = row.parentId, var owner = sessions[parent], owner.state != .ended {
+                    owner.lastActivityAt = max(owner.lastActivityAt, row.lastActivityAt)
+                    sessions[parent] = owner
+                }
+            }
+        }
+        for id in Set(files.compactMap { url -> String? in
+            let cli = url.deletingPathExtension().lastPathComponent
+            return cliOwners[cli] ?? cli
+        }) {
+            guard let record = attentionRecords[id], var row = sessions[id] else { continue }
+            if let cleared = row.permissionClearedAt, (record.lastActivityAt ?? .distantPast) <= cleared { continue }
+            row.state = .waiting_on_user; row.desktopNeedsUser = true
+            row.status = row.pendingToolCall.map { "Waiting on you · " + $0.label } ?? record.status ?? "Waiting on you"
+            sessions[id] = row
+            changedIDs.insert(id)
+        }
+        for id in Array(changedIDs) {
+            var parent = sessions[id]?.parentId, visited = Set<String>()
+            while let next = parent, visited.insert(next).inserted {
+                changedIDs.insert(next); parent = sessions[next]?.parentId
+            }
+        }
+        return changedIDs
+    }
+
+    private func readAppend(_ url: URL, id: String, now: Date) -> Bool {
         guard let attrs = transcriptStats[url.path] ?? (try? FileManager.default.attributesOfItem(atPath: url.path)),
-              let size = (attrs[.size] as? NSNumber)?.uint64Value else { return }
+              let size = (attrs[.size] as? NSNumber)?.uint64Value else { return false }
         let identity = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
         if var tail = tails[url.path], tail.identity == identity, tail.offset == size {
-            if sessions[id]?.isLive(at: now) == true { tail.lastLiveAt = now; tails[url.path] = tail }
-            return
+            tail.sessionID = id
+            if sessions[id]?.isLive(at: now) == true { tail.lastLiveAt = now }
+            tails[url.path] = tail
+            return true
         }
         if sessions[id] != nil {
             var recovery = sessions[id]?.recoveryEvidence ?? SessionRecoveryEvidence()
@@ -953,11 +1083,12 @@ actor LiveSessions {
             sessions[id]?.recoveryEvidence = recovery
         }
         guard let handle = try? FileHandle(forReadingFrom: url) else {
-            readerError = "Session transcript unreadable. Showing stale data."; return
+            readerError = "Session transcript unreadable. Showing stale data."; return false
         }
         defer { try? handle.close() }
-        var tail = tails[url.path] ?? Tail(identity: identity, offset: 0)
-        let firstOpen = tails[url.path] == nil || tail.identity != identity || size < tail.offset
+        let previous = tails[url.path] ?? checkpoints[url.path]
+        var tail = previous ?? Tail(identity: identity, offset: 0)
+        let firstOpen = previous == nil || tail.identity != identity || size < tail.offset
         if firstOpen {
             let stamp = NameStamp(inode: identity, size: size)
             if inspectedNames[url.path] != stamp {
@@ -989,6 +1120,12 @@ actor LiveSessions {
         tail.discarding = skipFragment
         if sessions[id]?.isLive(at: now) == true { tail.lastLiveAt = now }
         tails[url.path] = tail
+        // A partial line stays in a hot tail. A cold checkpoint rereads it from its boundary.
+        var checkpoint = tail
+        checkpoint.offset -= UInt64(checkpoint.partial.count)
+        checkpoint.partial = Data()
+        checkpoints[url.path] = checkpoint
+        return true
     }
 
     func releaseMemoryPressureCaches(now: Date = Date()) {
@@ -1236,9 +1373,9 @@ actor LiveSessions {
         return sessions.values.first { $0.parentId == nil && $0.cliSessionId == ref }?.id
     }
 
-    private func publish(now: Date, force: Bool = false) async {
+    private func publish(now: Date, force: Bool = false, changedIDs: Set<String>? = nil) async {
         tails = tails.filter { sessions[$0.value.sessionID]?.isLive(at: now) == true || sessions[$0.value.sessionID]?.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince($0.value.lastLiveAt) < tailRetention }
-        let next = snapshot(now: now)
+        let next = changedIDs.map { incrementalSnapshot(ids: $0, now: now) } ?? snapshot(now: now)
         // Elapsed is derived on request; it must not generate periodic UI/SSE traffic.
         var comparable = next
         comparable.eventObservedAt = nil

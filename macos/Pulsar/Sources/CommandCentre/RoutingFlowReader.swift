@@ -116,7 +116,7 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
 actor RoutingFlowReader {
     static let shared = RoutingFlowReader()
 
-    struct Record: Sendable {
+    struct Record: Sendable, Equatable {
         let id: String
         let title: String
         let cliIDs: [String]
@@ -277,19 +277,42 @@ actor RoutingFlowReader {
         return ids
     }
 
-    func read() -> RoutingFlowSnapshot { autoreleasepool { readOnPool() } }
+    private var resolvedRecords: [String: Record] = [:]
+    private var cachedResolver: Resolver?
+    private var sourceCache: [String: (record: Record, source: SessionSource)] = [:]
+    private var sourceMetadataStamp: [Date?] = []
+    private var lastLiveInput: LiveSessionsSnapshot?
+    private var flowChangedPaths: Set<String>?
+    private var flowTranscriptCursor: UInt64 = 0
+    private var flowRecordCursor: UInt64 = 0
+    private var lastFlowCheck = Date.distantPast
+    private var flowMetadataStamp: [Date?] = []
 
-    private func readOnPool() -> RoutingFlowSnapshot {
+    func read(live: LiveSessionsSnapshot? = nil) -> RoutingFlowSnapshot { autoreleasepool { readOnPool(live: live) } }
+
+    private func readOnPool(live: LiveSessionsSnapshot?) -> RoutingFlowSnapshot {
         guard !Task.isCancelled else { return lastSnapshot }
         // Shared across tab lifetimes: rapid tab/window changes cannot increase
         // the disk polling rate or throw away the incremental transcript cursor.
         if let lastRead, Date().timeIntervalSince(lastRead) < minimumPollInterval { return lastSnapshot }
         lastRead = Date()
-        lastSnapshot = build()
+        if let live {
+            let transcripts = transcriptIndex.changes(since: flowTranscriptCursor)
+            let desktop = recordIndex.changes(since: flowRecordCursor)
+            flowTranscriptCursor = transcripts.cursor; flowRecordCursor = desktop.cursor
+            flowChangedPaths = transcripts.paths
+            let stamp = [".claude/command-centre.json", "Library/Application Support/Claude/claude_desktop_config.json", "Library/Application Support/Pulsar/cleared.json"].map {
+                (try? FileManager.default.attributesOfItem(atPath: home.appendingPathComponent($0).path))?[.modificationDate] as? Date
+            }
+            if lastLiveInput == live, transcripts.paths?.isEmpty == true, desktop.paths?.isEmpty == true,
+               stamp == flowMetadataStamp, Date().timeIntervalSince(lastFlowCheck) < 60 { return lastSnapshot }
+            flowMetadataStamp = stamp; lastLiveInput = live; lastFlowCheck = Date()
+        }
+        lastSnapshot = build(live: live)
         return lastSnapshot
     }
 
-    private func build() -> RoutingFlowSnapshot {
+    private func build(live: LiveSessionsSnapshot?) -> RoutingFlowSnapshot {
         guard !Task.isCancelled else { return RoutingFlowSnapshot() }
         let config = json(home.appendingPathComponent(".claude/command-centre.json")) ?? [:]
         guard let seat = config["commandCentreSessionId"] as? String, !seat.isEmpty else {
@@ -298,7 +321,7 @@ actor RoutingFlowReader {
         }
         if seatID != seat { reset(); cursors = [:]; seatID = seat }
         let app = home.appendingPathComponent("Library/Application Support/Claude")
-        let all = sessionRecords(in: app.appendingPathComponent("claude-code-sessions"))
+        let all = sessionRecords(in: app.appendingPathComponent("claude-code-sessions"), trustWarmEvents: live != nil)
         guard !Task.isCancelled else { return RoutingFlowSnapshot() }
         let prefs = (json(app.appendingPathComponent("claude_desktop_config.json"))?["preferences"]
             as? [String: Any])?["epitaxyPrefs"] as? [String: Any] ?? [:]
@@ -312,7 +335,13 @@ actor RoutingFlowReader {
             byID[record.id] = record
         }
         let containerIDs = containerSessionIDs(records: all)
-        let resolver = Resolver(byID: byID)
+        let resolver: Resolver
+        if live != nil, resolvedRecords == byID, let cachedResolver { resolver = cachedResolver }
+        else {
+            resolver = Resolver(byID: byID)
+            if live != nil { resolvedRecords = byID; cachedResolver = resolver }
+        }
+        if live == nil || sourceMetadataStamp != flowMetadataStamp { sourceCache.removeAll(); sourceMetadataStamp = flowMetadataStamp }
         func section(_ record: Record) -> (label: String?, emoji: String?, color: String?) {
             let slot = scopes[record.scope] as? [String: Any] ?? [:]
             let assignments = slot["assignments"] as? [String: String] ?? [:]
@@ -341,19 +370,29 @@ actor RoutingFlowReader {
             resolver.resolve([$0]) ?? $0
         })
         let cleared = (try? TuckAway.load(from: home.appendingPathComponent("Library/Application Support/Pulsar/cleared.json"))) ?? [:]
-        let transcriptFiles = transcriptFiles(cliIDs: Set(byID.values.filter { !$0.isArchived }.flatMap(\.cliIDs)))
+        let routeIDs = Set([config["commandCentreSessionId"] as? String, config["chiefOfStaffSessionId"] as? String]
+            .compactMap { $0 }.compactMap { resolver.resolve([$0]) })
+        let candidates = live == nil ? byID.values.filter { !$0.isArchived } : routeIDs.compactMap { byID[$0] }
+        let transcriptFiles = transcriptFiles(cliIDs: Set(candidates.flatMap(\.cliIDs)))
+        let liveByID = live.map { Dictionary(uniqueKeysWithValues: $0.sessions.map { ($0.id, $0) }) }
         var sources: [String: SessionSource] = [:]
         for record in byID.values.sorted(by: { $0.id < $1.id }) {
             guard !record.title.isEmpty else { continue }
             let title = record.title
             // The CLI transcript is the live signal: desktop records often lag by hours and
             // many carry no status or running flag at all.
-            let transcriptActivity = record.cliIDs.compactMap { cli in
+            let transcriptActivity = liveByID != nil ? liveByID?[record.id]?.lastActivityAt : record.cliIDs.compactMap { cli in
                 transcriptFiles[cli].flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
             }.max()
             let activity = [record.lastActivityAt, transcriptActivity].compactMap { $0 }.max()
             let recent = activity.map { Date().timeIntervalSince($0) < 600 } ?? false
             let status = record.status ?? (record.isRunning || recent ? "Working" : "Idle")
+            if live != nil, let hit = sourceCache[record.id], hit.record == record {
+                var source = hit.source
+                source.lastActivityAt = activity; source.status = status
+                sources[record.id] = source
+                continue
+            }
             let group = section(record)
             sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
                                               sectionEmoji: group.emoji, sectionColor: group.color, isRetired: retired.contains(record.id),
@@ -364,7 +403,9 @@ actor RoutingFlowReader {
                                               isContainer: record.isContainer || containerIDs.contains(record.id) || record.cliIDs.contains { containerIDs.contains($0) },
                                               isScheduled: record.routine != nil, lastActivityAt: activity, status: status, parentID: record.parent,
                                               droneCategory: DroneRegistry.assignedCategory(id: record.id, title: title, explicit: record.droneCategory))
+            if live != nil { sourceCache[record.id] = (record, sources[record.id]!) }
         }
+        sourceCache = sourceCache.filter { byID[$0.key] != nil }
         func source(_ raw: String) -> SessionSource {
             let id = resolver.resolve([raw]) ?? raw
             return sources[id] ?? SessionSource(id: id, title: nil, section: nil, isRetired: retired.contains(id), isTucked: cleared[id]?.tucked == true)
@@ -386,7 +427,9 @@ actor RoutingFlowReader {
                 load(cursors[key] ?? Cursor())
                 guard let url = transcriptFiles[cli] else { continue }
                 do {
-                    try appendTranscript(url)
+                    if live == nil || cursors[key] == nil || flowChangedPaths.map({ $0.contains(url.path) }) != false {
+                        try appendTranscript(url)
+                    }
                     found = true
                     cursors[key] = cursor()
                     combined += hops.map { raw in
@@ -433,7 +476,7 @@ actor RoutingFlowReader {
     /// Desktop records may live under nested scopes and worktrees. Index every
     /// readable session file by its exact sessionId, never by a path/title guess.
     private(set) var liveReadError: String?
-    private func sessionRecords(in root: URL) -> [Record] {
+    private func sessionRecords(in root: URL, trustWarmEvents: Bool = false) -> [Record] {
         liveReadError = nil
         var result: [Record] = []
         var paths = Set<String>()
@@ -449,10 +492,10 @@ actor RoutingFlowReader {
         for url in urls {
             guard !Task.isCancelled else { return result }
             paths.insert(url.path)
-            // Only cold records (unchanged for 10+ minutes) skip: a record written a moment ago may
-            // not have its file event delivered yet, so recent ones are always re-checked.
+            // A supplied LiveSessions value has already observed the filesystem event. Other
+            // callers still revalidate warm records so immediate manual reads remain synchronous.
             if trustEvents, let touched, !touched.contains(url.path), let hit = records[url.path],
-               Date().timeIntervalSince(hit.modified) > 600 {
+               trustWarmEvents || Date().timeIntervalSince(hit.modified) > 600 {
                 if let record = hit.record {
                     if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? hit.modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
@@ -518,11 +561,11 @@ actor RoutingFlowReader {
     }
 
     /// Shared cached desktop parser for the live session engine.
-    func desktopRecords() -> [Record] { autoreleasepool { desktopRecordsOnPool() } }
+    func desktopRecords(trustEvents: Bool = false) -> [Record] { autoreleasepool { desktopRecordsOnPool(trustEvents: trustEvents) } }
 
-    private func desktopRecordsOnPool() -> [Record] {
+    private func desktopRecordsOnPool(trustEvents: Bool) -> [Record] {
         var newest: [String: Record] = [:]
-        for record in sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")) {
+        for record in sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), trustWarmEvents: trustEvents) {
             if let kept = newest[record.id], (kept.lastActivityAt ?? .distantPast) >= (record.lastActivityAt ?? .distantPast) { continue }
             newest[record.id] = record
         }
@@ -553,7 +596,8 @@ actor RoutingFlowReader {
     }
 
     func releaseCaches() {
-        records.removeAll(); cursors.removeAll(); reset()
+        records.removeAll(); cursors.removeAll(); lastLiveInput = nil
+        resolvedRecords = [:]; cachedResolver = nil; sourceCache = [:]; reset()
     }
     var cachedRecordCount: Int { records.count }
 

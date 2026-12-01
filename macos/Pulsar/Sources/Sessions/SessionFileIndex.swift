@@ -63,10 +63,12 @@ final class SessionFileIndex: @unchecked Sendable {
     private var revision: UInt64 = 0
     private var fileRevisions: [String: UInt64] = [:]
     private var byCLI: [String: [String]] = [:]
+    private var selections = BoundedCache<Set<String>?, [URL]>(capacity: 16)
     private var watcher: SessionFileEvents?
     private let watches: Bool
     private let maxDepth: Int
     private(set) var fullScans = 0
+    private(set) var selectionBuilds = 0
 
     init(root: URL, kind: Kind, capacity: Int = 16_384, watches: Bool = true, fileSystem: SessionIndexFileSystem = .disk) {
         self.root = root.resolvingSymlinksInPath().path
@@ -126,19 +128,33 @@ final class SessionFileIndex: @unchecked Sendable {
             watcher?.update(roots: [URL(fileURLWithPath: root)])
         }
         let changes = dirty.sorted(); dirty.removeAll(keepingCapacity: false)
+        var membershipChanged = rebuild
+        var touched = Set<String>()
         for path in changes {
             let target = root.hasPrefix(path + "/") ? root : path
             if fs.isDirectory(target) {
                 let prefix = target + "/"
                 paths.retain(keys: paths.keys.filter { !$0.hasPrefix(prefix) })
                 walk(target, depth: target == root ? 0 : target.dropFirst(root.count + 1).split(separator: "/").count)
-            } else {
-                if !fs.exists(target) {
-                    paths.retain(keys: paths.keys.filter { $0 != target && !$0.hasPrefix(target + "/") })
-                } else if accepted(target) { paths[target] = target }
+                membershipChanged = true
+            } else if !fs.exists(target) {
+                paths.retain(keys: paths.keys.filter { $0 != target && !$0.hasPrefix(target + "/") })
+                membershipChanged = true
+            } else if accepted(target) {
+                if paths[target] == nil { membershipChanged = true }
+                paths[target] = target
+                touched.insert(target)
             }
         }
-        if !changes.isEmpty { rebuild = true; watcher?.update(roots: [URL(fileURLWithPath: root)]) }
+        if !changes.isEmpty {
+            selections.removeAll()
+            if kind == .transcripts {
+                revision &+= 1
+                for path in touched { fileRevisions[path] = revision }
+            }
+        }
+        rebuild = membershipChanged
+        if rebuild { selections.removeAll() }
         if rebuild, kind == .transcripts {
             revision &+= 1
             let current = paths.keys
@@ -153,18 +169,23 @@ final class SessionFileIndex: @unchecked Sendable {
                 byCLI[cli, default: []].append(path)
             }
         }
+        if let cached = selections[cliIDs] { return cached }
+        selectionBuilds += 1
         let selected: Set<String>
         if let cliIDs, kind == .transcripts { selected = Set(cliIDs.flatMap { byCLI[$0] ?? [] }) }
         else { selected = paths.keys }
-        return selected.sorted().map { path in
+        let result = selected.sorted().map { path in
             _ = paths[path] // candidate access updates LRU recency
             return URL(fileURLWithPath: path)
         }
+        selections[cliIDs] = result
+        return result
     }
     /// Each consumer keeps a revision; one reader cannot consume another's events.
     func changedURLs(since cursor: UInt64) -> (UInt64, [URL]) {
         _ = files(cliIDs: [])
         lock.lock(); defer { lock.unlock() }
+        guard cursor != revision else { return (revision, []) }
         return (revision, fileRevisions.filter { $0.value > cursor }.keys.sorted().map { URL(fileURLWithPath: $0) })
     }
 
@@ -172,6 +193,8 @@ final class SessionFileIndex: @unchecked Sendable {
     /// reintroduces the file, so unarchiving does not require a new tree walk.
     func forget(_ removed: Set<String>) {
         lock.lock(); defer { lock.unlock() }
+        guard !removed.isEmpty else { return }
+        selections.removeAll()
         for path in removed { paths[path] = nil }
         if kind == .transcripts { byCLI = byCLI.mapValues { $0.filter { !removed.contains($0) } }.filter { !$0.value.isEmpty } }
     }

@@ -210,6 +210,63 @@ final class LiveFeedLaneTests: XCTestCase {
         XCTAssertEqual(index.fullScans, 1)
     }
 
+    func testCandidateSelectionsCacheAndInvalidateAcrossConsumers() throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let projects = root.appendingPathComponent("projects")
+        let first = projects.appendingPathComponent("fixture/first.jsonl")
+        try append(["type": "name", "name": "First"], to: first)
+        let index = SessionFileIndex(root: projects, kind: .transcripts, watches: false)
+        XCTAssertEqual(index.files(cliIDs: ["first"]), [first])
+        let builds = index.selectionBuilds
+        for _ in 0..<100 { XCTAssertEqual(index.files(cliIDs: ["first"]), [first]) }
+        XCTAssertEqual(index.selectionBuilds, builds)
+        let a = index.changedURLs(since: 0).0, b = a
+        try append(["type": "name", "name": "Renamed"], to: first)
+        index.changed([first.path])
+        XCTAssertEqual(index.files(cliIDs: ["first"]), [first])
+        XCTAssertEqual(index.changedURLs(since: a).1, [first])
+        XCTAssertEqual(index.changedURLs(since: b).1, [first], "Each consumer keeps its own revision")
+        index.forget([first.path]); XCTAssertTrue(index.files(cliIDs: ["first"]).isEmpty)
+        index.changed([first.path]); XCTAssertEqual(index.files(cliIDs: ["first"]), [first])
+    }
+
+    func testChangedFileRefreshAndMinuteReconciliationDoNotReplayHistory() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let projects = root.appendingPathComponent(".claude/projects/fixture")
+        let now = Date(), stamp = ISO8601DateFormatter().string(from: now)
+        for i in 0..<300 {
+            let file = projects.appendingPathComponent("session-\(i).jsonl")
+            try append(["type": "custom-title", "customTitle": "Fixture \(i)"], to: file)
+            try append(["type": "assistant", "timestamp": stamp, "message": ["role": "assistant", "content": "Initial work"]], to: file)
+        }
+        let engine = LiveSessions(home: root)
+        await engine.start(pollProcesses: false)
+        try await SafeSleep.sleep(.milliseconds(800))
+        let before = await engine.bytesRead
+        let processed = await engine.transcriptFilesProcessed
+        await engine.refreshAndWait()
+        let idleFiles = await engine.transcriptFilesProcessed
+        XCTAssertEqual(idleFiles, processed, "A no-change refresh must not visit candidate files")
+        let initial = await engine.publishedSnapshot()
+        let file = projects.appendingPathComponent("session-0.jsonl")
+        let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as! NSNumber).uint64Value
+        try append(["type": "assistant", "timestamp": stamp, "message": ["role": "assistant", "content": "Changed work"]], to: file)
+        let growth = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as! NSNumber).uint64Value - size
+        await engine.indexFilesChanged([file.path]); await engine.refreshAndWait()
+        let changedBytes = await engine.bytesRead
+        XCTAssertEqual(changedBytes - before, growth, "Evicting a hot tail must retain its append cursor")
+        let changed = await engine.publishedSnapshot()
+        XCTAssertEqual(changed.sessions.first { $0.id == "session-0" }?.status, "Changed work")
+        XCTAssertEqual(changed.sessions.first { $0.id == "session-1" }?.recoveryEvidence,
+                       initial.sessions.first { $0.id == "session-1" }?.recoveryEvidence)
+        await engine.refreshAndWait(now: now.addingTimeInterval(61))
+        let reconciledBytes = await engine.bytesRead
+        XCTAssertEqual(reconciledBytes, changedBytes, "The minute fallback stats files without replaying histories")
+        let count = await engine.tailCount
+        XCTAssertLessThanOrEqual(count, 256)
+        await engine.stop()
+    }
+
     func testStatesAgesCountsAndOrder() {
         let now = Date()
         var row = LiveSession(id: "work", title: "Fixture", state: .tool, startedAt: now, lastActivityAt: now, live: true)
@@ -247,10 +304,13 @@ final class LiveFeedLaneTests: XCTestCase {
         // Keep the main thread stalled until the utility timer has actually captured
         // it. A fixed delay can finish before the sampler runs on a busy build host.
         while Date() < deadline {
-            if let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil), !files.isEmpty { break }
+            if let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil),
+               files.contains(where: { $0.lastPathComponent.hasSuffix("-hang.json") }) { break }
             Thread.sleep(forTimeInterval: 0.05)
         }
+        // Atomic writes briefly expose a staging file; count completed hang reports only.
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix("-hang.json") }
         XCTAssertEqual(files.count, 1)
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let report = try decoder.decode(CapturedHang.self, from: Data(contentsOf: XCTUnwrap(files.first)))

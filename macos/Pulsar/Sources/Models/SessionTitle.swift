@@ -4,6 +4,8 @@ import Foundation
 /// Interior punctuation and words are preserved; identities never depend on this display rule.
 enum SessionTitle {
     static func plain(_ title: String) -> String {
+        // ASCII has no emoji graphemes. Most transcript and desktop titles take this path.
+        if title.utf8.allSatisfy({ $0 < 128 }) { return title.trimmingCharacters(in: .whitespacesAndNewlines) }
         var value = title.filter { character in
             !character.unicodeScalars.contains {
                 $0.properties.isEmojiPresentation || ($0.properties.isEmoji && $0.value > 127)
@@ -16,10 +18,11 @@ enum SessionTitle {
         }
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    private static let identifier = try! NSRegularExpression(pattern: #"^(?:local_)?(?:[0-9a-fA-F]{8,}|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,})$"#)
     static func isMeaningful(_ title: String) -> Bool {
         let value = plain(title)
         guard !value.isEmpty, !["cli session", "claude", "untitled", "session"].contains(value.lowercased()) else { return false }
-        return value.range(of: #"^(?:local_)?(?:[0-9a-fA-F]{8,}|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,})$"#, options: .regularExpression) == nil
+        return identifier.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) == nil
     }
     static func promptSummary(_ prompt: String) -> String {
         var words: [String] = []
