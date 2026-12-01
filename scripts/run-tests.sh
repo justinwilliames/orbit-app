@@ -39,8 +39,17 @@ swiftc \
   -swift-version 5 \
   -o "$BIN" \
   "$ENGINE/AudioQueueActor.swift" \
+  "$ENGINE/ClockedAudioPlayer.swift" \
   "$ENGINE/PulsarConfig.swift" \
+  "$APP_DIR/Sources/Support/SafeSleep.swift" \
+  "$APP_DIR/Tests/HarnessStubs/DroneHarnessStubs.swift" \
   "$HARNESS"
 
+# The harness writes PULSAR_MUTED and other keys to its config. Give it a throwaway
+# storage folder so it can never change the user's real settings (on 1 Dec 2026 a
+# failed run left Pulsar muted on a developer's Mac).
+STORAGE="$(mktemp -d)"
+trap 'rm -rf "$STORAGE"' EXIT
+
 echo "Running..."
-"$BIN"
+PULSAR_STORAGE="$STORAGE" "$BIN"
