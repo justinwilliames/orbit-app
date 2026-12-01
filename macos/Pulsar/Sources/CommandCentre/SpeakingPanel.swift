@@ -26,7 +26,11 @@ struct SpeakingPanel: View {
         return DroneRegistry.drone(for: SeatMarkIdentity(category: raw).portraitCategory ?? raw)?.category ?? "pulsar"
     }
 
-    private var text: String { viewModel.playback.currentText ?? lastText }
+    private var text: String {
+        // Word by word in time with the voice; the whole line under Reduce Motion or after it ends.
+        guard isSpeaking else { return lastText }
+        return reduceMotion ? (viewModel.playback.currentText ?? lastText) : viewModel.playback.revealedText
+    }
 
     var body: some View {
         ZStack(alignment: .leading) {

@@ -19,6 +19,17 @@ final class PlaybackState {
     var totalDuration: Double?
     var offset: Double = 0
     var elapsed: Double = 0
+    private(set) var wordOffsets: [Double] = []
+    private var wordEnds: [String.Index] = []
+
+    var revealedText: String {
+        guard let text = currentText else { return "" }
+        guard isPlaying, !wordOffsets.isEmpty else { return text }
+        let count = wordOffsets.prefix { $0 <= elapsed }.count
+        guard count > 0 else { return "" }
+        if count == wordEnds.count { return text }
+        return String(text[..<wordEnds[count - 1]])
+    }
     var envelope: [Float] = []
     var chunkMs: Int = 50
     var queuedCount: Int = 0
@@ -68,6 +79,11 @@ final class PlaybackState {
             isPlaying = true
             currentVoice = data.voice
             currentText = data.text
+            let text = data.text ?? ""
+            wordEnds = SpeechReveal.wordEnds(in: text)
+            wordOffsets = SpeechReveal.offsets(
+                words: text.split(whereSeparator: \.isWhitespace).map(String.init),
+                duration: data.totalDuration ?? data.duration ?? 0)
             currentId = data.id
             currentType = data.type ?? "speak"
             duration = data.duration
