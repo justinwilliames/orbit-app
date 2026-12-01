@@ -624,7 +624,7 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertTrue(map.contains("CommandCentreMark(size: 96, animated: visible)"))
         XCTAssertTrue(map.contains("seat(\"Orchestrator\", drone: \"pulsar\")"))
         XCTAssertFalse(map.contains("\"atlas\""))
-        XCTAssertTrue(shell.contains("leading: AnyView(CommandCentreMark("))
+        XCTAssertTrue(shell.contains("leading: AnyView(BrandMark(")) // plain mark in the toolbar; the glow is only on the Command Centre core
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
         XCTAssertTrue(strip.contains("CommandCentreMark(size: 20)"))

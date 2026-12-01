@@ -119,7 +119,7 @@ struct CommandCentreView: View {
         .background(UnifiedToolbar(title: tab.rawValue,
             // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses
             // for flexible SwiftUI content and clipped the tabs.
-            leading: AnyView(CommandCentreMark(size: DesignTokens.Layout.mark).fixedSize()),
+            leading: AnyView(BrandMark(size: DesignTokens.Layout.mark).fixedSize()),
             navigation: AnyView(SegmentedNav(selection: $tab, items: [
                 (.chief, "Orchestrator", 0), (.programs, "Workload", store.snapshot.needsSessionCount), (.map, "Command Centre", 0)
             ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
