@@ -16,6 +16,8 @@ final class ClaudeConnection: ObservableObject {
     private let cli: ClaudeCLI
     private var timer: Task<Void, Never>?
     private var checkTask: Task<ClaudeCLIStatus, Never>?
+    private var checkAccount: ClaudeAccount?
+    private var checkGeneration = UUID()
     private var observers: [NSObjectProtocol] = []
 
     init(cli: ClaudeCLI = ClaudeCLI(), status: ClaudeCLIStatus = ClaudeCLIStatus()) {
@@ -31,12 +33,22 @@ final class ClaudeConnection: ObservableObject {
 
     func check() async {
         guard !UISnapshotMode.enabled else { return }
-        if let checkTask { accept(await checkTask.value); return }
+        let selected = try? ClaudeAccounts(home: cli.resolver.home).orchestrator()
+        if let checkTask, checkAccount == selected {
+            let generation = checkGeneration
+            let checked = await checkTask.value
+            if generation == checkGeneration { accept(checked) }
+            return
+        }
         checking = true
-        let cli = self.cli
-        let task = Task { await cli.status() }
+        checkTask?.cancel()
+        let cli = self.cli, generation = UUID()
+        checkGeneration = generation; checkAccount = selected
+        let task = Task { await cli.status(account: selected) }
         checkTask = task
-        accept(await task.value)
+        let checked = await task.value
+        guard generation == checkGeneration else { return }
+        accept(checked)
         checkTask = nil; checking = false
     }
     func start() {
@@ -64,6 +76,9 @@ final class ClaudeConnection: ObservableObject {
     }
     func openLoginInTerminal() {
         guard let command = status.loginCommand else { return }
+        openLoginInTerminal(command: command)
+    }
+    func openLoginInTerminal(command: String) {
         var error: NSDictionary?
         NSAppleScript(source: Self.terminalScript(command: command))?.executeAndReturnError(&error)
         loginError = error == nil ? nil : "Couldn’t open Terminal. Copy the command and run it there, or allow Pulsar to control Terminal in System Settings → Privacy & Security → Automation."
@@ -77,14 +92,14 @@ struct ClaudeConnectionView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(blocking ? "Connect Claude Code to see your live agents" : "Claude Code").font(.headline)
             if connection.connected {
-                Label("Connected" + (connection.status.subscription.map { " · " + $0 } ?? connection.status.authMethod.map { " · " + $0 } ?? ""), systemImage: "checkmark.circle.fill")
+                Label("Connected · " + connection.status.account.label + (connection.status.subscription.map { " · " + $0 } ?? connection.status.authMethod.map { " · " + $0 } ?? ""), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                 if let time = connection.status.verifiedTime { Text("Verified \(time)").font(.caption) }
             } else {
-                Text("Not connected").font(.subheadline)
+                Text("Not connected · " + connection.status.account.label).font(.subheadline)
                 Text("Claude Code connects Pulsar to your live sessions and starts work with your approval.")
                     .font(.caption).foregroundStyle(DesignTokens.textSecondary)
-                Text(connection.status.path == nil ? "Install the Claude desktop app or Claude Code, then Check again." : "Claude CLI: not logged in — run claude auth login in Terminal")
+                Text(connection.status.reason ?? "Install the Claude desktop app or Claude Code, then Check again.")
                     .font(.caption)
             }
             if let path = connection.status.path {

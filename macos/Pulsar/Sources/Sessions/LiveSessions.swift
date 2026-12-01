@@ -51,6 +51,9 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var live = false
     var cliPID: Int? = nil
     var recoveryEvidence: SessionRecoveryEvidence? = nil
+    var account: String? = nil
+    var cwd: String? = nil
+    var accountLabel: String { ClaudeAccount(account ?? "default")?.label ?? "unknown" }
 
     var castCategory: String { droneCategory ?? DroneRegistry.assignedCategory(id: id, title: title) }
     var displayTitle: String {
@@ -112,6 +115,11 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     var readerError: String? = nil
     var eventObservedAt: Date? = nil
     var live: [LiveSession] { sessions.filter(\.live) }
+    func accountName(local: String?, cli: String?) -> String? {
+        sessions.first { row in
+            local.map { row.id == $0 } == true || cli.map { row.cliSessionId == $0 || row.id == $0 } == true
+        }?.account
+    }
     var sessionCount: Int { live.filter { $0.parentId == nil }.count }
     var agentCount: Int { live.filter { $0.parentId != nil }.count }
     var countLabel: String { plural(sessionCount, "session") + " · " + plural(agentCount, "agent") }
@@ -163,6 +171,7 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
             source.isRetired = row.isRetired
             source.isArchived = false
             source.isHeadless = row.isHeadless
+            source.account = row.account
             source.parentID = row.parentId
             source.droneCategory = row.droneCategory
             return (row.id, source)
@@ -234,12 +243,16 @@ actor LiveSessions {
     private var launchParents: [String: String] = [:]
     private var launchMissions: [String: String] = [:]
     private var outputStamps: [String: Date] = [:]
+    private var launchAccounts: [String: String] = [:]
+    private var accountIndexes: [String: SessionFileIndex] = [:]
+    private var accountCursors: [String: UInt64] = [:]
 
     func recordLaunched(_ record: LaunchedSession) async {
         launchTitles[record.sessionId] = record.title
         launchRequests[record.sessionId] = record.requestId
         launchParents[record.sessionId] = record.parent
         launchMissions[record.sessionId] = record.mission
+        launchAccounts[record.sessionId] = record.account
         if sessions[record.sessionId] == nil {
             sessions[record.sessionId] = LiveSession(id: record.sessionId, cliSessionId: record.sessionId,
                 parentId: record.parent, mission: record.mission, title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
@@ -253,6 +266,7 @@ actor LiveSessions {
         sessions[record.sessionId]?.title = resolvedTitle
         sessions[record.sessionId]?.parentId = record.parent
         sessions[record.sessionId]?.mission = record.mission
+        sessions[record.sessionId]?.account = record.account
         await publish(now: Date())
     }
     func markStopped(_ cliID: String) async {
@@ -379,7 +393,8 @@ actor LiveSessions {
         guard watcher == nil else { return }
         // Watch nearest existing ancestors so first-time users need no pre-existing folders.
         let roots = [home.appendingPathComponent(".claude"),
-                     home.appendingPathComponent("Library/Application Support/Claude")].map { root in
+                     home.appendingPathComponent("Library/Application Support/Claude"),
+                     home.appendingPathComponent("Library/Application Support/Pulsar")].map { root in
             var url = root
             while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
             return url
@@ -388,9 +403,10 @@ actor LiveSessions {
         let desktop = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions").path
         let launches = home.appendingPathComponent(".claude/pulsar/session-requests").path
         let config = home.appendingPathComponent(".claude/command-centre.json").path
+        let accounts = home.appendingPathComponent("Library/Application Support/Pulsar").path
         watcher = SessionFileEvents(roots: Array(Set(roots))) { [weak self] paths in
             let canonical = paths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
-            guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config || $0.hasPrefix(launches)
+            guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config || $0.hasPrefix(launches) || $0.hasPrefix(accounts)
                 || projects.hasPrefix($0 + "/") || desktop.hasPrefix($0 + "/") }) else { return }
             Task { await self?.filesChanged(canonical) }
         }
@@ -411,7 +427,9 @@ actor LiveSessions {
         [home.appendingPathComponent(".claude/projects"),
          home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"),
          home.appendingPathComponent(".claude/command-centre.json"),
-         home.appendingPathComponent(".claude/pulsar/session-requests")]
+         home.appendingPathComponent(".claude/pulsar/session-requests"),
+         home.appendingPathComponent("Library/Application Support/Pulsar/accounts"),
+         ClaudeAccounts(home: home).file]
     }
 
     func stop() {
@@ -433,6 +451,7 @@ actor LiveSessions {
     }
     func indexFilesChanged(_ paths: [String]) async {
         invalidateFiles(paths)
+        for index in accountIndexes.values { index.changed(paths) }
         await reader.filesChanged(paths)
     }
 
@@ -440,6 +459,7 @@ actor LiveSessions {
         eventObservedAt = Date()
         watcher?.update(roots: watchRoots)
         invalidateFiles(paths)
+        for index in accountIndexes.values { index.changed(paths) }
         await reader.filesChanged(paths)
         scheduleRefresh()
     }
@@ -471,12 +491,14 @@ actor LiveSessions {
             var row = value
             var ancestor = row.parentId, visited: Set<String> = [row.id]
             while row.isAgent, let id = ancestor, visited.insert(id).inserted, let owner = sessions[id] {
+                row.account = row.account ?? owner.account
                 row.isExcluded = row.isExcluded || owner.isExcluded
                 row.isArchived = row.isArchived || owner.isArchived
                 ancestor = owner.parentId
             }
             if !row.isAgent, let parent = row.parentId, launchParents[row.cliSessionId ?? row.id] == nil,
                sessions[parent]?.isLive(at: now) != true { row.parentId = nil }
+            row.account = row.account ?? launchAccounts[row.cliSessionId ?? row.id]
             row.live = !row.title.isEmpty && row.isLive(at: now)
             row.title = row.displayTitle
             row.elapsed = max(0, now.timeIntervalSince(row.startedAt))
@@ -514,6 +536,7 @@ actor LiveSessions {
                     launchRequests[record.sessionId] = record.requestId
                     launchParents[record.sessionId] = record.parent
                     launchMissions[record.sessionId] = record.mission
+                    launchAccounts[record.sessionId] = record.account
                     if sessions[record.sessionId] == nil, !record.ended, record.confirmed {
                         sessions[record.sessionId] = LiveSession(id: record.sessionId, cliSessionId: record.sessionId,
                             parentId: record.parent, mission: record.mission, title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
@@ -652,7 +675,19 @@ actor LiveSessions {
                 + tails.values.compactMap { sessions[$0.sessionID]?.cliSessionId })
             let auditMerged = Date()
             let changed = await reader.changedTranscriptURLs()
-            let known = await reader.transcriptURLs(cliIDs: candidates)
+            var known = await reader.transcriptURLs(cliIDs: candidates)
+            let accountState = try? ClaudeAccounts(home: home).load()
+            if accountState == nil { readerError = "Cannot read account settings." }
+            let accounts = accountState?.accounts ?? []
+            accountIndexes = accountIndexes.filter { accounts.contains($0.key) }
+            for name in accounts {
+                let root = ClaudeAccount(name)!.projects(home: home)
+                let index = accountIndexes[name] ?? SessionFileIndex(root: root, kind: .transcripts)
+                accountIndexes[name] = index
+                let (cursor, updates) = index.changedURLs(since: accountCursors[name] ?? 0)
+                accountCursors[name] = cursor
+                known += index.files(cliIDs: candidates) + updates
+            }
             // Parents before children, including nested worktree project scopes.
             let files = Array(Set(changed + known)).sorted {
                 let a = $0.path.contains("/subagents/"), b = $1.path.contains("/subagents/")
@@ -675,7 +710,8 @@ actor LiveSessions {
                 let owner = cliOwners[cli] ?? cli
                 let id = isSubagent ? owner + "/" + url.deletingPathExtension().lastPathComponent : owner
                 existing.insert(url.path)
-                if trustTranscriptEvents, let changedTranscripts, !changedTranscripts.contains(url.path), tails[url.path] == nil,
+                let folderAccount = accounts.first { url.path.hasPrefix(ClaudeAccount($0)!.projects(home: home).path + "/") }
+                if folderAccount == nil, trustTranscriptEvents, let changedTranscripts, !changedTranscripts.contains(url.path), tails[url.path] == nil,
                    let known = transcriptModified[url.path], Date().timeIntervalSince(known) > 600,
                    !ActiveSessionRule.isActive(lastActivity: min(known, now), now: now) { continue }
                 guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -702,6 +738,7 @@ actor LiveSessions {
                     sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: title(for: owner),
                         startedAt: modified, lastActivityAt: modified, isHeadless: desktopTitles[owner] == nil)
                 }
+                sessions[owner]?.account = folderAccount ?? launchAccounts[cli] ?? "default"
                 guard let parent = sessions[owner], !parent.isArchived, !parent.isExcluded else { continue }
                 // Old subagents and old disk tails have no live work to contribute.
                 guard parent.isRunning || !isSubagent || ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) || tails[url.path] != nil else { continue }
@@ -729,6 +766,7 @@ actor LiveSessions {
                 }
                 readAppend(url, id: id, now: now)
                 if var row = sessions[id] {
+                    row.account = folderAccount ?? launchAccounts[cli] ?? "default"
                     if !isSubagent { row.isHeadless = desktopTitles[id] == nil && (processHeadless[id] ?? true) }
                     // Transcript/process names take precedence over session-record titles.
                     if !isSubagent, let name = knownTitle(for: id, cli: cli) { row.title = name }
@@ -933,6 +971,7 @@ actor LiveSessions {
         readTitle(raw, id: id)
         readAgentOwnership(raw, id: id)
         guard var row = sessions[id] else { return }
+        if let cwd = raw["cwd"] as? String, cwd.hasPrefix("/") { row.cwd = cwd; sessions[id]?.cwd = cwd }
         // A permission notification is authoritative until a lifecycle hook clears it.
         guard row.permissionRequested != true else { return }
         // A line without its own timestamp (summaries, metadata) says nothing about WHEN the
@@ -1003,8 +1042,8 @@ actor LiveSessions {
         if let path = body["transcript_path"] as? String, let ref, SessionLink.canOpen(ref),
            Self.resolve(ref, in: sessions) == nil {
             let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-            let root = home.appendingPathComponent(".claude/projects").path + "/"
-            if url.path.hasPrefix(root), url.pathExtension == "jsonl" {
+            let roots = (["default"] + ((try? ClaudeAccounts(home: home).load().accounts) ?? [])).compactMap { ClaudeAccount($0)?.projects(home: home).path }
+            if roots.contains(where: { url.path.hasPrefix($0 + "/") }), url.pathExtension == "jsonl" {
                 indexTitle(url, id: ref)
             }
         }
@@ -1018,7 +1057,8 @@ actor LiveSessions {
         guard let ref = ref ?? existingAgent?.parentId, SessionLink.canOpen(ref) else { return }
         let pathOwner: String? = (body["transcript_path"] as? String).flatMap { path in
             let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-            guard url.path.hasPrefix(home.appendingPathComponent(".claude/projects").path + "/"), url.pathExtension == "jsonl" else { return nil }
+            let roots = (["default"] + ((try? ClaudeAccounts(home: home).load().accounts) ?? [])).compactMap { ClaudeAccount($0)?.projects(home: home).path }
+            guard roots.contains(where: { url.path.hasPrefix($0 + "/") }), url.pathExtension == "jsonl" else { return nil }
             let cli = url.deletingLastPathComponent().lastPathComponent == "subagents"
                 ? url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent : url.deletingPathExtension().lastPathComponent
             return Self.resolve(cli, in: sessions) ?? cli
@@ -1087,7 +1127,9 @@ actor LiveSessions {
     }
 
     func log(for cli: String) async throws -> String {
-        guard let url = await reader.transcriptURLs(cliIDs: [cli]).first(where: { $0.deletingPathExtension().lastPathComponent == cli }) else {
+        var urls = await reader.transcriptURLs(cliIDs: [cli])
+        for index in accountIndexes.values { urls += index.files(cliIDs: [cli]) }
+        guard let url = urls.first(where: { $0.deletingPathExtension().lastPathComponent == cli }) else {
             throw CocoaError(.fileNoSuchFile)
         }
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }

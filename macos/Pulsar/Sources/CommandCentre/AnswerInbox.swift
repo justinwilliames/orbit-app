@@ -344,7 +344,15 @@ actor InboxOutbox {
             try Data(value.id.utf8).write(to: claim, options: [.withoutOverwriting])
             try log("intent", id: value.id, ask: ask, result: "resume owning session", now: now)
             let message = "Read Pulsar outbox entry \(value.id) for ask \(value.ask_id), version \(value.ask_version). Re-read asks.json; refuse stale versions and verify preview_sha256 against your current draft bytes before any outward action. Process this idempotency key once: \(value.idempotency_key). Write an acknowledgement in outbox/acks. The outbox entry contains the user's answer."
-            let result = await cli.runner.run(executable: executable, arguments: Self.resumeArguments(cliID: cliID, message: message), cwd: nil, timeout: 120)
+            let owningSession = sessions.first { $0.cliSessionId == cliID || $0.id == cliID || $0.id == ask.target.session_local_id }
+            let accountName = try records.first(where: { $0.sessionId == cliID })?.account ?? owningSession?.account
+                ?? owningSession?.cwd.map { try ClaudeAccounts(home: home).assigned(to: $0).name } ?? "default"
+            guard let account = ClaudeAccount(accountName) else { throw Failure("Invalid Claude account") }
+            let state = try ClaudeAccounts(home: home).load()
+            guard account == .default || state.accounts.contains(account.name) else { throw Failure("Owning account removed; check Settings") }
+            try ClaudeAccounts(home: home).prepare(account)
+            let result = await cli.runner.run(executable: executable, arguments: Self.resumeArguments(cliID: cliID, message: message), cwd: nil, timeout: 120,
+                environment: account.environment(home: home))
             // Process success is not delivery acknowledgement. Only the session may write the ack.
             try log("result", id: value.id, ask: ask, result: "resume exited \(result.status); awaiting acknowledgement", now: Date())
         } catch { try? log("result", id: value.id, ask: ask, result: error.localizedDescription, now: Date()) }

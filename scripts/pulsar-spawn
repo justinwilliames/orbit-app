@@ -83,15 +83,15 @@ def app_up():
         return False
 
 
-def output(route, session_id=None, transcript=None, reason=None):
+def output(route, session_id=None, transcript=None, reason=None, completion=None):
     print(json.dumps(dict(session_id=session_id, route=route, name=name,
-                          mission=mission, transcript=str(transcript) if transcript else None, reason=reason)))
+                          mission=mission, transcript=str(transcript) if transcript else None, reason=reason, account=account_name, completion=completion)))
 
 
 def transcript_for(session_id):
     if not session_id:
         return None
-    return next((p for p in (home / '.claude/projects').glob('*/' + session_id + '.jsonl') if p.is_file()), None)
+    return next((p for p in (config_root / 'projects').glob('*/' + session_id + '.jsonl') if p.is_file()), None)
 
 
 def preferences():
@@ -122,6 +122,83 @@ def permission_bridge(session_id, project):
         "command": str(Path(os.environ["PULSAR_SPAWN_SCRIPT_DIR"]) / "pulsar-permissions"),
         "args": ["--session", session_id, "--name", name, "--cwd", str(project)]}}}
     return ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config", json.dumps(config)]
+def workspace_account():
+    state = read(home / 'Library/Application Support/Pulsar/workspace-account.json', {})
+    selected = state.get('selected', 'default')
+    names = state.get('accounts', [])
+    if (not isinstance(selected, str) or not isinstance(names, list) or
+        any(not isinstance(n, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', n) or n == 'default' for n in names) or
+        len(set(n.lower() for n in names)) != len(names) or
+        selected != 'default' and selected not in names):
+        raise ValueError('Invalid workspace account metadata; check Settings → Claude accounts')
+    mappings = state.get('mappings', [])
+    if not isinstance(mappings, list):
+        raise ValueError('Invalid folder mappings; check Settings → Accounts')
+    matches = []
+    seen = set()
+    for rule in mappings:
+        if (not isinstance(rule, dict) or not isinstance(rule.get('prefix'), str) or
+            not Path(rule['prefix']).is_absolute() or rule.get('account') not in ['default'] + names or rule['prefix'] in seen):
+            raise ValueError('Invalid folder mapping; check Settings → Accounts')
+        prefix = str(Path(rule['prefix']).resolve())
+        if prefix in seen:
+            raise ValueError('Duplicate folder mapping; check Settings → Accounts')
+        seen.add(prefix)
+        if str(cwd) == prefix or str(cwd).startswith(prefix.rstrip('/') + '/'):
+            matches.append(dict(prefix=prefix, account=rule['account']))
+    if matches:
+        selected = max(matches, key=lambda rule: len(rule['prefix']))['account']
+    if selected == 'default':
+        return selected, home / '.claude'
+    folder = home / 'Library/Application Support/Pulsar/accounts' / selected
+    for directory in [folder.parent, folder]:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or
+            directory.resolve() != directory):
+            raise ValueError('Unsafe Claude account folder')
+        directory.chmod(0o700)
+    return selected, folder
+
+
+def account_environment():
+    env = dict(HOME=str(home), PATH=os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin'),
+               LANG=os.environ.get('LANG', 'en_US.UTF-8'), USER=os.environ.get('USER', ''),
+               TMPDIR=os.environ.get('TMPDIR', tempfile.gettempdir()), SHELL=os.environ.get('SHELL', '/bin/zsh'))
+    if account_name != 'default':
+        env['CLAUDE_CONFIG_DIR'] = str(config_root)
+    env['PULSAR_PARENT_SESSION_ID'] = args.parent
+    return env
+
+
+def usage_limit(text):
+    return any(marker in text.lower() for marker in ['rate_limit_error', 'rate_limit_exceeded',
+        'usage limit', 'rate limit reached', "you've hit your limit", 'you have hit your limit'])
+
+
+def overflow(executable, env, auth):
+    state = read(home / 'Library/Application Support/Pulsar/workspace-account.json', {})
+    order = state.get('overflow', [])
+    if (not isinstance(order, list) or any(source not in ['cliAPI', 'codex', 'local'] for source in order)
+        or len(set(order)) != len(order) or state.get('limitAction', 'waitForReset') not in ['waitForReset', 'useOverflow']):
+        raise ValueError('Invalid overflow settings')
+    if state.get('limitAction') != 'useOverflow':
+        return None
+    for source in order:
+        # Codex/local stay unavailable until a model router adapter is supplied by the app.
+        if source != 'cliAPI' or str(auth.get('authMethod', '')).lower() not in ['api_key', 'api-key', 'apikey']:
+            continue
+        result = subprocess.run([executable, '-p', brief, '--output-format', 'json', '--permission-mode', 'default'],
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=max(0.1, deadline-time.monotonic()))
+        text = result.stdout.decode('utf-8', errors='replace')
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = {}
+        return dict(status='completed' if result.returncode == 0 and not parsed.get('is_error') and not usage_limit(text) else 'failed',
+            route='cliAPI', account=account_name, reason='Overflow: CLI API key · billed per use', output=parsed.get('result', text))
+    return None
 
 
 def offline_launch():
@@ -159,9 +236,23 @@ def offline_launch():
         executable = cli_path()
         if not executable:
             raise ValueError("Pulsar app can't launch: no Claude CLI executable found")
+        env = account_environment()
+        auth = subprocess.run([executable, 'auth', 'status'], env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+        try:
+            auth_status = json.loads(auth.stdout)
+            connected = auth.returncode == 0 and auth_status.get('loggedIn') is True
+        except (ValueError, AttributeError):
+            connected = False
+        if not connected:
+            result = dict(status='needs_login', account=account_name,
+                          reason='Claude account ' + account_name + ': log in from Settings → Claude accounts.')
+            audit('outcome', result)
+            atomic(result_path, result)
+            return
         session_id = str(uuid.uuid4())
         record = dict(requestId=request_id, sessionId=session_id, title=name, startedAt=stamp(),
-                      ended=False, confirmed=False, mission=mission, parent=args.parent)
+                      ended=False, confirmed=False, mission=mission, parent=args.parent, account=account_name)
         records.append(record)
         result = dict(status='launching', sessionId=session_id,
                       reason='Launch interrupted. Check Claude before submitting a new request.')
@@ -175,9 +266,6 @@ def offline_launch():
             argv += ['-w', slug + '-' + session_id[:8]]
         if args.model:
             argv += ['--model', args.model]
-        env = dict(os.environ)
-        env.pop('CLAUDECODE', None)
-        env['PULSAR_PARENT_SESSION_ID'] = args.parent
         log_path = queue / (request_id + '.cli.log')
         with log_path.open('w') as log:
             os.chmod(log_path, 0o600)
@@ -187,6 +275,15 @@ def offline_launch():
                     timeout=max(0.1, deadline-time.monotonic()))
             except subprocess.TimeoutExpired:
                 raise ValueError('READY seed timed out; check Claude before retrying')
+            if usage_limit(seed.stdout.decode('utf-8', errors='replace')):
+                completion = overflow(executable, env, auth_status)
+                if completion is not None:
+                    record['ended'] = True
+                    atomic(queue / 'launches.json', records)
+                    audit('outcome', completion)
+                    atomic(result_path, completion)
+                    return
+                raise ValueError('Usage limit reached for Claude account ' + account_name + '. Waiting for reset.')
             if seed.returncode != 0:
                 raise ValueError('READY seed failed (exit %s); see %s' % (seed.returncode, log_path))
             try:
@@ -232,10 +329,20 @@ def offline_launch():
             # Catch immediate CLI failures without waiting for the real task.
             time.sleep(0.1)
             if child.poll() is not None and child.returncode != 0:
+                log.flush()
+                if usage_limit(log_path.read_text(errors='replace')):
+                    completion = overflow(executable, env, auth_status)
+                    if completion is not None:
+                        record['ended'] = True
+                        atomic(queue / 'launches.json', records)
+                        audit('outcome', completion)
+                        atomic(result_path, completion)
+                        return
+                    raise ValueError('Usage limit reached for Claude account ' + account_name + '. Waiting for reset.')
                 raise ValueError('Headless resume failed (exit %s); see %s' % (child.returncode, log_path))
             record['confirmed'] = True
             atomic(queue / 'launches.json', records)
-            result = dict(status='started', sessionId=session_id, route='headless', pid=child.pid,
+            result = dict(status='started', sessionId=session_id, route='headless', pid=child.pid, account=account_name,
                 reason='Desktop handoff disabled: Claude deep links activate the app; resumed headlessly to preserve focus.',
                 open=dict(attach='claude attach ' + session_id,
                           desktop='claude --desktop --resume ' + session_id))
@@ -268,6 +375,7 @@ try:
     permission_args = ['--permission-mode', args.permission_mode]
     if allowed_tools:
         permission_args += ['--allowedTools'] + allowed_tools
+    account_name, config_root = workspace_account()
     name = ' '.join(args.name.split())
     if not name or len(name) > 80 or any(unicodedata.category(c).startswith('C') or unicodedata.category(c) == 'So' for c in name):
         raise ValueError('Use a plain descriptive name of at most 80 characters')
@@ -291,7 +399,7 @@ try:
     request_id = str(uuid.uuid4())
     mission = request_id if args.mission == 'new' else args.mission
     request = dict(id=request_id, title=name, brief=brief, cwd=str(cwd), worktree=args.worktree == 'yes',
-                   requested_by=args.parent, mission=mission, parent=args.parent, permissionMode=args.permission_mode)
+                   requested_by=args.parent, mission=mission, parent=args.parent, permissionMode=args.permission_mode, account=account_name)
     if args.model:
         request['model'] = args.model
     result_path = queue / (request_id + '.result.json')
@@ -309,6 +417,9 @@ try:
                 sys.exit(0)
             if status in ['rejected', 'needs_login', 'failed']:
                 raise ValueError(result.get('reason', status))
+            if status == 'completed':
+                output(result.get('route', 'overflow'), reason=result.get('reason'), completion=result.get('output'))
+                sys.exit(0)
             session_id = result.get('sessionId')
             transcript = transcript_for(session_id)
             if status == 'started' and transcript:
@@ -316,9 +427,9 @@ try:
                 sys.exit(0)
         time.sleep(0.1)
     raise ValueError('No session transcript or queue acknowledgement within 30 seconds')
-except (OSError, ValueError, KeyError, TypeError) as error:
+except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
     if offline_owned:
-        failure = dict(status='failed', reason=str(error))
+        failure = dict(status='failed', reason=str(error), account=account_name)
         previous = read(result_path, {})
         if previous.get('sessionId'):
             failure['sessionId'] = previous['sessionId']

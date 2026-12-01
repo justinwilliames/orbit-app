@@ -188,6 +188,7 @@ struct AgentBar: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 6) {
                                                 Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
+                                                AccountNameTag(name: row.account)
                                                 if row.isHeadless { HeadlessSessionTag() }
                                                 Spacer(minLength: 0)
                                                 if state == .waiting { WaitingOnYou() } else {

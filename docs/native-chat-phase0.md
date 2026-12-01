@@ -1,5 +1,7 @@
 # Native CLI chat: phase 0
 
+**Current release gate: native chat stays OFF by default pending review.** See [wave B lane 3b](native-chat-waveB-3b.md) for the interactive Remote Control implementation and offline evidence. The ON-default statements below describe the historical phase 0 trial.
+
 Decision: **GO for native chat beta; NO-GO for replacing every desktop capability.** The compiled beta default is ON only after the complete test suite and <100 ms render check pass. Explicit saved preferences override it. Live connector access, permission approval, artifact publication, and session messaging remain untested.
 
 `macos/Pulsar/Sources/Chat` is an independent module selected by **Use native chat (beta)** in the Orchestrator slot. Switching it off stops its CLI, retaining its draft and in-memory resume ID. Mission/session context is staged for review, never sent automatically. Remote session rows stage context in native mode; disable the beta to use the original remote web panel.

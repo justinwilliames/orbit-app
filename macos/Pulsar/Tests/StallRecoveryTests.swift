@@ -3,15 +3,16 @@ import XCTest
 
 private actor RecoveryRunner: ClaudeCLIRunning {
     var calls: [[String]] = []
+    var environments: [[String: String]] = []
     var starts = 0
     var status: Int32 = 0
     var output = ""
     func configure(status: Int32, output: String = "") { self.status = status; self.output = output }
-    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
-        calls.append(arguments)
+    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
+        calls.append(arguments); environments.append(environment)
         return ClaudeCLIOutput(status: status, output: output)
     }
-    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput {
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput {
         starts += 1
         return ClaudeCLIOutput(status: 127, output: "Recovery must never start a new session")
     }
@@ -69,6 +70,20 @@ final class StallRecoveryTests: XCTestCase {
                 XCTAssertFalse(args.contains(forbidden), file: file, line: line)
             }
         }
+    }
+
+    func testRecoveryRetainsOwningAccountAfterSelectionChanges() async throws {
+        let home = try home(), runner = RecoveryRunner(), engine = try engine(home, runner: runner)
+        let accounts = ClaudeAccounts(home: home)
+        let owner = try accounts.add("Work")
+        let other = try accounts.add("Personal")
+        try accounts.select(other)
+        var session = row(plan()); session.account = owner.name
+        await tick(engine, rows: [session], at: now, manual: id)
+        await assertOnlyResumes(runner, count: 1)
+        let environment = await runner.environments.first
+        XCTAssertEqual(environment?["CLAUDE_CONFIG_DIR"], owner.configDirectory(home: home)?.path)
+        XCTAssertNil(environment?["CLAUDECODE"])
     }
 
     func testUsageLimitResumesSameSessionAtResetPlusTwoMinutes() async throws {
@@ -349,9 +364,9 @@ final class StallRecoveryTests: XCTestCase {
 }
 private actor RecordingRealRecoveryRunner: ClaudeCLIRunning {
     var calls: [[String]] = []
-    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
+    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
         calls.append(arguments)
-        return await ClaudeProcessRunner().run(executable: executable, arguments: arguments, cwd: cwd, timeout: 120)
+        return await ClaudeProcessRunner().run(executable: executable, arguments: arguments, cwd: cwd, timeout: 120, environment: environment)
     }
-    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput { ClaudeCLIOutput(status: 127, output: "Unexpected non-resume launch") }
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput { ClaudeCLIOutput(status: 127, output: "Unexpected non-resume launch") }
 }

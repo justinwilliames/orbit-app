@@ -220,11 +220,12 @@ final class AnswerInboxTests: XCTestCase {
     }
     actor RecordingCLI: ClaudeCLIRunning {
         private(set) var calls: [[String]] = []
-        func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
-            calls.append(arguments); return ClaudeCLIOutput(status: 0, output: "")
+        private(set) var environments: [[String: String]] = []
+        func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
+            calls.append(arguments); environments.append(environment); return ClaudeCLIOutput(status: 0, output: "")
         }
-        func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput {
-            calls.append(arguments); return ClaudeCLIOutput(status: 0, output: "")
+        func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput {
+            calls.append(arguments); environments.append(environment); return ClaudeCLIOutput(status: 0, output: "")
         }
     }
     func testInjectedDeliveryLeavesLiveDesktopQueuedAndIdleResumeIsDurable() async throws {
@@ -254,6 +255,37 @@ final class AnswerInboxTests: XCTestCase {
         calls = await runner.calls; XCTAssertEqual(calls.count, 1)
         let snapshot = await restarted.load()
         XCTAssertNil(snapshot.acks[value.id], "Process exit is not a delivery acknowledgement")
+    }
+    func testStallRecoveryUsesFolderMappingAndKeepsOwningAccountAfterSettingsChange() async throws {
+        let home = try home().resolvingSymlinksInPath(), row = ask(), store = ClaudeAccounts(home: home)
+        let work = try store.add("Work"), personal = try store.add("Personal")
+        try store.select(personal); try store.pinOrchestrator(personal)
+        try store.map("~/code/client-project", to: work)
+        try save([row], at: home)
+        let bin = home.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let executable = bin.appendingPathComponent("claude")
+        try Data().write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let runner = RecordingCLI(), cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: home, path: bin.path), runner: runner)
+        let outbox = InboxOutbox(home: home, cli: cli)
+        let value = try await outbox.enqueueAnswer(row, kind: .answer, answer: row.options[0], now: now)
+        var session = LiveSession(id: "local_desktop", cliSessionId: "cli-one", title: "Review folder rules", startedAt: now,
+            lastActivityAt: now.addingTimeInterval(-601), cwd: home.appendingPathComponent("code/client-project/src").path)
+        await outbox.deliver(value, ask: row, sessions: [session], now: now)
+        var environments = await runner.environments
+        XCTAssertEqual(environments.first?["CLAUDE_CONFIG_DIR"], work.configDirectory(home: home)?.path)
+        // A known account always pins recovery to the session's original config, even after a manual rule change.
+        session.account = work.name
+        try store.map("~/code/client-project", to: personal)
+        let second = ask("ask-two")
+        try save([row, second], at: home)
+        let secondValue = try await outbox.enqueueAnswer(second, kind: .answer, answer: second.options[0], now: now)
+        await outbox.deliver(secondValue, ask: second, sessions: [session], now: now)
+        environments = await runner.environments
+        XCTAssertEqual(environments.count, 2)
+        XCTAssertTrue(environments.allSatisfy { $0["CLAUDE_CONFIG_DIR"] == work.configDirectory(home: home)?.path })
+        XCTAssertEqual(try store.orchestrator(), personal)
     }
     @MainActor
     func testCompactAndWideApprovalRenderOffscreen() async throws {

@@ -20,6 +20,7 @@ struct SettingsView: View {
         TabView(selection: $windowAction.section) {
             Form {
                 UserPhotoSection()
+                ClaudeAccountsView()
                 ClaudeConnectionView()
                 SessionLauncherSettings()
                 CheckForUpdatesView(updater: updater)

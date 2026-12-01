@@ -131,6 +131,7 @@ struct AnswerInboxView: View {
                     Button { SessionLink.open(row.openSessionId) } label: {
                         HStack {
                             Text(row.displayTitle).font(.caption).lineLimit(1)
+                            AccountNameTag(name: row.account)
                             Spacer()
                             if row.state == .waiting_on_user || snapshot.waiting(local: row.id, cli: row.cliSessionId) { WaitingOnYou() }
                             else { Text(row.status).font(.caption2).lineLimit(1).foregroundStyle(DesignTokens.textSecondary) }
@@ -221,6 +222,7 @@ struct AnswerInboxView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(ask.mission).font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                AccountNameTag(name: sessions.snapshot.accountName(local: ask.target.session_local_id, cli: ask.target.cli_session_id))
                 Spacer()
                 Text(ask.age(now: now)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Button { fullPanel = ask } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }

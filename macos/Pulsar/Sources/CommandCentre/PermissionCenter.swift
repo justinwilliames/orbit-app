@@ -11,6 +11,7 @@ struct PermissionPrompt: Identifiable, Codable, Sendable, Equatable {
     var project: String
     var input: Data
     var hosted: Bool
+    var canAllowOnce: Bool? = nil
     var cliSession: String? = nil
     var state = "waiting"
     var at = Date()
@@ -20,7 +21,7 @@ struct PermissionPrompt: Identifiable, Codable, Sendable, Equatable {
     // CLI rule syntax has metacharacters. Refuse persistence when it cannot
     // represent the exact displayed call; Allow once still works for every input.
     var exactRule: String? {
-        guard hosted, !command.isEmpty, command.count <= 200,
+        guard hosted, canAllowOnce != false, !command.isEmpty, command.count <= 200,
               tool.range(of: "^[A-Za-z][A-Za-z0-9_]*$", options: .regularExpression) != nil,
               !command.contains(where: { "*?[]():\\\n\r".contains($0) }),
               ["Bash", "Read", "Write", "Edit"].contains(tool) else { return nil }
@@ -67,12 +68,12 @@ final class PermissionCenter: ObservableObject {
               let input = body["input"] as? [String: Any],
               let encoded = try? JSONSerialization.data(withJSONObject: input),
               let project = body["cwd"] as? String, project.hasPrefix("/") else { completion(Self.denial("Invalid permission request")); return nil }
-        let command = input["command"] as? String ?? input["file_path"] as? String ?? input["path"] as? String ?? ""
+        let command = input["command"] as? String ?? input["file_path"] as? String ?? input["path"] as? String ?? input["prompt"] as? String ?? ""
         let known = LiveSessionStore.shared.title(sessionRef: session, fallback: body["name"] as? String)
         let observedPrompt = pending.first { !$0.hosted && $0.tool == tool && $0.command == command &&
             ($0.session == session || $0.cliSession == session || $0.session == "local_" + session) }
         let prompt = PermissionPrompt(id: observedPrompt?.id ?? UUID().uuidString, session: observedPrompt?.session ?? session,
-            name: SessionTitle.plain(known ?? "Claude session"), tool: tool, command: command, project: project, input: encoded, hosted: true, cliSession: session)
+            name: SessionTitle.plain(known ?? "Claude session"), tool: tool, command: command, project: project, input: encoded, hosted: true, canAllowOnce: body["can_allow_once"] as? Bool, cliSession: session)
         if observedPrompt == nil {
             do { try feed(prompt, state: "waiting", by: "user-click") }
             catch { self.error = error.localizedDescription; completion(Self.denial("Permission feed unavailable")); return nil }
@@ -107,6 +108,7 @@ final class PermissionCenter: ObservableObject {
     enum Choice { case once, project, deny }
     func userClicked(_ id: String, choice: Choice) {
         guard let prompt = pending.first(where: { $0.id == id }), prompt.hosted else { return }
+        guard choice == .deny || prompt.canAllowOnce != false else { return }
         if choice == .project {
             do { try persist(prompt) }
             catch { self.error = error.localizedDescription; return }

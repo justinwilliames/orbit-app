@@ -12,13 +12,19 @@ final class PulsarSpawnTests: XCTestCase {
         var cli: URL { home.appendingPathComponent("bin/claude") }
         var queue: URL { home.appendingPathComponent(".claude/pulsar/session-requests") }
     }
-    private func fixture(enabled: Bool = true, resumeFails: Bool = false) throws -> Fixture {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-" + UUID().uuidString).resolvingSymlinksInPath()
+    private func fixture(enabled: Bool = true, resumeFails: Bool = false, account: String? = nil, limited: Bool = false, authMethod: String = "oauth", resumeLimited: Bool = false) throws -> Fixture {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let home = directory.resolvingSymlinksInPath()
         let fixture = Fixture(home: home)
         for path in ["bin", ".claude/projects/project", "Library/Preferences"] {
             try FileManager.default.createDirectory(at: home.appendingPathComponent(path), withIntermediateDirectories: true)
         }
         addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        if let account {
+            let store = ClaudeAccounts(home: home)
+            try store.select(store.add(account))
+        }
         let prefs: [String: Any] = ["sessionLauncher.enabled": enabled, "sessionLauncher.hourlyCap": 5]
         try PropertyListSerialization.data(fromPropertyList: prefs, format: .xml, options: 0)
             .write(to: home.appendingPathComponent("Library/Preferences/team.yourorbit.Pulsar.plist"))
@@ -27,19 +33,28 @@ final class PulsarSpawnTests: XCTestCase {
         // A complete fake executable: no real Claude session, network or speech.
         let script = """
         #!/usr/bin/python3
-        import json, sys, pathlib, datetime
+        import json, sys, pathlib, datetime, os
         home = pathlib.Path(__file__).resolve().parent.parent
         args = sys.argv[1:]
+        with (home / 'env.jsonl').open('a') as out:
+            out.write(json.dumps(dict(args=args, env=dict(os.environ))) + '\\n')
         if args == ['auth', 'status']:
-            print('{"loggedIn":true}'); sys.exit(0)
+            print('{"loggedIn":true,"authMethod":"\(authMethod)"}'); sys.exit(0)
         if args == ['--version']:
             print('fixture'); sys.exit(0)
         with (home / 'argv.jsonl').open('a') as out:
             out.write(json.dumps(args) + '\\n')
         if '--resume' in args:
+            if \(resumeLimited ? "True" : "False"):
+                print('Usage limit reached', flush=True); sys.exit(1)
             sys.exit(1 if \(resumeFails ? "True" : "False") else 0)
+        if \(limited ? "True" : "False") and '--session-id' in args:
+            print('{"type":"result","is_error":true,"result":"Usage limit reached"}'); sys.exit(1)
+        if '--session-id' not in args:
+            print('{"result":"API overflow completed"}'); sys.exit(0)
         sid = args[args.index('--session-id') + 1]
-        transcript = home / '.claude/projects/project' / (sid + '.jsonl')
+        transcript = pathlib.Path(os.environ.get('CLAUDE_CONFIG_DIR', str(home / '.claude'))) / 'projects/project' / (sid + '.jsonl')
+        transcript.parent.mkdir(parents=True, exist_ok=True)
         row = dict(type='assistant', timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(), message=dict(role='assistant', content=[dict(type='text', text='Checking routing.')]))
         transcript.write_text(json.dumps(row) + '\\n')
         if (home / 'desktop-owns').exists():
@@ -102,14 +117,20 @@ final class PulsarSpawnTests: XCTestCase {
             return await (process.terminationStatus, String(decoding: output, as: UTF8.self), String(decoding: error, as: UTF8.self))
         }
     }
-    private func spawn(_ fixture: Fixture, healthUp: Bool = false, mission: String = "ask-routing", worktree: String = "yes", extraArguments: [String] = []) throws -> Running {
+    private func spawn(_ fixture: Fixture, healthUp: Bool = false, mission: String = "ask-routing", worktree: String = "yes", cwd: URL? = nil, extraArguments: [String] = []) throws -> Running {
         let process = Process(), out = Pipe(), err = Pipe()
         process.executableURL = repo.appendingPathComponent("scripts/pulsar-spawn")
-        process.arguments = ["--name", "Repair routing", "--mission", mission, "--cwd", fixture.home.path,
+        process.arguments = ["--name", "Repair routing", "--mission", mission, "--cwd", (cwd ?? fixture.home).path,
                              "--worktree", worktree, "--brief-file", fixture.home.appendingPathComponent("brief.txt").path,
                              "--parent", "parent-session", "--model", "sonnet"] + extraArguments
         var env = ProcessInfo.processInfo.environment
         env["HOME"] = fixture.home.path
+        env["CLAUDECODE"] = "1"
+        env["CLAUDE_CODE_CHILD_SESSION"] = "fixture"
+        env["CLAUDE_CONFIG_DIR"] = "/fixture/incorrect"
+        env["CLAUDE_FUTURE_MARKER"] = "fixture"
+        env["ANTHROPIC_API_KEY"] = "fixture"
+        env["UNRELATED_SECRET"] = "fixture"
         env["PULSAR_CLAUDE"] = fixture.cli.path
         env["PATH"] = fixture.home.appendingPathComponent("bin").path + ":" + (env["PATH"] ?? "")
         env["PULSAR_HEALTH_URL"] = "http://127.0.0.1:1/health"
@@ -498,4 +519,85 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertEqual(recorded.count, 2)
         XCTAssertEqual(try records(fixture).first?.confirmed, false)
     }
+    func testWorkspaceAccountAndDefaultSpawnUseCleanEnvironment() async throws {
+        for name in [nil, "work"] as [String?] {
+            let fixture = try fixture(account: name)
+            let result = try await spawn(fixture).finish()
+            XCTAssertEqual(result.0, 0, result.2)
+            _ = try await waitForCalls(fixture, count: 2)
+            let bytes = try String(contentsOf: fixture.home.appendingPathComponent("env.jsonl"), encoding: .utf8)
+            let calls = try bytes.split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+            XCTAssertEqual(calls.count, 3) // auth status, READY, brief
+            for call in calls {
+                let env = try XCTUnwrap(call["env"] as? [String: String])
+                let claude = env.filter { $0.key.hasPrefix("CLAUDE") }
+                let expected = try name.map { ["CLAUDE_CONFIG_DIR": try ChatWorkspace.realPath(ClaudeAccount($0)!.configDirectory(home: fixture.home)!)] } ?? [:]
+                XCTAssertEqual(claude, expected)
+                XCTAssertNil(env["ANTHROPIC_API_KEY"]); XCTAssertNil(env["UNRELATED_SECRET"])
+                XCTAssertEqual(env["PULSAR_PARENT_SESSION_ID"], "parent-session")
+            }
+            let output = try JSONSerialization.jsonObject(with: Data(result.1.utf8)) as! [String: Any]
+            XCTAssertEqual(output["account"] as? String, name ?? "default")
+        }
+    }
+
+    func testUsageLimitReportsAccountAndDoesNotRotate() async throws {
+        let fixture = try fixture(account: "work", limited: true)
+        let store = ClaudeAccounts(home: fixture.home)
+        _ = try store.add("other")
+        let result = try await spawn(fixture).finish()
+        XCTAssertNotEqual(result.0, 0)
+        XCTAssertTrue(result.2.contains("account work. Waiting for reset"), result.2)
+        XCTAssertEqual(try store.selected().name, "work")
+        let calls = try String(contentsOf: fixture.home.appendingPathComponent("env.jsonl"), encoding: .utf8)
+            .split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        XCTAssertEqual(calls.count, 2)
+        for call in calls {
+            XCTAssertEqual((call["env"] as? [String: String])?["CLAUDE_CONFIG_DIR"], try ChatWorkspace.realPath(ClaudeAccount("work")!.configDirectory(home: fixture.home)!))
+        }
+    }
+
+    func testOfflineLongestFolderRuleOverridesOrchestratorAndDefault() async throws {
+        let fixture = try fixture(account: "Personal"), store = ClaudeAccounts(home: fixture.home)
+        let work = try store.add("Work")
+        try store.pinOrchestrator(ClaudeAccount("Personal")!)
+        try store.map("~/code", to: ClaudeAccount("Personal")!)
+        try store.map("~/code/client-project", to: work)
+        let folder = fixture.home.appendingPathComponent("code/client-project/src")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let reply = try await response(spawn(fixture, cwd: folder))
+        XCTAssertEqual(reply["account"] as? String, "Work")
+        let environments = try String(contentsOf: fixture.home.appendingPathComponent("env.jsonl"), encoding: .utf8)
+            .split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        for call in environments {
+            let env = try XCTUnwrap(call["env"] as? [String: String])
+            XCTAssertEqual(env["CLAUDE_CONFIG_DIR"], try ChatWorkspace.realPath(work.configDirectory(home: fixture.home)!))
+        }
+        XCTAssertEqual(try store.orchestrator().name, "Personal")
+    }
+    func testOfflineCLIAPIOverflowUsesConfiguredOrderAndKeepsAccount() async throws {
+        for resumeLimited in [false, true] {
+            let fixture = try fixture(account: "Work", limited: !resumeLimited, authMethod: "api_key", resumeLimited: resumeLimited)
+            let store = ClaudeAccounts(home: fixture.home)
+            _ = try store.add("Personal")
+            try store.configureOverflow([.codex, .cliAPI, .local], action: .useOverflow)
+            let reply = try await response(spawn(fixture))
+            XCTAssertEqual(reply["route"] as? String, "cliAPI")
+            XCTAssertEqual(reply["account"] as? String, "Work")
+            XCTAssertEqual(reply["completion"] as? String, "API overflow completed")
+            XCTAssertEqual(try calls(fixture).count, resumeLimited ? 3 : 2)
+            XCTAssertEqual(try store.selected().name, "Work")
+        }
+    }
+    func testOfflineEmptyOverflowWaitsForResetWithoutTryingOtherAccount() async throws {
+        let fixture = try fixture(account: "Work", limited: true)
+        let store = ClaudeAccounts(home: fixture.home)
+        _ = try store.add("Personal")
+        try store.configureOverflow([], action: .useOverflow)
+        let (status, _, error) = try await spawn(fixture).finish()
+        XCTAssertEqual(status, 1); XCTAssertTrue(error.contains("Waiting for reset"))
+        XCTAssertEqual(try calls(fixture).count, 1)
+        XCTAssertEqual(try store.selected().name, "Work")
+    }
+
 }

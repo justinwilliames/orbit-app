@@ -240,6 +240,15 @@ actor StallRecovery {
         guard let executable = cli.resolver.resolveBundled() ?? cli.resolver.resolve() else {
             throw InboxOutbox.Failure("Connect Claude Code to resume this session")
         }
+        let accounts = ClaudeAccounts(home: home)
+        let accountState = try accounts.load()
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let records = (try? decoder.decode([LaunchedSession].self, from: Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json")))) ?? []
+        let accountName = row.account ?? records.first(where: { $0.sessionId == id })?.account ?? "default"
+        guard let account = ClaudeAccount(accountName), account == .default || accountState.accounts.contains(account.name) else {
+            throw InboxOutbox.Failure("Owning account removed; check Settings")
+        }
+        try accounts.prepare(account)
         if let pid = row.cliPID, let expected = processes.first(where: { $0.pid == pid }) {
             let fresh = await table()
             guard let root = fresh.first(where: { $0.pid == pid && $0.identity == expected.identity }) else {
@@ -287,7 +296,7 @@ actor StallRecovery {
             }
         }
         let result = await cli.runner.run(executable: executable, arguments: arguments,
-            cwd: row.recoveryEvidence?.cwd.map { URL(fileURLWithPath: $0) }, timeout: 3600)
+            cwd: row.recoveryEvidence?.cwd.map { URL(fileURLWithPath: $0) }, timeout: 3600, environment: account.environment(home: home))
         budget = budgets[id] ?? budget
         var output = SessionRecoveryEvidence(); output.observeOutput(result.output, at: now)
         if output.limitMessage != nil {

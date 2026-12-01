@@ -20,7 +20,7 @@ struct PermissionCard: View {
     }
     @ViewBuilder private var buttons: some View {
         if prompt.hosted {
-            Button("Allow once") { center.userClicked(prompt.id, choice: .once) }
+            Button("Allow once") { center.userClicked(prompt.id, choice: .once) }.disabled(prompt.canAllowOnce == false)
             Button("Always allow (this project)") { center.userClicked(prompt.id, choice: .project) }
                 .disabled(prompt.exactRule == nil)
                 .help(prompt.exactRule ?? "This call cannot be saved as an exact rule. Use Allow once.")

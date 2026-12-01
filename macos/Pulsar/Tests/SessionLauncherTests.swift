@@ -17,7 +17,7 @@ private actor FakeClaudeRunner: ClaudeCLIRunning {
     func configure(loggedIn: Bool = true, launchStatus: Int32 = 0, printedID: String? = nil) {
         self.loggedIn = loggedIn; self.launchStatus = launchStatus; self.printedID = printedID
     }
-    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput {
+    func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
         calls.append(Call(path: executable, arguments: arguments, cwd: cwd))
         if arguments == ["auth", "status"] {
             return ClaudeCLIOutput(status: 0, output: "{\"loggedIn\":\(loggedIn),\"authMethod\":\"oauth\",\"subscription\":\"Max\"}")
@@ -35,7 +35,7 @@ private actor FakeClaudeRunner: ClaudeCLIRunning {
         try? Data("{}\n".utf8).write(to: transcript)
         return ClaudeCLIOutput(status: launchStatus, output: "{\"session_id\":\"\(sid)\",\"result\":\"READY\"}", pid: 123)
     }
-    func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput {
+    func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput {
         calls.append(Call(path: executable, arguments: arguments, cwd: cwd))
         return ClaudeCLIOutput(status: launchStatus, output: "", pid: 124)
     }

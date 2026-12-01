@@ -39,11 +39,13 @@ let package = Package(
         .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.31.3"),
     ],
     targets: [
+        .target(name: "ChatPTY", path: "ChatPTY", publicHeadersPath: "include"),
         .target(name: "HangBacktrace", path: "HangBacktrace", publicHeadersPath: "include"),
         .executableTarget(
             name: "Pulsar",
             dependencies: [
                 "HangBacktrace",
+                "ChatPTY",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 // Package identity for a path dependency is the DIRECTORY name
@@ -172,7 +174,7 @@ let package = Package(
             dependencies: ["Pulsar"],
             path: "Tests",
             exclude: ["DroneLifecycleTests.swift", "Fixtures", "HarnessStubs"],
-            sources: ["ModuleSystemTests.swift", "SessionDiscoveryTests.swift", "LiveFeedLaneTests.swift", "OffscreenTestWindow.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift", "RAMReadersTests.swift", "SessionLauncherTests.swift", "SessionNamingTests.swift", "UISnapshotHarness.swift", "NativeChatTests.swift", "AnswerInboxTests.swift", "PulsarSpawnTests.swift", "WaveAGateTests.swift", "StallRecoveryTests.swift", "PermissionWaitTests.swift", "PermissionCardTests.swift"],
+            sources: ["ModuleSystemTests.swift", "SessionDiscoveryTests.swift", "LiveFeedLaneTests.swift", "OffscreenTestWindow.swift", "CommandCentreLayerTests.swift", "InflightFixTests.swift", "SetupStatusTests.swift", "LiveSessionsTests.swift", "TuckAwayTests.swift", "ClaudeWriteGuardTests.swift", "SessionLinkTests.swift", "CommandCentrePolishTests.swift", "HardeningR2Tests.swift", "UserPhotoTests.swift", "WorkloadRemovalTests.swift", "SpeechRevealTests.swift", "PanelKeyEquivalentTests.swift", "FrameSourcePolicyTests.swift", "VoiceFixTests.swift", "PreloadTests.swift", "HotfixTests.swift", "SourcePolicy.swift", "MissionsTests.swift", "RAMReadersTests.swift", "SessionLauncherTests.swift", "SessionNamingTests.swift", "UISnapshotHarness.swift", "NativeChatTests.swift", "NativeChatRemoteTests.swift", "ClaudeAccountsTests.swift", "AccountRoutingTests.swift", "AnswerInboxTests.swift", "PulsarSpawnTests.swift", "WaveAGateTests.swift", "StallRecoveryTests.swift", "PermissionWaitTests.swift", "PermissionCardTests.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

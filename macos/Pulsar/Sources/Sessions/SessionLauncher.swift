@@ -15,10 +15,11 @@ struct SessionLaunchRequest: Codable, Sendable {
     var mission: String? = nil
     var parent: String? = nil
     var permissionMode: String? = nil
+    var account: String? = nil
 }
 
 struct SessionLaunchResult: Codable, Equatable, Sendable {
-    enum Status: String, Codable { case launching, started, queued, queued_cap, needs_login, rejected, failed }
+    enum Status: String, Codable { case launching, started, completed, queued, queued_cap, needs_login, rejected, failed }
     struct Open: Codable, Equatable, Sendable { var attach: String; var desktop: String }
     var status: Status
     var sessionId: String?
@@ -26,6 +27,8 @@ struct SessionLaunchResult: Codable, Equatable, Sendable {
     var pid: Int32?
     var reason: String?
     var open: Open?
+    var account: String? = nil
+    var output: String? = nil
 }
 
 struct LaunchedSession: Codable, Sendable {
@@ -37,6 +40,7 @@ struct LaunchedSession: Codable, Sendable {
     var confirmed = true
     var mission: String? = nil
     var parent: String? = nil
+    var account: String? = nil
 }
 
 /// Serial, durable request consumption. The result is the acknowledgement; requests are never deleted.
@@ -45,6 +49,7 @@ actor SessionLauncher {
         "claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"]
     private let home: URL
     private let cli: ClaudeCLI
+    private let overflowRouter: OverflowRouter
     private let fileUID: uid_t
     private let started: @Sendable (LaunchedSession) async -> Void
     private let standingApproval: (@Sendable () async -> Bool)?
@@ -55,14 +60,16 @@ actor SessionLauncher {
     private var registryURL: URL { directory.appendingPathComponent("launches.json") }
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, cli: ClaudeCLI = ClaudeCLI(), fileUID: uid_t = getuid(),
-         standingApproval: (@Sendable () async -> Bool)? = nil,
+         overflowRouter: OverflowRouter? = nil, standingApproval: (@Sendable () async -> Bool)? = nil,
          started: @escaping @Sendable (LaunchedSession) async -> Void = { _ in },
          connectionChanged: @escaping @Sendable (ClaudeCLIStatus) async -> Void = { _ in }) {
         self.home = home.resolvingSymlinksInPath(); self.cli = cli; self.fileUID = fileUID
+        self.overflowRouter = overflowRouter ?? OverflowRouter(cli: cli)
         self.standingApproval = standingApproval
         self.started = started; self.connectionChanged = connectionChanged
     }
 
+    private struct OverflowFinished: Error { var completion: OverflowCompletion }
     private struct Invalid: LocalizedError {
         let errorDescription: String?
         init(_ reason: String) { errorDescription = reason }
@@ -221,10 +228,48 @@ actor SessionLauncher {
     /// A manual hint only, never run by Pulsar: opening in the desktop app brings it to the front.
     /// Links into the Claude app go through SessionLink (the explicit exit), never from here.
     static func desktopCommand(_ id: String) -> String { "claude --desktop --resume \(id)" }
-    private func transcriptURL(_ id: String) -> URL? {
-        let root = home.appendingPathComponent(".claude/projects")
+    private func transcriptURL(_ id: String, account: ClaudeAccount) -> URL? {
+        let root = account.projects(home: home)
         let projects = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return projects.map { $0.appendingPathComponent(id + ".jsonl") }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// A brief can hit its limit after the READY seed succeeded. Inspect only a finished child's bounded log tail.
+    private func finishedLimit(_ record: LaunchedSession, previous: SessionLaunchResult?, requestURL: URL,
+                               resultURL: URL, now: Date) async throws -> SessionLaunchResult? {
+        guard record.confirmed, !record.ended, previous?.status == .started, let pid = previous?.pid, pid > 0,
+              Darwin.kill(pid, 0) != 0, errno == ESRCH else { return nil }
+        let fd = Darwin.open(directory.appendingPathComponent(record.requestId + ".cli.log").path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == fileUID else { return nil }
+        try handle.seek(toOffset: UInt64(max(0, info.st_size - 65_536)))
+        let text = String(decoding: try handle.readToEnd() ?? Data(), as: UTF8.self)
+        let limited = text.split(separator: "\n").contains { line in
+            if let json = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] {
+                return ClaudeUsageLimit.isLimit(json)
+            }
+            return ClaudeUsageLimit.isLimit(String(line))
+        }
+        guard limited, let request = read(SessionLaunchRequest.self, at: requestURL) else { return nil }
+        let brief = try validate(request, filename: record.requestId)
+        let policy = try ClaudeAccounts(home: home).load()
+        guard let account = ClaudeAccount(record.account ?? request.account ?? "default"),
+              account == .default || policy.accounts.contains(account.name) else { return nil }
+        var result = SessionLaunchResult(status: .failed, sessionId: record.sessionId,
+            reason: "Usage limit reached for Claude account \(account.label). Waiting for reset.", account: account.name)
+        // Claim before awaiting a provider, so a crash cannot replay the overflow task.
+        try write(result, to: resultURL)
+        try log(event: "usage_limit", id: record.requestId, request: request, brief: brief, result: result, now: now)
+        if let completion = await overflowRouter.use(.init(prompt: brief, cwd: URL(fileURLWithPath: request.cwd), account: account),
+            order: policy.overflow, action: policy.limitAction) {
+            result = SessionLaunchResult(status: completion.succeeded ? .completed : .failed,
+                route: completion.source.rawValue, reason: "Overflow: " + completion.source.label, account: account.name, output: completion.output)
+        }
+        try log(event: "outcome", id: record.requestId, request: request, brief: brief, result: result, now: now)
+        return result
     }
 
     /// A queued request can be approved once in Missions without enabling automatic starts.
@@ -257,6 +302,12 @@ actor SessionLauncher {
                     throw Invalid("Cannot read acknowledgement for \(id). Repair its result file before starting sessions.")
                 }
                 if let record = launches.first(where: { $0.requestId == id }) {
+                    if let result = try await finishedLimit(record, previous: previous, requestURL: file, resultURL: resultURL, now: now) {
+                        if let index = launches.firstIndex(where: { $0.requestId == id }) { launches[index].ended = true }
+                        launches = try persistLaunches(launches)
+                        try write(result, to: resultURL)
+                        continue
+                    }
                     if previous == nil || previous?.status == .launching {
                         let recovered = record.confirmed
                             ? SessionLaunchResult(status: .started, sessionId: record.sessionId, route: "headless", reason: Self.headlessReason,
@@ -272,9 +323,20 @@ actor SessionLauncher {
                 do {
                     let data = try secureRead(file, limit: 262_144)
                     var validated = try JSONDecoder().decode(SessionLaunchRequest.self, from: data)
+                    let accountName = try validated.account ?? ClaudeAccounts(home: home).assigned(to: validated.cwd).name
+                    let accountState = try ClaudeAccounts(home: home).load()
+                    guard let account = ClaudeAccount(accountName), account == .default || accountState.accounts.contains(accountName) else {
+                        throw Invalid("Account removed or invalid. Assign the workspace in Settings and submit a new request.")
+                    }
+                    try ClaudeAccounts(home: home).prepare(account)
+                    // Pin even a legacy/manual request before it waits for approval or login.
+                    validated.account = account.name
+                    var environment = account.environment(home: home)
+                    if let parent = validated.parent { environment["PULSAR_PARENT_SESSION_ID"] = parent }
                     request = validated
                     brief = validated.brief ?? ""
                     brief = try validate(validated, filename: id)
+                    try write(validated, to: file)
                     if validated.mission == "new" { validated.mission = id }
                     request = validated
                     validated.cwd = URL(fileURLWithPath: validated.cwd).resolvingSymlinksInPath().path
@@ -288,8 +350,9 @@ actor SessionLauncher {
                         let atCap = launches.filter { now.timeIntervalSince($0.startedAt) < 3600 }.count >= max(1, hourlyCap)
                         var auth: ClaudeCLIStatus?
                         if !atCap {
-                            let checked = await cli.status(now: now)
-                            auth = checked; await connectionChanged(checked)
+                            let checked = await cli.status(account: account, now: now)
+                            auth = checked
+                            if account == (try ClaudeAccounts(home: home).orchestrator()) { await connectionChanged(checked) }
                         }
                         let automaticApproval = await standingApproval?() ?? enabled
                         let approvedAfterCheck = id == approvedRequestID || automaticApproval
@@ -315,21 +378,29 @@ actor SessionLauncher {
                             try write(intent, to: resultURL)
                             try log(event: "launch_intent", id: id, request: request, brief: brief, result: intent, now: now)
                             let record = LaunchedSession(requestId: id, sessionId: sessionID, title: SessionTitle.plain(validated.title), startedAt: fixedTime ?? Date(), confirmed: false,
-                                mission: validated.mission == "new" ? id : validated.mission, parent: validated.parent)
+                                mission: validated.mission == "new" ? id : validated.mission, parent: validated.parent, account: account.name)
                             launches.append(record); launches = try persistLaunches(launches)
                             attemptedLaunch = true
                             let output = await cli.runner.run(executable: executable, arguments: Self.arguments(request: validated, sessionID: sessionID, allowedTools: allowedTools) + PermissionBridge.arguments(session: sessionID, name: validated.title, cwd: workingDirectory, home: home),
-                                cwd: workingDirectory, timeout: 60)
+                                cwd: workingDirectory, timeout: 60, environment: environment)
+                            if ClaudeUsageLimit.isLimit(output.output) {
+                                let policy = try ClaudeAccounts(home: home).load()
+                                if let completion = await overflowRouter.use(OverflowWork(prompt: brief, cwd: workingDirectory, account: account),
+                                    order: policy.overflow, action: policy.limitAction) {
+                                    throw OverflowFinished(completion: completion)
+                                }
+                                throw Invalid("Usage limit reached for Claude account \(account.label). Waiting for reset.")
+                            }
                             guard output.status == 0, let captured = Self.printedID(output.output) else {
                                 throw Invalid("READY seed failed or did not return a JSON session_id. Check Claude before retrying.")
                             }
                             launches[launches.count - 1].sessionId = captured
                             launches = try persistLaunches(launches)
                             let deadline = Date().addingTimeInterval(5)
-                            while transcriptURL(captured) == nil, Date() < deadline {
+                            while transcriptURL(captured, account: account) == nil, Date() < deadline {
                                 try await SafeSleep.sleep(.milliseconds(100))
                             }
-                            guard let transcript = transcriptURL(captured) else { throw Invalid("No transcript after READY seed. Check Claude before retrying.") }
+                            guard let transcript = transcriptURL(captured, account: account) else { throw Invalid("No transcript after READY seed. Check Claude before retrying.") }
                             // Claude's installed open-url handler calls show()/focus() even
                             // for the Claude app's resume link. Neither it nor a
                             // PTY --desktop handoff meets the no-focus-change contract.
@@ -363,13 +434,22 @@ actor SessionLauncher {
                             if let model = validated.model { resume += ["--model", model] }
                             let delivery = await cli.runner.start(executable: executable,
                                 arguments: resume + ["--", brief], cwd: resumeDirectory,
-                                log: directory.appendingPathComponent(id + ".cli.log"))
+                                log: directory.appendingPathComponent(id + ".cli.log"), environment: environment)
+                            if delivery.status != 0 {
+                                let logData = try? secureRead(directory.appendingPathComponent(id + ".cli.log"), limit: 1_048_576)
+                                if ClaudeUsageLimit.isLimit(delivery.output + String(decoding: logData ?? Data(), as: UTF8.self)) {
+                                    let policy = try ClaudeAccounts(home: home).load()
+                                    if let completion = await overflowRouter.use(.init(prompt: brief, cwd: resumeDirectory, account: account),
+                                        order: policy.overflow, action: policy.limitAction) { throw OverflowFinished(completion: completion) }
+                                    throw Invalid("Usage limit reached for Claude account \(account.label). Waiting for reset.")
+                                }
+                            }
                             guard delivery.status == 0 else { throw Invalid("Headless resume failed (exit \(delivery.status)). Check Claude before retrying.") }
                             launches[launches.count - 1].confirmed = true
                             launches = try persistLaunches(launches)
                             result = SessionLaunchResult(status: .started, sessionId: captured, route: "headless", pid: delivery.pid,
                                 reason: Self.headlessReason,
-                                open: .init(attach: "claude attach \(captured)", desktop: Self.desktopCommand(captured)))
+                                open: .init(attach: "claude attach \(captured)", desktop: Self.desktopCommand(captured)), account: account.name)
                             await started(launches.last!)
                         }
                     }
@@ -377,9 +457,19 @@ actor SessionLauncher {
                         try log(event: "outcome", id: id, request: request, brief: brief, result: result, now: now)
                         try write(result, to: resultURL)
                     }
+                } catch let overflow as OverflowFinished {
+                    // Close the unused seed intent; overflow is a separate execution, never a subscription rotation.
+                    if let index = launches.firstIndex(where: { $0.requestId == id }) { launches[index].ended = true }
+                    launches = try persistLaunches(launches)
+                    let completion = overflow.completion
+                    let result = SessionLaunchResult(status: completion.succeeded ? .completed : .failed,
+                        route: completion.source.rawValue, reason: "Overflow: " + completion.source.label,
+                        account: request?.account, output: completion.output)
+                    try log(event: "outcome", id: id, request: request, brief: brief, result: result, now: now)
+                    try write(result, to: resultURL)
                 } catch {
                     let result = SessionLaunchResult(status: attemptedLaunch ? .failed : .rejected,
-                        sessionId: launches.first { $0.requestId == id }?.sessionId, reason: error.localizedDescription)
+                        sessionId: launches.first { $0.requestId == id }?.sessionId, reason: error.localizedDescription, account: request?.account)
                     if previous == nil { try log(event: "request", id: id, request: request, brief: brief, result: nil, now: now) }
                     try log(event: "outcome", id: id, request: request, brief: brief, result: result, now: now)
                     try write(result, to: resultURL)
@@ -404,11 +494,17 @@ actor SessionLauncher {
 
     func stop(sessionID: String) async -> String? {
         guard UUID(uuidString: sessionID) != nil else { return "Invalid CLI session id." }
-        let status = await cli.status(); await connectionChanged(status)
-        guard status.loggedIn, let path = status.path else { return status.reason ?? "Connect Claude Code." }
-        let output = await cli.runner.run(executable: path, arguments: ["stop", sessionID], cwd: nil, timeout: 15)
-        guard output.status == 0 else { return "Claude could not stop this session. Check again." }
         var records = read([LaunchedSession].self, at: registryURL) ?? []
+        guard let account = ClaudeAccount(records.first(where: { $0.sessionId == sessionID })?.account ?? "default") else { return "Invalid Claude account." }
+        guard let state = try? ClaudeAccounts(home: home).load(), account == .default || state.accounts.contains(account.name) else {
+            return "Owning account removed; check Settings."
+        }
+        let status = await cli.status(account: account)
+        if account == (try? ClaudeAccounts(home: home).orchestrator()) { await connectionChanged(status) }
+        guard status.loggedIn, let path = status.path else { return status.reason ?? "Connect Claude Code." }
+        let output = await cli.runner.run(executable: path, arguments: ["stop", sessionID], cwd: nil, timeout: 15,
+            environment: account.environment(home: home))
+        guard output.status == 0 else { return "Claude could not stop this session. Check again." }
         if let index = records.firstIndex(where: { $0.sessionId == sessionID }) { records[index].ended = true; try? write(records, to: registryURL) }
         return nil
     }
