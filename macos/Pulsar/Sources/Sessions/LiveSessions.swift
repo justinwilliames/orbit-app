@@ -377,15 +377,22 @@ actor LiveSessions {
         watcher?.update(roots: watchRoots)
         await refresh()
         if pollProcesses, home == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath() {
+            // Watch the process table every 2 s, but refresh only when the set of session
+            // processes changes: an unconditional refresh here bypassed the coalescing and kept
+            // a core busy re-sorting thousands of transcript paths.
             processTask = Task { [weak self] in
+                var last: [SessionProcess] = []
                 while !Task.isCancelled {
                     guard let self else { return }
-                    await self.refresh()
+                    let now = await self.processProvider()
+                    if now != last { last = now; await self.scheduleRefreshFromProcesses() }
                     try? await SafeSleep.sleep(nanoseconds: 2_000_000_000)
                 }
             }
         }
     }
+
+    private func scheduleRefreshFromProcesses() { scheduleRefresh() }
 
     private var watchRoots: [URL] {
         [home.appendingPathComponent(".claude/projects"),
@@ -633,10 +640,11 @@ actor LiveSessions {
             let changed = await reader.changedTranscriptURLs()
             let known = await reader.transcriptURLs(cliIDs: candidates)
             // Parents before children, including nested worktree project scopes.
-            let files = Array(Set(changed + known)).sorted {
-                let a = $0.path.contains("/subagents/"), b = $1.path.contains("/subagents/")
-                return a == b ? $0.path < $1.path : !a
-            }
+            // Keys computed once per file (URL.path allocates; the comparator ran it n log n times).
+            let files = Array(Set(changed + known))
+                .map { url -> (url: URL, path: String, sub: Bool) in let path = url.path; return (url, path, path.contains("/subagents/")) }
+                .sorted { $0.sub == $1.sub ? $0.path < $1.path : !$0.sub }
+                .map(\.url)
             // Cold transcripts (no file event since the last pass, last write 10+ minutes ago, no
             // open tail) can't have become active, so they skip the stat. A full pass runs at
             // least once a minute, and whenever the index can't vouch for its events.
