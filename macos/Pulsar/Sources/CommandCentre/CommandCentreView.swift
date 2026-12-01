@@ -603,7 +603,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         guard let window else { return }
         // A menu-bar (accessory) app can't own a full-screen window or appear in
         // the Dock / ⌘-Tab, so become a regular app while the window is open.
-        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(DockPresence.policy(windowOpen: true))
         store.windowOpened()
         Task { await setup.recheck(slack: slack) }
         savedWindow.save(open: true, frame: window.frame)
@@ -622,7 +622,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     func restoreInBackground() {
         preload()
         guard let window else { return }
-        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(DockPresence.policy(windowOpen: true))
         if let frame = savedWindow.frame { window.setFrame(frame, display: false) }
         window.orderBack(nil)
         savedWindow.save(open: true, frame: window.frame)
@@ -695,7 +695,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         }
         // Back to a menu-bar-only app once the window is gone. The store keeps
         // polling: the menu-bar count and spoken updates don't need the window.
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(DockPresence.policy(windowOpen: false))
     }
 }
 
@@ -733,4 +733,11 @@ struct HeaderReloadButton: View {
             }
         }
     }
+}
+
+/// Pulsar ships as a menu-bar agent (LSUIElement) and becomes a regular app, with a Dock
+/// icon and a ⌘-Tab entry, whenever its window is open, including a window restored in the
+/// background after a relaunch.
+enum DockPresence {
+    static func policy(windowOpen: Bool) -> NSApplication.ActivationPolicy { windowOpen ? .regular : .accessory }
 }

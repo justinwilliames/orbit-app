@@ -94,4 +94,23 @@ final class SessionNamingTests: XCTestCase {
         state.save(open: false, frame: frame)
         XCTAssertFalse(reopened.wasOpen)
     }
+
+    /// The Dock icon follows the window: present whenever it is open (shown or restored in
+    /// the background after a relaunch), absent only when it is closed.
+    func testDockIconWhenWindowOpenIncludingBackgroundRestore() throws {
+        XCTAssertEqual(DockPresence.policy(windowOpen: true), .regular)
+        XCTAssertEqual(DockPresence.policy(windowOpen: false), .accessory)
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/CommandCentre/CommandCentreView.swift"), encoding: .utf8)
+        for name in ["func show(activate: Bool = true)", "func restoreInBackground()"] {
+            let body = try XCTUnwrap(source.range(of: name)).upperBound
+            let next = source[body...].prefix(900)
+            XCTAssertTrue(next.contains("DockPresence.policy(windowOpen: true)"), "\(name) must make Pulsar a regular app")
+        }
+        XCTAssertFalse(source.contains("setActivationPolicy(.regular)") || source.contains("setActivationPolicy(.accessory)"),
+                       "Activation policy goes through DockPresence only")
+        let plist = try XCTUnwrap(NSDictionary(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Info.plist")))
+        XCTAssertEqual(plist["LSUIElement"] as? Bool, true, "Closed-window state is menu-bar only by design")
+    }
 }
