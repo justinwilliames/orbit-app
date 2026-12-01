@@ -202,7 +202,7 @@ final class PulsarSpawnTests: XCTestCase {
         let deadline = modified.addingTimeInterval(2)
         repeat {
             let snapshot = await live.snapshot()
-            if snapshot.live.contains(where: { $0.cliSessionId == id && $0.title == "Repair routing" }) {
+            if snapshot.live.contains(where: { $0.cliSessionId == id && $0.title == "Repair routing" && $0.parentId == "parent-session" && $0.mission != nil }) {
                 XCTAssertLessThan(Date().timeIntervalSince(modified), 2)
                 return snapshot
             }
@@ -375,7 +375,8 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertEqual(result["status"] as? String, "started")
         await launcher.processPending(enabled: false)
         let queued = await launcher.queuedRequests(); XCTAssertEqual(queued.count, 1)
-        XCTAssertEqual(try calls(fixture).count, 2)
+        let recorded = try await waitForCalls(fixture, count: 2)
+        XCTAssertEqual(recorded.count, 2)
     }
     func testOfflineRollingHourCapAndInvalidInputNeverInvokeCLI() async throws {
         let fixture = try fixture()
@@ -397,7 +398,8 @@ final class PulsarSpawnTests: XCTestCase {
         let replies = try await [response(first), response(second)]
         XCTAssertEqual(replies.compactMap { $0["route"] as? String }.sorted(), ["headless", "queued"])
         XCTAssertEqual(try records(fixture).count, 1)
-        XCTAssertEqual(try calls(fixture).count, 2)
+        let recorded = try await waitForCalls(fixture, count: 2)
+        XCTAssertEqual(recorded.count, 2)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.queue.path).filter { $0.hasSuffix(".result.json") }.count, 2)
     }
     func testMissingCLIReportsAppCannotLaunchAndAcknowledgesFailure() async throws {
@@ -492,7 +494,8 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertTrue(reason.contains("Headless resume failed"), reason)
         let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: fixture.home, path: fixture.cli.deletingLastPathComponent().path))
         await SessionLauncher(home: fixture.home, cli: cli).processPending(enabled: true)
-        XCTAssertEqual(try calls(fixture).count, 2)
+        let recorded = try await waitForCalls(fixture, count: 2)
+        XCTAssertEqual(recorded.count, 2)
         XCTAssertEqual(try records(fixture).first?.confirmed, false)
     }
 }

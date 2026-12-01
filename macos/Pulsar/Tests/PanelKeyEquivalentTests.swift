@@ -41,7 +41,7 @@ final class PanelKeyEquivalentTests: XCTestCase {
         var ready = false
         for _ in 0..<50 {
             if (try? await web.evaluateJavaScript("!!document.getElementById('t')")) as? Bool == true { ready = true; break }
-            try await Task.sleep(for: .milliseconds(100))
+            try await SafeSleep.sleep( .milliseconds(100))
         }
         XCTAssertTrue(ready, "The keyboard fixture must be loaded before sending events")
         window.makeFirstResponder(web)
@@ -49,7 +49,7 @@ final class PanelKeyEquivalentTests: XCTestCase {
         for (c, f) in [("d", NSEvent.ModifierFlags([.command, .shift])), ("k", [.command]), ("[", [.command]), ("]", [.command]), ("k", [.command, .shift]), ("1", [.command])] {
             NSApp.sendEvent(keyEvent(c, f, window: window))
         }
-        try await Task.sleep(for: .milliseconds(500))
+        try await SafeSleep.sleep( .milliseconds(500))
         let keys = try await web.evaluateJavaScript("window.keys.join(',')") as? String
         print("PANELKEYS:", keys ?? "nil")
         // The page sees every chord first, Pulsar's own included; a chord the page leaves

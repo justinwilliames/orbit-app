@@ -215,7 +215,7 @@ actor InboxOutbox {
     let home: URL
     private let cli: ClaudeCLI
     private var sending = Set<String>()
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, cli: ClaudeCLI = ClaudeCLI()) { self.home = home; self.cli = cli }
+    init(home: URL = UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser, cli: ClaudeCLI = ClaudeCLI()) { self.home = home; self.cli = cli }
     var directory: URL { home.appendingPathComponent(".claude/pulsar") }
     nonisolated static func hash(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
     private func read<T: Decodable>(_ type: T.Type, _ url: URL) throws -> T { try JSONDecoder().decode(type, from: Data(contentsOf: url)) }
@@ -224,7 +224,7 @@ actor InboxOutbox {
         try encoder.encode(value).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
-    func load(settings: MissionSettings = .load()) -> InboxSnapshot {
+    func load(settings: MissionSettings = .load(UISnapshotMode.defaults)) -> InboxSnapshot {
         var result = InboxSnapshot()
         let asksURL = directory.appendingPathComponent("asks.json")
         do {
@@ -401,6 +401,7 @@ final class AnswerInbox: ObservableObject {
         apply(await outbox.load())
     }
     func send(_ ask: InboxAsk, kind: InboxAnswer.Kind, answer: String, editedText: String? = nil, shownHash: String? = nil) async -> Bool {
+        guard !UISnapshotMode.enabled else { actionError = "Answers are disabled in UI snapshots"; return false }
         guard connection.connected else {
             actionError = "Reconnect Claude Code to answer. Your last readable asks are kept here."
             return false
@@ -417,6 +418,7 @@ final class AnswerInbox: ObservableObject {
         } catch { actionError = error.localizedDescription; await refresh(); return false }
     }
     func open(_ ask: InboxAsk) {
+        guard !UISnapshotMode.enabled else { return }
         guard connection.connected else { return }
         guard snapshot.routeDisabledReason(ask, sessions: LiveSessionStore.shared.snapshot.sessions) == nil else { return }
         if let local = ask.target.session_local_id, SessionLink.canOpen(local) { SessionLink.openInClaudeApp(local) }
@@ -429,7 +431,7 @@ final class AnswerInbox: ObservableObject {
 /// Who "waiting_on" means is the person using Pulsar: "user", "you" or "me", or their own first
 /// name (the Mac account's, unless set in Settings as missions.ownerName). Anyone else is a colleague.
 enum AskOwner {
-    static func isUser(_ value: String, defaults: UserDefaults = .standard, fullName: String = NSFullUserName()) -> Bool {
+    static func isUser(_ value: String, defaults: UserDefaults = UISnapshotMode.defaults, fullName: String = UISnapshotMode.enabled ? "User" : NSFullUserName()) -> Bool {
         let v = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ["user", "you", "me"].contains(v) { return true }
         let configured = defaults.string(forKey: "missions.ownerName")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

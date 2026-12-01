@@ -37,13 +37,13 @@ struct CheckForUpdatesView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("UPDATES")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             HStack(alignment: .center, spacing: 10) {
                 Text("Version \(appVersion)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                 Spacer()
                 if AppDelegate.isPrivateDistribution {
                     Link(destination: releasesURL) {
@@ -62,7 +62,7 @@ struct CheckForUpdatesView: View {
             if AppDelegate.isPrivateDistribution {
                 Text("This private build updates through authenticated GitHub Releases.")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

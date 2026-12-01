@@ -85,7 +85,7 @@ final class PreloadTests: XCTestCase {
         defer { window.orderOut(nil); window.contentView = nil }
         for _ in 0..<100 {
             if (!loadPages || counts.finished == 2) && counts.mounted.count == 2 { break }
-            try await Task.sleep(for: .milliseconds(50))
+            try await SafeSleep.sleep( .milliseconds(50))
         }
         XCTAssertFalse(window.isVisible, "Preloading must not order the window front")
         XCTAssertEqual(counts.creations, 2)
@@ -103,7 +103,7 @@ final class PreloadTests: XCTestCase {
         for index in 0..<60 {
             selection.tab = CommandCentreView.Tab.allCases[index % 3]
             slack.slack = index % 2 == 0
-            try await Task.sleep(for: .milliseconds(20))
+            try await SafeSleep.sleep( .milliseconds(20))
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             // XCTest does not run NSApplication's normal layer display loop.
@@ -114,7 +114,7 @@ final class PreloadTests: XCTestCase {
         }
         window.orderOut(nil)
         window.orderFrontRegardless()
-        try await Task.sleep(for: .milliseconds(100))
+        try await SafeSleep.sleep( .milliseconds(100))
         XCTAssertEqual(counts.observedTabs, Set(CommandCentreView.Tab.allCases), "The harness must render every selection")
         XCTAssertEqual(counts.creations, 2)
         XCTAssertEqual(counts.navigations, initialNavigations, "Tab switches and reopen never navigate")

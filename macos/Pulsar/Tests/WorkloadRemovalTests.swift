@@ -18,7 +18,7 @@ final class WorkloadRemovalTests: XCTestCase {
         })
     }
     private func store(_ root: URL, delay: @escaping (Duration) async throws -> Void = { _ in
-        try await Task.sleep(for: .seconds(60))
+        try await SafeSleep.sleep( .seconds(60))
     }) -> AgentMapStore {
         AgentMapStore(clearedURL: root.appendingPathComponent("cleared.json"),
                       markDoneURL: root.appendingPathComponent("mark-done-queue.json"), removalDelay: delay, removalDeliver: { _ in .notAttempted })
@@ -26,7 +26,7 @@ final class WorkloadRemovalTests: XCTestCase {
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<500 {
             if condition() { return }
-            try await Task.sleep(for: .milliseconds(2))
+            try await SafeSleep.sleep( .milliseconds(2))
         }
         XCTFail("Timed out waiting for removal state")
     }
@@ -327,9 +327,11 @@ final class WorkloadRemovalTests: XCTestCase {
             }
         }
         let view = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
-        // The header has one reload control and no Activity button (the owner asked for both).
+        // The module toolbar uses the labelled native controls; reload is a View menu command.
         XCTAssertFalse(view.contains("ActivityLogButton"))
-        XCTAssertTrue(view.contains("HeaderReloadButton("))
+        XCTAssertFalse(view.contains("HeaderReloadButton("))
+        let toolbar = try String(contentsOf: sources.appendingPathComponent("ModuleToolbar.swift"), encoding: .utf8)
+        XCTAssertTrue(toolbar.contains("add(\"Reload focused panel\", key: \"r\""))
         XCTAssertTrue(view.contains("NSEvent.modifierFlags.contains(.option) { reloadBoth() }"))
         let board = try String(contentsOf: sources.appendingPathComponent("WorkloadBoard.swift"), encoding: .utf8)
         XCTAssertFalse(board.contains("phase.notice"))

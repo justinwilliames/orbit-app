@@ -13,7 +13,7 @@ struct UserPhotoSection: View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
             Text("Your photo").pulsarText(.title)
             HStack(spacing: DesignTokens.Space.lg) {
-                UserAvatar(size: 72)
+                UserAvatar(size: 56)
                 VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     HStack {
                         Button("Choose image…", action: chooseImage)

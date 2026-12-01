@@ -81,6 +81,10 @@ enum DesignTokens {
         static var eyebrow: Font { BundledFonts.font("inter-variable", size: 11, weight: .semibold) }
         static var mono: Font { BundledFonts.font("jetbrains-mono-variable", size: 11, weight: .medium, monospaced: true) }
     }
+    enum FaceSize {
+        static let all: [CGFloat] = [16, 24, 32, 56, 120]
+        static func nearest(_ size: CGFloat) -> CGFloat { all.min(by: { abs($0 - size) < abs($1 - size) }) ?? 32 }
+    }
     enum TypeSize {
         static let caption: CGFloat = 12
         static let body: CGFloat = 13

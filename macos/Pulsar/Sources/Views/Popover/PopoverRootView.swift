@@ -50,140 +50,103 @@ struct CarouselTransition: Transition {
 
 // MARK: - Root View
 
+/// A labelled glance; configuration always opens the single macOS Settings window.
 struct PopoverRootView: View {
     let viewModel: DashboardViewModel
     let updater: SPUUpdater
     let initialAskID: String?
     let previewInitiallyExpanded: Bool
-
-    @ObservedObject private var daemonHealth = DaemonHealth.shared
-    // Every glance starts with work that needs an answer and current running work.
-    // (The snapshot harness passes another tab explicitly.)
+    @Environment(\.openSettings) private var openSettings
+    @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var sessions = LiveSessionStore.shared
+    @ObservedObject private var permissions = PermissionCenter.shared
+    @ObservedObject private var health = DaemonHealth.shared
     @State private var selectedTab: DashboardTab
 
-    init(viewModel: DashboardViewModel, updater: SPUUpdater, initialTab: DashboardTab = .inbox, initialAskID: String? = nil, previewInitiallyExpanded: Bool = false) {
-        self.initialAskID = initialAskID; self.previewInitiallyExpanded = previewInitiallyExpanded
+    init(viewModel: DashboardViewModel, updater: SPUUpdater, initialTab: DashboardTab = .inbox,
+         initialAskID: String? = nil, previewInitiallyExpanded: Bool = false) {
         self.viewModel = viewModel; self.updater = updater
+        self.initialAskID = initialAskID; self.previewInitiallyExpanded = previewInitiallyExpanded
         _selectedTab = State(initialValue: initialTab)
     }
-    @State private var navigatingForward = true
-    @State private var voiceSettings = false
-
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            DaemonRecoveryBanner()
-            commandCentreButton
-            tabPicker
-            tabContent
-            orbitFooter
-        }
-        .frame(width: 360, height: 600)
-
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                // Small Orbit-indigo squircle hosting the white waveform.path glyph —
-                // mirrors how Comet renders CometMark, gives the popover a clear
-                // brand anchor before the title.
-                PulsarMark(size: 34)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Pulsar")
-                        .font(.title3.weight(.semibold))
-                    Text("Your AI tells you when it's done — stop watching the screen.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer()
-
-                muteToggle
-                quitButton
-            }
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                ConnectionStatusView(status: viewModel.connectionStatus)
+                Text("Pulsar").font(.headline)
                 Spacer()
-                if KokoroModelManager.shared.phase != .installed || !VoiceEngine.isReady {
-                    Text(voiceCause + " · open Settings to repair").font(.caption2).foregroundStyle(.secondary)
+                ConnectionStatusView(status: viewModel.connectionStatus)
+                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                    .buttonStyle(GhostButtonStyle()).help("Quit Pulsar")
+            }
+            HStack(spacing: 4) {
+                ForEach(DashboardTab.allCases, id: \.self) { tab in
+                    Button { selectedTab = tab } label: {
+                        Label(tab.rawValue, systemImage: tab.icon)
+                            .font(.system(size: 11, weight: selectedTab == tab ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(GhostButtonStyle())
+                    .background(selectedTab == tab ? DesignTokens.fill : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
                 }
             }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .task {
-            // Refresh settings every time the popover opens so the mute state —
-            // and the toggle bound to it — always reflects the daemon's truth,
-            // never a value that drifted while the popover was closed. Loading
-            // unconditionally is what lets a stale toggle self-correct.
-            await viewModel.loadSettings()
-        }
-    }
-
-    // "by Orbit AI · yourorbit.team" — the Orbit company mark + link, marking
-    // Pulsar as an Orbit product. Mirrors Comet's orbitFooter placement.
-    private var orbitFooter: some View {
-        HStack(spacing: 5) {
-            BrandMark(size: 12)
-            .frame(width: 12, height: 12)
-            .foregroundStyle(.secondary)
-            Text("by Orbit AI")
-                .foregroundStyle(.secondary)
-            Text("·")
-                .foregroundStyle(.tertiary)
-            Link("yourorbit.team", destination: URL(string: "https://yourorbit.team")!)
-            Spacer()
-            Button("About") {
-                openAbout()
+            DaemonRecoveryBanner()
+            switch selectedTab {
+            case .inbox:
+                if inbox.unavailable { Label("Needs you · Unavailable", systemImage: "exclamationmark.circle") }
+                else {
+                    Label("Needs you · \(inbox.snapshot.attentionCount(sessions.snapshot) + permissions.unrepresentedCount(in: sessions.snapshot))", systemImage: "hand.raised.fill")
+                        .font(.headline).foregroundStyle(DesignTokens.warning)
+                }
+                AnswerInboxView(compact: true, initialAskID: initialAskID, previewInitiallyExpanded: previewInitiallyExpanded)
+            case .roster:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Meet the team").font(.headline)
+                        Text("Invented characters — names, voices and faces given to sub-agents so you can tell the work apart. None is a real person.")
+                            .font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                        ForEach(DroneRegistry.drones.filter { $0.category != "unknown" }, id: \.category) { drone in
+                            HStack {
+                                FaceView(category: drone.category, size: 32)
+                                VStack(alignment: .leading) {
+                                    Text(drone.name)
+                                    Text(drone.role).font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                                }
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            case .settings:
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Claude Code, voice health, panels and integrations").font(.headline)
+                    Text("Configure Pulsar in Settings.").foregroundStyle(DesignTokens.textSecondary)
+                    Button("Open Settings", action: showSettings).buttonStyle(PrimaryButtonStyle())
+                    Spacer()
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .buttonStyle(.plain)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+            Divider()
+            Button {
+                if !modelReady || viewModel.connectionStatus != .connected || health.failure != nil {
+                    if !SettingsWindowAction.shared.open(section: .voice) { openSettings() }
+                }
+                else { Task { await viewModel.toggleMute() } }
+            } label: {
+                Label("Voice: " + VoiceReadiness.label(muted: viewModel.isMuted, modelReady: modelReady,
+                    connected: viewModel.connectionStatus == .connected && health.failure == nil), systemImage: viewModel.isMuted ? "speaker.slash" : "speaker.wave.2")
+            }.buttonStyle(SecondaryButtonStyle())
+            if !modelReady {
+                Text(voiceCause + " · open Settings to repair").font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+            }
+            Button("Open workspace") { AppDelegate.shared?.openCommandCentre(waiting: true) }
+                .buttonStyle(PrimaryButtonStyle())
         }
-        .font(.caption2)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .buttonStyle(SecondaryButtonStyle())
+        .font(.system(size: 13)).padding(16)
+        .frame(width: 360, height: 600)
         .background(.regularMaterial)
+        .task { await viewModel.loadSettings() }
     }
-
-    private var commandCentreButton: some View {
-        Button {
-            AppDelegate.shared?.openCommandCentre(waiting: true)
-        } label: {
-            Label("Open Command Centre", systemImage: "rectangle.split.2x1.fill")
-                .font(.callout.weight(.semibold))
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(InkButtonStyle())
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-        .help("Your sessions, Slack and the Claude app, side by side.")
-    }
-
-    /// Black button with white text in light mode, inverted in dark.
-    private struct InkButtonStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .foregroundStyle(Color.paper)
-                .padding(.vertical, 7)
-                .background(Color.ink.opacity(configuration.isPressed ? 0.75 : 1),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-    }
-
-    private func openAbout() {
-        guard let appDelegate = NSApp.delegate as? AppDelegate else {
-            logger.error("openAbout: could not cast NSApp.delegate to AppDelegate")
-            return
-        }
-        appDelegate.showAbout()
-    }
-
+    private var modelReady: Bool { KokoroModelManager.shared.phase == .installed && VoiceEngine.isReady }
     private var voiceCause: String {
         switch KokoroModelManager.shared.phase {
         case .notInstalled: return "Voice model not installed"
@@ -192,97 +155,7 @@ struct PopoverRootView: View {
         case .installed: return "Voice engine is not ready"
         }
     }
-
-    private var muteToggle: some View {
-        let muted = viewModel.isMuted
-        let modelReady = KokoroModelManager.shared.phase == .installed && VoiceEngine.isReady
-        let label = VoiceReadiness.label(muted: muted, modelReady: modelReady,
-            connected: viewModel.connectionStatus == .connected && daemonHealth.failure == nil)
-        return Button {
-            if !modelReady || daemonHealth.failure != nil || viewModel.connectionStatus != .connected { voiceSettings = true; selectedTab = .settings }
-            else { Task { await viewModel.toggleMute() } }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: label == "Live" ? "speaker.wave.2.fill" : "exclamationmark.circle")
-                    .font(.caption.weight(.semibold))
-                Text(label)
-                    .font(.caption2.weight(.semibold))
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(label == "Live" ? Color.green.opacity(0.18) : Color.orange.opacity(0.18), in: Capsule())
-            .overlay(Capsule().strokeBorder(label == "Live" ? Color.green.opacity(0.4) : Color.orange.opacity(0.4), lineWidth: 0.5))
-        }
-        .buttonStyle(.plain)
-        .help(label == "Live" ? "Click to mute Pulsar." : label + " — click to recover.")
-        .accessibilityLabel("Voice: " + label)
-    }
-
-    private var quitButton: some View {
-        Button {
-            NSApp.terminate(nil)
-        } label: {
-            Image(systemName: "power")
-                .font(.caption.weight(.semibold))
-                .frame(width: 18, height: 18)
-                .background(Color.secondary.opacity(0.12), in: Circle())
-                .overlay(Circle().strokeBorder(Color.secondary.opacity(0.25), lineWidth: 0.5))
-        }
-        .buttonStyle(.plain)
-        .help("Quit Pulsar")
-    }
-
-    private var tabPicker: some View {
-        HStack(spacing: 4) {
-            ForEach(DashboardTab.allCases, id: \.self) { tab in
-                let isSelected = selectedTab == tab
-                Button {
-                    guard tab != selectedTab else { return }
-                    navigatingForward = tab.index > selectedTab.index
-                    withAnimation(.spring(duration: 0.5, bounce: 0.18)) {
-                        selectedTab = tab
-                    }
-                } label: {
-                    Label(tab.rawValue, systemImage: tab.icon)
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                        .symbolEffect(.bounce, value: isSelected)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(isSelected ? .primary : .secondary)
-                .background(isSelected ? Color.orbit.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .help(tab.rawValue)
-            }
-        }
-        .padding(3)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder
-    private var tabContent: some View {
-        ZStack {
-            tabView(for: selectedTab)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .id(selectedTab)
-                .transition(CarouselTransition(forward: navigatingForward))
-        }
-        .clipped()
-        .animation(.spring(duration: 0.55, bounce: 0.15), value: selectedTab)
-    }
-
-    @ViewBuilder
-    private func tabView(for tab: DashboardTab) -> some View {
-        switch tab {
-        case .inbox:
-            AnswerInboxView(compact: true, initialAskID: initialAskID, previewInitiallyExpanded: previewInitiallyExpanded)
-        case .roster:
-            RosterView()
-        case .settings:
-            SettingsView(viewModel: viewModel, updater: updater, startAtVoice: voiceSettings)
-        }
+    private func showSettings() {
+        if !SettingsWindowAction.shared.open() { openSettings() }
     }
 }

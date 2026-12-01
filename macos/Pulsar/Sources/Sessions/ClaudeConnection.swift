@@ -83,7 +83,7 @@ struct ClaudeConnectionView: View {
             } else {
                 Text("Not connected").font(.subheadline)
                 Text("Claude Code connects Pulsar to your live sessions and starts work with your approval.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Text(connection.status.path == nil ? "Install the Claude desktop app or Claude Code, then Check again." : "Claude CLI: not logged in — run claude auth login in Terminal")
                     .font(.caption)
             }
@@ -127,7 +127,7 @@ struct SessionLauncherSettings: View {
             StallRecoverySettings()
             Toggle("Let the Orchestrator start sessions automatically", isOn: $enabled)
             Text("Standing approval for the Orchestrator to start sessions without asking each time. Starts are capped and every request and outcome is logged.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             if let error = service.error { Text(error).font(.caption).textSelection(.enabled) }
             Stepper("Auto-starts per rolling hour: \(cap)", value: $cap, in: 1...100)
         }

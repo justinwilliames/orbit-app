@@ -1,0 +1,165 @@
+import AppKit
+import SwiftUI
+
+/// Capture the action in a SwiftUI-managed scene: the main workspace is hosted by
+/// AppKit, so its environment alone need not carry the app's Settings coordinator.
+enum SettingsSection: Hashable { case general, voice, panels, setup }
+
+@MainActor
+final class SettingsWindowAction: ObservableObject {
+    static let shared = SettingsWindowAction()
+    @Published var section: SettingsSection = .general
+    var handler: (() -> Void)?
+    @discardableResult func open(section: SettingsSection? = nil) -> Bool {
+        if let section { self.section = section }
+        guard let handler else { return false }
+        handler(); return true
+    }
+}
+
+struct SettingsActionBridge: View {
+    @Environment(\.openSettings) private var openSettings
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .onAppear { SettingsWindowAction.shared.handler = { openSettings() } }
+    }
+}
+
+@MainActor
+final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
+    let store: ModuleLayoutStore
+    var settings: (() -> Void)?
+    var voice: (() -> Void)?
+    private var inheritedViewItems: [NSMenuItem] = []
+    static let saveRequested = Notification.Name("Pulsar.saveModulePreset")
+    init(store: ModuleLayoutStore) { self.store = store }
+    func installViewMenu(in mainMenu: NSMenu) {
+        let item = mainMenu.item(withTitle: "View") ?? NSMenuItem(title: "View", action: nil, keyEquivalent: "")
+        let submenu = item.submenu ?? NSMenu(title: "View")
+        guard submenu.delegate !== self else { return }
+        inheritedViewItems = submenu.items
+        populate(submenu); submenu.delegate = self; item.submenu = submenu
+        if item.menu == nil { mainMenu.addItem(item) }
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) { populate(menu) }
+    func populate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if menu.title == "Modules popup" {
+            menu.addItem(withTitle: "+ Modules", action: nil, keyEquivalent: "")
+            for id in ModuleID.allCases {
+                let item = add("Show " + id.title, route: "show:" + id.rawValue, to: menu)
+                item.state = store.layout.hidden.contains(id) ? .off : .on
+            }
+            return
+        }
+        if menu.title == "Layout popup" { menu.addItem(withTitle: "Layout", action: nil, keyEquivalent: "") }
+        for (index, preset) in ModulePreset.allCases.enumerated() {
+            let item = add(preset.rawValue, key: "\(index + 1)", route: "preset:" + preset.rawValue, to: menu)
+            item.state = store.layout == .preset(preset) ? .on : .off
+        }
+        for name in store.savedPresets.keys.sorted() { add(name, route: "saved:" + name, to: menu) }
+        menu.addItem(.separator())
+        add("Save current as preset…", route: "save", to: menu)
+        add("Reset layout", route: "reset", to: menu)
+        if menu.title == "Layout popup" { return }
+        menu.addItem(.separator())
+        for id in ModuleID.allCases {
+            let item = add("Show " + id.title, route: "show:" + id.rawValue, to: menu)
+            item.state = store.layout.hidden.contains(id) ? .off : .on
+        }
+        menu.addItem(.separator())
+        let expand = add("Expand focused module", key: "e", route: "expand", to: menu)
+        expand.keyEquivalentModifierMask = [.command, .shift]
+        let restore = add("Return to columns", key: "\u{1b}", route: "return", to: menu)
+        restore.keyEquivalentModifierMask = []; restore.isEnabled = store.expanded != nil
+        add("Settings…", key: ",", route: "settings", to: menu)
+        add("Reload focused panel", key: "r", route: "reload", to: menu)
+        if menu.title == "View", !inheritedViewItems.isEmpty {
+            menu.addItem(.separator())
+            for item in inheritedViewItems { menu.addItem(item) }
+        }
+    }
+    @discardableResult private func add(_ title: String, key: String = "", route: String, to menu: NSMenu) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(select(_:)), keyEquivalent: key)
+        item.target = self; item.representedObject = route; item.keyEquivalentModifierMask = .command
+        menu.addItem(item); return item
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        // Leave Escape with the chat composer unless a module is actually expanded.
+        item.representedObject as? String != "return" || store.expanded != nil
+    }
+    @objc func select(_ sender: NSMenuItem) {
+        guard let route = sender.representedObject as? String else { return }
+        perform(route)
+    }
+    func perform(_ route: String) {
+        if route.hasPrefix("preset:"), let preset = ModulePreset(rawValue: String(route.dropFirst(7))) { store.apply(preset) }
+        else if route.hasPrefix("saved:") { store.applySaved(String(route.dropFirst(6))) }
+        else if route.hasPrefix("show:"), let id = ModuleID(rawValue: String(route.dropFirst(5))) { store.reveal(id) }
+        else {
+            switch route {
+            case "save": NotificationCenter.default.post(name: Self.saveRequested, object: nil)
+            case "reset": store.apply(.default)
+            case "expand": store.expand(store.focused)
+            case "return": store.expand(nil)
+            case "settings":
+                if let settings { settings() }
+                else { NotificationCenter.default.post(name: CommandCentreView.navigate, object: "Settings") }
+            case "reload": NotificationCenter.default.post(name: CommandCentreView.navigate, object: "Reload")
+            default: break
+            }
+        }
+    }
+    @objc func openSettings() { perform("settings") }
+    @objc func toggleVoice() { voice?() }
+}
+
+struct ModuleToolbar: NSViewRepresentable {
+    let store: ModuleLayoutStore
+    let openSettings: () -> Void
+    let toggleVoice: () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.actions.settings = openSettings; context.coordinator.actions.voice = toggleVoice
+        DispatchQueue.main.async { [weak view, coordinator = context.coordinator] in
+            if let window = view?.window { coordinator.install(on: window) }
+        }
+    }
+    @MainActor final class Coordinator: NSObject, NSToolbarDelegate {
+        let actions: ModuleMenu
+        private var toolbar: NSToolbar?
+        private let identifiers = ["Pulsar.voice", "Pulsar.addModule", "Pulsar.layout", "Pulsar.settings"].map { NSToolbarItem.Identifier($0) }
+        init(store: ModuleLayoutStore) { actions = ModuleMenu(store: store) }
+        func install(on window: NSWindow) {
+            guard toolbar == nil else { return }
+            let bar = NSToolbar(identifier: "Pulsar.modules")
+            bar.delegate = self; bar.displayMode = .iconAndLabel; bar.allowsUserCustomization = false
+            toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
+            window.title = "Pulsar"; window.titleVisibility = .visible
+        }
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace] + identifiers }
+        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
+        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+            guard let index = identifiers.firstIndex(of: identifier) else { return nil }
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = ["Voice", "Modules", "Layout", "Settings"][index]
+            item.paletteLabel = item.label; item.toolTip = item.label
+            if index == 1 || index == 2 {
+                let popup = NSPopUpButton(frame: CGRect(x: 0, y: 0, width: index == 2 ? 154 : 100, height: 28), pullsDown: true)
+                popup.addItem(withTitle: index == 2 ? "Layout" : "+ Modules")
+                let menu = popup.menu!
+                menu.title = index == 2 ? "Layout popup" : "Modules popup"
+                actions.populate(menu)
+                menu.delegate = actions
+                popup.setAccessibilityLabel(index == 2 ? "Layout presets" : "Restore modules")
+                item.view = popup
+            } else {
+                let button = NSButton(title: item.label, image: NSImage(systemSymbolName: index == 0 ? "speaker.wave.2" : "gearshape", accessibilityDescription: item.label)!, target: actions, action: index == 0 ? #selector(ModuleMenu.toggleVoice) : #selector(ModuleMenu.openSettings))
+                button.bezelStyle = NSButton.BezelStyle.texturedRounded; button.frame.size = CGSize(width: 90, height: 28)
+                item.view = button
+            }
+            return item
+        }
+    }
+}

@@ -5,8 +5,10 @@ import SwiftUI
 struct SettingsView: View {
     let viewModel: DashboardViewModel
     let updater: SPUUpdater
-    var startAtVoice = false
+    let store: AgentMapStore
+    @StateObject private var workspaceSetup = SetupModel()
 
+    @ObservedObject private var windowAction = SettingsWindowAction.shared
     @ObservedObject private var crashCapture = CrashCaptureStore.shared
     @State private var restartGeneration = UUID()
     @State private var statusMessage: String?
@@ -15,57 +17,63 @@ struct SettingsView: View {
     enum StatusKind { case ok, error, info }
 
     var body: some View {
-        ScrollViewReader { proxy in
+        TabView(selection: $windowAction.section) {
+            Form {
+                UserPhotoSection()
+                ClaudeConnectionView()
+                SessionLauncherSettings()
+                CheckForUpdatesView(updater: updater)
+            }.formStyle(.grouped).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsSection.general)
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    UserPhotoSection()
-                    Divider()
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Crashes + hangs: \(crashCapture.countIn24Hours) in 24h").font(.headline)
-                        Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(.secondary)
-                        if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
-                        Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
-                    }
-                    Divider()
-                    ClaudeConnectionView()
-                    SessionLauncherSettings()
-                    Divider()
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Voice health").font(.headline)
-                        DaemonRecoveryBanner()
-                        if viewModel.connectionStatus != .connected {
-                            HStack {
-                                Text("Voice service disconnected. Restart the local listener.").font(.caption)
-                                Button("Retry voice service") { DaemonHealth.shared.recover() }
-                            }
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Voice health").font(.headline)
+                    DaemonRecoveryBanner()
+                    if viewModel.connectionStatus != .connected {
+                        HStack {
+                            Text("Voice service disconnected. Restart the local listener.").font(.caption)
+                            Button("Retry voice service") { DaemonHealth.shared.recover() }
                         }
-                        recoveryBanners
-                        voiceSection
-                    }.id("voice")
-                    // Apple-Silicon-only: on Intel the whole section is absent, not
-                    // greyed out — see KokoroVoiceClient.isSupported.
+                    }
+                    recoveryBanners
+                    voiceSection
                     if KokoroVoiceClient.isSupported {
-                        Divider()
                         kokoroSection
                         voicesSection
                     }
-                    Divider()
-                    agentIntegrationsSection
-                    statusBanner
-                    Divider()
                     personaSection
-                    Divider()
-                    MissionSettingsView()
-                    Divider()
-                    CheckForUpdatesView(updater: updater)
+                    statusBanner
+                }.padding(16)
+            }.tabItem { Label("Voice", systemImage: "speaker.wave.2") }.tag(SettingsSection.voice)
+            Form {
+                Section("Workspace") {
+                    Text("Move or swap modules by dragging their headers. Restore hidden modules from View or + Modules.")
+                    Button("Reset layout") { ModuleLayoutStore.shared.apply(.default) }
                 }
-                .padding(16)
-            }
-            .task {
-                await viewModel.loadSettings()
-                if startAtVoice { proxy.scrollTo("voice", anchor: .top) }
-            }
+                Section("Web panels") { ModulePanelSettings(slack: .shared) }
+                MissionSettingsView()
+            }.formStyle(.grouped).tabItem { Label("Panels", systemImage: "rectangle.split.3x1") }.tag(SettingsSection.panels)
+            VStack(spacing: 0) {
+                SetupView(model: workspaceSetup, store: store, slack: .shared,
+                    openPulsarTeam: { ModuleLayoutStore.shared.reveal(.chat); AppDelegate.shared?.openCommandCentre() },
+                    openSlack: { ModuleLayoutStore.shared.reveal(.slack); AppDelegate.shared?.openCommandCentre() }, setupOnly: true)
+                DisclosureGroup("Agent integrations") {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) { agentIntegrationsSection; statusBanner }.padding(12)
+                    }.frame(height: 260)
+                }.padding(.horizontal, 12)
+                HStack {
+                    Text("Crashes + hangs: \(crashCapture.countIn24Hours) in 24h").foregroundStyle(DesignTokens.textSecondary)
+                    Spacer()
+                    Button("Open folder") { NSWorkspace.shared.open(crashCapture.folder) }
+                }.padding(12)
+                Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
+            }.tabItem { Label("Setup", systemImage: "checklist") }.tag(SettingsSection.setup)
         }
+        .font(.system(size: 13))
+        .buttonStyle(SecondaryButtonStyle())
+        .padding(16)
+        .task { await viewModel.loadSettings() }
     }
 
     // MARK: - Kokoro (opt-in on-device neural voice)
@@ -83,7 +91,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("NEURAL VOICE")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -97,7 +105,7 @@ struct SettingsView: View {
                 Text("A neural voice that runs entirely on this Mac. Nothing is sent anywhere. "
                      + "One 315 MB download — required, as it is the only voice Pulsar uses.")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -109,14 +117,14 @@ struct SettingsView: View {
                         .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled())
                 }
             }
-            if let result = kokoro.updateStatus { Text(result).font(.caption2).foregroundStyle(.secondary) }
+            if let result = kokoro.updateStatus { Text(result).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
 
             switch kokoro.phase {
             case .notInstalled:
                 Button { kokoro.download() } label: {
                     Label("Download Kokoro (315 MB)", systemImage: "arrow.down.circle")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
 
             case .downloading(let fraction):
@@ -127,11 +135,11 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         Text("Downloading… \(Int(fraction * 100))%")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DesignTokens.textSecondary)
                             .monospacedDigit()
                         Spacer(minLength: 0)
                         Button("Cancel") { kokoro.cancel() }
-                            .buttonStyle(.borderless)
+                            .buttonStyle(GhostButtonStyle())
                             .controlSize(.small)
                     }
                 }
@@ -151,7 +159,7 @@ struct SettingsView: View {
                         Text(kokoro.installedSize().map { "Installed — \(mb($0)) on disk." }
                              ?? "Installed.")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DesignTokens.textSecondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -159,7 +167,7 @@ struct SettingsView: View {
                 Button(role: .destructive) { kokoro.delete() } label: {
                     Label("Remove download", systemImage: "trash")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(GhostButtonStyle())
                 .controlSize(.small)
 
             case .failed(let message):
@@ -171,7 +179,7 @@ struct SettingsView: View {
                     Button { kokoro.download() } label: {
                         Label("Try again", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SecondaryButtonStyle())
                     .controlSize(.small)
                 }
             }
@@ -272,7 +280,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("AGENT INTEGRATIONS")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -280,21 +288,21 @@ struct SettingsView: View {
                     .font(.caption.weight(.medium))
                 Text("Installs the Pulsar and Pulsar Team skills plus lifecycle hooks into Claude Code.")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if claudeIntegrationInstalled && !isInstallingClaude {
                 doneBadge("Installed — both skills and all hooks are wired.")
                 Button("Re-install") { installClaudeIntegration() }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(GhostButtonStyle())
                     .controlSize(.small)
             } else {
                 Button(action: installClaudeIntegration) {
                     Label(isInstallingClaude ? "Installing…" : "Set up Claude Code",
                           systemImage: "wand.and.stars")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
                 .disabled(integrationOperationInProgress)
             }
@@ -303,7 +311,7 @@ struct SettingsView: View {
                 Button(action: restartClaudeCode) {
                     Label("Restart Claude Code", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
             }
 
@@ -313,7 +321,7 @@ struct SettingsView: View {
                 Label(isUninstallingClaude ? "Removing…" : "Remove from Claude Code",
                       systemImage: "trash")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(SecondaryButtonStyle())
             .controlSize(.small)
             .disabled(integrationOperationInProgress)
 
@@ -324,21 +332,21 @@ struct SettingsView: View {
                     .font(.caption.weight(.medium))
                 Text("Installs Pulsar as a Codex plugin with both skills and lifecycle hooks.")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if codexIntegrationInstalled && !isInstallingCodex {
                 doneBadge("Installed — Pulsar, Pulsar Team and hooks are available.")
                 Button("Re-install") { installCodexIntegration() }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(GhostButtonStyle())
                     .controlSize(.small)
             } else {
                 Button(action: installCodexIntegration) {
                     Label(isInstallingCodex ? "Installing…" : "Set up Codex",
                           systemImage: "wand.and.stars")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
                 .disabled(integrationOperationInProgress)
             }
@@ -347,7 +355,7 @@ struct SettingsView: View {
                 Label(isUninstallingCodex ? "Removing…" : "Remove from Codex",
                       systemImage: "trash")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(SecondaryButtonStyle())
             .controlSize(.small)
             .disabled(integrationOperationInProgress)
 
@@ -357,7 +365,7 @@ struct SettingsView: View {
                     Label(isInstallingBoth ? "Installing both…" : "Set up both",
                           systemImage: "person.2.badge.gearshape")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryButtonStyle())
                 .controlSize(.small)
                 .disabled(integrationOperationInProgress)
             }
@@ -555,7 +563,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("PERSONA")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -563,7 +571,7 @@ struct SettingsView: View {
                     .font(.caption.weight(.medium))
                 Text("Copies a ready-to-paste persona block. Drop it into your CLAUDE.md (or a project's) and your Claude takes on Pulsar's voice — a self-aware robot that's secretly your hype-man.")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -573,7 +581,7 @@ struct SettingsView: View {
             Button(action: copyPersonaPrompt) {
                 Label("Copy Pulsar persona for your Claude", systemImage: "doc.on.clipboard")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(SecondaryButtonStyle())
             .controlSize(.small)
         }
     }
@@ -637,7 +645,7 @@ struct SettingsView: View {
     private func doneBadge(_ label: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(label).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
         }
     }
 
@@ -656,7 +664,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("VOICE")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             Picker("Voices", selection: Binding(
@@ -670,7 +678,7 @@ struct SettingsView: View {
 
             Text("REGISTER")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             // Label ABOVE the control — the register choice is the first
@@ -680,7 +688,7 @@ struct SettingsView: View {
                     .font(.caption.weight(.medium))
                 Text(expletivesHint)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Picker("Voice register", selection: expletivesBinding) {
@@ -744,7 +752,7 @@ struct SettingsView: View {
             Image(systemName: icon).foregroundStyle(tint)
             Text(text).font(.caption).frame(maxWidth: .infinity, alignment: .leading)
             Button(actionLabel, action: action)
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
         }
         .padding(8)

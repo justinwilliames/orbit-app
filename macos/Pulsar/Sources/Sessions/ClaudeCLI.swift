@@ -97,6 +97,9 @@ struct ClaudeProcessRunner: ClaudeCLIRunning {
                 do { try process.run() } catch {
                     continuation.resume(returning: ClaudeCLIOutput(status: 126, output: error.localizedDescription)); return
                 }
+                // The parent must not keep a write end alive while reading to EOF.
+                // This is harmless if Foundation already closed it during launch.
+                try? pipe.fileHandleForWriting.close()
                 let pid = process.processIdentifier
                 let terminate = DispatchWorkItem { if process.isRunning { process.terminate() } }
                 let kill = DispatchWorkItem { if process.isRunning { Darwin.kill(pid, SIGKILL) } }

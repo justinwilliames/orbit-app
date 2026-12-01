@@ -125,26 +125,26 @@ final class RedesignFoundationTests: XCTestCase {
         }
     }
 
-    func testNavigationMeasuresLabelsAndBadgeWithoutCompression() {
+    func testNavigationKeepsWidthWhenBadgeCountChanges() {
         func width(_ count: Int) -> CGFloat {
             let host = NSHostingView(rootView: SegmentedNav(selection: .constant(1), items: [
                 (0, "Orchestrator", 0), (1, "Missions", count), (2, "Command Centre", 0)
             ]))
             return host.fittingSize.width
         }
-        XCTAssertGreaterThan(width(128), width(0))
-        // Traffic lights, mark and compact controls still fit in the minimum 640pt window.
-        XCTAssertLessThan(width(128) + 260, DesignTokens.Layout.minimumWindow)
+        XCTAssertEqual(width(128), width(0))
+        // Fixed segments fit the three-column workspace minimum.
+        XCTAssertLessThan(width(128) + 260, 900)
     }
 
-    func testNativeToolbarFitsWithoutAHeaderLogoAtMinimumWindowWidth() async throws {
+    func testLegacyNativeToolbarKeepsWidthWhenBadgeChanges() async throws {
         _ = NSApplication.shared
-        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
+        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 520),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        window.minSize = NSSize(width: 640, height: 520)
-        window.contentView = NSHostingView(rootView: DesignTokens.surface.frame(minWidth: 640, minHeight: 520))
+        window.minSize = NSSize(width: 900, height: 520)
+        window.contentView = NSHostingView(rootView: DesignTokens.surface.frame(minWidth: 900, minHeight: 520))
         let coordinator = UnifiedToolbar.Coordinator()
         coordinator.views = [
             AnyView(SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Missions", 128), (2, "Command Centre", 0)])),
@@ -155,23 +155,23 @@ final class RedesignFoundationTests: XCTestCase {
             })
         ]
         coordinator.install(on: window)
-        window.setContentSize(NSSize(width: 640, height: 520))
+        window.setContentSize(NSSize(width: 900, height: 520))
         window.orderFront(nil)
-        try await Task.sleep(for: .milliseconds(100))
+        try await SafeSleep.sleep( .milliseconds(100))
         let items = try XCTUnwrap(window.toolbar?.items)
         XCTAssertNil(items.first { $0.itemIdentifier.rawValue == "Pulsar.mark" }, "no logo item in the header")
         let navigation = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.areas" }?.view)
         XCTAssertNotNil(items.first { $0.itemIdentifier.rawValue == "Pulsar.controls" }?.view)
         let navRect = navigation.convert(navigation.bounds, to: nil)
         XCTAssertEqual(navigation.frame.width, navigation.fittingSize.width, accuracy: 0.5)
-        XCTAssertLessThanOrEqual(navRect.maxX, 640)
+        XCTAssertLessThanOrEqual(navRect.maxX, 900)
         let previousWidth = navigation.frame.width
         coordinator.views[0] = AnyView(SegmentedNav(selection: .constant(1), items: [
             (0, "Orchestrator", 0), (1, "Missions", 9999), (2, "Command Centre", 0)
         ]))
         coordinator.install(on: window)
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertGreaterThan(navigation.frame.width, previousWidth)
+        try await SafeSleep.sleep( .milliseconds(50))
+        XCTAssertEqual(navigation.frame.width, previousWidth)
         XCTAssertEqual(navigation.frame.width, navigation.intrinsicContentSize.width, accuracy: 0.5)
         if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"],
            let frame = window.contentView?.superview, let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
@@ -289,12 +289,12 @@ final class RedesignFoundationTests: XCTestCase {
         store.confirmation.confirm(store: store, sender: sender)
         store.confirmation.confirm(store: store, sender: sender)
         sender.accept(action)
-        for _ in 0..<500 where sender.phases["first"] != .sent { try await Task.sleep(for: .milliseconds(2)) }
+        for _ in 0..<500 where sender.phases["first"] != .sent { try await SafeSleep.sleep( .milliseconds(2)) }
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(sender.phases["first"], .sent)
         XCTAssertFalse(sender.dismissedRequests.contains("first")) // Sent ✓ stays briefly on the card.
         XCTAssertEqual(try persistence.read().filter { $0.state == .confirmed }.map(\.requestID), ["first"])
-        try await Task.sleep(for: .milliseconds(1300))
+        try await SafeSleep.sleep( .milliseconds(1300))
         XCTAssertTrue(sender.dismissedRequests.contains("first"))
         let reloaded = OrchestratorSender(journal: persistence)
         XCTAssertFalse(reloaded.canAccept("first"))
@@ -320,7 +320,7 @@ final class RedesignFoundationTests: XCTestCase {
         for _ in 0..<100 where release == nil { await Task.yield() }
         XCTAssertEqual(calls, 1)
         release?.resume()
-        try await Task.sleep(for: .milliseconds(120))
+        try await SafeSleep.sleep( .milliseconds(120))
         for _ in 0..<100 where sender.phases["second"] != .sent || sender.phases["first"] != .sent { await Task.yield() }
         XCTAssertEqual(calls, 2)
         XCTAssertEqual(sender.accepted, ["first", "second"])
@@ -474,7 +474,7 @@ final class OrchestratorPageInputTests: XCTestCase {
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
             if !webView.isLoading, (try? await webView.evaluateJavaScript("typeof e !== 'undefined'")) as? Bool == true { return webView }
-            try await Task.sleep(for: .milliseconds(20))
+            try await SafeSleep.sleep( .milliseconds(20))
         }
         XCTFail("Fixture failed to load")
         return webView
@@ -517,7 +517,7 @@ final class OrchestratorPageInputTests: XCTestCase {
         store.remove(node.id)
         let deadline = Date().addingTimeInterval(8)
         while activity.entries.last?.outcome != "Removed locally · queued for Orchestrator" && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(20))
+            try await SafeSleep.sleep( .milliseconds(20))
         }
         XCTAssertEqual(deliveries, 1)
         XCTAssertEqual(activity.entries.last?.outcome, "Removed locally · queued for Orchestrator")
@@ -538,7 +538,7 @@ final class OrchestratorPageInputTests: XCTestCase {
             <div data-testid="user-message">A different message</div>
             """, baseURL: nil)
         let deadline = Date().addingTimeInterval(5)
-        while webView.isLoading && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        while webView.isLoading && Date() < deadline { try await SafeSleep.sleep( .milliseconds(20)) }
         let confirmed = try await webView.evaluateJavaScript(OrchestratorComposer.confirmation(marker)) as? Bool
         XCTAssertEqual(confirmed, false)
     }
@@ -685,7 +685,7 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
-        XCTAssertTrue(strip.contains("FaceView(category: category, size: 64"))
+        XCTAssertTrue(strip.contains("FaceView(category: category, size: 56"))
         let face = try String(contentsOf: sources.deletingLastPathComponent().appendingPathComponent("Views/Shared/FaceView.swift"), encoding: .utf8)
         XCTAssertTrue(face.contains("CommandCentreMark(size: size)"))
         for source in [shell, strip] {

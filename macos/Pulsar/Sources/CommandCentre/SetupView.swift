@@ -177,22 +177,23 @@ struct SetupView: View {
     @ObservedObject var model: SetupModel
     @ObservedObject var store: AgentMapStore
     @ObservedObject var slack: SlackWebModel
-    @ObservedObject private var orchestrator = ChiefOfStaffWebModel.shared
-    @AppStorage("commandCentre.slackZoom") private var slackZoom = 0.85
     var openPulsarTeam: (() -> Void)? = nil
     var openSlack: (() -> Void)? = nil
     @State private var panel: OnboardingPanel?
     @State private var seatToReplace: SetupStatus.Seat?
     @State var installationOptionsExpanded = false
+    var setupOnly = false
     private var kokoro: KokoroModelManager { .shared }
 
     var body: some View {
         Form {
+            if !setupOnly {
             Section("Claude Code") { ClaudeConnectionView() }
             Section("Session launcher") { SessionLauncherSettings() }
             Section("You") { UserPhotoSection() }
             Section("Voice") { voiceStep }
             Section("Panels") { slackSection }
+            }
             Section("Setup") {
                 OnboardingView(setup: model, slack: slack, store: store,
                     openPulsarTeam: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } },
@@ -224,7 +225,7 @@ struct SetupView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background(DesignTokens.raised)
-        .pulsarText(.body)
+        .font(.system(size: 13))
         .tint(DesignTokens.accent)
         .task { await model.recheck(slack: slack) }
         .alert("Replace \(seatToReplace?.title ?? "seat")?", isPresented: Binding(
@@ -242,43 +243,9 @@ struct SetupView: View {
         }
     }
 
-    private var slackSection: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
-            HStack {
-                Text("Slack").pulsarText(.body)
-                Text(slack.signedIn ? "Signed in to Slack" + (slack.workspaceName.map { " · \($0)" } ?? "") : "Not signed in")
-                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
-                Spacer(minLength: DesignTokens.Space.sm)
-                Button(slack.signedIn ? "Sign out" : "Sign in") {
-                    if slack.signedIn { slack.signOut() } else { panel = .slack }
-                }
-                    .buttonStyle(GhostButtonStyle()).disabled(slack.signingOut)
-            }
-            HStack {
-                Text("Claude").pulsarText(.body)
-                Text(orchestrator.signedIn ? "Signed in to claude.ai" : "Not signed in")
-                    .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
-                Spacer(minLength: DesignTokens.Space.sm)
-                Button(orchestrator.signedIn ? "Sign out" : "Sign in") {
-                    if orchestrator.signedIn { orchestrator.signOut() } else { panel = .team }
-                }
-                    .buttonStyle(GhostButtonStyle()).disabled(orchestrator.signingOut)
-            }
-            HStack {
-                Text("Text size").pulsarText(.label)
-                Spacer(minLength: DesignTokens.Space.sm)
-                Picker("Text size", selection: $slackZoom) {
-                    Text("Smaller").tag(0.8)
-                    Text("Default").tag(0.85)
-                    Text("Larger").tag(1.0)
-                }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                .frame(width: DesignTokens.Layout.zoomPicker)
-            }
-        }
-        .padding(DesignTokens.Space.card)
-        .modifier(CardStyle())
-    }
+    private var slackSection: some View { ModulePanelSettings(slack: slack,
+        openPulsarTeam: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } },
+        openSlack: { if let openSlack { openSlack() } else { panel = .slack } }) }
 
     // MARK: Steps
 

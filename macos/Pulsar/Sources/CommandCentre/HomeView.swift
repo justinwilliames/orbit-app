@@ -43,7 +43,7 @@ struct HomeView: View {
                             Text("Not now (\(skipped.count))")
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(GhostButtonStyle())
                     .font(.system(size: DesignTokens.TypeSize.caption))
                     .accessibilityValue(showingSkipped ? "Expanded" : "Collapsed")
                     if showingSkipped {
@@ -115,7 +115,7 @@ struct HomeView: View {
                             HStack(spacing: DesignTokens.Space.xs) { Icon(.ban); Text("Not now") }
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(GhostButtonStyle())
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                     .padding(.vertical, DesignTokens.Space.xs)
                     .disabled(store.workingItemID != nil)

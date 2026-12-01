@@ -3,7 +3,7 @@ import SwiftUI
 struct AvatarShape: InsettableShape {
     var insetAmount: CGFloat = 0
     func path(in rect: CGRect) -> Path {
-        RoundedRectangle(cornerRadius: min(rect.width, rect.height) * 0.22, style: .continuous)
+        RoundedRectangle(cornerRadius: min(rect.width, rect.height) * DesignTokens.Layout.faceRadiusRatio, style: .continuous)
             .inset(by: insetAmount).path(in: rect)
     }
     func inset(by amount: CGFloat) -> AvatarShape {
@@ -15,7 +15,7 @@ struct FaceGeometry {
     let size: CGFloat
     var ringWidth: CGFloat { min(4, max(1.5, size * 0.08)) }
     var insetGap: CGFloat { min(4, max(1.5, size * 0.08)) }
-    var radius: CGFloat { size * 0.22 }
+    var radius: CGFloat { size * DesignTokens.Layout.faceRadiusRatio }
 }
 
 /// The same filled squircle, inset gap and proportional cast keyline at every size.

@@ -72,7 +72,7 @@ struct RosterView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("MEET THE TEAM")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .tracking(0.5)
                     .padding(.horizontal, 4)
 
@@ -86,7 +86,7 @@ struct RosterView: View {
                      + "sub-agents so you can tell the work apart. None is a real "
                      + "person.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
                     .padding(.bottom, 2)
@@ -111,7 +111,7 @@ struct RosterView: View {
                         .tracking(0.6)
                         .foregroundStyle(.primary)
                     Text("·")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(DesignTokens.textSecondary)
                     Text(member.role.uppercased())
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .tracking(0.8)
@@ -121,7 +121,7 @@ struct RosterView: View {
                 }
                 Text(member.blurb)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.textSecondary)
                     // Two lines, always: rows must stay the same height or the
                     // roster reads as ragged. The copy above is written to fit,
                     // and this stops a future edit silently pushing a row taller.
@@ -148,6 +148,6 @@ struct RosterView: View {
     /// the frame image is missing.
     @ViewBuilder
     private func portrait(_ member: CastMember) -> some View {
-        FaceView(category: member.id, size: 46)
+        FaceView(category: member.id, size: 56)
     }
 }

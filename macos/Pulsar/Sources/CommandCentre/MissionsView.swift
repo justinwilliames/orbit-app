@@ -46,7 +46,7 @@ struct MissionSettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Missions").font(.headline)
             TextField("History log", text: $asksLog)
-            Text("asks.json supplies the answer inbox. Markdown is read-only history.").font(.caption).foregroundStyle(.secondary)
+            Text("asks.json supplies the answer inbox. Markdown is read-only history.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Text("Outward approvals always require a preview and explicit confirmation.").font(.caption)
         }
     }
