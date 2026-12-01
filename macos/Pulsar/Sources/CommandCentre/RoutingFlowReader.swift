@@ -19,9 +19,9 @@ struct SessionSource: Hashable, Sendable {
         isRunning || lastActivityAt.map { (0..<600).contains(now.timeIntervalSince($0)) } == true
     }
 
+    /// A session needs only a title to be shown; its status line falls back to its activity.
     var isReadable: Bool {
         title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            && status?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     var excludedFromFlow: Bool { isRetired || isArchived || isTucked || isSuperseded || isScheduled }
@@ -223,8 +223,14 @@ actor RoutingFlowReader {
         let prefs = (json(app.appendingPathComponent("claude_desktop_config.json"))?["preferences"]
             as? [String: Any])?["epitaxyPrefs"] as? [String: Any] ?? [:]
         let scopes = prefs["dframe-group-scopes"] as? [String: Any] ?? [:]
+        // Session sync keeps a copy of each record in every account folder. Keep the copy with
+        // the newest activity, so a stale or older copy never hides a session that is working.
         var byID: [String: Record] = [:]
-        for record in all { byID[record.id] = record }
+        for record in all {
+            if let kept = byID[record.id],
+               (kept.lastActivityAt ?? .distantPast) >= (record.lastActivityAt ?? .distantPast) { continue }
+            byID[record.id] = record
+        }
         let resolver = Resolver(byID: byID)
         func section(_ record: Record) -> (label: String?, emoji: String?, color: String?) {
             let slot = scopes[record.scope] as? [String: Any] ?? [:]
@@ -257,12 +263,16 @@ actor RoutingFlowReader {
         let transcriptFiles = transcriptFiles()
         var sources: [String: SessionSource] = [:]
         for record in byID.values.sorted(by: { $0.id < $1.id }) {
-            guard !record.title.isEmpty, let status = record.status else { continue }
+            guard !record.title.isEmpty else { continue }
             let title = record.title
+            // The CLI transcript is the live signal: desktop records often lag by hours and
+            // many carry no status or running flag at all.
             let transcriptActivity = record.cliIDs.compactMap { cli in
                 transcriptFiles[cli].flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
             }.max()
             let activity = [record.lastActivityAt, transcriptActivity].compactMap { $0 }.max()
+            let recent = activity.map { Date().timeIntervalSince($0) < 600 } ?? false
+            let status = record.status ?? (record.isRunning || recent ? "Working" : "Idle")
             let group = section(record)
             sources[record.id] = SessionSource(id: record.id, title: title, section: group.label,
                                               sectionEmoji: group.emoji, sectionColor: group.color, isRetired: retired.contains(record.id),

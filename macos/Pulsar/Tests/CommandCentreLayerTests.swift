@@ -609,7 +609,7 @@ extension CommandCentreLayerTests {
         XCTAssertEqual(topology.targets.map(\.id), ["local_real"])
     }
 
-    func testExactIDsResolveNestedAndWorktreeRecordsWithReadableTitlesAndStatusOnly() async throws {
+    func testExactIDsResolveNestedAndWorktreeRecordsAndTitledRecordsWithoutStatus() async throws {
         let fixture = CommandCentreDiskFixture()
         defer { try? FileManager.default.removeItem(at: fixture.home) }
         try fixture.configure()
@@ -619,19 +619,22 @@ extension CommandCentreLayerTests {
         try FileManager.default.moveItem(at: fixture.home.appendingPathComponent(sessionRoot + "b/p/worktrees/branch/sessions/local_worktree.json"),
                                         to: fixture.home.appendingPathComponent(sessionRoot + "b/p/worktrees/branch/sessions/record.json"))
         try fixture.record("untitled", title: " ", values: ["isRunning": true])
-        try fixture.write(["sessionId": "local_no_status", "title": "Unreadable status", "lastActivityAt": Date().timeIntervalSince1970 * 1000],
+        try fixture.write(["sessionId": "local_no_status", "title": "No status yet", "lastActivityAt": Date().timeIntervalSince1970 * 1000],
                           to: "Library/Application Support/Claude/claude-code-sessions/a/o/local_no_status.json")
         try fixture.transcript("seat", lines: ["nested", "worktree", "untitled", "no_status"].flatMap {
             CommandCentreDiskFixture.send($0, to: "local_" + $0)
         })
         let snapshot = await RoutingFlowReader(home: fixture.home, minimumPollInterval: 0).read()
-        XCTAssertEqual(snapshot.targets.map(\.label), ["Nested review refresh", "Worktree SMS webhook"])
-        XCTAssertEqual(Set(snapshot.hops.compactMap(\.partyID)), ["local_nested", "local_worktree"])
+        // A titled, recently active record with no status still shows (its status falls back to
+        // "Working"); only the untitled one is hidden. This was the 1 Dec "empty map" bug.
+        XCTAssertEqual(snapshot.targets.map(\.label).sorted(), ["Nested review refresh", "No status yet", "Worktree SMS webhook"])
+        XCTAssertEqual(snapshot.sources["local_no_status"]?.status, "Working")
+        XCTAssertEqual(Set(snapshot.hops.compactMap(\.partyID)), ["local_nested", "local_worktree", "local_no_status"])
         // A metadata reader's fallback title/state must never create missing cards.
         let fallback = AgentNode(id: "local_no_status", title: "Untitled", depth: 0, role: .program, region: nil,
                                  state: .running, detail: "", openPRs: 0, lastActivityAt: 0, children: [])
         let topology = CommandCentreSessionTopology(snapshot: snapshot, metadata: AgentMapSnapshot(workloadNodes: [fallback]))
-        XCTAssertEqual(topology.targets.map(\.id), ["local_nested", "local_worktree"])
+        XCTAssertEqual(Set(topology.targets.map(\.id)), ["local_nested", "local_worktree", "local_no_status"])
     }
 
     func testAllScheduledRoutineRunsAreExcludedEvenWhenRunningOrRouted() async throws {
@@ -719,5 +722,57 @@ extension CommandCentreLayerTests {
         let current = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_CC_FIXTURE": "3x2"]))
         let legacy = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_MAP_FIXTURE": "3x2"]))
         XCTAssertEqual(current.requestNodes.map(\.id), legacy.requestNodes.map(\.id))
+    }
+}
+
+extension CommandCentreLayerTests {
+    /// The real 1 Dec case: records with no status or running flag, a stale lastActivityAt,
+    /// duplicated across two account folders, no routing hop, and a live transcript.
+    func testLiveTranscriptShowsSessionDespiteStaleDuplicatedRecords() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fm = FileManager.default
+        let claude = home.appendingPathComponent(".claude")
+        try fm.createDirectory(at: claude.appendingPathComponent("projects/p"), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["commandCentreSessionId": "local_seat", "chiefOfStaffSessionId": "local_team"])
+            .write(to: claude.appendingPathComponent("command-centre.json"))
+        let stale = (Date().timeIntervalSince1970 - 50_000) * 1000
+        func record(_ id: String, cli: String, title: String, activity: Double, scheduled: String? = nil) throws {
+            for account in ["acct-a/org-1", "acct-b/org-2"] {
+                let dir = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/\(account)")
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                var raw: [String: Any] = ["sessionId": id, "cliSessionId": cli, "title": title, "lastActivityAt": activity,
+                                          "spawnedFrom": ["sessionId": "local_team"]]
+                if let scheduled { raw["scheduledTaskId"] = scheduled }
+                try JSONSerialization.data(withJSONObject: raw).write(to: dir.appendingPathComponent(id + ".json"))
+            }
+        }
+        try record("local_live", cli: "cli-live", title: "Live task", activity: stale)
+        try record("local_quiet", cli: "cli-quiet", title: "Quiet task", activity: stale)
+        try record("local_routine", cli: "cli-routine", title: "Routine", activity: stale, scheduled: "nightly")
+        let projects = claude.appendingPathComponent("projects/p")
+        try Data("{}\n".utf8).write(to: projects.appendingPathComponent("cli-live.jsonl"))
+        try Data("{}\n".utf8).write(to: projects.appendingPathComponent("cli-routine.jsonl"))
+        try Data("{}\n".utf8).write(to: projects.appendingPathComponent("cli-quiet.jsonl"))
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: projects.appendingPathComponent("cli-quiet.jsonl").path)
+        let snapshot = await RoutingFlowReader(home: home, minimumPollInterval: 0).read()
+        XCTAssertEqual(snapshot.targets.map(\.id), ["local_live"], "live transcript counts once; stale and scheduled do not")
+        XCTAssertEqual(snapshot.targets.first?.status, "Working")
+    }
+}
+
+
+/// Opt-in, local only: runs the real reader over this Mac's own sessions and prints the active
+/// set (session ids only, no titles), to compare with recently written transcripts.
+final class LiveActiveSessionAudit: XCTestCase {
+    func testPrintActiveSessions() async throws {
+        guard ProcessInfo.processInfo.environment["PULSAR_LIVE_ACTIVE_AUDIT"] == "1" else {
+            throw XCTSkip("Set PULSAR_LIVE_ACTIVE_AUDIT=1 to audit this Mac's active sessions.")
+        }
+        let snapshot = await RoutingFlowReader(minimumPollInterval: 0).read()
+        let topology = CommandCentreSessionTopology(snapshot: snapshot, metadata: AgentMapSnapshot())
+        print("AUDIT targets:", snapshot.targets.map { String($0.id.suffix(8)) }.sorted())
+        print("AUDIT cards:", topology.targets.map { String($0.id.suffix(8)) }.sorted())
+        print("AUDIT satellites:", topology.children.values.flatMap { $0.map { String($0.id.suffix(8)) } }.sorted())
     }
 }
