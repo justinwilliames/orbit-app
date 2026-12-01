@@ -74,6 +74,46 @@ final class SessionLauncherTests: XCTestCase {
         try JSONDecoder().decode(SessionLaunchResult.self, from: Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/" + id + ".result.json")))
     }
 
+    func testRecoveryExitReceiptIsNotConsumedAsLaunchRequest() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        _ = try request(home)
+        let directory = home.appendingPathComponent(".claude/pulsar/session-requests")
+        let receipt = directory.appendingPathComponent("request-one.cli.log.exit.json")
+        let data = Data("{\"status\":0,\"at\":\"2026-12-01T10:00:00Z\"}".utf8)
+        try data.write(to: receipt)
+        let launcher = SessionLauncher(home: home, cli: cli)
+        await launcher.processPending(enabled: false)
+        XCTAssertEqual(try result(home).status, .queued)
+        XCTAssertEqual(try Data(contentsOf: receipt), data)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("request-one.cli.log.exit.result.json").path))
+        let queued = await launcher.queuedRequests()
+        XCTAssertEqual(queued.map(\.id), ["request-one"])
+    }
+
+    func testBypassModeAndMalformedProjectAllowlistRejectBeforeLaunching() async throws {
+        for mode in ["bypassPermissions", "--dangerously-skip-permissions"] {
+            let home = try home(), fake = FakeClaudeRunner()
+            let cli = try client(home, runner: fake)
+            let file = try request(home)
+            var value = try JSONDecoder().decode(SessionLaunchRequest.self, from: Data(contentsOf: file))
+            value.permissionMode = mode
+            try JSONEncoder().encode(value).write(to: file)
+            await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
+            XCTAssertEqual(try result(home).status, .rejected)
+            let calls = await fake.launches()
+            XCTAssertTrue(calls.isEmpty)
+        }
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        _ = try request(home)
+        try Data("{}".utf8).write(to: home.appendingPathComponent(".claude/pulsar-allow.json"))
+        await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
+        XCTAssertEqual(try result(home).status, .rejected)
+        let calls = await fake.launches()
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     func testRequestLaunchesSafeArgvWritesResultAuditAndImmediateLiveRow() async throws {
         let home = try home(), fake = FakeClaudeRunner(), live = LiveSessions(home: try self.home())
         let cli = try client(home, runner: fake)
@@ -90,10 +130,11 @@ final class SessionLauncherTests: XCTestCase {
         XCTAssertEqual(Array(args.prefix(9)), ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", "Repair launcher", "--permission-mode", "acceptEdits", "--session-id"])
         XCTAssertNotNil(UUID(uuidString: args[9]))
         XCTAssertEqual(args[10], "-w"); XCTAssertTrue(args[11].hasPrefix("repair-launcher-"))
-        XCTAssertEqual(Array(args.suffix(2)), ["--model", "sonnet"])
+        XCTAssertEqual(Array(args[12..<14]), ["--model", "sonnet"])
+        XCTAssertEqual(Array(args.suffix(4).prefix(3)), ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config"])
         let deliveries = await fake.calls.filter { $0.arguments.contains("--resume") }
         XCTAssertEqual(deliveries.count, 1)
-        XCTAssertEqual(deliveries.first?.arguments, ["-p", "--resume", printed, "--permission-mode", "acceptEdits", "--model", "sonnet", "--", "Repair the launcher and verify the result."])
+        XCTAssertEqual(deliveries.first?.arguments, ["-p", "--resume", printed, "--permission-mode", "acceptEdits"] + PermissionBridge.arguments(session: printed, name: "🛠 Repair launcher", cwd: home, home: home) + ["--model", "sonnet", "--", "Repair the launcher and verify the result."])
         let allCalls = await fake.calls
         XCTAssertFalse(allCalls.contains { $0.path.path == "/usr/bin/open" || $0.arguments.contains("--desktop") })
         for forbidden in ["--bg", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions"] { XCTAssertFalse(args.contains(forbidden)) }

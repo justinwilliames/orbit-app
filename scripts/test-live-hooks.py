@@ -2,6 +2,7 @@
 """Offline fixture contract for hook forwarding and Codex lifecycle. No speech."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -53,3 +54,26 @@ exit 7
     assert start["body"]["title"] == "Check the fixture build"
     assert start["body"]["session_id"] == "fixture-parent"
     print("Live hooks: 9 lifecycle routes, named worker start/stop, parent attribution and exit-code preservation passed (no speech).")
+
+# Manual installer/uninstaller must preserve foreign hooks, including the same basename.
+with tempfile.TemporaryDirectory(prefix="pulsar-hook-install-") as root:
+    root = Path(root)
+    installed = root / ".claude/skills/pulsar/scripts"
+    shutil.copytree(repo / "scripts", installed)
+    settings = root / ".claude/settings.json"
+    foreign = {event: [{"matcher": "", "hooks": [{"type": "command", "command": "/foreign/live-hook.sh"}]}]
+               for event in ["Notification", "PermissionRequest", "PostToolUse"]}
+    settings.write_text(json.dumps({"hooks": foreign}))
+    install_env = dict(os.environ, HOME=str(root), CLAUDE_SETTINGS=str(settings))
+    def run_installer(name):
+        subprocess.run(["bash", str(installed / name)], env=install_env, capture_output=True, check=True)
+    run_installer("install-hooks.sh")
+    first = json.loads(settings.read_text())
+    run_installer("install-hooks.sh")
+    assert first == json.loads(settings.read_text()), "Install must be idempotent"
+    for event in foreign:
+        commands = [h["command"] for group in first["hooks"][event] for h in group["hooks"]]
+        assert commands == ["/foreign/live-hook.sh", str(installed / "live-hook.sh")]
+    run_installer("uninstall-hooks.sh")
+    assert json.loads(settings.read_text()) == {"hooks": foreign}
+    print("Hook install/uninstall: permission notifications, immediate observation, post-tool clear and foreign ownership passed.")

@@ -14,6 +14,7 @@ struct SessionLaunchRequest: Codable, Sendable {
     var requested_by: String
     var mission: String? = nil
     var parent: String? = nil
+    var permissionMode: String? = nil
 }
 
 struct SessionLaunchResult: Codable, Equatable, Sendable {
@@ -96,8 +97,13 @@ actor SessionLauncher {
     }
     private func write<T: Encodable>(_ value: T, to url: URL) throws {
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(value).write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // Secure the inode before publishing it: the shell consumer validates mode
+        // on every read and can observe a write/chmod gap in an atomic Data write.
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".launch-" + UUID().uuidString + ".tmp")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try encoder.encode(value).write(to: temporary, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+        guard Darwin.rename(temporary.path, url.path) == 0 else { throw Invalid("Cannot publish launch acknowledgement.") }
     }
     private func read<T: Decodable>(_ type: T.Type, at url: URL) -> T? {
         guard let data = try? secureRead(url, limit: 4_194_304) else { return nil }
@@ -163,6 +169,9 @@ actor SessionLauncher {
         guard request.cwd.hasPrefix("/"), insideHome(cwd), FileManager.default.fileExists(atPath: cwd.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw Invalid("cwd must be an existing directory inside your home.")
         }
+        guard ["default", "acceptEdits", "plan"].contains(request.permissionMode ?? "acceptEdits") else {
+            throw Invalid("Permission mode must be default, acceptEdits or plan. Bypass permissions are not supported.")
+        }
         if let model = request.model, !Self.allowedModels.contains(model) { throw Invalid("Model is not in the allowed list.") }
         guard (request.brief == nil) != (request.briefPath == nil) else { throw Invalid("Supply exactly one of brief or briefPath.") }
         let brief: String
@@ -176,14 +185,32 @@ actor SessionLauncher {
         guard !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, brief.utf8.count <= 20_480 else { throw Invalid("Brief must be nonempty and at most 20 KB.") }
         return brief
     }
-    static func arguments(request: SessionLaunchRequest, sessionID: String) -> [String] {
-        var args = ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", SessionTitle.plain(request.title), "--permission-mode", "acceptEdits", "--session-id", sessionID]
+    static func arguments(request: SessionLaunchRequest, sessionID: String, allowedTools: [String] = []) -> [String] {
+        var args = ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", SessionTitle.plain(request.title)] + permissionArguments(request: request, allowedTools: allowedTools) + ["--session-id", sessionID]
         if request.worktree {
             let slug = SessionTitle.plain(request.title).lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
             args += ["-w", String(slug.prefix(48)) + "-" + sessionID.prefix(8)]
         }
         if let model = request.model { args += ["--model", model] }
         return args
+    }
+    static func permissionArguments(request: SessionLaunchRequest, allowedTools: [String]) -> [String] {
+        // validate() rejects unsupported modes before either CLI invocation.
+        ["--permission-mode", request.permissionMode ?? "acceptEdits"] + (allowedTools.isEmpty ? [] : ["--allowedTools"] + allowedTools)
+    }
+    private func projectAllowedTools(cwd: URL) throws -> [String] {
+        let file = cwd.appendingPathComponent(".claude/pulsar-allow.json")
+        var info = stat()
+        guard lstat(file.path, &info) == 0 else {
+            if errno == ENOENT { return [] }
+            throw Invalid("Cannot inspect pulsar-allow.json.")
+        }
+        struct Allowlist: Decodable { var allowedTools: [String] }
+        let rules = try JSONDecoder().decode(Allowlist.self, from: secureRead(file, limit: 65_536)).allowedTools
+        guard rules.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") && !$0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }) else {
+            throw Invalid("pulsar-allow.json must contain nonempty tool rules.")
+        }
+        return rules
     }
     static func printedID(_ output: String) -> String? {
         guard let json = (try? JSONSerialization.jsonObject(with: Data(output.utf8))) as? [String: Any],
@@ -218,7 +245,7 @@ actor SessionLauncher {
                 launches = saved
             }
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && $0.lastPathComponent != "launches.json" }
+                .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && !$0.lastPathComponent.hasSuffix(".cli.log.exit.json") && $0.lastPathComponent != "launches.json" }
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
             let fixedTime = now
             for file in files {
@@ -280,6 +307,7 @@ actor SessionLauncher {
                             guard insideHome(workingDirectory), FileManager.default.fileExists(atPath: workingDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
                                 throw Invalid("cwd changed or moved outside your home before launch.")
                             }
+                            let allowedTools = try projectAllowedTools(cwd: workingDirectory)
                             let sessionID = UUID().uuidString.lowercased()
                             // Persist an intent BEFORE spawning. A crash cannot cause the same request to start twice.
                             let intent = SessionLaunchResult(status: .launching, sessionId: sessionID,
@@ -290,7 +318,7 @@ actor SessionLauncher {
                                 mission: validated.mission == "new" ? id : validated.mission, parent: validated.parent)
                             launches.append(record); launches = try persistLaunches(launches)
                             attemptedLaunch = true
-                            let output = await cli.runner.run(executable: executable, arguments: Self.arguments(request: validated, sessionID: sessionID),
+                            let output = await cli.runner.run(executable: executable, arguments: Self.arguments(request: validated, sessionID: sessionID, allowedTools: allowedTools) + PermissionBridge.arguments(session: sessionID, name: validated.title, cwd: workingDirectory, home: home),
                                 cwd: workingDirectory, timeout: 60)
                             guard output.status == 0, let captured = Self.printedID(output.output) else {
                                 throw Invalid("READY seed failed or did not return a JSON session_id. Check Claude before retrying.")
@@ -330,7 +358,8 @@ actor SessionLauncher {
                                     break
                                 }
                             }
-                            var resume = ["-p", "--resume", captured, "--permission-mode", "acceptEdits"]
+                            var resume = ["-p", "--resume", captured] + Self.permissionArguments(request: validated, allowedTools: allowedTools)
+                                + PermissionBridge.arguments(session: captured, name: validated.title, cwd: resumeDirectory, home: home)
                             if let model = validated.model { resume += ["--model", model] }
                             let delivery = await cli.runner.start(executable: executable,
                                 arguments: resume + ["--", brief], cwd: resumeDirectory,
@@ -362,7 +391,7 @@ actor SessionLauncher {
 
     func queuedRequests() -> [SessionLaunchRequest] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && $0.lastPathComponent != "launches.json" }
+        return files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && !$0.lastPathComponent.hasSuffix(".cli.log.exit.json") && $0.lastPathComponent != "launches.json" }
             .compactMap { file in
                 let id = file.deletingPathExtension().lastPathComponent
                 guard let result = read(SessionLaunchResult.self, at: directory.appendingPathComponent(id + ".result.json")),

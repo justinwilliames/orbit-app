@@ -64,6 +64,8 @@ def matches(cmd, target_abs):
     if cmd == target_abs:
         return True
     name = os.path.basename(target_abs)
+    if name == "live-hook.sh":
+        return cmd.endswith("/skills/pulsar/scripts/live-hook.sh")
     return cmd.rstrip("/").endswith("/" + name) or cmd == name
 
 def strip_event(event, target_abs):

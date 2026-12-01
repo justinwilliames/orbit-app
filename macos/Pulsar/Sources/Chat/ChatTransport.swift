@@ -92,10 +92,12 @@ final class ChatProcessTransport: ChatTransport {
 }
 
 enum ChatWire {
-    static func arguments(resume: String?) -> [String] {
+    static func arguments(resume: String?, session: String = UUID().uuidString, cwd: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                    "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", "default"]
+                    "--include-partial-messages", "--permission-mode", "default"]
+        args += PermissionBridge.arguments(session: resume ?? session, name: "Orchestrator", cwd: cwd)
         if let resume { args += ["--resume", resume] }
+        else { args += ["--session-id", session] }
         return args
     }
     static func line(_ object: [String: Any]) throws -> Data {

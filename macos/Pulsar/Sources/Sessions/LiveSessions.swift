@@ -21,6 +21,24 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var droneCategory: String?
     var state: State = .idle
     var tool: String?
+    struct ToolCall: Codable, Hashable, Sendable {
+        var tool: String
+        var command: String?
+        init(tool: String, input: [String: Any] = [:]) {
+            self.tool = String(tool.prefix(200))
+            command = (input["command"] as? String ?? input["file_path"] as? String ?? input["path"] as? String).map { String($0.prefix(200)) }
+        }
+        var label: String { tool + (command.map { ": " + $0 } ?? "") }
+    }
+    // Retain only the bounded tool/command, never the full hook input.
+    var pendingToolCall: ToolCall? = nil
+    var permissionRequested: Bool? = nil
+    var desktopNeedsUser: Bool? = nil
+    var hasPendingAttention: Bool { permissionRequested == true || desktopNeedsUser == true }
+    var permissionClearedAt: Date? = nil
+    var waitingDetail: String {
+        pendingToolCall.map { $0.label } ?? (tool.map { $0 + ": " + status } ?? status)
+    }
     var status = "Ready"
     var startedAt: Date
     var lastActivityAt: Date
@@ -74,7 +92,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     static let liveWindow: TimeInterval = 600
 
     func isLive(at now: Date) -> Bool {
-        !isExcluded && !isArchived && (state != .ended || isRunning) && ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now)
+        !isExcluded && !isArchived && (state != .ended || isRunning) && (hasPendingAttention || ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now))
     }
 }
 
@@ -242,6 +260,8 @@ actor LiveSessions {
             sessions[key]?.state = .ended; sessions[key]?.isRunning = false
             sessions[key]?.recoveryEvidence = SessionRecoveryEvidence()
             sessions[key]?.recoveryEvidence?.intentionallyStopped = true
+            sessions[key]?.pendingToolCall = nil; sessions[key]?.permissionRequested = nil; sessions[key]?.desktopNeedsUser = nil
+            sessions[key]?.permissionClearedAt = Date(); sessions[key]?.status = "Done"
             signalAt[key] = Date()
         }
         await publish(now: Date())
@@ -563,6 +583,7 @@ actor LiveSessions {
                 row.parentId = launchParent.map { aliases[$0] ?? $0 } ?? record.parent
                 row.mission = record.cliIDs.compactMap { launchMissions[$0] }.first
                 row.isHeadless = false
+                row.desktopNeedsUser = false
                 row.cliSessionId = record.cliIDs.first
                 let orchestrator = config.chiefOfStaffSessionId.map { seat in
                     ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains(seat)
@@ -737,6 +758,16 @@ actor LiveSessions {
                     sessions[parent] = owner
                 }
             }
+            // Desktop attention remains authoritative over transcript tool activity, but
+            // an older desktop summary cannot undo a later clear hook.
+            for record in records where record.needsUser {
+                guard var row = sessions[record.id] else { continue }
+                if let cleared = row.permissionClearedAt, (record.lastActivityAt ?? .distantPast) <= cleared { continue }
+                row.state = .waiting_on_user
+                row.desktopNeedsUser = true
+                row.status = row.pendingToolCall.map { "Waiting on you · " + $0.label } ?? record.status ?? "Waiting on you"
+                sessions[record.id] = row
+            }
             for (id, var row) in sessions where signalAt[id] == nil && !recordStatuses.contains(id) {
                 row.status = row.isLive(at: now) ? "Working" : "Idle"
                 sessions[id] = row
@@ -748,7 +779,7 @@ actor LiveSessions {
                 existing.contains(path) && (sessions[tail.sessionID]?.isLive(at: now) == true || sessions[tail.sessionID]?.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince(tail.lastLiveAt) < tailRetention)
             }
             let recordIDs = Set(records.map(\.id))
-            sessions = sessions.filter { recordIDs.contains($0.key) || $0.value.isRunning || $0.value.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince($0.value.lastActivityAt) < 600 }
+            sessions = sessions.filter { recordIDs.contains($0.key) || $0.value.isRunning || $0.value.hasPendingAttention || $0.value.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince($0.value.lastActivityAt) < 600 }
             if sessions.count > 8192 {
                 sessions = Dictionary(uniqueKeysWithValues: sessions.values.sorted { $0.lastActivityAt > $1.lastActivityAt }.prefix(8192).map { ($0.id, $0) })
             }
@@ -902,6 +933,8 @@ actor LiveSessions {
         readTitle(raw, id: id)
         readAgentOwnership(raw, id: id)
         guard var row = sessions[id] else { return }
+        // A permission notification is authoritative until a lifecycle hook clears it.
+        guard row.permissionRequested != true else { return }
         // A line without its own timestamp (summaries, metadata) says nothing about WHEN the
         // session was active. Treating it as "now" made every recent transcript look live at
         // launch (1 Dec 2026: 558 historical sessions flooded the bar and pinned the CPU).
@@ -928,21 +961,22 @@ actor LiveSessions {
         if let category = raw["agent"] as? String, DroneRegistry.drones.contains(where: { $0.category == category }) { row.droneCategory = category }
         let blocks = message["content"] as? [[String: Any]] ?? []
         if type == "session_end" || type == "result" {
-            row.state = .ended; row.tool = nil
+            row.state = .ended; row.tool = nil; row.pendingToolCall = nil
         } else if role == "assistant" {
             let text = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
             if !text.isEmpty { assistantSentences[id] = SessionStatusSentence.make(tool: nil, assistant: text) }
             if let tool = blocks.last(where: { $0["type"] as? String == "tool_use" }) {
                 row.tool = tool["name"] as? String
+                row.pendingToolCall = row.tool.map { LiveSession.ToolCall(tool: $0, input: tool["input"] as? [String: Any] ?? [:]) }
                 row.state = row.tool == "AskUserQuestion" ? .waiting_on_user : .tool
                 row.status = SessionStatusSentence.make(tool: row.tool, input: tool["input"] as? [String: Any] ?? [:], assistant: assistantSentences[id] ?? "")
             } else {
-                row.tool = nil
+                row.tool = nil; row.pendingToolCall = nil
                 row.state = message["stop_reason"] as? String == "end_turn" ? .waiting_on_user : .thinking
                 if !text.isEmpty { row.status = SessionStatusSentence.make(tool: nil, assistant: text) }
             }
         } else {
-            row.state = .thinking; row.tool = nil; row.status = "Thinking"
+            row.state = .thinking; row.tool = nil; row.pendingToolCall = nil; row.status = "Thinking"
         }
         let description = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
         var evidence = castEvidence[id] ?? CastEvidence()
@@ -961,6 +995,7 @@ actor LiveSessions {
 
     /// Hook payloads are the same local JSON objects already used by lifecycle routes.
     func hook(_ event: String, body: [String: Any], now: Date = Date()) async {
+        if event == "Notification", body["notification_type"] as? String != "permission_prompt" { return }
         eventObservedAt = now
         let ref = body["session_ref"] as? String ?? body["session_id"] as? String ?? body["sessionId"] as? String
         // A known session takes the hook signal immediately; disk reconciliation is coalesced.
@@ -1008,17 +1043,25 @@ actor LiveSessions {
         if let description = body["description"] as? String ?? body["title"] as? String, !description.isEmpty, id != owner { row.title = String(description.prefix(160)) }
         row.droneCategory = category(for: row)
         if let parent = sessions[owner], id != owner { row.isExcluded = parent.isExcluded; row.isArchived = parent.isArchived }
+        if ["PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "SessionStart", "Stop", "SubagentStop", "SessionEnd", "CodexStop"].contains(event) {
+            row.pendingToolCall = nil; row.permissionRequested = nil; row.desktopNeedsUser = nil; row.permissionClearedAt = now
+        }
         switch event {
-        case "PermissionRequest": row.state = .waiting_on_user
-        case "Notification" where body["notification_type"] as? String == "permission_prompt": row.state = .waiting_on_user
-        case "Stop", "SubagentStop", "SessionEnd", "CodexStop": row.state = .ended; row.tool = nil
+        case "Notification", "PermissionRequest":
+            row.state = .waiting_on_user
+            row.permissionRequested = true
+            row.tool = row.pendingToolCall?.tool ?? row.tool
+            row.status = "Waiting on you" + (row.pendingToolCall.map { " · " + $0.label } ?? " · Permission requested")
+        case "Stop", "SubagentStop", "SessionEnd", "CodexStop": row.state = .ended; row.tool = nil; row.status = "Done"
         case "PreToolUse":
             row.tool = body["tool_name"] as? String
+            row.permissionRequested = nil
+            row.pendingToolCall = row.tool.map { LiveSession.ToolCall(tool: $0, input: body["tool_input"] as? [String: Any] ?? [:]) }
             row.state = row.tool == "AskUserQuestion" ? .waiting_on_user : .tool
             row.status = SessionStatusSentence.make(tool: row.tool, input: body["tool_input"] as? [String: Any] ?? [:], assistant: assistantSentences[id] ?? "")
         default:
             if row.state == .ended { row.startedAt = now }
-            row.state = .thinking; row.tool = nil
+            row.state = .thinking; row.tool = nil; row.status = "Thinking"
         }
         var recovery = row.recoveryEvidence ?? SessionRecoveryEvidence()
         recovery.hook(event, body: body, at: now)
@@ -1074,7 +1117,7 @@ actor LiveSessions {
         }
         expiry?.cancel(); expiry = nil
         let workingDeadlines = next.live.filter { $0.activity(now: now) == .working }.map { $0.lastActivityAt.addingTimeInterval(90) }
-        let liveDeadlines = next.live.filter { !$0.isRunning }.map { $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }
+        let liveDeadlines = next.live.filter { !$0.isRunning && !$0.hasPendingAttention }.map { $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }
         let tailDeadlines = tails.values.filter { sessions[$0.sessionID]?.isLive(at: now) != true && sessions[$0.sessionID]?.recoveryEvidence?.needsMonitoring != true }
             .map { $0.lastLiveAt.addingTimeInterval(tailRetention) }
         if let deadline = (workingDeadlines + liveDeadlines + tailDeadlines).min() {
@@ -1131,6 +1174,7 @@ final class LiveSessionStore: ObservableObject {
             for await next in stream {
                 guard !Task.isCancelled else { return }
                 snapshot = next; updatedAt = Date(); readerError = next.readerError
+                PermissionCenter.shared.observe(next)
                 if ProcessInfo.processInfo.environment["PULSAR_LIVE_LAYER_AUDIT"] == "1", let observed = next.eventObservedAt {
                     NSLog("[LiveLatency] event_to_ui_ms=%.1f", max(0, Date().timeIntervalSince(observed) * 1000))
                 }

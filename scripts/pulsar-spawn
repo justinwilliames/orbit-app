@@ -3,7 +3,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/runtime-python.sh"
-python3 - "$@" <<'PY'
+PULSAR_SPAWN_SCRIPT_DIR="$SCRIPT_DIR" python3 - "$@" <<'PY'
 import argparse
 import datetime
 import fcntl
@@ -38,15 +38,17 @@ def atomic(path, value):
             os.unlink(temporary)
 
 
-def read(path, default=None):
+def read(path, default=None, limit=None):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return default
     with os.fdopen(fd) as source:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o133:
             raise ValueError('Unsafe owner, type or permissions: ' + str(path))
+        if limit is not None and info.st_size > limit:
+            raise ValueError('File is too large: ' + str(path))
         return json.load(source)
 
 
@@ -115,6 +117,13 @@ def cli_path():
     return next((str(p) for p in candidates if p.is_file() and os.access(p, os.X_OK)), None)
 
 
+def permission_bridge(session_id, project):
+    config = {"mcpServers": {"pulsar_permissions": {
+        "command": str(Path(os.environ["PULSAR_SPAWN_SCRIPT_DIR"]) / "pulsar-permissions"),
+        "args": ["--session", session_id, "--name", name, "--cwd", str(project)]}}}
+    return ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config", json.dumps(config)]
+
+
 def offline_launch():
     global offline_owned
     # The app and this consumer share a lock, registry, cap, audit and acknowledgement.
@@ -160,7 +169,7 @@ def offline_launch():
         atomic(result_path, result)
         audit('launch_intent', result)
         argv = ['-p', 'Reply with exactly: READY', '--output-format', 'json',
-                '--name', name, '--permission-mode', 'acceptEdits', '--session-id', session_id]
+                '--name', name, '--session-id', session_id] + permission_args + permission_bridge(session_id, cwd)
         if args.worktree == 'yes':
             slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:48]
             argv += ['-w', slug + '-' + session_id[:8]]
@@ -214,7 +223,7 @@ def offline_launch():
                         if not Path(row['cwd']).is_absolute() or not resume_cwd.is_dir() or not resume_cwd.is_relative_to(home):
                             raise ValueError('Seed transcript cwd must be an existing directory inside your home')
                         break
-            resume = ['-p', '--resume', session_id, '--permission-mode', 'acceptEdits']
+            resume = ['-p', '--resume', session_id] + permission_args + permission_bridge(session_id, resume_cwd)
             if args.model:
                 resume += ['--model', args.model]
             child = subprocess.Popen([executable] + resume + ['--', brief],
@@ -241,11 +250,24 @@ try:
         parser.add_argument('--' + flag, required=True)
     parser.add_argument('--worktree', choices=['yes', 'no'], required=True)
     parser.add_argument('--model')
+    parser.add_argument('--permission-mode', choices=['default', 'acceptEdits', 'plan'], default='acceptEdits')
     args = parser.parse_args()
     home = Path(os.environ['HOME']).resolve()
     cwd = Path(args.cwd).resolve(strict=True)
     if not Path(args.cwd).is_absolute() or not cwd.is_dir() or not cwd.is_relative_to(home):
         raise ValueError('cwd must be an existing directory inside your home')
+    # Only project-authored rules; never infer permissions from a brief or tool name.
+    allow_path = cwd / '.claude/pulsar-allow.json'
+    missing_allowlist = object()
+    allowlist = read(allow_path, missing_allowlist, limit=65_536)
+    allowed_tools = allowlist.get('allowedTools') if isinstance(allowlist, dict) else None
+    if allowlist is not missing_allowlist and (not isinstance(allowed_tools, list) or
+            any(not isinstance(rule, str) or not rule.strip() or rule.startswith('-') or
+                any(ord(c) < 32 for c in rule) for rule in allowed_tools)):
+        raise ValueError('pulsar-allow.json must contain an allowedTools array of nonempty tool rules')
+    permission_args = ['--permission-mode', args.permission_mode]
+    if allowed_tools:
+        permission_args += ['--allowedTools'] + allowed_tools
     name = ' '.join(args.name.split())
     if not name or len(name) > 80 or any(unicodedata.category(c).startswith('C') or unicodedata.category(c) == 'So' for c in name):
         raise ValueError('Use a plain descriptive name of at most 80 characters')
@@ -269,7 +291,7 @@ try:
     request_id = str(uuid.uuid4())
     mission = request_id if args.mission == 'new' else args.mission
     request = dict(id=request_id, title=name, brief=brief, cwd=str(cwd), worktree=args.worktree == 'yes',
-                   requested_by=args.parent, mission=mission, parent=args.parent)
+                   requested_by=args.parent, mission=mission, parent=args.parent, permissionMode=args.permission_mode)
     if args.model:
         request['model'] = args.model
     result_path = queue / (request_id + '.result.json')

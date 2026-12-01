@@ -48,7 +48,34 @@ final class PulsarSpawnTests: XCTestCase {
             record.write_text(json.dumps(dict(sessionId='local_' + sid, cliSessionId=sid)))
         print(json.dumps(dict(session_id=sid, result="READY")))
         """
-        try script.write(to: fixture.cli, atomically: true, encoding: .utf8)
+        if resumeFails {
+            // An immediate-exit fixture must not wait for Python interpreter startup.
+            // Capture the real argv with shell builtins, then fail inside the launch grace.
+            try script.write(to: fixture.cli.appendingPathExtension("py"), atomically: true, encoding: .utf8)
+            let wrapper = #"""
+            #!/bin/bash
+            if [[ "${2:-}" == "--resume" ]]; then
+                exec 3>>"$HOME/argv.jsonl"
+                printf '[' >&3
+                separator=''
+                for argument in "$@"; do
+                    argument=${argument//\\/\\\\}
+                    argument=${argument//\"/\\\"}
+                    argument=${argument//$'\n'/\\n}
+                    argument=${argument//$'\r'/\\r}
+                    argument=${argument//$'\t'/\\t}
+                    printf '%s"%s"' "$separator" "$argument" >&3
+                    separator=','
+                done
+                printf ']\n' >&3
+                exit 1
+            fi
+            exec /usr/bin/python3 "$0.py" "$@"
+            """#
+            try wrapper.write(to: fixture.cli, atomically: true, encoding: .utf8)
+        } else {
+            try script.write(to: fixture.cli, atomically: true, encoding: .utf8)
+        }
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.cli.path)
         let open = home.appendingPathComponent("bin/open")
         try "#!/bin/sh\necho unexpected-open >> \"\(home.path)/open-calls\"\nexit 1\n".write(to: open, atomically: true, encoding: .utf8)
@@ -59,20 +86,28 @@ final class PulsarSpawnTests: XCTestCase {
         var process: Process
         var stdout: Pipe
         var stderr: Pipe
+        var trace: URL
         func finish() async throws -> (Int32, String, String) {
             // Drain both streams while the process runs; failures must not block on a full pipe.
             async let output = Task.detached { stdout.fileHandleForReading.readDataToEndOfFile() }.value
             async let error = Task.detached { stderr.fileHandleForReading.readDataToEndOfFile() }.value
-            let status = await Task.detached { process.waitUntilExit(); return process.terminationStatus }.value
-            return await (status, String(decoding: output, as: UTF8.self), String(decoding: error, as: UTF8.self))
+            let deadline = Date().addingTimeInterval(40)
+            while process.isRunning {
+                guard Date() < deadline else {
+                    process.terminate()
+                    throw NSError(domain: "PulsarSpawnFixtureTimeout", code: 1)
+                }
+                try await SafeSleep.sleep(.milliseconds(10))
+            }
+            return await (process.terminationStatus, String(decoding: output, as: UTF8.self), String(decoding: error, as: UTF8.self))
         }
     }
-    private func spawn(_ fixture: Fixture, healthUp: Bool = false, mission: String = "ask-routing", worktree: String = "yes") throws -> Running {
+    private func spawn(_ fixture: Fixture, healthUp: Bool = false, mission: String = "ask-routing", worktree: String = "yes", extraArguments: [String] = []) throws -> Running {
         let process = Process(), out = Pipe(), err = Pipe()
         process.executableURL = repo.appendingPathComponent("scripts/pulsar-spawn")
         process.arguments = ["--name", "Repair routing", "--mission", mission, "--cwd", fixture.home.path,
                              "--worktree", worktree, "--brief-file", fixture.home.appendingPathComponent("brief.txt").path,
-                             "--parent", "parent-session", "--model", "sonnet"]
+                             "--parent", "parent-session", "--model", "sonnet"] + extraArguments
         var env = ProcessInfo.processInfo.environment
         env["HOME"] = fixture.home.path
         env["PULSAR_CLAUDE"] = fixture.cli.path
@@ -80,12 +115,13 @@ final class PulsarSpawnTests: XCTestCase {
         env["PULSAR_HEALTH_URL"] = "http://127.0.0.1:1/health"
         if healthUp { env["PYTHONPATH"] = fixture.home.path }
         process.environment = env
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = out; process.standardError = err
         try process.run()
         try out.fileHandleForWriting.close()
         try err.fileHandleForWriting.close()
         addTeardownBlock { if process.isRunning { process.terminate() } }
-        return Running(process: process, stdout: out, stderr: err)
+        return Running(process: process, stdout: out, stderr: err, trace: fixture.home.appendingPathComponent("argv.jsonl"))
     }
     private func json(_ url: URL) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
@@ -94,7 +130,18 @@ final class PulsarSpawnTests: XCTestCase {
         let (status, out, err) = try await running.finish()
         XCTAssertEqual(status, 0, err)
         XCTAssertEqual(out.split(separator: "\n").count, 1, out)
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any])
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any])
+        if reply["route"] as? String == "headless" {
+            // Launch acknowledgement can precede the detached fake CLI's startup.
+            // Wait for its trace before assertions inspect both argv vectors.
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                let lines = (try? String(contentsOf: running.trace, encoding: .utf8))?.split(separator: "\n") ?? []
+                if lines.count >= 2 { break }
+                try await SafeSleep.sleep(.milliseconds(10))
+            }
+        }
+        return reply
     }
     private func calls(_ fixture: Fixture) throws -> [[String]] {
         try String(contentsOf: fixture.home.appendingPathComponent("argv.jsonl"), encoding: .utf8)
@@ -115,7 +162,7 @@ final class PulsarSpawnTests: XCTestCase {
     }
     private func requestURL(_ fixture: Fixture) throws -> URL? {
         try FileManager.default.contentsOfDirectory(at: fixture.queue, includingPropertiesForKeys: nil)
-            .first { $0.pathExtension == "json" && $0.lastPathComponent != "launches.json" && !$0.lastPathComponent.hasSuffix(".result.json") }
+            .first { $0.pathExtension == "json" && $0.lastPathComponent != "launches.json" && !$0.lastPathComponent.hasSuffix(".result.json") && !$0.lastPathComponent.hasSuffix(".cli.log.exit.json") }
     }
     private func verify(_ fixture: Fixture, reply: [String: Any], route: String) throws {
         XCTAssertEqual(reply["route"] as? String, route)
@@ -138,7 +185,10 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertEqual(record.parent, "parent-session")
         for call in try calls(fixture) {
             XCTAssertFalse(call.contains("--bg"))
-            XCTAssertTrue(call.contains("acceptEdits"))
+            let mode = try XCTUnwrap(call.firstIndex(of: "--permission-mode"))
+            XCTAssertEqual(call[mode + 1], "acceptEdits")
+            XCTAssertFalse(call.contains("bypassPermissions"))
+            XCTAssertFalse(call.contains("--dangerously-skip-permissions"))
             XCTAssertFalse(call.contains("--desktop"))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent("open-calls").path))
@@ -161,6 +211,77 @@ final class PulsarSpawnTests: XCTestCase {
         XCTFail("Named session missing within two seconds of transcript")
         return await live.snapshot()
     }
+    func testPermissionModeAndProjectAllowlistReachBothConsumersAndBothCLIInvocations() async throws {
+        for appUp in [false, true] {
+            for mode in ["default", "acceptEdits", "plan"] {
+                let fixture = try fixture()
+                let allow = fixture.home.appendingPathComponent(".claude/pulsar-allow.json")
+                let rules = ["Bash(scripts/*)", "Read(Sources/*)"]
+                try JSONSerialization.data(withJSONObject: ["allowedTools": rules]).write(to: allow)
+                if appUp {
+                    try """
+                    import urllib.request
+                    class Health:
+                        status = 200
+                        def __enter__(self): return self
+                        def __exit__(self, *args): pass
+                    urllib.request.OpenerDirector.open = lambda *args, **kwargs: Health()
+                    """.write(to: fixture.home.appendingPathComponent("sitecustomize.py"), atomically: true, encoding: .utf8)
+                }
+                let running = try spawn(fixture, healthUp: appUp, extraArguments: ["--permission-mode", mode])
+                if appUp {
+                    for _ in 0..<200 {
+                        if FileManager.default.fileExists(atPath: fixture.queue.path), try requestURL(fixture) != nil { break }
+                        try await SafeSleep.sleep(.milliseconds(10))
+                    }
+                    let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: fixture.home, path: fixture.cli.deletingLastPathComponent().path))
+                    await SessionLauncher(home: fixture.home, cli: cli).processPending(enabled: true)
+                }
+                _ = try await response(running)
+                let calls = try calls(fixture)
+                XCTAssertEqual(calls.count, 2)
+                for call in calls {
+                    let handler = try XCTUnwrap(call.firstIndex(of: "--permission-prompt-tool"))
+                    XCTAssertEqual(call[handler + 1], "mcp__pulsar_permissions__approve")
+                    let configIndex = try XCTUnwrap(call.firstIndex(of: "--mcp-config"))
+                    let config = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(call[configIndex + 1].utf8)) as? [String: Any])
+                    let servers = try XCTUnwrap(config["mcpServers"] as? [String: [String: Any]])
+                    XCTAssertEqual(Set(servers.keys), ["pulsar_permissions"])
+                    let server = try XCTUnwrap(servers["pulsar_permissions"])
+                    XCTAssertTrue((server["command"] as? String)?.hasSuffix("/scripts/pulsar-permissions") == true)
+                    let context = try XCTUnwrap(server["args"] as? [String])
+                    XCTAssertEqual(context.first, "--session")
+                    XCTAssertEqual(URL(fileURLWithPath: try XCTUnwrap(context.last)).resolvingSymlinksInPath(), fixture.home.resolvingSymlinksInPath())
+                    let index = try XCTUnwrap(call.firstIndex(of: "--permission-mode"))
+                    XCTAssertEqual(call[index + 1], mode)
+                    let toolsIndex = try XCTUnwrap(call.firstIndex(of: "--allowedTools"))
+                    XCTAssertEqual(Array(call[(toolsIndex + 1)...].prefix(rules.count)), rules)
+                    XCTAssertFalse(call.contains("bypassPermissions"))
+                    XCTAssertFalse(call.contains("--dangerously-skip-permissions"))
+                }
+                let savedRequest = try XCTUnwrap(requestURL(fixture))
+                let request = try json(savedRequest)
+                XCTAssertEqual(request["permissionMode"] as? String, mode,
+                    "appUp=\(appUp), request=\(savedRequest.lastPathComponent), contents=\(request)")
+            }
+        }
+    }
+    func testBypassAndMalformedAllowlistAreRejectedWithoutAnyCLITurn() async throws {
+        for arguments in [["--permission-mode", "bypassPermissions"], ["--dangerously-skip-permissions"]] {
+            let fixture = try fixture()
+            let (status, _, error) = try await spawn(fixture, extraArguments: arguments).finish()
+            XCTAssertNotEqual(status, 0)
+            XCTAssertFalse(error.isEmpty)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent("argv.jsonl").path))
+        }
+        for content in ["{}", "{\"allowedTools\":[1]}", "{\"allowedTools\":[\"--dangerously-skip-permissions\"]}"] {
+            let fixture = try fixture()
+            try Data(content.utf8).write(to: fixture.home.appendingPathComponent(".claude/pulsar-allow.json"))
+            let (status, _, _) = try await spawn(fixture).finish()
+            XCTAssertNotEqual(status, 0)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent("argv.jsonl").path))
+        }
+    }
     func testAppDownSeedsThenResumesWithoutOpenAndLinksMissionParent() async throws {
         let fixture = try fixture()
         let live = LiveSessions(home: fixture.home)
@@ -176,6 +297,7 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertFalse(calls[0].contains { $0.contains("Repair routing.") })
         XCTAssertTrue(calls[1].last?.contains("Repair routing.") == true)
         XCTAssertFalse(calls.flatMap { $0 }.contains("-w"))
+        XCTAssertFalse(calls.flatMap { $0 }.contains("--allowedTools"), "No project file means no extra allow rules")
         let sid = try XCTUnwrap(reply["session_id"] as? String)
         let snapshot = try await waitForLive(live, id: sid, transcript: try XCTUnwrap(reply["transcript"] as? String))
         let row = try XCTUnwrap(snapshot.live.first { $0.cliSessionId == sid })
@@ -312,11 +434,17 @@ final class PulsarSpawnTests: XCTestCase {
         let claude = fixture.home.appendingPathComponent(".claude")
         let payload = repo.appendingPathComponent("macos/Pulsar/Sources/Resources/claude-integration")
         let settings = claude.appendingPathComponent("settings.json")
-        let foreign: [String: Any] = ["hooks": ["PreToolUse": [["matcher": "Agent", "hooks": [["type": "command", "command": "/foreign/hint.sh"]]]]]]
+        let foreign: [String: Any] = ["hooks": [
+            "PreToolUse": [["matcher": "Agent", "hooks": [["type": "command", "command": "/foreign/hint.sh"]]]],
+            "Notification": [["matcher": "permission_prompt", "hooks": [["type": "command", "command": "/foreign/live-hook.sh"]]]],
+            "PermissionRequest": [["matcher": "Bash", "hooks": [["type": "command", "command": "/foreign/live-hook.sh"]]]],
+            "PostToolUse": [["matcher": "Bash", "hooks": [["type": "command", "command": "/foreign/live-hook.sh"]]]]] ]
         var prior = foreign
-        prior["hooks"] = ["PreToolUse": [["matcher": "Agent", "hooks": [
+        var priorHooks = try XCTUnwrap(foreign["hooks"] as? [String: Any])
+        priorHooks["PreToolUse"] = [["matcher": "Agent", "hooks": [
             ["type": "command", "command": "/foreign/hint.sh"],
-            ["type": "command", "command": claude.appendingPathComponent("skills/pulsar/scripts/spawn-routing-hint.sh").path]]]]]
+            ["type": "command", "command": claude.appendingPathComponent("skills/pulsar/scripts/spawn-routing-hint.sh").path]]]]
+        prior["hooks"] = priorHooks
         try JSONSerialization.data(withJSONObject: prior).write(to: settings)
         let retired = claude.appendingPathComponent("skills/pulsar/scripts/spawn-routing-hint.sh")
         try FileManager.default.createDirectory(at: retired.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -334,6 +462,11 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertEqual(groups.count, 2, "Keep the foreign Agent hook and Pulsar's live activity hook")
         let commands = groups.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
         XCTAssertEqual(Set(commands), ["/foreign/hint.sh", claude.appendingPathComponent("skills/pulsar/scripts/live-hook.sh").path])
+        for event in ["Notification", "PermissionRequest", "PostToolUse"] {
+            let groups = try XCTUnwrap(hooks[event] as? [[String: Any]])
+            let commands = groups.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
+            XCTAssertEqual(commands, ["/foreign/live-hook.sh", claude.appendingPathComponent("skills/pulsar/scripts/live-hook.sh").path])
+        }
         try installer.uninstall()
         XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar-spawn").path))
         XCTAssertEqual(try json(settings)["hooks"] as? NSDictionary, foreign["hooks"] as? NSDictionary)

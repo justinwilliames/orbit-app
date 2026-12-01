@@ -365,11 +365,12 @@ final class UISnapshotHarness: XCTestCase {
             dispose(chat)
         }
         inbox.installUISnapshot(InboxSnapshot(asks: asks))
-        NativeChatModel.shared.installUISnapshot([
-            ChatEntry(kind: .user, text: "Review the sample plan."),
-            ChatEntry(kind: .permission, text: "Read sample folder", detail: "Read-only access to the sample workspace",
-                permission: ChatPermission(requestID: "fixture-permission", input: Data("{}".utf8)))
+        NativeChatModel.shared.installUISnapshot([ChatEntry(kind: .user, text: "Review the sample plan.")])
+        PermissionCenter.shared.installUISnapshot([
+            PermissionPrompt(id: "fixture-permission", session: "fixture-0", name: "Sample permission request",
+                tool: "Read", command: "/sample/workspace", project: "/sample", input: Data("{}".utf8), hosted: true)
         ])
+        defer { PermissionCenter.shared.installUISnapshot([]) }
         let permission = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
             initialTab: .chief), size: size, titled: true)
         try await capture(permission, surface: "orchestrator-permission-waiting", size: size, fixture: "permission awaiting Allow once or Deny; no transport")

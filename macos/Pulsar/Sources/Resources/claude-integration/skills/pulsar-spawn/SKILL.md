@@ -16,6 +16,24 @@ Run the installed canonical script:
   --brief-file "/absolute/brief.txt" --parent "<your spawning session id>"
 ```
 
+Every seed and resume uses `--permission-mode acceptEdits` by default. Choose
+`--permission-mode default|acceptEdits|plan` when needed. `bypassPermissions` and
+`--dangerously-skip-permissions` are rejected; never use them.
+
+The target cwd may contain `.claude/pulsar-allow.json`:
+
+```json
+{"allowedTools": ["Bash(scripts/*)"]}
+```
+
+Both seed and resume pass exactly those project-authored rules as `--allowedTools`.
+The file must be a regular file owned by the current user, at most 64 KB, mode
+0644 or stricter, with an `allowedTools` array of nonempty strings. No file means
+no extra rules. Never invent broad allow rules or create/change this file to
+avoid a prompt. `acceptEdits` can still require approval for Bash. A permission
+wait appears as Waiting on you in Pulsar with the tool and command; use Open
+session to review it in Claude. Pulsar never approves a tool call for the user.
+
 `--model` is optional. Use a plain title of at most 80 characters, a UTF-8 brief
 of at most 20 KB and a working directory inside the user's home. Parent is the
 spawning SESSION id, never a shell PID or shell parent. Omit model for CLI default.

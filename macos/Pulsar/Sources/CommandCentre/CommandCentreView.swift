@@ -4,6 +4,7 @@ import SwiftUI
 struct CommandCentreView: View {
     enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Missions", commandCentre = "Command Centre" }
 
+    @ObservedObject private var permissions = PermissionCenter.shared
     @ObservedObject private var inbox = AnswerInbox.shared
     @State private var initialLandingChosen = false
     @ObservedObject private var headlessLogs = HeadlessSessionLogs.shared
@@ -163,7 +164,7 @@ struct CommandCentreView: View {
             // fixedSize: the toolbar host sizes items from their intrinsic width, which collapses
             // for flexible SwiftUI content and clipped the tabs.
             navigation: AnyView(SegmentedNav(selection: $selection.tab, items: [
-                (.chief, "Orchestrator", 0), (.programs, "Missions", inbox.unavailable ? -1 : inbox.snapshot.needsYou.count), (.commandCentre, "Command Centre", 0)
+                (.chief, "Orchestrator", 0), (.programs, "Missions", inbox.unavailable ? -1 : inbox.snapshot.attentionCount(liveSessions.snapshot) + permissions.unrepresentedCount(in: liveSessions.snapshot)), (.commandCentre, "Command Centre", 0)
             ]).fixedSize()), trailing: AnyView(headerControls.fixedSize())))
         .background {
             Group {

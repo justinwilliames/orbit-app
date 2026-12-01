@@ -91,18 +91,6 @@ struct NativeChatView: View {
                 }.buttonStyle(.plain)
                 if expanded.contains(entry.id) { Text(entry.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled) }
             }
-        case .permission:
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Permission · " + entry.text).font(.system(size: 12, weight: .medium))
-                Text(entry.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                if let prompt = entry.permission {
-                    HStack {
-                        Button("Allow once") { model.answer(prompt.requestID, allow: true) }
-                        Button("Deny") { model.answer(prompt.requestID, allow: false) }
-                        Text("Defaults to Deny after 60 seconds").font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
-                }
-            }.padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
         case .artifact:
             Button { artifact = entry.url } label: {
                 Label(entry.text, systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading).padding(8)
@@ -306,7 +294,8 @@ struct OrchestratorChatSlot: View {
     @AppStorage(NativeChatSettings.key) private var enabled = NativeChatSettings.defaultEnabled
     @ObservedObject private var native = NativeChatModel.shared
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            PermissionCards()
             if enabled {
                 ClaudeConnectionGate(feature: .commandCentre) { NativeChatView(model: native) }
             } else { ChiefOfStaffPanel(model: .shared) }
