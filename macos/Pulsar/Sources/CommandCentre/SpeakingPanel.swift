@@ -10,11 +10,12 @@ struct SpeakingPanel: View {
     @State private var lingering = false
     @State private var lastText = ""
     @State private var lastCategory = "pulsar"
-    @State private var hideTask: Task<Void, Never>?
+    /// Bumped on every speaking change; a pending hide only runs if it is still current.
+    @State private var hideGeneration = 0
 
     static let width: CGFloat = 380
     /// How long the panel stays after a line ends before it slides back.
-    static let linger: Duration = .seconds(2.5)
+    static let linger: TimeInterval = 2.5
 
     private var isSpeaking: Bool { viewModel.playback.isPlaying }
     private var visible: Bool { isSpeaking || lingering }
@@ -53,12 +54,15 @@ struct SpeakingPanel: View {
             if new != nil { lastCategory = viewModel.playback.currentAgentCategory ?? "pulsar" }
         }
         .onChange(of: isSpeaking) { _, speaking in
-            hideTask?.cancel()
+            // A main-queue timer, not a Task: a Task.sleep here aborted the app with
+            // swift_task_dealloc ("freed pointer was not the last allocation") once the
+            // panel was preloaded at launch.
+            hideGeneration += 1
             if speaking { lingering = false; return }
             lingering = true
-            hideTask = Task { @MainActor in
-                try? await Task.sleep(for: Self.linger)
-                if !Task.isCancelled { lingering = false }
+            let generation = hideGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.linger) {
+                if hideGeneration == generation { lingering = false }
             }
         }
     }
