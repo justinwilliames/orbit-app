@@ -162,6 +162,7 @@ final class ModuleWorkspaceView: NSView {
     private(set) var modules: [ModuleID: ModuleFrameView] = [:]
     private(set) var columnFrames: [CGRect] = []
     private var dividers: [ModuleDividerView] = []
+    private(set) var emptyColumns: [ModuleEmptyColumnView] = []
     private let preview = ModuleDropPreview()
     private var lastExpanded: ModuleID?
     private var keyMonitor: Any?
@@ -177,6 +178,11 @@ final class ModuleWorkspaceView: NSView {
             let visibility = ModuleVisibility()
             let module = ModuleFrameView(id: id, visibility: visibility, content: content(id, visibility), store: store)
             modules[id] = module; addSubview(module)
+        }
+        for _ in 0..<3 {
+            let placeholder = ModuleEmptyColumnView(store: store)
+            placeholder.isHidden = true
+            emptyColumns.append(placeholder); addSubview(placeholder)
         }
         preview.isHidden = true; addSubview(preview)
         registerForDraggedTypes([Self.dragType])
@@ -244,6 +250,19 @@ final class ModuleWorkspaceView: NSView {
                         module.animator().frame = destination
                     }
                 } else if module.frame != destination { module.frame = destination }
+            }
+        }
+        for (index, placeholder) in emptyColumns.enumerated() {
+            let ids = store.layout.columns[index]
+            let visible = ids.filter { !store.layout.hidden.contains($0) }
+            let noOpenContent = visible.allSatisfy { store.layout.collapsed.contains($0) }
+            placeholder.isHidden = store.expanded != nil || !noOpenContent
+            if !placeholder.isHidden {
+                let column = geometry.columns[index]
+                let top = visible.compactMap { geometry.modules[$0]?.maxY }.max().map { $0 + Self.gutter } ?? column.minY
+                let frame = CGRect(x: column.minX, y: top, width: column.width, height: max(0, column.maxY - top))
+                if placeholder.frame != frame { placeholder.frame = frame }
+                placeholder.update(ids, collapsed: !visible.isEmpty)
             }
         }
         rebuildDividers(geometry.modules)
@@ -329,6 +348,56 @@ final class ModuleWorkspaceView: NSView {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { store.expand(nil) } else { super.keyDown(with: event) }
     }
+}
+
+/// A deliberately hidden or vacated column always explains how to fill it again.
+@MainActor
+final class ModuleEmptyColumnView: NSView {
+    private let store: ModuleLayoutStore
+    private var ids: [ModuleID]?
+    private var collapsed = false
+    private var rows: [NSView] = []
+    override var isFlipped: Bool { true }
+    init(store: ModuleLayoutStore) {
+        self.store = store
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func layout() {
+        super.layout()
+        let sizes = rows.map { $0.intrinsicContentSize }
+        let height = sizes.reduce(0) { $0 + max(22, $1.height) } + CGFloat(max(0, rows.count - 1)) * 12
+        var y = max(12, (bounds.height - height) / 2)
+        for (row, ideal) in zip(rows, sizes) {
+            let width = min(max(0, bounds.width - 24), max(0, ideal.width))
+            let frame = CGRect(x: (bounds.width - width) / 2, y: y, width: width, height: max(22, ideal.height))
+            if row.frame != frame { row.frame = frame }
+            y += frame.height + 12
+        }
+    }
+    private func append(_ row: NSView) { rows.append(row); addSubview(row) }
+    func update(_ ids: [ModuleID], collapsed: Bool) {
+        guard self.ids != ids || self.collapsed != collapsed else { return }
+        self.ids = ids; self.collapsed = collapsed
+        needsLayout = true
+        rows.forEach { $0.removeFromSuperview() }; rows = []
+        let label = NSTextField(labelWithString: ids.isEmpty ? "No modules in this column" : collapsed ? "Collapsed or hidden modules" : "Hidden modules")
+        label.alignment = .center; label.textColor = .secondaryLabelColor
+        append(label)
+        if ids.isEmpty {
+            append(NSButton(title: "Restore Default layout", target: self, action: #selector(restoreDefault)))
+        } else {
+            for id in ids {
+                let button = NSButton(title: "Restore " + id.title, target: self, action: #selector(restoreModule(_:)))
+                button.identifier = NSUserInterfaceItemIdentifier(id.rawValue)
+                append(button)
+            }
+        }
+    }
+    @objc private func restoreModule(_ sender: NSButton) {
+        if let id = sender.identifier.flatMap({ ModuleID(rawValue: $0.rawValue) }) { store.reveal(id) }
+    }
+    @objc private func restoreDefault() { store.apply(.default) }
 }
 
 final class ModuleDropPreview: NSView {

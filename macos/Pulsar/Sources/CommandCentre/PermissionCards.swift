@@ -10,7 +10,11 @@ struct PermissionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(prompt.name).font(.headline).fixedSize(horizontal: false, vertical: true)
-            WaitingOnYou()
+            if prompt.state == "timeout" {
+                Label("Permission expired", systemImage: "clock.badge.exclamationmark").font(.subheadline.bold())
+                Text("No access was granted. Ask the session to request permission again.")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+            } else if prompt.state == "waiting" { WaitingOnYou() }
             Text("Session: " + prompt.session).font(.caption).textSelection(.enabled)
             Text("Account: " + (account ?? "Unknown — account not recorded")).font(.caption)
             Text("Operation: " + prompt.tool).font(.caption.bold())
@@ -21,7 +25,7 @@ struct PermissionCard: View {
             if prompt.command.isEmpty, let input = String(data: prompt.input, encoding: .utf8), !input.isEmpty {
                 Text(input).font(.caption.monospaced()).textSelection(.enabled)
             }
-            if prompt.hosted {
+            if prompt.hosted && prompt.state == "waiting" {
                 HStack(spacing: 12) {
                     Button("Allow once") { center.userClicked(prompt.id, choice: .once) }
                         .buttonStyle(PrimaryButtonStyle()).disabled(prompt.canAllowOnce == false)

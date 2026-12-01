@@ -16,7 +16,7 @@ struct AgentBar: View {
     @ObservedObject private var inbox = AnswerInbox.shared
     @ObservedObject private var recovery = StallRecoveryService.shared
     @ObservedObject private var talk = VoiceChatService.shared.talk
-    @ObservedObject private var meeting = MeetingAutoMute.shared
+    @ObservedObject var meeting = MeetingAutoMute.shared
     @ObservedObject private var connection = ClaudeConnection.shared
     @AppStorage("agentBar.expanded") private var expanded = true
     @AppStorage("agentBar.width") private var width = 300.0

@@ -20,13 +20,15 @@ struct CommandCentreView: View {
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
     @State private var onboardingPanel: OnboardingPanel?
     @State private var checked = false
+    private let meeting: MeetingAutoMute
     private let initialTab: Tab?
     private let inboxAskID: String?
     private let inboxShowCompleted: Bool
 
     init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
          viewModel: DashboardViewModel, initialTab: Tab? = nil, presentation: WorkloadPresentation? = nil,
-         inboxAskID: String? = nil, inboxShowCompleted: Bool = false) {
+         inboxAskID: String? = nil, inboxShowCompleted: Bool = false, meeting: MeetingAutoMute = .shared) {
+        self.meeting = meeting
         self.inboxAskID = inboxAskID; self.inboxShowCompleted = inboxShowCompleted
         self.store = store; self.slack = slack; self.setup = setup; self.viewModel = viewModel; self.initialTab = initialTab
     }
@@ -125,7 +127,7 @@ struct CommandCentreView: View {
             if waiting || AnswerInbox.shared.snapshot.waiting(local: node.id, cli: node.cliIds.first) { revealWaiting() }
             else { SessionLink.open(node) }
         })
-        case .cast: CastTranscriptModule(viewModel: viewModel)
+        case .cast: CastTranscriptModule(viewModel: viewModel, meeting: meeting)
         case .systemHealth: SystemHealthView(embedded: true)
         }
     }
@@ -151,9 +153,10 @@ struct CommandCentreView: View {
 
 struct CastTranscriptModule: View {
     let viewModel: DashboardViewModel
+    var meeting: MeetingAutoMute = .shared
     var body: some View {
         ScrollView {
-            AgentBar(viewModel: viewModel, sessions: .shared, embedded: true)
+            AgentBar(viewModel: viewModel, sessions: .shared, embedded: true, meeting: meeting)
                 .frame(minHeight: 640)
         }.frame(minHeight: 0, maxHeight: .infinity).clipped()
     }

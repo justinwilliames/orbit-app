@@ -187,6 +187,35 @@ final class ModuleSystemTests: XCTestCase {
         for _ in 0..<20 { workspace.refresh() }
         XCTAssertEqual(store.layout, original); XCTAssertEqual(workspace.modules.mapValues(\.frame), frames)
     }
+    func testEveryEmptyColumnExplainsHiddenModulesAndRestoresRetainedChat() throws {
+        let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
+        let (window, workspace) = workspace(store); defer { window.contentView = nil }
+        let chat = try XCTUnwrap(workspace.modules[.chat])
+        store.hide(.chat); store.toggleCollapse(.cast)
+        let placeholder = workspace.emptyColumns[1]
+        XCTAssertFalse(placeholder.isHidden)
+        XCTAssertEqual(placeholder.frame, workspace.columnFrames[1])
+        let restore = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSButton }.first)
+        XCTAssertEqual(restore.title, "Restore Orchestrator")
+        restore.performClick(nil)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertFalse(chat.isHidden)
+        XCTAssertTrue(workspace.modules[.chat] === chat)
+        store.toggleCollapse(.chat)
+        XCTAssertFalse(placeholder.isHidden, "A column with only a collapsed header must explain the remaining space")
+        XCTAssertGreaterThanOrEqual(placeholder.frame.minY, chat.frame.maxY)
+        try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSButton }.first).performClick(nil)
+        XCTAssertTrue(placeholder.isHidden)
+        store.drop(.chat, at: .insert(column: 0, before: nil))
+        XCTAssertFalse(placeholder.isHidden)
+        XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSButton }.contains { $0.title == "Restore Default layout" })
+        store.expand(.map)
+        XCTAssertTrue(workspace.emptyColumns.allSatisfy(\.isHidden))
+        store.expand(nil)
+        for id in ModuleID.allCases { store.hide(id) }
+        XCTAssertTrue(workspace.emptyColumns.allSatisfy { !$0.isHidden })
+    }
+
     func testRowResizePreservesThirdRowShareAndWidthsClamp() {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
         store.drop(.chat, at: .insert(column: 2, before: .slack))

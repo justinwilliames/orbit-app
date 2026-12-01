@@ -469,8 +469,7 @@ final class UISnapshotHarness: XCTestCase {
         for entry in entries { print("UI_SNAPSHOT \(entry.name) \(entry.bytes) bytes") }
     }
 
-    /// Native assembled-module capture remains available when the host cannot start
-    /// WebKit helpers. Web modules are explicitly hidden; no replacement HTML is drawn.
+    /// All presets retain the shipping native Orchestrator; Slack can be hidden independently.
     private func captureNativeModuleWorkspace() async throws {
         defer { ModuleLayoutStore.shared.apply(.default) }
         defaults.set(true, forKey: "onboarding.complete")
@@ -514,7 +513,7 @@ final class UISnapshotHarness: XCTestCase {
                         XCTAssertFalse(try XCTUnwrap(workspace.modules[id]).isHidden)
                         XCTAssertGreaterThan(try XCTUnwrap(workspace.modules[id]).frame.width, 180)
                     }
-                    try await capture(window, surface: "modules-" + slug(preset.rawValue), size: size, fixture: "All shipping modules; preset " + preset.rawValue)
+                    try await capture(window, surface: "modules-preset-" + slug(preset.rawValue), size: size, fixture: "All shipping modules; preset " + preset.rawValue)
                     modules.hide(.slack)
                     try await settle(window)
                     try await capture(window, surface: "modules-native-preset-" + slug(preset.rawValue), size: size,
@@ -523,10 +522,15 @@ final class UISnapshotHarness: XCTestCase {
                     dispose(window)
                 }
             }
-            modules.apply(.default); modules.hide(.chat); modules.hide(.slack)
+            modules.apply(.default); modules.hide(.slack)
             let size = CGSize(width: 1280, height: 800)
             let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
-            try await capture(window, surface: "modules-native-default", size: size, fixture: "Default; web modules explicitly hidden; native Missions + map")
+            try await capture(window, surface: "modules-native-default", size: size, fixture: "Default; native Orchestrator visible; Slack explicitly hidden")
+            modules.hide(.chat)
+            try await settle(window)
+            try await capture(window, surface: "modules-hidden-orchestrator", size: size,
+                fixture: "Orchestrator deliberately hidden; named Restore action fills its column")
+            modules.restore(.chat)
             modules.toggleCollapse(.cast)
             try await settle(window)
             try await capture(window, surface: "modules-native-cast", size: size, fixture: "Cast + transcript opened in its existing column")
@@ -644,13 +648,92 @@ final class UISnapshotHarness: XCTestCase {
             try await captureAttentionBadge("permission", expected: 1, vm: vm, store: store)
             permissions.installUISnapshot([])
 
+            // Expire a real request through the production timeout path. No CLI or network.
+            let expiredCenter = PermissionCenter(home: UISnapshotMode.isolatedHome, timeout: 1_000_000)
+            let request = try JSONSerialization.data(withJSONObject: ["session": "sample-expired-session",
+                "name": "Sample expired permission", "cwd": "/sample", "tool_name": "Read",
+                "input": ["file_path": "/sample/workspace"], "account": "Work"])
+            var timeoutResponse: Data?
+            _ = expiredCenter.enqueue(request) { timeoutResponse = $0 }
+            let deadline = Date().addingTimeInterval(2)
+            while timeoutResponse == nil && Date() < deadline { try await SafeSleep.sleep(.milliseconds(10)) }
+            let expired = try XCTUnwrap(expiredCenter.prompts.first)
+            XCTAssertEqual(expired.state, "timeout")
+            XCTAssertTrue(expiredCenter.pending.isEmpty)
+            let response = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(timeoutResponse)) as? [String: Any])
+            XCTAssertEqual(response["behavior"] as? String, "deny")
+            progress("permission timeout verified: denied; pending=0; expired card")
+            let expiredWindow = try await mount(VStack {
+                PermissionCard(prompt: expired, center: expiredCenter).frame(maxWidth: 520)
+            }.padding(24), size: size, titled: true)
+            try await capture(expiredWindow, surface: "permission-expired", size: size,
+                fixture: "Production permission timeout; denial verified; no active approval controls")
+            dispose(expiredWindow)
+
+            recovery.installUISnapshot(try await failedRecoveryCards())
+            modules.apply(.missionControl); modules.hide(.slack)
+            let failed = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+            try await capture(failed, surface: "recovery-failed", size: size,
+                fixture: "Production recovery engine after exactly three failed resumes; injected runner, no process launched")
+            dispose(failed)
+            recovery.installUISnapshot([])
+
             meeting.update(MeetingSignals(microphone: true))
             XCTAssertTrue(meeting.isMuted)
             let statusSize = CGSize(width: 360, height: 44)
             let status = try await mount(MenuBarLabel(viewModel: vm, store: store, meeting: meeting), size: statusSize)
-            try await capture(status, surface: "meeting-muted", size: statusSize, fixture: "Generic microphone-in-use signal; no device inspection")
+            try await capture(status, surface: "meeting-muted-menubar", size: statusSize, fixture: "Generic microphone-in-use signal; no device inspection")
             dispose(status)
+            modules.apply(.default); modules.reveal(.cast); modules.hide(.slack)
+            vm.playback.recordMeetingLine(id: "sample-muted-line", text: "The sample review is ready in text while you are in a meeting.",
+                category: "nova", session: "Garden planner", sessionRef: "fixture-0")
+            let stage = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm, meeting: meeting), size: size, titled: true)
+            try await capture(stage, surface: "meeting-muted-cast", size: size,
+                fixture: "Same injected meeting controller as menu bar; Cast stage muted status and text transcript")
+            dispose(stage)
         }
+    }
+
+    private actor FailedResumeRunner: ClaudeCLIRunning {
+        var calls = 0
+        func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
+            calls += 1
+            return ClaudeCLIOutput(status: 1, output: "Sample resume failure")
+        }
+        func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput {
+            XCTFail("Recovery must never start a session")
+            return ClaudeCLIOutput(status: 127, output: "Not permitted")
+        }
+    }
+
+    private func failedRecoveryCards() async throws -> [RecoveryCard] {
+        let home = UISnapshotMode.isolatedHome.appendingPathComponent("failed-recovery-" + UUID().uuidString)
+        let binary = home.appendingPathComponent("bin/claude")
+        try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        let runner = FailedResumeRunner()
+        let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: home, path: binary.deletingLastPathComponent().path), runner: runner)
+        let engine = StallRecovery(home: home, cli: cli, timeout: 2, enabled: { true }, table: { [] }, terminate: { _ in
+            XCTFail("Fixture must never terminate a process"); return false
+        })
+        let now = Date(), id = "11111111-2222-4333-8444-555555555555"
+        var evidence = SessionRecoveryEvidence(); evidence.unfinishedPlan = true; evidence.turnEnded = true
+        var session = LiveSession(id: id, cliSessionId: id, title: "Sample archive export",
+            startedAt: now.addingTimeInterval(-2000), lastActivityAt: now.addingTimeInterval(-1000))
+        session.recoveryEvidence = evidence
+        for offset in [0.0, 900, 1800, 2700] {
+            await engine.tick(sessions: [session], launched: [id], now: now.addingTimeInterval(offset))
+            await engine.waitForRecoveries()
+        }
+        let calls = await runner.calls
+        XCTAssertEqual(calls, 3)
+        let cards = await engine.cards
+        XCTAssertEqual(cards.count, 1)
+        XCTAssertTrue(try XCTUnwrap(cards.first).stuck)
+        XCTAssertFalse(try XCTUnwrap(cards.first).canResume)
+        progress("failed recovery verified: resumes=\(calls); Stuck=true; canResume=false")
+        return cards
     }
 
     private func captureAttentionBadge(_ state: String, expected: Int, vm: DashboardViewModel, store: AgentMapStore) async throws {
@@ -947,7 +1030,7 @@ final class UISnapshotHarness: XCTestCase {
         progress("capture \(surface) \(appearance) \(Int(size.width))")
         defer { if !surface.hasSuffix("-live") { try? writeIndex() } }
         var content = Self.visibleText(in: window)
-        if surface.hasPrefix("missions"),
+        if surface.hasPrefix("missions") || surface == "recovery-failed",
            let workspace = descendants(window.contentView!).compactMap({ $0 as? ModuleWorkspaceView }).first,
            let module = workspace.modules[.missions] {
             content = Self.visibleText(in: window, roots: [module])
@@ -1026,7 +1109,7 @@ final class UISnapshotHarness: XCTestCase {
         for (page, rect) in pages { page.draw(in: rect) }
         NSGraphicsContext.restoreGraphicsState()
         try assertNonBlank(bitmap, label: surface)
-        let data = try cappedPNG(bitmap, keepSize: Int(size.width) == 1280 || surface.hasPrefix("system-health"))
+        let data = try cappedPNG(bitmap, keepSize: Int(size.width) == 1280 || surface.hasPrefix("modules-preset-") || surface.hasPrefix("system-health"))
         let name = "\(surface)-\(appearance)-\(Int(size.width)).png"
         try data.write(to: destination.appendingPathComponent(name), options: .atomic)
         let decoded = try XCTUnwrap(NSBitmapImageRep(data: data))
@@ -1062,20 +1145,25 @@ final class UISnapshotHarness: XCTestCase {
         var expected: [String] = []
         if surface.hasSuffix("-live") { expected = ["orchestrator"] }
         else if surface == "modules-native-expanded-map" { expected = ["live map", "last successful update", "session", "agent"] }
+        else if surface == "modules-hidden-orchestrator" { expected = ["hidden modules", "restore orchestrator"] }
         else if surface == "cast-decisions-end" { expected = ["missions", "needs you", "cast + transcript", "live map", "parked"] }
         else if surface.hasPrefix("modules-native") {
             expected = ["missions", "live map", "which sample palette", "last successful update"]
-            if surface.hasPrefix("modules-native-preset-") { expected += ["orchestrator", "review the sample plan", "send"] }
+            expected += ["orchestrator", "review the sample plan", "send"]
         }
         else if surface.hasPrefix("modules-") {
             expected = ["missions", "orchestrator", "live map", "slack", "which sample palette", "last successful update", "review the sample plan", "send"]
         }
         else if surface.hasPrefix("settings-window-") {
             let section = surface.replacingOccurrences(of: "settings-window-", with: "").components(separatedBy: "-").first ?? ""
-            expected = ["general", "accounts", "voice", "models", "advanced"]
+            expected = ["settings", "general", "accounts", "voice", "models", "advanced"]
             if surface.hasSuffix("-01") {
                 switch section {
-                case "general": expected += ["claude code", "connected"]
+                case "general":
+                    expected += ["claude code", "connected", "allows continuation prompts and spinning checks on your account.", "recovery details"]
+                    for forbidden in ["install claude code", "get claude desktop", "off by default. when enabled"] where text.contains(forbidden) {
+                        throw ContentError(message: "Connected General must keep installation help and recovery details demoted: " + forbidden)
+                    }
                 case "accounts": expected += ["orchestrator home", "add account", "check accounts"]
                 case "voice": expected += ["voice health"]
                 case "models": expected += ["model routing", "watch for new models", "claude code", "codex"]
@@ -1091,7 +1179,17 @@ final class UISnapshotHarness: XCTestCase {
         }
         else if surface.hasPrefix("chat-artifact-card") { expected = ["sample overview", "expand sample overview"] }
         else if surface == "chat-artifact-expanded" { expected = ["sample overview", "close"] }
-        else if surface == "meeting-muted" { expected = ["muted · in a meeting"] }
+        else if surface.hasPrefix("meeting-muted") {
+            expected = ["muted · in a meeting"]
+            if surface == "meeting-muted-cast" { expected += ["cast + transcript", "orchestrator", "ready in text"] }
+        }
+        else if surface == "permission-expired" {
+            expected = ["permission expired", "no access was granted", "request permission again", "session:", "account: work", "operation: read", "exact scope:", "open session"]
+            for forbidden in ["waiting on you", "allow once", "always allow", "deny"] where text.contains(forbidden) {
+                throw ContentError(message: "Expired permission still offers an active decision: " + forbidden)
+            }
+        }
+        else if surface == "recovery-failed" { expected = ["needs you · 1", "stuck", "resume failed (exit 1)", "open session"] }
         else if surface.hasPrefix("command-centre") { expected = ["last successful update", "session", "agent", "orchestrator"]
             if surface.contains("stale") || surface.contains("failed") { expected += ["stale", "retry", "last seen 14m ago"] } }
         else if surface == "mission-detail" { expected = ["full answer panel", "which sample palette", "ocean", "forest"] }
@@ -1284,7 +1382,8 @@ final class UISnapshotHarness: XCTestCase {
         Wave B: Default, Mission control and Map focus at both main-window sizes; native collapse/expand;
         Settings General, Accounts, Voice/Push-to-talk, Models/Providers, Panels, Setup and Advanced;
         CLI inline artifact with linked permission summary; System Health at 1280 and 360; Spinning + Stuck;
-        model-watch Apply proposal; meeting-muted status. Every surface is captured in light and dark.
+        model-watch Apply proposal; expired permission after a verified denial; failed recovery after three injected resumes;
+        meeting-muted Cast stage and menu-bar status; named Restore controls for hidden columns. Every surface is captured in light and dark.
         Missions content assertions read only its module, including all retained Wave A inbox states.
         Inventory also includes mission inspector, settings sheet (installation options expanded),
         onboarding, menu-bar Team and Settings, About, both web panes, native sign-in popup chrome,
@@ -1350,7 +1449,8 @@ final class UISnapshotHarnessValidationTests: XCTestCase {
             "settings-window-general-01", "settings-window-accounts-01", "settings-window-voice-push-to-talk-01",
             "settings-window-models-providers-01", "settings-window-advanced-01", "cli-chat-artifact-permission",
             "system-health", "system-health-narrow", "missions-recovery", "missions-model-watch-apply",
-            "missions-permission-waiting", "meeting-muted"] {
+            "modules-native-cast", "modules-preset-default", "permission-expired", "recovery-failed",
+            "missions-permission-waiting", "meeting-muted-cast", "meeting-muted-menubar"] {
             XCTAssertThrowsError(try UISnapshotHarness.validateExpectedContent(chrome, surface: surface), surface)
         }
         let unavailable = "missions unavailable can't check what needs you while claude code is disconnected check again"
