@@ -385,7 +385,9 @@ struct AcceptStatusBanner: View {
             if let error = sender.journalError {
                 HStack { Text(error); Button("Retry journal") { sender.restore() } }
             }
-            ForEach(sender.phases.keys.sorted(), id: \.self) { id in
+            // Only the newest action that can still be undone; outcomes and old failures stay in
+            // the journal, never stacked in the window.
+            ForEach(sender.phases.filter { $0.value == .undoable }.keys.sorted().suffix(1), id: \.self) { id in
                 if let phase = sender.phases[id], phase != .sent {
                     HStack {
                         Text(sender.label(for: id) + " · " + phase.notice).lineLimit(2)
@@ -406,6 +408,9 @@ struct AcceptStatusBanner: View {
             }
         }
         .pulsarText(.label).padding(.horizontal, 16)
+        .padding(.vertical, sender.phases.values.contains(.undoable) || sender.journalError != nil ? 10 : 0)
+        .background(sender.phases.values.contains(.undoable) || sender.journalError != nil ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
+        .frame(maxWidth: 420, alignment: .trailing)
         .accessibilityElement(children: .contain)
         .background {
             Button("Undo queued actions") {
