@@ -7,7 +7,7 @@ import Foundation
 /// Schema 2 is an ask inbox: mission is a label, never an identity or routing key.
 struct InboxAsk: Codable, Identifiable, Hashable, Sendable {
     enum Kind: String, Codable, Sendable { case decision, reply, approve_outward, info }
-    enum State: String, Codable, Sendable { case open, answered, stale, done }
+    enum State: String, Codable, Sendable { case open, answered, stale, done, parked }
     struct Target: Codable, Hashable, Sendable {
         var session_local_id: String?
         var cli_session_id: String?
@@ -52,17 +52,18 @@ extension InboxAsk {
     init(from decoder: Decoder) throws {
         let row = try decoder.container(keyedBy: CodingKeys.self)
         self.init(id: try row.decodeIfPresent(String.self, forKey: .id) ?? "",
-            version: try row.decodeIfPresent(Int.self, forKey: .version) ?? 0,
+            version: (try? row.decode(Int.self, forKey: .version))
+                ?? (try? row.decode(String.self, forKey: .version)).flatMap(Int.init) ?? 0,
             mission: try row.decodeIfPresent(String.self, forKey: .mission) ?? "Mission",
             question: try row.decodeIfPresent(String.self, forKey: .question) ?? "",
-            kind: try row.decodeIfPresent(Kind.self, forKey: .kind) ?? .info,
+            kind: (try? row.decode(Kind.self, forKey: .kind)) ?? .info,
             options: try row.decodeIfPresent([String].self, forKey: .options) ?? [],
             target: try row.decodeIfPresent(Target.self, forKey: .target) ?? .init(),
             waiting_on: try row.decodeIfPresent(String.self, forKey: .waiting_on) ?? "unknown",
             since: try row.decodeIfPresent(String.self, forKey: .since),
             action: try row.decodeIfPresent(Action.self, forKey: .action),
             preview: try row.decodeIfPresent(Preview.self, forKey: .preview),
-            state: try row.decodeIfPresent(State.self, forKey: .state) ?? .stale,
+            state: (try? row.decode(State.self, forKey: .state)) ?? .stale,
             updatedAt: try row.decodeIfPresent(String.self, forKey: .updatedAt) ?? "")
     }
 }
@@ -104,6 +105,10 @@ struct InboxAck: Codable, Equatable, Sendable {
     var at: String
 }
 struct InboxSnapshot: Equatable, Sendable {
+    var ownerName: String? = nil
+    func isUser(_ value: String) -> Bool {
+        AskOwner.isUser(value, fullName: ownerName ?? (UISnapshotMode.enabled ? "User" : NSFullUserName()))
+    }
     var asks: [InboxAsk] = []
     var history: [MissionAsk] = []
     var answers: [InboxAnswer] = []
@@ -121,7 +126,7 @@ struct InboxSnapshot: Equatable, Sendable {
         case sent, delivered, done, refused
         var label: String {
             switch self {
-            case .sent: return "Sent · waiting for the session"
+            case .sent: return "Saved · waiting for delivery"
             case .delivered: return "Delivered · the session has it"
             case .done: return "Done"
             case .refused: return "Refused · the ask changed, review the new version"
@@ -145,8 +150,8 @@ struct InboxSnapshot: Equatable, Sendable {
     }
     func status(for ask: InboxAsk, now: Date) -> String? { outcome(for: ask)?.label }
     func requiresReview(_ ask: InboxAsk) -> Bool {
-        AskOwner.isUser(ask.waiting_on) && ask.kind != .info
-            && (outcome(for: ask) == .refused || (ask.needsYou && outcome(for: ask) == nil))
+        isUser(ask.waiting_on) && ask.kind != .info
+            && (outcome(for: ask) == .refused || (ask.state == .open && outcome(for: ask) == nil))
     }
     func group(for ask: InboxAsk, snoozed: Bool = false) -> InboxGroup? {
         switch outcome(for: ask) {
@@ -157,8 +162,8 @@ struct InboxSnapshot: Equatable, Sendable {
         }
         if snoozed { return .parked }
         if requiresReview(ask) { return .needs }
-        if ask.state == .open && ask.kind != .info && !AskOwner.isUser(ask.waiting_on) { return .others }
-        if ask.state == .stale || (ask.kind == .info && ask.state == .open) { return .parked }
+        if ask.state == .open && ask.kind != .info && !isUser(ask.waiting_on) { return .others }
+        if ask.state == .stale || ask.state == .parked || (ask.kind == .info && ask.state == .open) { return .parked }
         return nil
     }
     var needsYou: [InboxAsk] { asks.filter { requiresReview($0) } }
@@ -198,21 +203,21 @@ struct InboxSnapshot: Equatable, Sendable {
     func disabledReason(_ ask: InboxAsk, sessions: [LiveSession] = []) -> String? {
         if let error { return "Inbox unavailable: " + error }
         if asks.filter({ $0.id == ask.id }).count != 1 || ask.id.isEmpty { return "Missing or duplicate ask ID" }
-        if ask.version < 1 || ask.question.isEmpty || ask.question.count > 140 { return "Invalid ask version or question" }
+        if ask.version < 1 || ask.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Invalid ask version or question" }
         if let outcome = outcome(for: ask), outcome != .refused { return outcome.label }
         if !requiresReview(ask) { return "This ask is not waiting on you" }
         if let reason = routeDisabledReason(ask, sessions: sessions) { return reason }
         if ask.kind == .decision && (ask.options.isEmpty || ask.options.contains(where: { $0.isEmpty }) || Set(ask.options).count != ask.options.count) { return "Decision options are missing or duplicated" }
         if ask.kind == .approve_outward {
-            guard let action = ask.action, !action.target.isEmpty, let preview = ask.preview,
+            guard let preview = ask.preview,
                   preview.sha256.range(of: "^[a-fA-F0-9]{64}$", options: .regularExpression) != nil,
-                  preview.text != nil || preview.url != nil else { return "Action target and hashed preview are required" }
+                  preview.text != nil || preview.url != nil else { return "A hashed preview is required" }
             if preview.text == nil {
-                guard let link = preview.url, let url = URL(string: link), ["https", "http", "file"].contains(url.scheme ?? "") else {
+                guard let link = preview.url, MissionPreview.url(link) != nil else {
                     return "A text preview or valid preview URL is required"
                 }
             }
-            if let text = preview.text, InboxOutbox.hash(text) != preview.sha256.lowercased() { return "Preview hash mismatch; open session for a fresh draft" }
+            if let text = preview.text, InboxOutbox.hash(text) != preview.sha256.lowercased() { return "Preview hash mismatch; wait for a fresh draft" }
         }
         return nil
     }
@@ -222,10 +227,27 @@ struct InboxSnapshot: Equatable, Sendable {
 actor InboxOutbox {
     let home: URL
     private let cli: ClaudeCLI
+    private let ownerName: String?
     private var sending = Set<String>()
-    init(home: URL = UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser, cli: ClaudeCLI = ClaudeCLI()) { self.home = home; self.cli = cli }
+    private var sendingTargets = Set<String>()
+    // A disk record, including approved_by, is never authorization. Only AnswerInbox.send's
+    // UI call path can mint this in-memory, single-use capability. Loading never mints one.
+    fileprivate struct Tap: Sendable { fileprivate let id = UUID() }
+    private var taps: [UUID: InboxAnswer] = [:]
+    fileprivate func authorizeUITap(_ value: InboxAnswer) -> Tap {
+        let tap = Tap(); taps[tap.id] = value; return tap
+    }
+    private let resumeCheck: @Sendable (String, String?) async -> Bool
+    private let previewReader: @Sendable (InboxAsk.Preview) async throws -> Data
+
+    init(home: URL = UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser,
+         cli: ClaudeCLI = ClaudeCLI(), ownerName: String? = nil,
+         resumeCheck: @escaping @Sendable (String, String?) async -> Bool = MissionDelivery.resumeCheck, previewReader: @escaping @Sendable (InboxAsk.Preview) async throws -> Data = MissionPreview.read) {
+        self.home = home; self.cli = cli; self.ownerName = ownerName; self.resumeCheck = resumeCheck; self.previewReader = previewReader
+    }
     var directory: URL { home.appendingPathComponent(".claude/pulsar") }
-    nonisolated static func hash(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+    nonisolated static func hash(_ text: String) -> String { hash(Data(text.utf8)) }
+    nonisolated static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     private func read<T: Decodable>(_ type: T.Type, _ url: URL) throws -> T { try JSONDecoder().decode(type, from: Data(contentsOf: url)) }
     private func write<T: Encodable>(_ value: T, _ url: URL) throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -233,7 +255,7 @@ actor InboxOutbox {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
     func load(settings: MissionSettings = .load(UISnapshotMode.defaults)) -> InboxSnapshot {
-        var result = InboxSnapshot()
+        var result = InboxSnapshot(ownerName: ownerName)
         let asksURL = directory.appendingPathComponent("asks.json")
         do {
             if FileManager.default.fileExists(atPath: asksURL.path) {
@@ -279,7 +301,7 @@ actor InboxOutbox {
         try handle.write(contentsOf: data); try handle.synchronize()
     }
     func enqueueAnswer(_ rendered: InboxAsk, kind: InboxAnswer.Kind, answer: String, editedText: String? = nil,
-                shownHash: String? = nil, sessions: [LiveSession] = [], now: Date = Date()) throws -> InboxAnswer {
+                shownHash: String? = nil, sessions: [LiveSession] = [], now: Date = Date()) async throws -> InboxAnswer {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let id = UUID().uuidString
         try log("intent", id: id, ask: rendered, result: kind.rawValue, now: now)
@@ -291,18 +313,31 @@ actor InboxOutbox {
             let refused = snapshot.answers.filter {
                 $0.ask_id == rendered.id && $0.ask_version == rendered.version && snapshot.isRefused($0)
             }.sorted { $0.created_at > $1.created_at }.first
-            let key = "\(rendered.id):\(rendered.version):\(kind.rawValue):\(kind == .approve ? shownHash ?? "" : Self.hash(payload))"
+            let key = "\(rendered.id):\(rendered.version):\(kind.rawValue):\(Self.hash(payload)):\(kind == .approve ? shownHash ?? "" : "")"
                 + (refused.map { ":retry-after:" + $0.id } ?? "")
             if let existing = snapshot.answers.first(where: { $0.idempotency_key == key }) {
+                guard existing.ask_id == rendered.id, existing.ask_version == rendered.version, existing.kind == kind,
+                      existing.answer == answer, existing.edited_text == (kind == .edit ? editedText : nil),
+                      existing.preview_sha256 == (kind == .approve ? shownHash : nil) else { throw Failure("Saved answer does not match this Send") }
                 try log("result", id: id, ask: rendered, result: "already sent: " + existing.id, now: now)
                 return existing
             }
             if let reason = snapshot.disabledReason(rendered, sessions: sessions) { throw Failure(reason) }
+            if rendered.kind == .approve_outward && kind == .approve {
+                guard let preview = rendered.preview, shownHash?.lowercased() == preview.sha256.lowercased(),
+                      Self.hash(try await previewReader(preview)) == preview.sha256.lowercased() else {
+                    throw Failure("Preview changed; review it again")
+                }
+                // The preview read suspends: validate the ask again before persisting.
+                let fresh = load()
+                guard fresh.error == nil, fresh.asks.first(where: { $0.id == rendered.id }) == rendered,
+                      fresh.disabledReason(rendered, sessions: sessions) == nil else { throw Failure("Ask changed; review it again") }
+            }
             switch kind {
             case .answer:
                 guard rendered.kind == .decision, rendered.options.contains(answer) else { throw Failure("Choose an option from this ask") }
             case .approve:
-                guard rendered.kind == .approve_outward, let hash = rendered.preview?.sha256, shownHash == hash else { throw Failure("Preview changed; review it again") }
+                guard rendered.kind == .approve_outward, let hash = rendered.preview?.sha256, shownHash?.lowercased() == hash.lowercased() else { throw Failure("Preview changed; review it again") }
             case .edit:
                 guard rendered.preview?.text != nil, let editedText, !editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure("An editable preview is required") }
             case .reply:
@@ -322,36 +357,79 @@ actor InboxOutbox {
         }
     }
     nonisolated static func resumeArguments(cliID: String, message: String) -> [String] {
-        ["--resume", cliID, "-p", message, "--output-format", "stream-json", "--permission-mode", "default"]
+        ["--resume", cliID, "-p", message, "--output-format", "json", "--permission-mode", "default"]
     }
-    /// Unknown activity is not evidence of an idle session. Live desktop sessions always stay queued.
-    nonisolated static func canResume(_ ask: InboxAsk, sessions: [LiveSession], launched: Set<String>, now: Date) -> Bool {
+    /// Timestamps and launch registry entries do not prove a process has stopped.
+    nonisolated static func canResume(_ ask: InboxAsk, sessions: [LiveSession], launched: Set<String> = [], now: Date = Date()) -> Bool {
         guard let id = ask.target.cli_session_id else { return false }
         return canResume(cliID: id, localID: ask.target.session_local_id, sessions: sessions, launched: launched, now: now)
     }
     nonisolated static func canResume(cliID id: String, localID: String?, sessions: [LiveSession], launched: Set<String>, now: Date) -> Bool {
         guard SessionLink.canOpen(id) else { return false }
         let matches = sessions.filter { $0.cliSessionId == id || $0.id == localID || $0.id == id }
-        if matches.contains(where: { (localID != nil || $0.id.hasPrefix("local_")) && now.timeIntervalSince($0.lastActivityAt) < 600 }) { return false }
-        if launched.contains(id) { return true }
-        return !matches.isEmpty && matches.allSatisfy { $0.lastActivityAt != .distantPast && now.timeIntervalSince($0.lastActivityAt) >= 600 }
+        return !matches.isEmpty && matches.allSatisfy {
+            ($0.modelRoute == nil || $0.modelRoute?.provider == .claude) && !$0.id.hasPrefix("codex-") && $0.state == .ended && !$0.isRunning && !$0.live && !MissionDelivery.processExists($0.cliPID)
+        }
     }
-    func deliver(_ value: InboxAnswer, ask: InboxAsk, sessions: [LiveSession], now: Date = Date()) async {
-        let registry = directory.appendingPathComponent("session-requests/launches.json")
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        let records = (try? decoder.decode([LaunchedSession].self, from: Data(contentsOf: registry))) ?? []
-        let launched = Set(records.filter { $0.confirmed && !$0.ended }.map(\.sessionId))
-        guard !sending.contains(value.id), load().acks[value.id] == nil,
-              Self.canResume(ask, sessions: sessions, launched: launched, now: now),
-              let cliID = ask.target.cli_session_id, let executable = cli.resolver.resolve() else { return }
-        sending.insert(value.id); defer { sending.remove(value.id) }
-        // Durable claim: a crash after resuming must never trigger an automatic second resume.
+    nonisolated static func userTurn(_ value: InboxAnswer, owner: String) -> String {
+        var text = "\(owner) (via Pulsar Missions): \(value.edited_text ?? value.answer)"
+        if let hash = value.preview_sha256 {
+            text += "\n\nPreview SHA256 shown with this answer: \(hash). Follow the user's selected answer above. Before any outward action, re-hash the current preview bytes and refuse if they changed."
+        }
+        return text
+    }
+    private func acknowledge(_ value: InboxAnswer, status: InboxAck.Status, reason: String) throws {
+        let folder = directory.appendingPathComponent("outbox/acks")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try write(InboxAck(id: value.id, status: status, reason: reason, at: ISO8601DateFormatter().string(from: Date())), folder.appendingPathComponent(value.id + ".json"))
+    }
+    private func observeUserTurn(_ value: InboxAnswer, message: String, transcript: URL?) async {
+        guard let transcript else { return }
+        while !Task.isCancelled {
+            if MissionDelivery.hasUserTurn(message, in: transcript) {
+                try? acknowledge(value, status: .delivered, reason: "User turn received; waiting for reply")
+                return
+            }
+            do { try await SafeSleep.sleep(.milliseconds(100)) } catch { return }
+        }
+    }
+    fileprivate func deliverFromUITap(_ tap: Tap, ask: InboxAsk, sessions: [LiveSession], owner: String,
+                                     native: @MainActor @Sendable (InboxAsk, String) throws -> Bool) async {
+        guard let value = taps.removeValue(forKey: tap.id), !sending.contains(value.id) else { return }
+        let snapshot = load()
+        guard snapshot.error == nil, snapshot.routeDisabledReason(ask, sessions: sessions) == nil,
+              snapshot.asks.first(where: { $0.id == ask.id }) == ask,
+              snapshot.answers.contains(value), snapshot.acks[value.id] == nil else { return }
+        let targetKey = ask.target.cli_session_id ?? ask.target.session_local_id ?? ""
+        guard sendingTargets.insert(targetKey).inserted else { return }
+        sending.insert(value.id)
+        defer { sending.remove(value.id); sendingTargets.remove(targetKey) }
         let claim = directory.appendingPathComponent("outbox/\(value.id).delivery")
         guard !FileManager.default.fileExists(atPath: claim.path) else { return }
         do {
+            if value.kind == .approve {
+                guard let preview = ask.preview, value.preview_sha256?.lowercased() == preview.sha256.lowercased(),
+                      Self.hash(try await previewReader(preview)) == preview.sha256.lowercased() else {
+                    throw Failure("Preview changed; review it again")
+                }
+            }
+            guard load().asks.first(where: { $0.id == ask.id }) == ask else { throw Failure("Ask changed; review it again") }
+            let message = Self.userTurn(value, owner: owner)
+            // This writes only to a transport already owned by Pulsar, never starts a second one.
+            if try await native(ask, message) {
+                try Data(value.id.utf8).write(to: claim, options: [.withoutOverwriting])
+                try acknowledge(value, status: .delivered, reason: "User turn sent; waiting for reply")
+                return
+            }
+            guard Self.canResume(ask, sessions: sessions), let cliID = ask.target.cli_session_id,
+                  let executable = cli.resolver.resolve() else { return }
+            // Fresh process evidence vetoes stale desktop and hook "Stop" records.
+            guard await resumeCheck(cliID, ask.target.session_local_id) else { return }
+            guard load().asks.first(where: { $0.id == ask.id }) == ask else { throw Failure("Ask changed; review it again") }
             try Data(value.id.utf8).write(to: claim, options: [.withoutOverwriting])
-            try log("intent", id: value.id, ask: ask, result: "resume owning session", now: now)
-            let message = "Read Pulsar outbox entry \(value.id) for ask \(value.ask_id), version \(value.ask_version). Re-read asks.json; refuse stale versions and verify preview_sha256 against your current draft bytes before any outward action. Process this idempotency key once: \(value.idempotency_key). Write an acknowledgement in outbox/acks. The outbox entry contains the user's answer."
+            let registry = directory.appendingPathComponent("session-requests/launches.json")
+            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+            let records = (try? decoder.decode([LaunchedSession].self, from: Data(contentsOf: registry))) ?? []
             let owningSession = sessions.first { $0.cliSessionId == cliID || $0.id == cliID || $0.id == ask.target.session_local_id }
             let accountName = try records.first(where: { $0.sessionId == cliID })?.account ?? owningSession?.account
                 ?? owningSession?.cwd.map { try ClaudeAccounts(home: home).assigned(to: $0).name } ?? "default"
@@ -359,11 +437,22 @@ actor InboxOutbox {
             let state = try ClaudeAccounts(home: home).load()
             guard account == .default || state.accounts.contains(account.name) else { throw Failure("Owning account removed; check Settings") }
             try ClaudeAccounts(home: home).prepare(account)
-            let result = await cli.runner.run(executable: executable, arguments: Self.resumeArguments(cliID: cliID, message: message), cwd: nil, timeout: 120,
-                environment: account.environment(home: home))
-            // Process success is not delivery acknowledgement. Only the session may write the ack.
-            try log("result", id: value.id, ask: ask, result: "resume exited \(result.status); awaiting acknowledgement", now: Date())
-        } catch { try? log("result", id: value.id, ask: ask, result: error.localizedDescription, now: Date()) }
+            let transcript = MissionDelivery.transcript(home: home, account: account, session: cliID, cwd: owningSession?.cwd)
+            let monitor = Task { await self.observeUserTurn(value, message: message, transcript: transcript) }
+            defer { monitor.cancel() }
+            let result = await cli.runner.run(executable: executable, arguments: Self.resumeArguments(cliID: cliID, message: message),
+                cwd: owningSession?.cwd.map { URL(fileURLWithPath: $0) }, timeout: 120, environment: account.environment(home: home))
+            // Exit status alone proves nothing. Require a successful result for this exact session.
+            guard result.status == 0, let data = result.output.data(using: .utf8),
+                  let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  object["type"] as? String == "result", object["session_id"] as? String == cliID,
+                  object["is_error"] as? Bool == false else { throw Failure("Delivery unconfirmed; automatic retry is disabled") }
+            try acknowledge(value, status: .done, reason: "Session replied")
+            try log("result", id: value.id, ask: ask, result: "user turn delivered; session replied", now: Date())
+        } catch {
+            try? acknowledge(value, status: .refused, reason: error.localizedDescription)
+            try? log("result", id: value.id, ask: ask, result: error.localizedDescription, now: Date())
+        }
     }
 }
 
@@ -390,8 +479,15 @@ final class AnswerInbox: ObservableObject {
     }
     let outbox: InboxOutbox
     private var task: Task<Void, Never>?
-    init(outbox: InboxOutbox = InboxOutbox(), connection: ClaudeConnection = .shared) {
+    let ownerName: String
+    private let sessionSource: @Sendable () async -> [LiveSession]
+    private let nativeDelivery: @MainActor @Sendable (InboxAsk, String) throws -> Bool
+
+    init(outbox: InboxOutbox = InboxOutbox(), connection: ClaudeConnection = .shared,
+         ownerName: String? = nil, sessionSource: @escaping @Sendable () async -> [LiveSession] = { await LiveSessions.shared.snapshot().sessions },
+         nativeDelivery: @escaping @MainActor @Sendable (InboxAsk, String) throws -> Bool = { try NativeChatModel.shared.sendMissionAnswer($1, to: $0.target) }) {
         self.outbox = outbox; self.connection = connection
+        self.ownerName = ownerName ?? AskOwner.firstName(); self.sessionSource = sessionSource; self.nativeDelivery = nativeDelivery
     }
     func apply(_ next: InboxSnapshot, now: Date = Date()) {
         if let error = next.error {
@@ -430,11 +526,18 @@ final class AnswerInbox: ObservableObject {
         guard busy.insert(ask.id).inserted else { return false }
         defer { busy.remove(ask.id) }
         do {
-            let sessions = await LiveSessions.shared.snapshot().sessions
+            let sessions = await sessionSource()
             let value = try await outbox.enqueueAnswer(ask, kind: kind, answer: answer, editedText: editedText, shownHash: shownHash, sessions: sessions)
             actionError = nil
             await refresh()
-            Task { await outbox.deliver(value, ask: ask, sessions: sessions) }
+            let tap = await outbox.authorizeUITap(value)
+            let owner = ownerName
+            Task {
+                // Recheck current ownership at delivery, rather than using a stale render snapshot.
+                let current = await sessionSource()
+                await outbox.deliverFromUITap(tap, ask: ask, sessions: current, owner: owner, native: nativeDelivery)
+                await refresh()
+            }
             return true
         } catch { actionError = error.localizedDescription; await refresh(); return false }
     }
@@ -452,6 +555,10 @@ final class AnswerInbox: ObservableObject {
 /// Who "waiting_on" means is the person using Pulsar: "user", "you" or "me", or their own first
 /// name (the Mac account's, unless set in Settings as missions.ownerName). Anyone else is a colleague.
 enum AskOwner {
+    static func firstName(defaults: UserDefaults = UISnapshotMode.defaults, fullName: String = UISnapshotMode.enabled ? "" : NSFullUserName()) -> String {
+        let name = defaults.string(forKey: "missions.ownerName") ?? fullName
+        return name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "You"
+    }
     static func isUser(_ value: String, defaults: UserDefaults = UISnapshotMode.defaults, fullName: String = UISnapshotMode.enabled ? "User" : NSFullUserName()) -> Bool {
         let v = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ["user", "you", "me"].contains(v) { return true }

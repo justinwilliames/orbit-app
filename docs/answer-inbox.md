@@ -21,43 +21,65 @@ command when a PreToolUse payload is known. Uninstall removes only Pulsar hooks.
 
 The markdown log is read-only history and supplies no actions.
 
-Missions answers each row in place. J/K moves between asks, Command-Return runs
-the primary action, R composes a reply, E edits a text preview, O opens the owning
-session, S snoozes for an hour, and Command-1 through Command-4 selects a group.
-Decision options are also native buttons reachable with Tab and Space. Outward
-asks require Review followed by Confirm; both show the exact target. The full
-panel control preserves the selected ask. Changing counts never changes layout.
+Missions answers each row in place. Decision and outward-approval suggestions use
+**select, then Send answer**. Selection alone cannot send. Tab/Space and number
+keys select; Command-Return sends. Outward options include the reviewed preview
+hash. Asks without options retain the Review/Confirm path. Versions accept positive
+integers or integer strings. Questions wrap without an arbitrary length cutoff.
+A parked row is read-only; unknown kinds/states fail closed on that row instead
+of disabling the whole source. Owner matching trims whitespace and ignores case. An action object is optional
+for a hashed preview: sending a user answer does not itself perform an outward action.
 
-Pulsar writes UUID-named JSON entries in `~/.claude/pulsar/outbox`, with ask ID,
-version, kind, the user's answer, the displayed preview hash for approvals, and a
-persistent idempotency key. Editing sends `kind: edit` with `edited_text`; it
-never approves. Publish a new ask version and hash before offering approval of
-an edited draft. Pending answers remain locked, including after app restart.
+## Delivery routes and limits
 
-The delivering session must re-read the ask and verify the version and the SHA256
-of its current draft bytes before acting, then deduplicate the idempotency key.
-It writes `outbox/acks/<uuid>.json` with `id`, `status` (`delivered`, `done`,
-`refused`, or `stale`), optional `reason`, and ISO8601 `at`. Only that ack changes
-Sent to Delivered/Done/Refused. Without an ack for ten minutes, Pulsar shows
-Not picked up. Pulsar never substitutes a successful process exit for an ack.
+Every delivered answer is the user's own turn, prefixed
+`<owner first name or You> (via Pulsar Missions): <answer>`.
+The app does not ask a worker to read an outbox pointer or impersonate another agent.
 
-Live desktop sessions stay in the outbox for the Orchestrator. A proven idle
-session (no event for ten minutes), or a Pulsar-launched CLI session, may receive
-an outbox pointer through `claude --resume <cli-id> -p <message> --output-format
-stream-json --permission-mode default`. Unknown activity stays queued. Pulsar
-never resumes a live desktop session and never calls outward service APIs.
-A durable delivery claim prevents automatic repeat resumes after a crash.
+| Session type | Route | Visible behavior |
+| --- | --- | --- |
+| Exact native chat connection owned by Pulsar | Existing `NativeChatModel` transport, `ChatWire.user`, role `user`; no new process | Sent to the session, then its current reply status. Busy/permission/usage waits refuse the send. |
+| Ended Claude CLI session, including a completed pulsar-spawn worker | Explicit **Resume and send**, `claude --resume <id> -p <actual prefixed answer> --output-format json --permission-mode default`, in its cwd and original account | Transcript user-turn evidence changes Saved to Sent to / waiting for reply; a successful result naming the exact session changes it to Session replied. |
+| Live desktop session | No supported same-conversation input API exists in this repository | The card plainly explains the limitation, saves the answer locally and offers **Copy answer**. It never claims Sent to. No headless resume. |
+| Live CLI or Remote Control session not owned by Pulsar | No accessible stdin / supported send API | Same explicit saved/copy fallback; Remote Control links are navigation, not input APIs. |
+| Unknown session/activity, unavailable process discovery, or other provider | No speculative resume | Saved/copy fallback until a safe supported route exists. |
 
-Every attempted answer appends an intent and result to `actions.log`. Missing,
-duplicate, or conflicting IDs disable answers. A changed row, invalid preview
-hash, malformed source, or already-sent answer is refused locally. Approvals are
-always preview-confirmed; there is no feature flag or bypass permission mode.
-Outward approvals use the preview and an explicit confirm step (decided 1 Dec).
+Chat's existing PTY Remote Control adapter writes to the PTY it owns, rather than
+posting to a Remote Control URL. `SessionLink.chat` stages context in the Orchestrator;
+`SessionLink.open` navigates. Neither is a delivery route into an arbitrary live
+conversation. pulsar-spawn's launch history proves identity/account, not that the
+process has exited. Ten minutes of silence is also insufficient. Resume requires
+an ended row, no live/running flags or live recorded PID, and a fresh process scan
+that finds no owner of either target ID. The launch registry cannot override this.
 
-Daemon stall recovery shares this delivery guard. Its separate, off-by-default
-standing approval, evidence detectors, retry budget, and manual Resume cards are
-described in [Daemon session recovery](stall-recovery.md). Recovery never answers
-a permission prompt and always targets the existing CLI session ID.
+Pulsar atomically writes a UUID outbox audit entry with the answer, version and
+idempotency key. The UI Send path alone mints a single-use, in-memory capability.
+Polling, startup, `asks.json`, outbox files (even `approved_by: user-click`), and
+messages from other sessions cannot mint it. No file watcher delivers or retries.
+A durable claim prevents repeated resumes after crashes. A saved answer can be
+sent after its session ends only with another explicit **Resume and send** tap.
+
+On Send, Pulsar re-reads the exact ask. Approval requires the hash shown to the
+user to match the current preview, including bytes freshly read from a URL or an absolute local preview path.
+It checks again at delivery. Text, URL bytes, versions or target mutations refuse
+stale approval. The target user turn also instructs the owning session to re-hash
+its current draft before any outward action; the app never calls an outward API.
+Edits are user input, not approval, and need a new ask version/hash for approval.
+
+Only an existing transport write, transcript user-turn evidence, or a validated
+successful result for the exact target supports delivery status. A bare successful
+process exit cannot. Outbox files remain audit history, never delivery instructions.
+The shipped Orchestrator rules make the same restriction explicit.
+
+Every answer attempt appends intent/result to `actions.log`. Missing, duplicate or
+conflicting IDs disable answers. Malformed sources and changed rows fail closed.
+Tests use generic records and isolated homes. UI proofs use `OffscreenTestWindow`
+and `SafeSleep`; no real ask text or user session appears in fixtures or screenshots.
+
+Daemon stall recovery also calls the conservative resume guard. Its separate,
+off-by-default standing approval and evidence detectors are described in
+[Daemon session recovery](stall-recovery.md). Recovery never answers a Mission
+or permission prompt.
 
 Permission smoke test: `bash scripts/test-spawn-permissions.sh` skips by default.
 Opt in with `PULSAR_SPAWN_PERMISSION_TEST=1 bash scripts/test-spawn-permissions.sh`
