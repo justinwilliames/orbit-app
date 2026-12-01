@@ -40,6 +40,7 @@ struct ClaudeCLIOutput: Sendable {
 
 protocol ClaudeCLIRunning: Sendable {
     func start(executable: URL, arguments: [String], cwd: URL, log: URL) async -> ClaudeCLIOutput
+    /// A nonpositive timeout waits for exit without automatically signalling the process.
     func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval) async -> ClaudeCLIOutput
 }
 
@@ -100,8 +101,10 @@ struct ClaudeProcessRunner: ClaudeCLIRunning {
                 let pid = process.processIdentifier
                 let terminate = DispatchWorkItem { if process.isRunning { process.terminate() } }
                 let kill = DispatchWorkItem { if process.isRunning { Darwin.kill(pid, SIGKILL) } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: terminate)
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout + 2, execute: kill)
+                if timeout > 0 && timeout.isFinite {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: terminate)
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout + 2, execute: kill)
+                }
                 var output = Data()
                 while let chunk = try? pipe.fileHandleForReading.read(upToCount: 16_384), !chunk.isEmpty {
                     if output.count < 1_048_576 { output.append(chunk.prefix(1_048_576 - output.count)) }

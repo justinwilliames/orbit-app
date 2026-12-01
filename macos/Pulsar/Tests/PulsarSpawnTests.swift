@@ -107,7 +107,7 @@ final class PulsarSpawnTests: XCTestCase {
     }
     private func requestURL(_ fixture: Fixture) throws -> URL? {
         try FileManager.default.contentsOfDirectory(at: fixture.queue, includingPropertiesForKeys: nil)
-            .first { $0.pathExtension == "json" && $0.lastPathComponent != "launches.json" && !$0.lastPathComponent.hasSuffix(".result.json") }
+            .first { $0.lastPathComponent.range(of: #"^[A-Za-z0-9_-]+\.json$"#, options: .regularExpression) != nil && $0.lastPathComponent != "launches.json" }
     }
     private func verify(_ fixture: Fixture, reply: [String: Any], route: String) throws {
         XCTAssertEqual(reply["route"] as? String, route)
