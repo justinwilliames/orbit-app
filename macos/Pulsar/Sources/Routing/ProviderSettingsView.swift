@@ -10,6 +10,12 @@ final class RoutingProviders: ObservableObject {
     init(discovery: any RoutingProviderDiscovering = ProviderDiscovery()) { self.discovery = discovery }
     func refresh(claude: ClaudeCLIStatus) async {
         guard !checking else { return }
+        if UISnapshotMode.enabled {
+            providers = [.init(id: .claude, available: claude.loggedIn, status: claude.loggedIn ? "Connected" : "Not connected"),
+                .init(id: .codex, available: false, status: "Not connected"),
+                .init(id: .ollama, available: false, status: "Not connected")]
+            return
+        }
         checking = true
         providers = await discovery.discover(claude: claude)
         checking = false

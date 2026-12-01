@@ -115,6 +115,18 @@ final class NativeChatTests: XCTestCase {
     }
 
     @MainActor
+    func testNewConversationDiscardsAssistantIndexAndPartialFrameBeforeReplay() throws {
+        let model = NativeChatModel(transport: ReplayChatTransport(), permissions: try permissionCenter(), resolve: { nil })
+        model.receive(Data(#"{"type":"assistant","message":{"content":"Old answer"}}"#.utf8) + Data([10]))
+        model.receive(Data(#"{"type":"assistant","message":{"content":"incomplete"#.utf8))
+        XCTAssertEqual(model.entries.filter { $0.kind == .assistant }.map(\.text), ["Old answer"])
+        model.newConversation()
+        model.receive(Data(#"{"type":"assistant","message":{"content":"New answer"}}"#.utf8) + Data([10]))
+        XCTAssertEqual(model.entries.filter { $0.kind == .assistant }.map(\.text), ["New answer"])
+        XCTAssertEqual(model.entries.count, 1)
+    }
+
+    @MainActor
     func testArtifactURLValidationAndMarkdownTraits() throws {
         let urls = NativeChatModel.artifactURLs("https://claude.ai/artifacts/public-fixture https://claude.ai.evil.test/artifacts/x https://evil.test/artifacts/x http://claude.ai/artifacts/x https://claude.ai/code/x https://claude.ai/public/artifacts/fixture")
         XCTAssertEqual(urls.count, 2)

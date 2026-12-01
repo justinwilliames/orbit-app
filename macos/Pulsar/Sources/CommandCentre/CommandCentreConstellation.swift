@@ -367,7 +367,9 @@ struct CommandCentreConstellation: View {
             cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id)).activity
     }
     private func accessibilityLabel(_ source: SessionSource) -> String {
-        "Open details for \(source.label). \(sessionActivity(source).rawValue). \(droneNames(sessionID: source.id))"
+        let presentation = inboxSessions.presentation(for: source, now: Date())
+        let age = presentation.activity == .stale ? " \(presentation.timeLabel(now: Date()))." : ""
+        return "Open details for \(source.label). \(sessionActivity(source).rawValue)." + age + " \(droneNames(sessionID: source.id))"
     }
     private func hopLabel(_ hop: RoutingHop) -> String {
         let direction = hop.kind == .incoming ? "From session · " : "To session · "

@@ -21,7 +21,23 @@ All PNGs are at most 300,000 bytes; 1280×800 stays exactly 1 pixel per point.
 When necessary the encoder reduces RGB precision, then downscales other variants.
 The test checks pixel variance before encoding and again after decoding each PNG.
 
-The captures use `CommandCentreView`, its extracted `CommandCentreSettingsSheet`,
+One offline test owns the whole manifest, so artifact captures cannot overwrite the
+workspace inventory. Earlier unindexed native-module and System Health filenames
+are removed on the next run. Wave B captures every module preset (Default, Mission
+control, Map focus) at 1440 and 1280, Settings General/Accounts/Voice/Models/Panels/
+Setup/Advanced with overlapping scroll segments, CLI chat with an inline artifact
+and permission above it, System Health at 1280 and 360, Spinning and Stuck recovery
+cards, the model-watch Apply proposal, and meeting-muted status. Every variant has
+native rendered-content assertions in both light and dark. The full presets keep
+all modules; additional explicitly labelled native preset/state captures hide the
+unrelated Slack web module so those surfaces can still be reviewed in a restricted
+runner. Content failures remain XCTest failures, omit the rejected PNG, and are
+listed in INDEX. The index is checkpointed after each capture, including failures;
+one failure no longer aborts the matrix or escapes through AppKit teardown. Missions assertions are
+scoped to that module, including sent/delivered/refused/stale/disconnected/daemon-down
+and permission-waiting states. Settings account and provider reads use fixture data.
+
+The captures use `CommandCentreView`, `SettingsView`, its extracted `CommandCentreSettingsSheet`,
 `OnboardingView`, `PopoverRootView`, `AboutView`, `ChiefOfStaffPanel`, and `SlackPanel`.
 The inspector is opened through the real workload presentation. Sign-in popup chrome
 and the Settings web-panel sheets use the same shared SwiftUI types as the app.

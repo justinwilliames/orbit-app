@@ -61,17 +61,23 @@ struct AnswerInboxView: View {
             HStack {
                 Text("Missions").font(.headline)
                 Spacer()
-                Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                if inbox.unavailable {
+                    Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption)
+                } else {
+                    Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                }
             }
             if !compact && initialAskID == nil { RoutingProposalCard() }
             if let message = inbox.unavailableMessage {
                 Text(message).font(.callout).foregroundStyle(DesignTokens.textSecondary)
+                Button(connection.checking ? "Checking…" : "Check again") { Task { await connection.check() } }
+                    .disabled(connection.checking)
             } else if let freshness = inbox.freshness {
                 Label(freshness, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(DesignTokens.warning)
                 Text(connection.connected ? "Answers are disabled until the inbox refreshes." : "Reconnect Claude Code to answer; your last readable asks remain available.")
                     .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }
-            if !connection.connected && !compact {
+            if !connection.connected && !inbox.unavailable && !compact {
                 ClaudeConnectionView(connection: connection, blocking: true)
                     .frame(maxWidth: 560).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }

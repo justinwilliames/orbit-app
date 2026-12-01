@@ -564,6 +564,10 @@ final class StallRecoveryService: ObservableObject {
             }
         }
     }
+    func installUISnapshot(_ cards: [RecoveryCard]) {
+        precondition(UISnapshotMode.enabled)
+        self.cards = cards; labels = [:]; error = nil
+    }
     func letContinue(_ id: String) async {
         do { try await engine.letContinue(id); await refresh() } catch { self.error = error.localizedDescription }
     }

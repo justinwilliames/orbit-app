@@ -12,7 +12,7 @@ struct ClaudeAccountsView: View {
     @State private var error: String?
     @State private var checking = false
     @State private var removing: String?
-    private let store = ClaudeAccounts()
+    private let store = ClaudeAccounts(home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser)
     private var names: [String] { ["default"] + state.accounts }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -134,6 +134,10 @@ struct ClaudeAccountsView: View {
         checking = true; defer { checking = false }
         do {
             state = try store.load()
+            if UISnapshotMode.enabled {
+                statuses = ["default": UISnapshotMode.connectionStatus()]
+                return
+            }
             for value in names { statuses[value] = await ClaudeCLI().status(account: ClaudeAccount(value)!) }
             let work = OverflowWork(prompt: "", cwd: store.home, account: try store.orchestrator())
             for source in OverflowRouter().sources { availability[source.kind] = await source.availability(for: work).reason }

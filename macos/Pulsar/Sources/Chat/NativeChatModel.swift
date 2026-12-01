@@ -89,6 +89,7 @@ final class NativeChatModel: ObservableObject {
 
     func installUISnapshot(_ value: [ChatEntry]) {
         precondition(UISnapshotMode.enabled)
+        newConversation()
         entries = value; status = "Ready"; draft = ""; busy = false
     }
     func openLink(_ url: URL, title: String = "Artifact") {
@@ -434,6 +435,9 @@ final class NativeChatModel: ObservableObject {
     func newConversation() {
         closeLink()
         lastPrompt = nil; overflowHandled = false
+        assistantIndex = nil; blockTools = [:]
+        decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines()
+        pendingUser = nil; turnStart = 0
         disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }
     private func exited(_ code: Int32) {

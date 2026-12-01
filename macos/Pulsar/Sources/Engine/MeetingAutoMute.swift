@@ -10,7 +10,7 @@ struct MeetingSignals: Equatable {
 /// Transient meeting state never writes PULSAR_MUTED or changes the user's mute choice.
 @MainActor
 final class MeetingAutoMute: ObservableObject {
-    static let shared = MeetingAutoMute()
+    static let shared = MeetingAutoMute(defaults: UISnapshotMode.defaults)
     @Published var enabled: Bool { didSet { save("meeting.autoMute", enabled) } }
     @Published var microphoneEnabled: Bool { didSet { save("meeting.microphone", microphoneEnabled) } }
     @Published var cameraEnabled: Bool { didSet { save("meeting.camera", cameraEnabled) } }

@@ -20,12 +20,16 @@ struct SettingsView: View {
         TabView(selection: $windowAction.section) {
             Form {
                 UserPhotoSection()
-                ClaudeAccountsView()
                 ClaudeConnectionView()
-                ProviderSettingsView()
                 SessionLauncherSettings()
                 CheckForUpdatesView(updater: updater)
             }.formStyle(.grouped).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsSection.general)
+            Form {
+                ClaudeAccountsView()
+            }.formStyle(.grouped).tabItem { Label("Accounts", systemImage: "person.crop.circle") }.tag(SettingsSection.accounts)
+            Form {
+                ProviderSettingsView()
+            }.formStyle(.grouped).tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsSection.providers)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Voice health").font(.headline)

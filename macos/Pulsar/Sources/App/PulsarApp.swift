@@ -23,7 +23,7 @@ struct PulsarApp: App {
 
         Settings {
             SettingsView(viewModel: appDelegate.viewModel, updater: appDelegate.updaterController.updater, store: appDelegate.agentStore)
-                .frame(width: 620, height: 680)
+                .frame(width: 760, height: 680)
         }
     }
 }
@@ -39,7 +39,7 @@ struct MenuBarLabel: View {
     @ObservedObject private var sessions = LiveSessionStore.shared
     @ObservedObject private var permissions = PermissionCenter.shared
     @ObservedObject private var talk = VoiceChatService.shared.talk
-    @ObservedObject private var meeting = MeetingAutoMute.shared
+    @ObservedObject var meeting = MeetingAutoMute.shared
 
     var body: some View {
         let needs = inbox.snapshot.attentionCount(sessions.snapshot) + permissions.unrepresentedCount(in: sessions.snapshot)

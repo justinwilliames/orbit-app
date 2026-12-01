@@ -288,6 +288,32 @@ final class AnswerInboxTests: XCTestCase {
         XCTAssertEqual(try store.orchestrator(), personal)
     }
     @MainActor
+    func testDisconnectedEmptyInboxRendersOneUnavailableMessageAndRetry() async throws {
+        let connection = ClaudeConnection(status: ClaudeCLIStatus(loggedIn: false))
+        // accept also makes this deterministic in an opt-in snapshot process.
+        connection.accept(ClaudeCLIStatus(loggedIn: false))
+        let inbox = AnswerInbox(outbox: InboxOutbox(home: try home()), connection: connection)
+        for compact in [false, true] {
+            let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 500),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
+            let host = NSHostingView(rootView: AnswerInboxView(inbox: inbox, compact: compact, initialAskID: "missing-ask"))
+            window.contentView = host; window.orderFront(nil)
+            try await SafeSleep.sleep(.milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            let text = UISnapshotHarness.visibleText(in: window)
+            let message = "can't check what needs you while claude code is disconnected"
+            XCTAssertEqual(text.components(separatedBy: message).count - 1, 1, text)
+            XCTAssertTrue(text.contains("unavailable"), text)
+            XCTAssertTrue(text.contains("check again"), text)
+            for misleading in ["nothing needs you", "last updated", "connect claude code to see", "running ·"] {
+                XCTAssertFalse(text.contains(misleading), text)
+            }
+            XCTAssertFalse(window.isOnAnyScreen)
+        }
+    }
+
+    @MainActor
     func testCompactAndWideApprovalRenderOffscreen() async throws {
         let home = try home(), row = outward(); try save([row], at: home)
         let inbox = AnswerInbox(outbox: InboxOutbox(home: home), connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true))); await inbox.refresh()

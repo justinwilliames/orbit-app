@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Capture the action in a SwiftUI-managed scene: the main workspace is hosted by
 /// AppKit, so its environment alone need not carry the app's Settings coordinator.
-enum SettingsSection: Hashable { case general, voice, panels, setup, advanced }
+enum SettingsSection: Hashable { case general, accounts, voice, providers, panels, setup, advanced }
 
 @MainActor
 final class SettingsWindowAction: ObservableObject {

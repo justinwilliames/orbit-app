@@ -27,7 +27,7 @@ From `macos/Pulsar`:
 
 ```sh
 CLANG_MODULE_CACHE_PATH=$PWD/.build/clang-cache swift test --build-system native --disable-sandbox
-PULSAR_UI_SNAPSHOTS=/tmp/pulsar-artifact-review CLANG_MODULE_CACHE_PATH=$PWD/.build/clang-cache swift test --build-system native --disable-sandbox --filter UISnapshotHarness/testArtifactSurfaces
+PULSAR_UI_SNAPSHOTS=/tmp/pulsar-artifact-review CLANG_MODULE_CACHE_PATH=$PWD/.build/clang-cache swift test --build-system native --disable-sandbox --filter UISnapshotHarness/testAllSurfaces
 ```
 
 From the repository root:

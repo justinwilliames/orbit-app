@@ -3,7 +3,8 @@ import SwiftUI
 
 @MainActor
 final class ModelWatchService: ObservableObject {
-    static let shared = ModelWatchService()
+    static let shared = ModelWatchService(defaults: UISnapshotMode.defaults,
+        review: RoutingReview(home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser))
     @Published private(set) var proposal: RoutingProposal?
     @Published private(set) var checking = false
     @Published private(set) var error: String?
@@ -58,6 +59,10 @@ final class ModelWatchService: ObservableObject {
             if watch { defaults.set(now, forKey: "routing.lastWatch") }
             if monthly && canBuild { defaults.set(now, forKey: "routing.lastReview") }
         } catch { self.error = error.localizedDescription }
+    }
+    func installUISnapshot(_ proposal: RoutingProposal?) {
+        precondition(UISnapshotMode.enabled)
+        self.proposal = proposal; error = nil
     }
     func apply() {
         guard let proposal else { return }
