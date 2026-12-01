@@ -685,8 +685,8 @@ extension CommandCentreLayerTests {
         XCTAssertNotEqual(labels["a"], labels["b"])
         XCTAssertEqual(CommandCentreTitles.labels(for: [sources[0]])["a"], sources[0].title)
         let duplicates = CommandCentreTitles.labels(for: [sources[0], SessionSource(id: "c", title: sources[0].title)])
-        XCTAssertNotEqual(duplicates["a"], duplicates["c"])
-        XCTAssertTrue(duplicates["a"]?.hasPrefix("1 · ") == true)
+        XCTAssertEqual(duplicates["a"], sources[0].title)
+        XCTAssertEqual(duplicates["c"], sources[0].title)
         let longWord = String(repeating: "shared", count: 10)
         let similar = CommandCentreTitles.labels(for: [SessionSource(id: "a", title: longWord + " review refresh"),
                                                       SessionSource(id: "b", title: longWord + " SMS webhook")])

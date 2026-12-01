@@ -97,7 +97,7 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
         result.sources = Dictionary(uniqueKeysWithValues: live.map { row in
             var source = flow.sources[row.id] ?? SessionSource(id: row.id, title: row.title, section: nil)
             source.title = row.displayTitle
-            source.isRunning = true
+            source.isRunning = row.state == .thinking || row.state == .tool
             source.lastActivityAt = row.lastActivityAt
             source.status = row.isRetired ? "retired seat · " + row.status : row.status
             source.isRetired = row.isRetired
@@ -134,90 +134,19 @@ enum SessionStatusSentence {
     }
 }
 
-/// Recursive filesystem notifications, including files created after launch. No polling.
-private final class SessionFileEvents: @unchecked Sendable {
-    private final class Callback {
-        let changed: @Sendable ([String]) -> Void
-        init(_ changed: @escaping @Sendable ([String]) -> Void) { self.changed = changed }
-    }
-    private var stream: FSEventStreamRef?
-    private let changed: @Sendable ([String]) -> Void
-    private var fallback = false
-    private var sources: [String: (UInt64, DispatchSourceFileSystemObject)] = [:]
-    private let queue = DispatchQueue(label: "Pulsar.sessions.vnodes", qos: .utility)
-    init(roots: [URL], changed: @escaping @Sendable ([String]) -> Void) {
-        self.changed = changed
-        let callback = Callback(changed)
-        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(callback).toOpaque(),
-            retain: { info in
-                guard let info else { return nil }
-                _ = Unmanaged<Callback>.fromOpaque(info).retain()
-                return info
-            }, release: { info in
-                if let info { Unmanaged<Callback>.fromOpaque(info).release() }
-            }, copyDescription: nil)
-        stream = FSEventStreamCreate(nil, { _, info, _, paths, _, _ in
-            guard let info else { return }
-            Unmanaged<Callback>.fromOpaque(info).takeUnretainedValue().changed(unsafeBitCast(paths, to: NSArray.self) as? [String] ?? [])
-        }, &context, roots.map(\.path) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-        0.05, FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot))
-        if let stream {
-            FSEventStreamSetDispatchQueue(stream, DispatchQueue(label: "Pulsar.sessions.files", qos: .utility))
-            fallback = !FSEventStreamStart(stream)
-        } else {
-            fallback = true
-        }
-    }
-    /// FSEvents may be unavailable in managed/sandboxed launches. Vnode sources
-    /// keep the same event-driven semantics without an idle polling fallback.
-    func update(roots: [URL]) {
-        guard fallback else { return }
-        var paths = Set<URL>()
-        for root in roots {
-            var ancestor = root
-            while !FileManager.default.fileExists(atPath: ancestor.path), ancestor.path != "/" { ancestor.deleteLastPathComponent() }
-            paths.insert(ancestor)
-            if let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey]) {
-                for case let url as URL in files {
-                    if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-                        || url.pathExtension == "jsonl" || url.lastPathComponent.hasPrefix("local_") && url.pathExtension == "json" {
-                        paths.insert(url)
-                    }
-                }
-            }
-        }
-        let existing = Set(paths.map(\.path))
-        for key in sources.keys where !existing.contains(key) { sources.removeValue(forKey: key)?.1.cancel() }
-        for url in paths {
-            let identity = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-            if sources[url.path]?.0 == identity { continue }
-            sources.removeValue(forKey: url.path)?.1.cancel()
-            let descriptor = Darwin.open(url.path, O_EVTONLY | O_CLOEXEC)
-            guard descriptor >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
-                eventMask: [.write, .extend, .rename, .delete, .revoke], queue: queue)
-            let changed = self.changed
-            source.setEventHandler { changed([url.path]) }
-            source.setCancelHandler { Darwin.close(descriptor) }
-            sources[url.path] = (identity, source)
-            source.resume()
-        }
-    }
-    deinit {
-        sources.values.forEach { $0.1.cancel() }
-        if let stream { FSEventStreamStop(stream); FSEventStreamInvalidate(stream); FSEventStreamRelease(stream) }
-    }
-}
-
 actor LiveSessions {
     static let shared = LiveSessions(reader: .shared)
     private let home: URL
     private let reader: RoutingFlowReader
+    private let tailRetention: TimeInterval
     private var sessions: [String: LiveSession] = [:]
     private struct Tail {
         var identity: UInt64
         var offset: UInt64
         var partial = Data()
+        var discarding = false
+        var sessionID = ""
+        var lastLiveAt = Date.distantPast
     }
     private var tails: [String: Tail] = [:]
     private var signalAt: [String: Date] = [:]
@@ -246,7 +175,8 @@ actor LiveSessions {
     private(set) var bytesRead: UInt64 = 0
     private(set) var refreshCount = 0
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, reader: RoutingFlowReader? = nil) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, reader: RoutingFlowReader? = nil, tailRetention: TimeInterval = 600) {
+        self.tailRetention = tailRetention
         self.home = home.resolvingSymlinksInPath()
         self.reader = reader ?? RoutingFlowReader(home: home.resolvingSymlinksInPath(), minimumPollInterval: 0)
     }
@@ -268,7 +198,7 @@ actor LiveSessions {
             let canonical = paths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
             guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config
                 || projects.hasPrefix($0 + "/") || desktop.hasPrefix($0 + "/") }) else { return }
-            Task { await self?.filesChanged() }
+            Task { await self?.filesChanged(canonical) }
         }
         watcher?.update(roots: watchRoots)
         await refresh()
@@ -288,7 +218,11 @@ actor LiveSessions {
         listeners = [:]
     }
 
-    private func filesChanged() {
+    func indexFilesChanged(_ paths: [String]) async { await reader.filesChanged(paths) }
+
+    private func filesChanged(_ paths: [String]) async {
+        watcher?.update(roots: watchRoots)
+        await reader.filesChanged(paths)
         guard debounce == nil else { return }
         debounce = Task { [weak self] in
             try? await SafeSleep.sleep(nanoseconds: 30_000_000)
@@ -317,11 +251,11 @@ actor LiveSessions {
                 row.isArchived = row.isArchived || owner.isArchived
                 ancestor = owner.parentId
             }
-            row.live = row.isLive(at: now)
+            row.live = !row.title.isEmpty && row.isLive(at: now)
             row.title = row.displayTitle
             row.elapsed = max(0, now.timeIntervalSince(row.startedAt))
             return row
-        }.sorted { $0.id < $1.id })
+        }.filter { !$0.title.isEmpty }.sorted { $0.id < $1.id })
     }
 
     /// Shared desktop parsing is mtime cached in RoutingFlowReader. JSONL cursors read appended bytes only.
@@ -337,30 +271,35 @@ actor LiveSessions {
             let (config, _) = CommandCentreConfig.load(from: home.appendingPathComponent(".claude/command-centre.json"))
             let retired = Set(config.retiredSessionIds)
             var cliOwners: [String: String] = [:]
+            var aliases: [String: String] = [:]
             for record in records {
                 record.cliIDs.forEach { cliOwners[$0] = record.id }
                 for alias in record.cliIDs + [String(record.id.dropFirst(record.id.hasPrefix("local_") ? 6 : 0))] where alias != record.id {
-                    for key in Array(sessions.keys) where key == alias || key.hasPrefix(alias + "/") {
-                        guard var migrated = sessions.removeValue(forKey: key) else { continue }
-                        let newID = record.id + key.dropFirst(alias.count)
-                        migrated.id = newID
-                        if migrated.parentId == alias { migrated.parentId = record.id }
-                        if sessions[newID] == nil || sessions[newID]!.lastActivityAt < migrated.lastActivityAt {
-                            sessions[newID] = migrated
-                            signalAt[newID] = signalAt[key]
-                            assistantSentences[newID] = assistantSentences[key]
-                            castEvidence[newID] = castEvidence[key]
-                        }
-                        signalAt[key] = nil
-                        assistantSentences[key] = nil
-                        castEvidence[key] = nil
-                    }
+                    aliases[alias] = record.id
                 }
+            }
+            // Migrate each existing row once, rather than copying all session keys
+            // for every record/CLI alias on every refresh.
+            for key in Array(sessions.keys) {
+                let base = String(key.split(separator: "/", maxSplits: 1).first ?? "")
+                guard let owner = aliases[base], var migrated = sessions.removeValue(forKey: key) else { continue }
+                let newID = owner + key.dropFirst(base.count)
+                migrated.id = newID
+                if migrated.parentId == base { migrated.parentId = owner }
+                if sessions[newID] == nil || sessions[newID]!.lastActivityAt < migrated.lastActivityAt {
+                    sessions[newID] = migrated
+                    signalAt[newID] = signalAt[key]
+                    assistantSentences[newID] = assistantSentences[key]
+                    castEvidence[newID] = castEvidence[key]
+                }
+                signalAt[key] = nil; assistantSentences[key] = nil; castEvidence[key] = nil
+            }
+            for record in records {
                 var row = sessions[record.id] ?? LiveSession(id: record.id, cliSessionId: record.cliIDs.first,
-                    parentId: record.parent, title: record.title.isEmpty ? "Untitled" : record.title,
+                    parentId: record.parent, title: record.title,
                     startedAt: record.startedAt ?? record.lastActivityAt ?? now,
                     lastActivityAt: record.lastActivityAt.map { min($0, now) } ?? .distantPast)
-                row.title = record.title.isEmpty ? "Untitled" : record.title
+                row.title = record.title
                 row.parentId = record.parent
                 row.cliSessionId = record.cliIDs.first
                 let orchestrator = config.chiefOfStaffSessionId.map { seat in
@@ -373,48 +312,54 @@ actor LiveSessions {
                 row.isArchived = record.isArchived
                 row.isExcluded = record.routine != nil || (!orchestrator && (record.isContainer || containerIDs.contains(record.id) || record.cliIDs.contains { containerIDs.contains($0) }))
                 row.isRetired = ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains { retired.contains($0) }
-                row.isRunning = record.isRunning
+                // A desktop helper staying alive is not an in-flight turn.
+                row.isRunning = false
                 if let activity = record.lastActivityAt { row.lastActivityAt = max(row.lastActivityAt, min(activity, now)) }
                 if signalAt[row.id] == nil {
-                    row.state = record.needsUser ? .waiting_on_user : record.isRunning ? .thinking : .idle
-                    row.status = record.status ?? (record.isRunning || row.isLive(at: now) ? "Working" : "Idle")
+                    row.state = record.needsUser ? .waiting_on_user : .idle
+                    row.status = record.status == "Running" && !record.needsUser ? "Idle" : record.status ?? "Idle"
                 }
                 sessions[row.id] = row
             }
-            let root = home.appendingPathComponent(".claude/projects")
+            // Desktop records and live hook ids are the only candidates. An unrelated
+            // helper process or historical transcript must never invent a map card.
+            let candidates = Set(records.filter { !$0.isArchived }.flatMap(\.cliIDs)
+                + sessions.values.filter { signalAt[$0.id] != nil && $0.isLive(at: now) }.compactMap(\.cliSessionId))
+            let files = await reader.transcriptURLs(cliIDs: candidates)
             var existing = Set<String>()
-            if let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]) {
-                for case let url as URL in files where url.pathExtension == "jsonl" {
-                    let isSubagent = url.deletingLastPathComponent().lastPathComponent == "subagents"
-                    let cli = isSubagent ? url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent : url.deletingPathExtension().lastPathComponent
-                    let owner = cliOwners[cli] ?? cli
-                    let id = isSubagent ? owner + "/" + url.deletingPathExtension().lastPathComponent : owner
-                    existing.insert(url.path)
-                    if sessions[id] == nil {
-                        sessions[id] = LiveSession(id: id, cliSessionId: cli, parentId: isSubagent ? owner : nil,
-                            title: isSubagent ? "Agent" : "CLI session", startedAt: now, lastActivityAt: .distantPast)
-                    }
-                    if isSubagent, let parent = sessions[owner] {
-                        sessions[id]?.isExcluded = parent.isExcluded
-                        sessions[id]?.isArchived = parent.isArchived
-                    }
-                    readAppend(url, id: id, now: now)
-                    if let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                       var row = sessions[id] {
-                        row.lastActivityAt = max(row.lastActivityAt, min(modified, now))
-                        sessions[id] = row
-                    }
-                    if var row = sessions[id] {
+            for url in files {
+                let isSubagent = url.deletingLastPathComponent().lastPathComponent == "subagents"
+                let cli = isSubagent ? url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent : url.deletingPathExtension().lastPathComponent
+                let owner = cliOwners[cli] ?? cli
+                let id = isSubagent ? owner + "/" + url.deletingPathExtension().lastPathComponent : owner
+                guard let parent = sessions[owner], !parent.isArchived, !parent.isExcluded else { continue }
+                existing.insert(url.path)
+                guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                      let modified = attributes[.modificationDate] as? Date else { continue }
+                // Old subagents and old disk tails have no live work to contribute.
+                guard ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) || tails[url.path] != nil else { continue }
+                if sessions[id] == nil {
+                    sessions[id] = LiveSession(id: id, cliSessionId: cli, parentId: isSubagent ? owner : nil,
+                        title: isSubagent ? "Agent" : parent.title, startedAt: now, lastActivityAt: .distantPast)
+                }
+                if isSubagent {
+                    sessions[id]?.isExcluded = parent.isExcluded
+                    sessions[id]?.isArchived = parent.isArchived
+                }
+                readAppend(url, id: id, now: now)
+                if var row = sessions[id] {
+                    row.lastActivityAt = max(row.lastActivityAt, min(modified, now))
+                    // Subagent descriptions are optional; never retain metadata dictionaries.
+                    if isSubagent {
                         let metaURL = url.deletingPathExtension().appendingPathExtension("meta.json")
-                        let meta = isSubagent ? ((try? Data(contentsOf: metaURL)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]) : [:]
-                        if let title = meta["description"] as? String, !title.isEmpty { row.title = String(title.prefix(80)) }
+                        let meta = ((try? Data(contentsOf: metaURL)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }) ?? [:]
                         var evidence = castEvidence[id] ?? CastEvidence()
                         evidence.type = meta["agentType"] as? String ?? evidence.type
-                        evidence.description = meta["description"] as? String ?? evidence.description
+                        evidence.description = (meta["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
                         castEvidence[id] = evidence
-                        row.droneCategory = category(for: row, explicit: isSubagent ? nil : row.droneCategory)
-                        sessions[id] = row
                     }
+                    row.droneCategory = category(for: row, explicit: isSubagent ? nil : row.droneCategory)
+                    sessions[id] = row
                 }
             }
             for row in sessions.values where row.state != .ended {
@@ -427,10 +372,23 @@ actor LiveSessions {
                 row.status = row.isLive(at: now) ? "Working" : "Idle"
                 sessions[id] = row
             }
-            tails = tails.filter { existing.contains($0.key) }
+            tails = tails.filter { path, tail in
+                existing.contains(path) && (sessions[tail.sessionID]?.isLive(at: now) == true || now.timeIntervalSince(tail.lastLiveAt) < tailRetention)
+            }
+            let recordIDs = Set(records.map(\.id))
+            sessions = sessions.filter { recordIDs.contains($0.key) || now.timeIntervalSince($0.value.lastActivityAt) < 600 }
+            if sessions.count > 8192 {
+                sessions = Dictionary(uniqueKeysWithValues: sessions.values.sorted { $0.lastActivityAt > $1.lastActivityAt }.prefix(8192).map { ($0.id, $0) })
+            }
+            let retained = Set(sessions.keys)
+            signalAt = signalAt.filter { retained.contains($0.key) }
+            assistantSentences = assistantSentences.filter { retained.contains($0.key) }
+            castEvidence = castEvidence.filter { retained.contains($0.key) }
+            if tails.count > 256 {
+                tails = Dictionary(uniqueKeysWithValues: tails.sorted { $0.value.lastLiveAt > $1.value.lastLiveAt }.prefix(256).map { ($0.key, $0.value) })
+            }
         } while refreshAgain
         refreshing = false
-        watcher?.update(roots: watchRoots)
         await publish(now: now)
     }
 
@@ -438,14 +396,22 @@ actor LiveSessions {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = (attrs[.size] as? NSNumber)?.uint64Value else { return }
         let identity = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-        if let tail = tails[url.path], tail.identity == identity, tail.offset == size { return }
+        if var tail = tails[url.path], tail.identity == identity, tail.offset == size {
+            if sessions[id]?.isLive(at: now) == true { tail.lastLiveAt = now; tails[url.path] = tail }
+            return
+        }
         guard let handle = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? handle.close() }
         var tail = tails[url.path] ?? Tail(identity: identity, offset: 0)
         let firstOpen = tails[url.path] == nil || tail.identity != identity || size < tail.offset
-        if firstOpen { tail = Tail(identity: identity, offset: size > 65_536 ? size - 65_536 : 0) }
+        if firstOpen { tail = Tail(identity: identity, offset: 0) }
+        if size - tail.offset > 65_536 {
+            tail.offset = size - 65_536; tail.partial.removeAll(keepingCapacity: false); tail.discarding = true
+        }
+        tail.sessionID = id
+        if sessions[id]?.isLive(at: now) == true { tail.lastLiveAt = now }
         try? handle.seek(toOffset: tail.offset)
-        var skipFragment = firstOpen && tail.offset > 0
+        var skipFragment = tail.discarding
         while let data = try? handle.read(upToCount: 65_536), !data.isEmpty {
             bytesRead += UInt64(data.count)
             tail.offset += UInt64(data.count)
@@ -454,19 +420,33 @@ actor LiveSessions {
                 let line = Data(tail.partial[..<newline])
                 tail.partial = Data(tail.partial[tail.partial.index(after: newline)...])
                 if skipFragment { skipFragment = false; continue }
-                parse(line, id: id, now: now)
+                autoreleasepool { parse(line, id: id, now: now) }
             }
             // A corrupt/huge unfinished line cannot grow memory without bound.
-            if tail.partial.count > 1_048_576 { tail.partial = Data(); skipFragment = true }
+            if tail.partial.count >= 65_536 { tail.partial = Data(); skipFragment = true }
         }
+        tail.discarding = skipFragment
+        if sessions[id]?.isLive(at: now) == true { tail.lastLiveAt = now }
         tails[url.path] = tail
     }
 
-    private static func date(_ value: Any?) -> Date? {
-        guard let string = value as? String else { return nil }
+    func releaseMemoryPressureCaches(now: Date = Date()) {
+        tails = tails.filter { sessions[$0.value.sessionID]?.isLive(at: now) == true }
+        assistantSentences = assistantSentences.filter { sessions[$0.key]?.isLive(at: now) == true }
+        castEvidence = castEvidence.filter { sessions[$0.key]?.isLive(at: now) == true }
+    }
+    var retainedTailBytes: Int { tails.values.reduce(0) { $0 + $1.partial.count } }
+    var tailCount: Int { tails.count }
+
+    private let dates = ISO8601DateFormatter()
+    private let fractionalDates: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: string) ?? ISO8601DateFormatter().date(from: string)
+        return formatter
+    }()
+    private func date(_ value: Any?) -> Date? {
+        guard let string = value as? String else { return nil }
+        return fractionalDates.date(from: string) ?? dates.date(from: string)
     }
 
     private func parse(_ data: Data, id: String, now: Date) {
@@ -475,7 +455,7 @@ actor LiveSessions {
         // session was active. Treating it as "now" made every recent transcript look live at
         // launch (1 Dec 2026: 558 historical sessions flooded the bar and pinned the CPU).
         // The file's modification time already covers liveness.
-        let stamped = Self.date(raw["timestamp"])
+        let stamped = date(raw["timestamp"])
         let timestamp = min(stamped ?? now, now)
         // Old prefixes and replayed records cannot undo a newer hook end/start edge.
         guard timestamp >= (signalAt[id] ?? .distantPast) else { return }
@@ -514,7 +494,7 @@ actor LiveSessions {
         evidence.type = raw["agent_type"] as? String ?? evidence.type
         if evidence.description == nil, !description.isEmpty { evidence.description = String(description.prefix(4000)) }
         evidence.explicit = raw["agent"] as? String ?? evidence.explicit
-        if let tool = row.tool { evidence.tools.insert(tool) }
+        if let tool = row.tool { evidence.tools.insert(String(tool.prefix(120))); if evidence.tools.count > 32 { evidence.tools = Set(evidence.tools.sorted().prefix(32)) } }
         castEvidence[id] = evidence
         row.droneCategory = category(for: row)
         sessions[id] = row
@@ -536,14 +516,14 @@ actor LiveSessions {
         let agent = (body["agent_id"] as? String).map { $0.hasPrefix("agent-") ? String($0.dropFirst(6)) : $0 }
         let id = event.hasPrefix("Subagent") ? owner + "/agent-" + (agent ?? "unknown") : owner
         var row = sessions[id] ?? LiveSession(id: id, cliSessionId: ref, parentId: event.hasPrefix("Subagent") ? owner : nil,
-            title: event.hasPrefix("Subagent") ? "Agent" : "CLI session", startedAt: now, lastActivityAt: now)
+            title: event.hasPrefix("Subagent") ? "Agent" : SessionTitle.plain(body["session"] as? String ?? body["title"] as? String ?? ""), startedAt: now, lastActivityAt: now)
         row.lastActivityAt = now
         row.isRunning = false
         var evidence = castEvidence[id] ?? CastEvidence()
         evidence.type = body["agent_type"] as? String ?? body["subagent_type"] as? String ?? evidence.type
-        evidence.description = body["description"] as? String ?? evidence.description
+        evidence.description = (body["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
         evidence.explicit = body["category"] as? String ?? evidence.explicit
-        if let tool = body["tool_name"] as? String { evidence.tools.insert(tool) }
+        if let tool = body["tool_name"] as? String { evidence.tools.insert(String(tool.prefix(120))); if evidence.tools.count > 32 { evidence.tools = Set(evidence.tools.sorted().prefix(32)) } }
         castEvidence[id] = evidence
         if let description = body["description"] as? String, !description.isEmpty, id != owner { row.title = String(description.prefix(80)) }
         row.droneCategory = category(for: row)
@@ -568,7 +548,7 @@ actor LiveSessions {
                 child.lastActivityAt = now; child.state = .thinking
                 var childEvidence = castEvidence[childID] ?? CastEvidence()
                 childEvidence.type = input["subagent_type"] as? String ?? childEvidence.type
-                childEvidence.description = input["prompt"] as? String ?? childEvidence.description
+                childEvidence.description = (input["prompt"] as? String).map { String($0.prefix(4000)) } ?? childEvidence.description
                 castEvidence[childID] = childEvidence
                 child.droneCategory = category(for: child)
                 sessions[childID] = child
@@ -579,6 +559,7 @@ actor LiveSessions {
     }
 
     private func publish(now: Date) async {
+        tails = tails.filter { sessions[$0.value.sessionID]?.isLive(at: now) == true || now.timeIntervalSince($0.value.lastLiveAt) < tailRetention }
         let next = snapshot(now: now)
         // Elapsed is derived on request; it must not generate periodic UI/SSE traffic.
         var comparable = next
@@ -589,7 +570,10 @@ actor LiveSessions {
             if let broadcaster, let json = try? next.json() { await broadcaster.broadcast(event: "sessions", json: json) }
         }
         expiry?.cancel(); expiry = nil
-        if let deadline = next.live.filter({ !$0.isRunning }).map({ $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }).min() {
+        let liveDeadlines = next.live.filter { !$0.isRunning }.map { $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }
+        let tailDeadlines = tails.values.filter { sessions[$0.sessionID]?.isLive(at: now) != true }
+            .map { $0.lastLiveAt.addingTimeInterval(tailRetention) }
+        if let deadline = (liveDeadlines + tailDeadlines).min() {
             let delay = max(0.01, deadline.timeIntervalSince(now))
             expiry = Task { [weak self] in
                 try? await SafeSleep.sleep(nanoseconds: UInt64(delay * 1_000_000_000))

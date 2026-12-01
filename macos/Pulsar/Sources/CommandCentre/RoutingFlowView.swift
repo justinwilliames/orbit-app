@@ -15,11 +15,11 @@ struct RoutingFlowView: View {
 
     var body: some View {
         CommandCentreConstellation(snapshot: liveSessions.snapshot.applying(to: snapshot.includingDrones(store.snapshot)), metadata: store.snapshot, visible: visible, open: open)
-        .background(FlowWindowVisibility { windowVisible = $0 })
+        .background(FlowWindowVisibility { windowVisible = $0; store.windowVisibilityChanged($0) })
         .onAppear { mounted = true }
         .onDisappear { mounted = false }
         .task(id: true) { await refresh() }
-        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
+        .onReceive(Timer.publish(every: visible ? 3 : 20, on: .main, in: .common).autoconnect()) { _ in
             Task { await refresh() }
         }
     }
@@ -38,7 +38,7 @@ struct RoutingFlowView: View {
 }
 
 /// Window visibility gates animation only; the retained snapshot keeps refreshing.
-private struct FlowWindowVisibility: NSViewRepresentable {
+struct FlowWindowVisibility: NSViewRepresentable {
     var changed: (Bool) -> Void
 
     func makeNSView(context: Context) -> Probe { Probe(changed: changed) }

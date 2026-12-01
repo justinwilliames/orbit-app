@@ -432,17 +432,14 @@ enum CommandCentreTitles {
                 shared = max(shared, prefix)
             }
             let suffix = words.dropFirst(shared).joined(separator: " ")
-            var label = shared > 0 && source.label.count > 24 ? "…" + suffix : source.label
-            let duplicates = ordered.filter { $0.label == source.label }
-            if duplicates.count > 1, let index = duplicates.firstIndex(where: { $0.id == source.id }) {
-                label = "\(index + 1) · " + label
-            }
-            labels[source.id] = label
+            // Duplicate real titles remain real titles. Ordinal prefixes made
+            // anonymous helper nodes look like named desktop sessions.
+            labels[source.id] = shared > 0 && source.label.count > 24 ? "…" + suffix : source.label
         }
         // Different projects can shorten to the same task suffix. Restore the
         // differing context before SwiftUI truncates the tail of either card.
         for group in Dictionary(grouping: ordered, by: { labels[$0.id] ?? $0.label }).values where group.count > 1 {
-            guard let first = group.first else { continue }
+            guard let first = group.first, Set(group.map(\.label)).count > 1 else { continue }
             let common = group.dropFirst().reduce(Array(first.label)) { prefix, source in
                 Array(zip(prefix, source.label).prefix { pair in pair.0 == pair.1 }.map { $0.0 })
             }.count

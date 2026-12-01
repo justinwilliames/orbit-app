@@ -32,12 +32,8 @@ struct FaceView: View {
         return DroneRegistry.speaker(for: category).portraitAsset
     }
     private var resolved: String { DroneRegistry.resolvedCategory(category) }
-    private static let portraits: [String: NSImage] = Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in
-        let name = drone.portraitAsset
-        guard let image = PulsarResources.url(forResource: name, withExtension: "png").flatMap({ NSImage(contentsOf: $0) }) ?? NSImage(named: name) else { return nil }
-        return (drone.category, image)
-    })
-    private var image: NSImage? { Self.portraits[resolved] }
+    @ObservedObject private var imageCache = SharedFaceImageCache.shared
+    private var image: NSImage? { imageCache.image(named: DroneRegistry.speaker(for: resolved).portraitAsset) }
     var body: some View {
         let geometry = FaceGeometry(size: size)
         let shape = AvatarShape()

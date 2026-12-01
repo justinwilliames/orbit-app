@@ -32,10 +32,12 @@ struct PortraitView: View {
     var droneName: String = "pulsar"
     var animated = true
 
-    /// The 5 rendered mouth frames, loaded once (closed → full open).
-    @State private var frames: [NSImage]
+    /// Resource references come from the shared cache; views retain no decoded copies.
+    @ObservedObject private var imageCache = SharedFaceImageCache.shared
+    @State private var windowVisible = false
+    private var frames: [NSImage] { windowVisible ? Self.loadFrames(droneName: droneName) : [] }
     /// The blink frame (eyes closed). Optional — blink simply no-ops if absent.
-    @State private var blinkFrame: NSImage?
+    private var blinkFrame: NSImage? { Self.image(named: DroneRegistry.speaker(for: droneName).blinkAsset) }
 
     init(voiceName: String, amplitude: Float, size: CGFloat, voiceColor: Color,
          portraitManager: PortraitManager, droneName: String = "pulsar", animated: Bool = true) {
@@ -46,8 +48,7 @@ struct PortraitView: View {
         self.portraitManager = portraitManager
         self.droneName = droneName
         self.animated = animated
-        _frames = State(initialValue: PortraitView.loadFrames(droneName: droneName))
-        _blinkFrame = State(initialValue: Self.image(named: DroneRegistry.speaker(for: droneName).blinkAsset))
+
     }
 
     /// Exponentially-smoothed amplitude in 0…1, used to position across frames.
@@ -84,13 +85,13 @@ struct PortraitView: View {
     private var squircle: AvatarShape { AvatarShape() }
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion || !animated)) { timeline in
+        TimelineView(.animation(paused: reduceMotion || !animated || !windowVisible)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let blink = reduceMotion || !animated ? 0 : blinkAmount(now: t)            // 0…1 overlay opacity
+            let blink = reduceMotion || !animated || !windowVisible ? 0 : blinkAmount(now: t)            // 0…1 overlay opacity
 
             ZStack {
                 if frames.count == 5 {
-                    frameStack(at: reduceMotion || !animated ? 0 : smoothedAmp)
+                    frameStack(at: reduceMotion || !animated || !windowVisible ? 0 : smoothedAmp)
 
                     // Blink overlay — the eyes-closed frame faded in briefly over
                     // the (closed) mouth frame during a pause.
@@ -110,15 +111,9 @@ struct PortraitView: View {
             .frame(width: size, height: size)
             .clipShape(squircle)
             .onChange(of: timeline.date) { _, _ in
-                if !reduceMotion { advance(now: t) }
+                if !reduceMotion && animated && windowVisible { advance(now: t) }
             }
-            // The frames are seeded once in init from `droneName`; @State keeps
-            // them across prop changes, so a view whose droneName flips (the centre
-            // going Pulsar→drone, or a recycled slot) would otherwise keep the OLD
-            // face. Reload on any droneName change so the head always matches.
-            .onChange(of: droneName) { _, newName in
-                frames = PortraitView.loadFrames(droneName: newName)
-                blinkFrame = Self.image(named: DroneRegistry.speaker(for: newName).blinkAsset)
+            .onChange(of: droneName) { _, _ in
                 // Reset blink state so an in-flight blink from the previous face
                 // doesn't fire over the incoming portrait. Defer the next blink
                 // past the swap window (~0.5s) so the eye-open frame settles first.
@@ -127,6 +122,7 @@ struct PortraitView: View {
                 nextBlinkAt = now + 0.5 + Double.random(in: 3.5...5.0)
             }
         }
+        .background(FlowWindowVisibility { windowVisible = $0 })
     }
 
     // MARK: - Frame crossfade
@@ -242,9 +238,7 @@ struct PortraitView: View {
     /// Loads `<droneName>-mouth-0…4` from the bundle. Returns an empty array if
     /// any frame is missing, which triggers the fallback monogram.
     private static func image(named name: String) -> NSImage? {
-        if let url = PulsarResources.url(forResource: name, withExtension: "png"),
-           let image = NSImage(contentsOf: url) { return image }
-        return NSImage(named: name)
+        SharedFaceImageCache.shared.image(named: name)
     }
 
     private static func loadFrames(droneName: String = "pulsar") -> [NSImage] {

@@ -14,6 +14,7 @@ struct AgentBar: View {
     @AppStorage("agentBar.expanded") private var expanded = true
     @AppStorage("agentBar.width") private var width = 300.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var windowVisible = false
     @State private var dragWidth: Double?
     @State private var followingTranscript = true
     @State private var collapsedSessions = Set<String>()
@@ -70,7 +71,8 @@ struct AgentBar: View {
             }
         }
         .frame(maxHeight: .infinity)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
+        .background(FlowWindowVisibility { windowVisible = $0 })
+        .animation(reduceMotion || !windowVisible ? nil : .easeInOut(duration: 0.2), value: expanded)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             if expanded { Task { await viewModel.playback.loadSpokenHistory() } }
         }
@@ -80,7 +82,7 @@ struct AgentBar: View {
         VStack(spacing: 6) {
             FaceView(category: category, size: 120,
                 amplitude: viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-                portraitManager: viewModel.portraitManager, animated: viewModel.playback.isPlaying)
+                portraitManager: viewModel.portraitManager, animated: windowVisible && viewModel.playback.isPlaying)
             Text(speakerName).font(.headline).foregroundStyle(color)
             Text(category == "command-centre" ? "Router" : DroneRegistry.role(for: category))
                 .font(.caption).foregroundStyle(color)
@@ -90,7 +92,7 @@ struct AgentBar: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             OverlayScrollView {
-                TimelineView(.periodic(from: .now, by: 30)) { clock in
+                TimelineView(VisibilityTimelineSchedule(active: windowVisible)) { clock in
                     LazyVStack(alignment: .leading, spacing: 12) {
                         Color.clear.frame(height: 1).id("newest")
                         if viewModel.playback.recentLines.isEmpty {
@@ -126,9 +128,9 @@ struct AgentBar: View {
             .background(TranscriptScrollObserver { followingTranscript = false })
             .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { _ in followingTranscript = false })
             .onChange(of: viewModel.playback.recentLines.first?.id) { _, _ in
-                if followingTranscript { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("newest", anchor: .top) } }
+                if followingTranscript { withAnimation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("newest", anchor: .top) } }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: viewModel.playback.recentLines.first?.id)
+            .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2), value: viewModel.playback.recentLines.first?.id)
             .onAppear { followingTranscript = true; proxy.scrollTo("newest", anchor: .top) }
             .task { await viewModel.playback.loadSpokenHistory() }
         }.frame(minHeight: 80, maxHeight: .infinity)
@@ -139,7 +141,7 @@ struct AgentBar: View {
             Text("Live sessions · \(sessions.snapshot.live.count)").font(.caption.bold()).foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
             OverlayScrollView {
-                TimelineView(.periodic(from: .now, by: 30)) { clock in
+                TimelineView(VisibilityTimelineSchedule(active: windowVisible)) { clock in
                     // Lazy, so only on-screen rows are built however many sessions are live.
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(.secondary) }
@@ -182,12 +184,12 @@ struct AgentBar: View {
                             }
                             .padding(.leading, CGFloat(depth) * 20)
                             .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
-                                removal: WorkloadPoof.transition(color: droneColor(for: row.droneCategory), reduceMotion: reduceMotion)))
+                                removal: WorkloadPoof.transition(color: droneColor(for: row.droneCategory), reduceMotion: reduceMotion || !windowVisible)))
                         }
                     }
                     .padding(.horizontal, 12)
-                    .animation(WorkloadPoof.animation(reduceMotion: reduceMotion), value: sessions.snapshot.visibleRows)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: collapsedSessions)
+                    .animation(WorkloadPoof.animation(reduceMotion: reduceMotion || !windowVisible), value: sessions.snapshot.visibleRows)
+                    .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2), value: collapsedSessions)
                 }
             }.frame(maxHeight: 300)
         }.padding(.vertical, 12)
@@ -196,10 +198,10 @@ struct AgentBar: View {
     private var rail: some View {
         VStack(spacing: 10) {
             DroneFace(category: category, size: 30)
-                .modifier(AgentBarPulse(active: viewModel.playback.isPlaying, reduceMotion: reduceMotion))
+                .modifier(AgentBarPulse(active: windowVisible && viewModel.playback.isPlaying, reduceMotion: reduceMotion))
             ForEach(sessions.snapshot.rows) { row in
                 FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 28 : 32)
-                    .modifier(AgentBarPulse(active: sessions.snapshot.live.contains { $0.state == .waiting_on_user }, reduceMotion: reduceMotion))
+                    .modifier(AgentBarPulse(active: windowVisible && sessions.snapshot.live.contains { $0.state == .waiting_on_user }, reduceMotion: reduceMotion))
                     .help(row.displayTitle + ": " + row.status)
                     .onTapGesture { SessionLink.open(row.openSessionId) }
             }
@@ -222,13 +224,16 @@ private struct AgentBarPulse: ViewModifier {
     let active: Bool
     let reduceMotion: Bool
     @State private var pulse = false
+    private var shouldPulse: Bool { active && !reduceMotion }
     func body(content: Content) -> some View {
         content.opacity(active && pulse ? 0.45 : 1)
-            .onChange(of: active, initial: true) { _, on in
-                if on && !reduceMotion {
+            .onChange(of: shouldPulse, initial: true) { _, on in
+                if on {
                     withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulse = true }
                 } else {
-                    withAnimation(.default) { pulse = false }
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { pulse = false }
                 }
             }
     }
@@ -259,5 +264,14 @@ private struct TranscriptScrollObserver: NSViewRepresentable {
         }
         func stop() { if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil }
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
+
+/// Hidden windows get one static timestamp and schedule no subsequent ticks.
+struct VisibilityTimelineSchedule: TimelineSchedule {
+    var active: Bool
+    func entries(from startDate: Date, mode: Mode) -> AnySequence<Date> {
+        if !active { return AnySequence([startDate]) }
+        return AnySequence(PeriodicTimelineSchedule(from: startDate, by: 30).entries(from: startDate, mode: mode))
     }
 }
