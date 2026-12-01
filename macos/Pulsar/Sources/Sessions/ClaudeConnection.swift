@@ -144,3 +144,13 @@ struct StallRecoverySettings: View {
         }
     }
 }
+
+/// Snapshot fixtures for the connection gate. Lives here, not in UISnapshotMode, so the
+/// minimal file set the CI drone harness compiles stays free of CLI types.
+extension UISnapshotMode {
+    @MainActor static func connectionStatus(connected: Bool = true) -> ClaudeCLIStatus {
+        ClaudeCLIStatus(version: "Fixture CLI", loggedIn: connected,
+            authMethod: connected ? "Fixture" : nil, verifiedAt: Date(),
+            reason: connected ? nil : "Disconnected fixture")
+    }
+}
