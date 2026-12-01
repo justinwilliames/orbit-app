@@ -21,16 +21,94 @@ final class ModuleSystemTests: XCTestCase {
         workspace.layoutSubtreeIfNeeded(); workspace.refresh()
         return (window, workspace)
     }
-    func testDefaultLeadsWithNeedsYouAndCastIsHeaderOnly() {
-        let value = ModuleLayout.preset(.default)
-        XCTAssertEqual(value.columns, [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]])
-        XCTAssertTrue(value.hidden.contains(.systemHealth))
-        XCTAssertEqual(value.collapsed, [.cast])
-        XCTAssertTrue(value.isValid)
-        let frames = ModuleWorkspaceView.frames(layout: value, size: CGSize(width: 1280, height: 800))
-        XCTAssertEqual(frames.modules[.cast]?.height, 32)
-        XCTAssertLessThan(frames.modules[.missions]!.minX, frames.modules[.chat]!.minX)
-        XCTAssertLessThan(frames.modules[.chat]!.minX, frames.modules[.map]!.minX)
+    func testBuiltInPresetColumnsWidthsCollapsedStateAndMonitoringWeights() {
+        let expected: [(ModulePreset, [[ModuleID]], [Double], Set<ModuleID>)] = [
+            (.default, [[.missions], [.chat], [.map, .cast, .slack, .systemHealth]], [0.28, 0.48, 0.24], [.cast, .slack, .systemHealth]),
+            (.missionControl, [[.missions], [.chat], [.map, .cast, .systemHealth, .slack]], [0.37, 0.39, 0.24], [.slack]),
+            (.mapFocus, [[.missions], [.map], [.chat, .cast, .slack, .systemHealth]], [0.28, 0.44, 0.28], [.cast, .slack, .systemHealth])
+        ]
+        for (preset, columns, widths, collapsed) in expected {
+            let layout = ModuleLayout.preset(preset)
+            XCTAssertEqual(layout.columns, columns)
+            XCTAssertEqual(layout.widths, widths)
+            XCTAssertEqual(layout.collapsed, collapsed)
+            XCTAssertTrue(layout.hidden.isEmpty)
+            XCTAssertTrue(layout.isValid)
+            let frames = ModuleGeometry.frames(layout: layout, size: CGSize(width: 1512, height: 900))
+            for index in 0..<3 { XCTAssertEqual(frames.columns[index].width, (1512 - 32) * widths[index], accuracy: 0.001) }
+            XCTAssertEqual(frames.modules[.missions]?.height, 884)
+            for id in collapsed { XCTAssertEqual(frames.modules[id]?.height, 32) }
+            if preset == .missionControl {
+                let budget = 884.0 - 32 - 3 * 8
+                for (id, fraction) in [(ModuleID.map, 0.55), (.cast, 0.20), (.systemHealth, 0.25)] {
+                    XCTAssertEqual(frames.modules[id]!.height, budget * fraction, accuracy: 0.001)
+                }
+            } else { XCTAssertTrue(layout.weights.isEmpty) }
+        }
+    }
+    func testPersistedCustomAndSavedLayoutSurviveChangedBuiltInDefaultsAndResetUsesNewDefault() throws {
+        let (_, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
+        // An arranged schema-v1 layout written before the new definitions (no narrow key).
+        let old = ModuleLayout(columns: [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]],
+                               widths: [0.23, 0.49, 0.28], weights: [.missions: 3, .cast: 1], collapsed: [.cast], hidden: [.systemHealth])
+        let data = try JSONEncoder().encode(old)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("narrow"))
+        defaults.set(data, forKey: ModuleLayoutStore.storageKey)
+        defaults.set(try JSONEncoder().encode(["My arrangement": old]), forKey: ModuleLayoutStore.storageKey + ".presets")
+        let store = ModuleLayoutStore(defaults: defaults)
+        XCTAssertNotEqual(old, ModuleLayout.preset(.default))
+        XCTAssertEqual(store.layout, old)
+        XCTAssertEqual(store.savedPresets["My arrangement"], old)
+        XCTAssertEqual(defaults.data(forKey: ModuleLayoutStore.storageKey), data)
+        XCTAssertNil(store.layout.narrow)
+        ModuleMenu(store: store).perform("reset")
+        XCTAssertEqual(store.layout, .preset(.default))
+        XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, .preset(.default))
+        store.applySaved("My arrangement")
+        XCTAssertEqual(store.layout, old)
+        XCTAssertEqual(ModuleLayoutStore(defaults: defaults).savedPresets["My arrangement"], old)
+    }
+    func testNarrowOrderMinimumHeightsAndScrollPreserveDesktopAndRetainedHosts() throws {
+        _ = NSApplication.shared
+        for preset in ModulePreset.allCases {
+            let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
+            store.apply(preset)
+            let desktop = store.layout
+            let workspace = ModuleWorkspaceView(store: store) { id, _ in NSTextField(labelWithString: id.title) }
+            let scroll = ModuleWorkspaceScrollView(workspace: workspace)
+            let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 760, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = scroll
+            defer { window.contentView = nil }
+            scroll.frame.size = CGSize(width: 760, height: 600)
+            let hosts = workspace.modules.mapValues(ObjectIdentifier.init)
+            for height in [520.0, 600, 900, 1200] {
+                scroll.frame.size.height = height
+                scroll.layoutSubtreeIfNeeded(); scroll.updateDocumentSize(); workspace.refresh(); workspace.layoutSubtreeIfNeeded()
+                XCTAssertTrue(workspace.isNarrow)
+                let ordered: [ModuleID] = [.missions, .chat, .map, .cast, .slack, .systemHealth]
+                for pair in zip(ordered, ordered.dropFirst()) {
+                    XCTAssertEqual(workspace.modules[pair.0]!.frame.maxY + 8, workspace.modules[pair.1]!.frame.minY, accuracy: 0.001)
+                }
+                XCTAssertGreaterThanOrEqual(workspace.modules[.missions]!.frame.height, 420)
+                XCTAssertGreaterThanOrEqual(workspace.modules[.chat]!.frame.height, 440)
+                for id in ordered.dropFirst(2) { XCTAssertEqual(workspace.modules[id]?.frame.height, 32) }
+                XCTAssertEqual(workspace.modules[.chat]!.frame.width, 744, accuracy: 0.001)
+                XCTAssertEqual(scroll.hasVerticalScroller, height < 1044)
+            }
+            scroll.frame.size.height = 600; scroll.updateDocumentSize(); workspace.refresh()
+            let bottom = workspace.modules[.systemHealth]!.frame
+            workspace.scrollToVisible(bottom)
+            XCTAssertTrue(scroll.contentView.documentVisibleRect.intersects(bottom))
+            store.toggleCollapse(.map, narrow: true); workspace.refresh()
+            XCTAssertGreaterThanOrEqual(workspace.modules[.map]!.frame.height, 240)
+            store.toggleCollapse(.map, narrow: true)
+            scroll.frame.size.width = 1512; scroll.updateDocumentSize(); workspace.refresh()
+            XCTAssertFalse(workspace.isNarrow)
+            XCTAssertEqual(store.layout, desktop)
+            XCTAssertEqual(workspace.modules.mapValues(ObjectIdentifier.init), hosts)
+            XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, desktop)
+            XCTAssertFalse(window.isOnAnyScreen)
+        }
     }
     func testPresetsApplyAndViewMenuUsesCommandOneThroughThree() {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
@@ -89,7 +167,7 @@ final class ModuleSystemTests: XCTestCase {
         XCTAssertEqual(store.layout.columns[0].first, .chat)
         XCTAssertEqual(store.layout.columns[1], [.missions])
         store.drop(.chat, at: .insert(column: 2, before: .slack))
-        XCTAssertEqual(store.layout.columns[2], [.map, .chat, .slack, .systemHealth])
+        XCTAssertEqual(store.layout.columns[2], [.map, .cast, .chat, .slack, .systemHealth])
         store.drop(.map, at: .insert(column: 1, before: nil))
         XCTAssertEqual(store.layout.columns[1], [.missions, .map])
         let previous = store.layout

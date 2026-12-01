@@ -21,6 +21,17 @@ enum ModulePreset: String, CaseIterable, Codable {
     case `default` = "Default", missionControl = "Mission control", mapFocus = "Map focus"
 }
 
+/// Stored with a preset, so future built-in changes cannot rewrite saved layouts.
+struct ModuleNarrowLayout: Codable, Equatable {
+    var order: [ModuleID]
+    var collapsed: Set<ModuleID>
+    var minimumHeights: [ModuleID: Double]
+
+    static let standard = Self(order: [.missions, .chat, .map, .cast, .slack, .systemHealth],
+                               collapsed: [.map, .cast, .slack, .systemHealth],
+                               minimumHeights: [.missions: 420, .chat: 440])
+}
+
 struct ModuleLayout: Codable, Equatable {
     var version = 1
     var columns: [[ModuleID]]
@@ -29,14 +40,17 @@ struct ModuleLayout: Codable, Equatable {
     var collapsed: Set<ModuleID> = []
     var hidden: Set<ModuleID> = []
 
+    // Optional for schema-v1 compatibility: existing arrangements have no new defaults applied.
+    var narrow: ModuleNarrowLayout?
+
     static func preset(_ preset: ModulePreset) -> Self {
         switch preset {
         case .default:
-            return Self(columns: [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]], widths: [0.23, 0.49, 0.28], collapsed: [.cast], hidden: [.systemHealth])
+            return Self(columns: [[.missions], [.chat], [.map, .cast, .slack, .systemHealth]], widths: [0.28, 0.48, 0.24], collapsed: [.cast, .slack, .systemHealth], narrow: .standard)
         case .missionControl:
-            return Self(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24], collapsed: [.cast], hidden: [.systemHealth])
+            return Self(columns: [[.missions], [.chat], [.map, .cast, .systemHealth, .slack]], widths: [0.37, 0.39, 0.24], weights: [.map: 0.55, .cast: 0.20, .systemHealth: 0.25], collapsed: [.slack], narrow: .standard)
         case .mapFocus:
-            return Self(columns: [[.missions, .cast], [.map], [.chat, .slack, .systemHealth]], widths: [0.22, 0.54, 0.24], collapsed: [.cast], hidden: [.systemHealth])
+            return Self(columns: [[.missions], [.map], [.chat, .cast, .slack, .systemHealth]], widths: [0.28, 0.44, 0.28], collapsed: [.cast, .slack, .systemHealth], narrow: .standard)
         }
     }
     /// Add a newly shipped module without discarding the user's saved arrangement.
@@ -54,7 +68,9 @@ struct ModuleLayout: Codable, Equatable {
         abs(widths.reduce(0, +) - 1) < 0.001 &&
         columns.flatMap { $0 }.count == ModuleID.allCases.count &&
         Set(columns.flatMap { $0 }) == Set(ModuleID.allCases) &&
-        weights.values.allSatisfy { $0.isFinite && $0 > 0 && $0 <= 1000 }
+        weights.values.allSatisfy { $0.isFinite && $0 > 0 && $0 <= 1000 } &&
+        (narrow.map { Set($0.order) == Set(ModuleID.allCases) && $0.order.count == ModuleID.allCases.count &&
+            $0.minimumHeights.values.allSatisfy { $0.isFinite && $0 >= 32 && $0 <= 10000 } } ?? true)
     }
     func location(_ id: ModuleID) -> (column: Int, index: Int)? {
         for (column, modules) in columns.enumerated() {
@@ -83,6 +99,7 @@ final class ModuleLayoutStore: ObservableObject {
     var moveRequested: ((ModuleID) -> Void)?
     private let defaults: UserDefaults
     var changed: (() -> Void)?
+    let presetApplied = PassthroughSubject<Void, Never>()
 
     init(defaults: UserDefaults = UISnapshotMode.defaults) {
         self.defaults = defaults
@@ -103,11 +120,13 @@ final class ModuleLayoutStore: ObservableObject {
         cancelMove()
         expanded = nil
         update { $0 = .preset(preset) }
+        presetApplied.send()
     }
     func applySaved(_ name: String) {
         cancelMove()
         guard let saved = savedPresets[name] else { return }
         expanded = nil; update { $0 = saved }
+        presetApplied.send()
     }
     func savePreset(_ name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -147,7 +166,10 @@ final class ModuleLayoutStore: ObservableObject {
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] target in
             target.cancelMove()
             let previous = target.layout
-            target.update { $0.columns = value.columns }
+            target.update {
+                $0.columns = value.columns
+                if let order = value.narrow?.order { $0.narrow?.order = order }
+            }
             target.registerRestore(previous, undoManager: undoManager)
         }
         undoManager?.setActionName("Move module")
@@ -158,10 +180,14 @@ final class ModuleLayoutStore: ObservableObject {
         update { $0.hidden.insert(id) }
     }
     func restore(_ id: ModuleID) { cancelMove(); update { $0.hidden.remove(id) } }
-    func toggleCollapse(_ id: ModuleID) {
+    func toggleCollapse(_ id: ModuleID, narrow: Bool = false) {
         cancelMove()
         if expanded == id { expanded = nil }
-        update { if !$0.collapsed.insert(id).inserted { $0.collapsed.remove(id) } }
+        update {
+            if narrow, $0.narrow != nil {
+                if !$0.narrow!.collapsed.insert(id).inserted { $0.narrow!.collapsed.remove(id) }
+            } else if !$0.collapsed.insert(id).inserted { $0.collapsed.remove(id) }
+        }
     }
     func expand(_ id: ModuleID?) {
         cancelMove()
@@ -172,7 +198,7 @@ final class ModuleLayoutStore: ObservableObject {
     func reveal(_ id: ModuleID) {
         cancelMove()
         expanded = nil; focused = id
-        update { $0.hidden.remove(id); $0.collapsed.remove(id) }
+        update { $0.hidden.remove(id); $0.collapsed.remove(id); $0.narrow?.collapsed.remove(id) }
     }
     func drop(_ source: ModuleID, at target: ModuleDrop) {
         guard let from = layout.location(source) else { return }
@@ -211,10 +237,32 @@ final class ModuleLayoutStore: ObservableObject {
 enum ModuleGeometry {
     static let gutter: CGFloat = 8
     static let headerHeight: CGFloat = 32
+    static let narrowBreakpoint: CGFloat = 900
+    static let minimumWindowWidth: CGFloat = 480
+
+    static func isNarrow(layout: ModuleLayout, width: CGFloat) -> Bool {
+        width < narrowBreakpoint && layout.narrow != nil
+    }
+    static func presentation(layout: ModuleLayout, width: CGFloat) -> ModuleLayout {
+        guard isNarrow(layout: layout, width: width), let narrow = layout.narrow else { return layout }
+        var result = layout
+        result.columns = [narrow.order, [], []]
+        result.widths = [1, 0, 0]
+        result.collapsed = narrow.collapsed
+        return result
+    }
+    static func contentHeight(layout: ModuleLayout, width: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+        guard isNarrow(layout: layout, width: width), let narrow = layout.narrow else { return viewportHeight }
+        let ids = narrow.order.filter { !layout.hidden.contains($0) }
+        let rows = ids.reduce(CGFloat.zero) { $0 + (narrow.collapsed.contains($1) ? headerHeight : CGFloat(narrow.minimumHeights[$1] ?? 240)) }
+        return max(viewportHeight, rows + CGFloat(max(0, ids.count - 1)) * gutter + 16)
+    }
     static func frames(layout: ModuleLayout, size: CGSize) -> (columns: [CGRect], modules: [ModuleID: CGRect]) {
+        let narrow = isNarrow(layout: layout, width: size.width)
+        let layout = presentation(layout: layout, width: size.width)
         let inset: CGFloat = 8
-        let available = max(0, size.width - inset * 2 - Self.gutter * 2)
-        let height = max(0, size.height - inset * 2)
+        let available = max(0, size.width - inset * 2 - (narrow ? 0 : Self.gutter * 2))
+        let height = max(0, contentHeight(layout: layout, width: size.width, viewportHeight: size.height) - inset * 2)
         var x = inset
         var columns: [CGRect] = []
         var frames: [ModuleID: CGRect] = [:]
@@ -224,11 +272,12 @@ enum ModuleGeometry {
             let ids = layout.columns[column].filter { !layout.hidden.contains($0) }
             let open = ids.filter { !layout.collapsed.contains($0) }
             let fixed = CGFloat(ids.count - open.count) * Self.headerHeight + CGFloat(max(0, ids.count - 1)) * Self.gutter
-            let budget = max(0, height - fixed)
+            let minimums = open.reduce(0.0) { $0 + (narrow ? layout.narrow?.minimumHeights[$1] ?? 240 : 0) }
+            let budget = max(0, height - fixed - minimums)
             let weight = open.reduce(0.0) { $0 + (layout.weights[$1] ?? 1) }
             var y = inset
             for id in ids {
-                let h = layout.collapsed.contains(id) ? Self.headerHeight : budget * (layout.weights[id] ?? 1) / max(Double.leastNonzeroMagnitude, weight)
+                let h = layout.collapsed.contains(id) ? Self.headerHeight : (narrow ? CGFloat(layout.narrow?.minimumHeights[id] ?? 240) : 0) + budget * (layout.weights[id] ?? 1) / max(Double.leastNonzeroMagnitude, weight)
                 frames[id] = CGRect(x: rect.minX, y: y, width: rect.width, height: h)
                 y += h + Self.gutter
             }
@@ -248,9 +297,17 @@ enum ModuleMoveDirection { case up, down, left, right }
 extension ModuleLayout {
     func inserting(_ id: ModuleID, at slot: ModuleSlot) -> Self {
         guard let origin = location(id), columns.indices.contains(slot.column) else { return self }
+        if origin.column == slot.column && origin.index == slot.index { return self }
         var next = self
         next.columns[origin.column].remove(at: origin.index)
-        next.columns[slot.column].insert(id, at: min(max(0, slot.index), next.columns[slot.column].count))
+        let index = min(max(0, slot.index), next.columns[slot.column].count)
+        let before = next.columns[slot.column].dropFirst(index).first
+        next.columns[slot.column].insert(id, at: index)
+        if var narrow = next.narrow {
+            narrow.order.removeAll { $0 == id }
+            narrow.order.insert(id, at: before.flatMap { narrow.order.firstIndex(of: $0) } ?? narrow.order.endIndex)
+            next.narrow = narrow
+        }
         next.hidden.remove(id)
         return next
     }
@@ -259,6 +316,18 @@ extension ModuleLayout {
     func slot(for id: ModuleID, at point: CGPoint, size: CGSize) -> ModuleSlot? {
         let geometry = ModuleGeometry.frames(layout: self, size: size)
         guard let column = geometry.columns.firstIndex(where: { $0.insetBy(dx: 4, dy: 0).contains(point) }) else { return nil }
+        if ModuleGeometry.isNarrow(layout: self, width: size.width), let narrow {
+            if geometry.modules[id]?.contains(point) == true, let origin = location(id) {
+                return ModuleSlot(column: origin.column, index: origin.index)
+            }
+            for other in narrow.order where other != id && !hidden.contains(other) {
+                if let rect = geometry.modules[other], point.y < rect.midY, let target = location(other) {
+                    let adjustment = location(id).map { $0.column == target.column && $0.index < target.index ? 1 : 0 } ?? 0
+                    return ModuleSlot(column: target.column, index: target.index - adjustment)
+                }
+            }
+            return ModuleSlot(column: 2, index: columns[2].filter { $0 != id }.count)
+        }
         let remaining = columns[column].filter { $0 != id }
         if let own = geometry.modules[id], own.contains(point), let origin = location(id), origin.column == column {
             return ModuleSlot(column: column, index: origin.index)

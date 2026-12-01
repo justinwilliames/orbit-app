@@ -943,8 +943,15 @@ actor LiveSessions {
     }
 
     private static func orderedTranscripts(_ urls: [URL]) -> [URL] {
-        Array(Set(urls)).map { url in (url: url, path: url.path, sub: url.path.contains("/subagents/")) }
-            .sorted { $0.sub == $1.sub ? $0.path < $1.path : !$0.sub }.map(\.url)
+        let unique = Set(urls)
+        var records: [(url: URL, path: String, sub: Bool)] = unique.map { url in
+            (url: url, path: url.path, sub: url.path.contains("/subagents/"))
+        }
+        records.sort { a, b in
+            if a.sub == b.sub { return a.path < b.path }
+            return !a.sub
+        }
+        return records.map { $0.url }
     }
 
     private func finishRefresh() {

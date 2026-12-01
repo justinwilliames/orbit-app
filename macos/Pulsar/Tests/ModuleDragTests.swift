@@ -11,7 +11,7 @@ final class ModuleDragTests: XCTestCase {
         try body(ModuleLayoutStore(defaults: defaults), defaults)
     }
     func testInsertAndMoveWithinColumnPreserveIdentityAndHiddenOrder() {
-        var layout = ModuleLayout.preset(.default)
+        var layout = ModuleLayout.preset(.default).inserting(.cast, at: ModuleSlot(column: 0, index: 1))
         layout = layout.inserting(.missions, at: ModuleSlot(column: 0, index: 1))
         XCTAssertEqual(layout.columns[0], [.cast, .missions])
         XCTAssertTrue(layout.isValid)
@@ -20,7 +20,7 @@ final class ModuleDragTests: XCTestCase {
     }
     func testMoveAcrossColumnsAndIntoVacatedColumn() {
         let layout = ModuleLayout.preset(.default).inserting(.chat, at: ModuleSlot(column: 2, index: 1))
-        XCTAssertEqual(layout.columns[2], [.map, .chat, .slack, .systemHealth])
+        XCTAssertEqual(layout.columns[2], [.map, .chat, .cast, .slack, .systemHealth])
         XCTAssertTrue(layout.columns[1].isEmpty)
         XCTAssertTrue(layout.isValid)
         XCTAssertEqual(layout.inserting(.map, at: ModuleSlot(column: 1, index: 0)).columns[1], [.map])
@@ -93,7 +93,7 @@ final class ModuleDragTests: XCTestCase {
             let origin = store.layout
             store.beginMove(.map)
             store.moveByKeyboard(.down)
-            XCTAssertEqual(store.layout.columns[2], [.slack, .map, .systemHealth])
+            XCTAssertEqual(store.layout.columns[2], [.cast, .map, .slack, .systemHealth])
             store.moveByKeyboard(.up)
             XCTAssertEqual(store.layout, origin)
             store.moveByKeyboard(.left)
@@ -105,6 +105,7 @@ final class ModuleDragTests: XCTestCase {
     }
     func testResizeReflowUsesSameGeometryAndLeavesOtherColumnsStill() {
         isolated { store, _ in
+            store.drop(.cast, at: .insert(column: 0, before: nil))
             store.reveal(.cast)
             let size = CGSize(width: 1440, height: 900)
             let before = ModuleGeometry.frames(layout: store.layout, size: size)

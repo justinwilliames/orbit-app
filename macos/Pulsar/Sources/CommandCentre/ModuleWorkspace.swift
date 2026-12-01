@@ -142,15 +142,46 @@ struct ModuleHostedContent<Content: View>: View {
 struct ModuleWorkspace: NSViewRepresentable {
     let store: ModuleLayoutStore
     let content: (ModuleID, ModuleVisibility) -> NSView
-    func makeNSView(context: Context) -> ModuleWorkspaceView { ModuleWorkspaceView(store: store, content: content) }
-    func updateNSView(_ view: ModuleWorkspaceView, context: Context) {
-        _ = ThemeStore.shared.selected
-        view.refreshColours()
+    func makeNSView(context: Context) -> ModuleWorkspaceScrollView {
+        ModuleWorkspaceScrollView(workspace: ModuleWorkspaceView(store: store, content: content))
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ModuleWorkspaceView, context: Context) -> CGSize? {
+    func updateNSView(_ view: ModuleWorkspaceScrollView, context: Context) {
+        _ = ThemeStore.shared.selected
+        view.workspace.refreshColours()
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ModuleWorkspaceScrollView, context: Context) -> CGSize? {
         // The native layout fills its proposal. Measuring the fitted sizes of its
         // independently hosted children feeds content changes back into window sizing.
         proposal.replacingUnspecifiedDimensions()
+    }
+}
+
+/// Own the viewport independently from the document, keeping action areas usable on narrow windows.
+@MainActor
+final class ModuleWorkspaceScrollView: NSScrollView {
+    let workspace: ModuleWorkspaceView
+    init(workspace: ModuleWorkspaceView) {
+        self.workspace = workspace
+        super.init(frame: .zero)
+        drawsBackground = false
+        borderType = .noBorder
+        scrollerStyle = .overlay
+        autohidesScrollers = true
+        documentView = workspace
+    }
+    required init?(coder: NSCoder) { nil }
+    override func layout() {
+        super.layout()
+        updateDocumentSize()
+    }
+    func updateDocumentSize() {
+        let viewport = contentView.bounds.size
+        let height = workspace.store.expanded == nil
+            ? ModuleGeometry.contentHeight(layout: workspace.store.layout, width: viewport.width, viewportHeight: viewport.height)
+            : viewport.height
+        hasVerticalScroller = height > viewport.height
+        let size = CGSize(width: viewport.width, height: height)
+        if workspace.frame.size != size { workspace.setFrameSize(size) }
     }
 }
 
@@ -227,7 +258,9 @@ final class ModuleWorkspaceView: NSView {
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
     }
     override func layout() { super.layout(); arrange(animated: false) }
+    var isNarrow: Bool { ModuleGeometry.isNarrow(layout: store.layout, width: bounds.width) }
     func refresh() {
+        (enclosingScrollView as? ModuleWorkspaceScrollView)?.updateDocumentSize()
         if store.moving == nil && (!lift.isHidden || keyboardMoving) { resetMovePresentation() }
         let animate = (store.moving != nil || settling || lastExpanded != store.expanded || (lastColumns != nil && lastColumns != store.layout.columns)) && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
         lastExpanded = store.expanded; lastColumns = store.layout.columns
@@ -268,12 +301,13 @@ final class ModuleWorkspaceView: NSView {
 
     private func arrange(animated: Bool) {
         let geometry = Self.frames(layout: store.layout, size: bounds.size)
+        let presentation = ModuleGeometry.presentation(layout: store.layout, width: bounds.width)
         columnFrames = geometry.columns
         let full = bounds.insetBy(dx: 8, dy: 8)
         for (id, module) in modules {
             let shown = !store.layout.hidden.contains(id) && (store.expanded == nil || store.expanded == id)
             if module.isHidden == shown { module.isHidden = !shown }
-            let collapsed = store.expanded == nil && store.layout.collapsed.contains(id)
+            let collapsed = store.expanded == nil && presentation.collapsed.contains(id)
             module.setContentVisible(shown && !collapsed)
             module.header.update(collapsed: collapsed, expanded: store.expanded == id)
             if let destination = store.expanded == id ? full : geometry.modules[id] {
@@ -303,7 +337,7 @@ final class ModuleWorkspaceView: NSView {
             let ids = store.layout.columns[index]
             let visible = ids.filter { !store.layout.hidden.contains($0) }
             let noOpenContent = visible.allSatisfy { store.layout.collapsed.contains($0) }
-            placeholder.isHidden = store.expanded != nil || !noOpenContent
+            placeholder.isHidden = isNarrow || store.expanded != nil || !noOpenContent
             if !placeholder.isHidden {
                 let column = geometry.columns[index]
                 let top = visible.compactMap { geometry.modules[$0]?.maxY }.max().map { $0 + Self.gutter } ?? column.minY
@@ -319,7 +353,7 @@ final class ModuleWorkspaceView: NSView {
         // Reuse tracking views too: replacing a divider while mouseDragged is active
         // would interrupt native tracking and introduce work on every frame.
         var specs: [(CGRect, ModuleDividerView.Kind)] = []
-        if store.expanded == nil {
+        if store.expanded == nil && !isNarrow {
             for boundary in 0..<2 {
                 let col = columnFrames[boundary]
                 specs.append((CGRect(x: col.maxX, y: 8, width: Self.gutter, height: max(0, bounds.height - 16)), .columns(boundary)))
@@ -703,7 +737,7 @@ final class ModuleHeaderView: NSView {
         return target is NSButton ? target : self
     }
     @objc private func expand() { store.expand(id) }
-    @objc private func collapse() { store.toggleCollapse(id) }
+    @objc private func collapse() { store.toggleCollapse(id, narrow: workspace?.isNarrow == true) }
     @objc private func hideModule() { store.hide(id) }
     @objc @discardableResult func moveModule() -> Bool {
         workspace?.beginKeyboardMove(id); return store.moving == id

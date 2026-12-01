@@ -32,7 +32,8 @@ final class UISnapshotHarness: XCTestCase {
     private var dark = false
     private let sizes = [CGSize(width: 1440, height: 900), CGSize(width: 1280, height: 800)]
     private var defaults: UserDefaults { UISnapshotMode.defaults }
-    private var appearance: String { dark ? "dark" : "light" }
+    private var reviewTheme: ColourTheme?
+    private var appearance: String { (reviewTheme.map { $0.rawValue + "-" } ?? "") + (dark ? "dark" : "light") }
 
     /// Existing artifact only: no CLI, publish tool, UI interaction, or unrelated page load.
     func testLiveArtifactSurfaces() async throws {
@@ -593,6 +594,7 @@ final class UISnapshotHarness: XCTestCase {
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
             throw XCTSkip("Set PULSAR_UI_SNAPSHOTS for the layout review")
         }
+        let baseline = ProcessInfo.processInfo.environment["PULSAR_LAYOUT_REVIEW_BASELINE"] == "1"
         destination = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
@@ -603,6 +605,7 @@ final class UISnapshotHarness: XCTestCase {
         SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
         ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
         let modules = ModuleLayoutStore.shared
+        let previousTheme = ThemeStore.shared.selected
         let vm = DashboardViewModel()
         vm.connectionStatus = .connected
         seedSpeech(vm)
@@ -639,18 +642,21 @@ final class UISnapshotHarness: XCTestCase {
             PermissionCenter.shared.installUISnapshot([])
             LiveSessionStore.shared.installUISnapshot(LiveSessionsSnapshot())
             modules.apply(.default)
+            ThemeStore.shared.selected = previousTheme
+            reviewTheme = nil
             try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
             defaults.removePersistentDomain(forName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")
             let intro = """
-            # Pulsar layout review — before
+            # Pulsar layout review — \(baseline ? "previous layout, matching themes" : "after")
 
             \(rows.count) captures; \(failures.count) failures. Release XCTest, transparent OffscreenTestWindow, 1 pixel per point.
             One generic fixture: three live root sessions, nested sub-agents, five open inbox asks with choices,
             pending Read permission, four chat turns, six transcript lines, fixed System Health history and native Slack offline placeholder.
-            Desktop presets retain their shipping columns/widths; System Health is revealed and Cast expanded for this review.
-            The shipping main window has a 900-point minimum and no single-column breakpoint. The narrow capture is an explicitly
-            harness-only single-column arrangement of the same retained module views, with equal row weights, using the shipping geometry model.
-            No product layout code is changed. Small rows clip/scroll their normal content.
+            \(baseline ? "Frozen previous layout geometry, re-rendered with current shipping content and fixes. Original before/ captures remain preserved." : "Shipping built-ins from DECISION.md, with no harness overrides to arrangement, visibility, collapse or geometry.")
+            Desktop: 1280 x 800, 1512 x 945, 1728 x 1080.
+            \(baseline ? "Narrow: the original unsupported 760 x 900 composition, with equal-height rows and no minimum heights." : "Narrow: 760 x 900 (same viewport as before), plus 760 x 1512 for all headers. Below 900 points, the native workspace scrolls vertically; Needs you >= 420 and Orchestrator >= 440 points.")
+            Dusk dark, Ember light, Glacier light; comparisons use the same rendered theme in both halves.
+            Narrow frame coordinates describe the scroll document; rows beyond the viewport are reachable by scrolling.
             Frames below come from `ModuleWorkspaceView.frames(layout:size:)`, transformed to PNG coordinates,
             with origin at the top left; units are pixels (x,y,w,h), rounded to two decimals. Native toolbar is included.
 
@@ -660,46 +666,62 @@ final class UISnapshotHarness: XCTestCase {
             try? (intro + "\n" + rows.joined(separator: "\n") + "\n\nFailures: " + (failures.isEmpty ? "none" : failures.joined(separator: "; ")) + "\n")
                 .write(to: destination.appendingPathComponent("INDEX.md"), atomically: true, encoding: .utf8)
         }
-        for isDark in [false, true] {
+        for (theme, isDark) in [(ColourTheme.dusk, true), (.ember, false), (.glacier, false)] {
             dark = isDark
+            reviewTheme = theme
+            ThemeStore.shared.selected = theme
             let matrix = ModulePreset.allCases.flatMap { preset in
-                [1280, 1512, 1728].map { (preset, CGSize(width: $0, height: $0 * 10 / 16), false) }
+                [1280.0, 1512, 1728].map { (preset, CGSize(width: $0, height: $0 * 0.625), false) }
             } + [(.default, CGSize(width: 760, height: 900), true)]
+                + (baseline ? [] : [(.default, CGSize(width: 760, height: 1512), true)])
             for (preset, size, narrow) in matrix {
                 modules.apply(preset)
-                modules.reveal(.systemHealth)
-                modules.reveal(.cast)
-                let surface = "layout-" + (narrow ? "single-column" : slug(preset.rawValue))
+                if baseline { for id in ModuleID.allCases { modules.reveal(id) } }
+                let surface = "layout-" + (narrow ? (size.height == 1512 ? "single-column-full" : "single-column") : slug(preset.rawValue))
                 let name = "\(surface)-\(Int(size.width))-\(appearance).png"
                 do {
                     let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
                     let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
-                    var layout = modules.layout
-                    var geometry = ModuleWorkspaceView.frames(layout: layout, size: workspace.bounds.size)
+                    var geometry = ModuleWorkspaceView.frames(layout: modules.layout, size: workspace.bounds.size)
                     var coordinateView: NSView = workspace
-                    if narrow {
-                        // Reuse native module views, but keep this unsupported composition in the harness.
-                        let container = NSView(frame: workspace.frame)
-                        container.autoresizingMask = [.width, .height]
+                    if baseline {
+                        // These are the pre-preset-change columns, with Cast expanded and
+                        // Health revealed exactly as in the preserved before/ review.
+                        let previous: ModuleLayout
+                        switch preset {
+                        case .default: previous = ModuleLayout(columns: [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]], widths: [0.23, 0.49, 0.28])
+                        case .missionControl: previous = ModuleLayout(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24])
+                        case .mapFocus: previous = ModuleLayout(columns: [[.missions, .cast], [.map], [.chat, .slack, .systemHealth]], widths: [0.22, 0.54, 0.24])
+                        }
+                        var layout = previous
+                        let container = NSView(frame: CGRect(origin: .zero, size: workspace.enclosingScrollView!.contentSize))
                         let parent = try XCTUnwrap(workspace.superview)
-                        let frame = workspace.frame
-                        workspace.removeFromSuperview()
-                        parent.addSubview(container)
-                        container.frame = CGRect(x: parent.convert(.zero, from: nil).x, y: frame.minY, width: size.width, height: frame.height)
-                        layout.columns = [[.missions, .chat, .map, .cast, .slack, .systemHealth], [], []]
-                        layout.widths = [1, 0, 0]
-                        // The geometry model reserves two gutters even for empty columns.
-                        geometry = ModuleWorkspaceView.frames(layout: layout, size: CGSize(width: container.bounds.width + ModuleWorkspaceView.gutter * 2, height: container.bounds.height))
-                        for id in layout.columns[0] {
+                        workspace.removeFromSuperview(); parent.addSubview(container)
+                        if narrow {
+                            layout.columns = [[.missions, .chat, .map, .cast, .slack, .systemHealth], [], []]
+                            layout.widths = [1, 0, 0]
+                        }
+                        let geometrySize = CGSize(width: container.bounds.width + (narrow ? 16 : 0), height: container.bounds.height)
+                        geometry = ModuleWorkspaceView.frames(layout: layout, size: geometrySize)
+                        for id in ModuleID.allCases {
                             let module = try XCTUnwrap(workspace.modules[id])
-                            module.removeFromSuperview()
-                            container.addSubview(module)
-                            if let rect = geometry.modules[id] {
-                                module.frame = CGRect(x: rect.minX, y: container.bounds.height - rect.maxY, width: rect.width, height: rect.height)
-                            }
+                            module.removeFromSuperview(); container.addSubview(module)
+                            let rect = try XCTUnwrap(geometry.modules[id])
+                            module.frame = CGRect(x: rect.minX, y: container.bounds.height - rect.maxY, width: rect.width, height: rect.height)
+                            module.isHidden = false; module.setContentVisible(true)
+                            module.layoutSubtreeIfNeeded()
                         }
                         coordinateView = container
                         try await settle(window)
+                    } else if narrow {
+                        XCTAssertTrue(workspace.isNarrow)
+                        XCTAssertGreaterThanOrEqual(workspace.modules[.missions]!.frame.height, 420)
+                        XCTAssertGreaterThanOrEqual(workspace.modules[.chat]!.frame.height, 440)
+                        if size.height == 900 { XCTAssertTrue(workspace.enclosingScrollView!.hasVerticalScroller) }
+                    }
+                    if !baseline, !narrow, preset == .mapFocus {
+                        let map = try XCTUnwrap(workspace.modules[.map])
+                        XCTAssertEqual(descendants(map).filter { $0 is LiveMapInput.InputView }.count, 1, "Map focus must render the graph at \(Int(size.width))")
                     }
                     let before = entries.count
                     try await capture(window, surface: surface, size: size, fixture: "Rich generic layout review")
@@ -707,7 +729,7 @@ final class UISnapshotHarness: XCTestCase {
                     let rasterView = try XCTUnwrap(window.contentView?.superview)
                     let frames = ModuleID.allCases.compactMap { id -> String? in
                         guard let rect = geometry.modules[id] else { return nil }
-                        let local = narrow ? CGRect(x: rect.minX, y: coordinateView.bounds.height - rect.maxY, width: rect.width, height: rect.height) : rect
+                        let local = baseline ? CGRect(x: rect.minX, y: coordinateView.bounds.height - rect.maxY, width: rect.width, height: rect.height) : rect
                         let converted = coordinateView.convert(local, to: rasterView)
                         let y = rasterView.isFlipped ? converted.minY : rasterView.bounds.height - converted.maxY
                         return String(format: "%@ (%.2f,%.2f,%.2f,%.2f)", id.title, converted.minX, y, converted.width, converted.height)
@@ -720,7 +742,7 @@ final class UISnapshotHarness: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(rows.count, 20)
+        XCTAssertEqual(rows.count, baseline ? 30 : 33)
     }
 
     func testNativeModuleWorkspace() async throws {

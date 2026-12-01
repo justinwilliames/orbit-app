@@ -1051,8 +1051,10 @@ final class AgentMapStore: ObservableObject {
             n.hasClaude = resolvedClaudeSessions.contains(n.id) || n.state == .running || n.children.contains { $0.hasClaude } || n.olderRuns.contains { $0.hasClaude }
             n.hasCodex = resolvedCodexSessions.contains(n.id) || n.children.contains { $0.hasCodex } || n.olderRuns.contains { $0.hasCodex }
             let refs = [n.id, String(n.id.dropFirst(n.id.hasPrefix("local_") ? 6 : 0))] + n.cliIds
-            n.agents = Array(Set(refs.flatMap { bySession[$0] ?? [] }
-                + n.children.flatMap(\.agents) + n.olderRuns.flatMap(\.agents))).sorted()
+            var categories: [String] = refs.flatMap { bySession[$0] ?? [] }
+            categories.append(contentsOf: n.children.flatMap(\.agents))
+            categories.append(contentsOf: n.olderRuns.flatMap(\.agents))
+            n.agents = Set(categories).sorted()
             return n
         }
         var out = snap

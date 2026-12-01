@@ -20,6 +20,7 @@ struct LiveMapView: View {
     @State private var focused: String?
     @State private var inputFocused = false
     @State private var showsList = false
+    @State private var listOnly = false
     @State private var searching = false
     @State private var query = ""
     @State private var today = false
@@ -45,7 +46,6 @@ struct LiveMapView: View {
     var body: some View {
         GeometryReader { proxy in
             let available = Self.fitViewport(proxy.size, today: today, topInset: 48 + bannerHeight)
-            let listOnly = Self.requiresList(proxy.size)
             let current = rows
             let byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
             let images = portraits
@@ -95,11 +95,11 @@ struct LiveMapView: View {
                 }
             }
             .background(DesignTokens.surfaceAlt).clipped()
-            .onAppear { rebuild(current, viewport: available, animated: false) }
-            .onChange(of: signature) { _, _ in rebuild(current, viewport: available, animated: visible && !reduceMotion) }
-            .onChange(of: today) { _, _ in cursor = Date().timeIntervalSince1970; playing = false; selected = nil; viewport.resumeAutoFit(); rebuild(rows, viewport: available, animated: false) }
-            .onChange(of: bannerHeight) { _, _ in viewport.update(scene: scene, viewport: available, animated: false) }
-            .onChange(of: proxy.size) { _, _ in viewport.update(scene: scene, viewport: available, animated: false) }
+            .onAppear { rebuild(current, size: proxy.size, animated: false) }
+            .onChange(of: signature) { _, _ in rebuild(current, size: proxy.size, animated: visible && !reduceMotion) }
+            .onChange(of: today) { _, _ in cursor = Date().timeIntervalSince1970; playing = false; selected = nil; viewport.resumeAutoFit(); rebuild(rows, size: proxy.size, animated: false) }
+            .onChange(of: bannerHeight) { _, _ in updatePresentation(size: proxy.size, animated: false) }
+            .onChange(of: proxy.size) { _, _ in updatePresentation(size: proxy.size, animated: false) }
             .onChange(of: query) { _, _ in
                 if let node = scene.nodes.first(where: { !query.isEmpty && $0.title.localizedCaseInsensitiveContains(query) }) {
                     viewport.jump(to: node, scene: scene, viewport: available); selected = node.id
@@ -244,7 +244,15 @@ struct LiveMapView: View {
             Text(timeline.summary.label).font(.caption2).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
         }.padding(8).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).padding(.bottom, 8)
     }
-    static func requiresList(_ size: CGSize) -> Bool { size.width < 680 || size.height < 360 }
+    static func requiresList(_ size: CGSize, scene: LiveMapScene, today: Bool = false, topInset: CGFloat = 48, fitted: LiveMapTransform? = nil) -> Bool {
+        // Fit composes screen-sized faces, labels and sectors at the drawing scale.
+        // Use those actual bounds rather than a desktop-width breakpoint.
+        let clip = graphViewport(size, today: today, topInset: topInset)
+        guard size.width > 64, size.height > topInset + (today ? 128 : 100) else { return true }
+        let fit = fitted ?? LiveMapTransform.fit(scene: scene, in: fitViewport(size, today: today, topInset: topInset))
+        let painted = fit.screen(scene.visibleBounds(scale: fit.scale, zoom: 1))
+        return !clip.insetBy(dx: -0.5, dy: -0.5).contains(painted)
+    }
     static func graphViewport(_ size: CGSize, today: Bool, topInset: CGFloat = 48) -> CGRect {
         CGRect(x: 56, y: topInset, width: max(1, size.width - 64), height: max(1, size.height - (today ? 128 : 100) - topInset))
     }
@@ -257,10 +265,15 @@ struct LiveMapView: View {
         return target.insetBy(dx: -target.width / 8, dy: -target.height / 8)
     }
     private func fit(_ available: CGRect) { selected = nil; viewport.fit(scene: scene, viewport: available, animated: visible && !reduceMotion) }
-    private func rebuild(_ current: [LiveSession], viewport rect: CGRect, animated: Bool) {
+    private func rebuild(_ current: [LiveSession], size: CGSize, animated: Bool) {
         scene = LiveMapScene(rows: current, missions: missions)
         if selected != LiveMapGraph.centreID && !current.contains(where: { $0.id == selected }) { selected = nil }
-        viewport.update(scene: scene, viewport: rect, animated: animated)
+        updatePresentation(size: size, animated: animated)
+    }
+    private func updatePresentation(size: CGSize, animated: Bool) {
+        let fitted = LiveMapTransform.fit(scene: scene, in: Self.fitViewport(size, today: today, topInset: 48 + bannerHeight))
+        listOnly = Self.requiresList(size, scene: scene, today: today, topInset: 48 + bannerHeight, fitted: fitted)
+        viewport.update(fitted: fitted, animated: animated)
     }
     private func updateHistory(_ value: LiveSessionsSnapshot) async {
         let index = historyIndex

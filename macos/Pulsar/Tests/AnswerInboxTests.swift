@@ -370,6 +370,62 @@ final class AnswerInboxTests: XCTestCase {
         }
     }
     @MainActor
+    func testMissionsStartAtTopAndPresetApplicationsResetRetainedScrollView() async throws {
+        let home = try home()
+        let asks = (1...8).map { ask("ask-\($0)") }
+        try save(asks, at: home)
+        let inbox = AnswerInbox(outbox: InboxOutbox(home: home), connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)))
+        await inbox.refresh()
+        let permissions = PermissionCenter(home: home)
+        let request = try JSONSerialization.data(withJSONObject: ["session": "sample", "name": "Read sample project notes",
+            "tool_name": "Read", "input": ["file_path": "/sample/notes.md"], "cwd": "/sample/workspace"])
+        let promptID = try XCTUnwrap(permissions.enqueue(request) { _ in })
+        defer { permissions.withdraw(promptID) }
+        XCTAssertEqual(permissions.pending.count, 1)
+        let name = "PulsarTests.inbox-layout." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = ModuleLayoutStore(defaults: defaults)
+        store.savePreset("Review")
+        _ = NSApplication.shared
+        let workspace = ModuleWorkspaceView(store: store) { id, visibility in
+            if id == .missions {
+                return NSHostingView.frameSized(rootView: ModuleHostedContent(visibility: visibility,
+                    content: AnswerInboxView(inbox: inbox, permissions: permissions, layoutStore: store)))
+            }
+            return NSTextField(labelWithString: id.title)
+        }
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1512, height: 893), styleMask: [.borderless], backing: .buffered, defer: false)
+        defer { window.close() }
+        window.simulatedOcclusion = .visible
+        window.contentView = ModuleWorkspaceScrollView(workspace: workspace)
+        window.orderFront(nil)
+        try await SafeSleep.sleep(.milliseconds(180))
+        window.contentView?.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let mission = try XCTUnwrap(workspace.modules[.missions])
+        let scroll = try XCTUnwrap(descendants(mission).compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        func assertAtTop(file: StaticString = #filePath, line: UInt = #line) {
+            let visible = scroll.contentView.documentVisibleRect
+            let offset = document.isFlipped ? visible.minY - document.bounds.minY : document.bounds.maxY - visible.maxY
+            XCTAssertEqual(offset, 0, accuracy: 1, "Permission card must start at its top", file: file, line: line)
+        }
+        assertAtTop()
+        for apply in [{ store.apply(.mapFocus) }, { store.apply(.missionControl) }, { store.applySaved("Review") }, { store.apply(.default) }, { store.apply(.default) }] {
+            let bottom = document.isFlipped ? document.bounds.maxY - scroll.contentView.bounds.height : document.bounds.minY
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: bottom)); scroll.reflectScrolledClipView(scroll.contentView)
+            XCTAssertGreaterThan(document.bounds.height - scroll.contentView.bounds.height, 100)
+            apply()
+            try await SafeSleep.sleep(.milliseconds(120))
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertTrue(descendants(mission).contains { $0 === scroll }, "Preset switches retain the native list")
+            assertAtTop()
+        }
+        XCTAssertFalse(window.isOnAnyScreen)
+    }
+
+    @MainActor
     func testEightAskKeyboardAcceptanceFixture() async throws {
         let home = try home()
         let asks = (1...8).map { index -> InboxAsk in

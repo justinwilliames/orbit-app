@@ -301,9 +301,40 @@ final class LiveMapTests: XCTestCase {
             let screen = model.transform.screen(CGPoint(x: hit.face.midX, y: hit.face.midY))
             XCTAssertEqual(scene.hit(model.transform.world(screen), scale: model.transform.scale, zoom: model.zoom)?.id, hit.node.id)
         }
-        XCTAssertTrue(LiveMapView.requiresList(CGSize(width: 280, height: 480)))
-        XCTAssertTrue(LiveMapView.requiresList(CGSize(width: 670, height: 800)))
-        XCTAssertFalse(LiveMapView.requiresList(CGSize(width: 1280, height: 800)))
+        XCTAssertTrue(LiveMapView.requiresList(CGSize(width: 280, height: 480), scene: LiveMapScene(rows: [row("a")])))
+        XCTAssertFalse(LiveMapView.requiresList(CGSize(width: 670, height: 800), scene: LiveMapScene(rows: [row("a")])))
+        XCTAssertFalse(LiveMapView.requiresList(CGSize(width: 1280, height: 800), scene: LiveMapScene(rows: [row("a")])))
+    }
+
+    func testMapFocusUsesGraphAtEveryDesktopWidthAndFitContainsItsReadableGeometry() async throws {
+        let metadata = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_CC_FIXTURE": "3"]))
+        let flow = await CommandCentreFixture.flow(metadata, environment: [:])
+        let scene = LiveMapScene(rows: LiveMapGraph.rows(flow: flow, live: .init(), missions: .init()))
+        _ = NSApplication.shared
+        for width: CGFloat in [1280, 1512, 1728] {
+            let frames = ModuleGeometry.frames(layout: .preset(.mapFocus), size: CGSize(width: width, height: width * 0.625 - 52))
+            var size = try XCTUnwrap(frames.modules[.map]).size
+            size.height -= 32 // Native module header is outside LiveMapView.
+            XCTAssertLessThan(size.width, 800)
+            XCTAssertFalse(LiveMapView.requiresList(size, scene: scene), "Map focus at \(width)")
+            let transform = LiveMapTransform.fit(scene: scene, in: LiveMapView.fitViewport(size, today: false))
+            let painted = transform.screen(scene.visibleBounds(scale: transform.scale, zoom: 1))
+            XCTAssertTrue(LiveMapView.graphViewport(size, today: false).insetBy(dx: -0.5, dy: -0.5).contains(painted))
+            let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            defer { window.close() }
+            window.simulatedOcclusion = .visible
+            let host = NSHostingView(rootView: LiveMapView(flow: flow, metadata: metadata, visible: false, open: { _ in }))
+            window.contentView = host; window.orderFront(nil)
+            try await SafeSleep.sleep(.milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            XCTAssertEqual(descendants(host).filter { $0 is LiveMapInput.InputView }.count, 1, "Graph must actually mount at \(width)")
+            XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("list view"))
+            XCTAssertFalse(window.isOnAnyScreen)
+        }
+        XCTAssertTrue(LiveMapView.requiresList(CGSize(width: 280, height: 700), scene: scene))
+        XCTAssertTrue(LiveMapView.requiresList(CGSize(width: 650, height: 160), scene: scene))
+        XCTAssertTrue(LiveMapView.requiresList(CGSize(width: 650, height: 240), scene: scene, today: true, topInset: 80))
     }
 
     func testMapActivityClockExpiresAndStaticMapsNeverPollFrames() {
