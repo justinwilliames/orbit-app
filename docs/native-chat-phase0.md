@@ -1,5 +1,7 @@
 # Native CLI chat: phase 0
 
+**Current behavior:** [lane 3e](native-chat-waveB-3e.md) supersedes this report’s historical OFF-default gate. CLI chat is the default; `chat.claudeWebFallback` is the temporary web-chat override.
+
 **Current release gate: native chat stays OFF by default pending review.** See [wave B lane 3b](native-chat-waveB-3b.md) for the interactive Remote Control implementation and offline evidence. The ON-default statements below describe the historical phase 0 trial.
 
 Decision: **GO for native chat beta; NO-GO for replacing every desktop capability.** The compiled beta default is ON only after the complete test suite and <100 ms render check pass. Explicit saved preferences override it. Live connector access, permission approval, artifact publication, and session messaging remain untested.

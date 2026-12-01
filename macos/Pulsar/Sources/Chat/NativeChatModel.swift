@@ -10,15 +10,16 @@ struct ChatEntry: Identifiable, Equatable {
     var detail = ""
     var url: URL?
     var turn: UUID?
+    var artifactTitleProvided = false
 }
 
-/// Opt-in release gate: only switch this after the complete suite and render budget pass.
+/// CLI chat is the normal module. The previous beta preference is intentionally ignored.
 enum NativeChatSettings {
-    static let key = "chat.useNativeBeta"
-    // Off until a team review gate passes on the live build; Settings turns it on.
-    static let defaultEnabled = false
-    static func enabled(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: key) as? Bool ?? defaultEnabled
+    static let key = "chat.useNativeBeta" // retained for preference migration/history only
+    static let fallbackKey = "chat.claudeWebFallback"
+    static let defaultEnabled = true
+    static func enabled(in defaults: UserDefaults = UISnapshotMode.defaults) -> Bool {
+        !defaults.bool(forKey: fallbackKey)
     }
 }
 
@@ -26,6 +27,7 @@ enum NativeChatSettings {
 final class NativeChatModel: ObservableObject {
     static let shared = NativeChatModel()
     @Published var draft = ""
+    @Published private(set) var openedLink: ChatOpenedLink?
     @Published private(set) var entries: [ChatEntry] = []
     @Published private(set) var busy = false
     @Published private(set) var queued: [String] = []
@@ -73,7 +75,7 @@ final class NativeChatModel: ObservableObject {
     private var signpostID: OSSignpostID?
 
     init(transport: (any ChatTransport)? = nil, cwd: URL = FileManager.default.homeDirectoryForCurrentUser,
-         accounts: ClaudeAccounts = ClaudeAccounts(), overflowRouter: OverflowRouter = OverflowRouter(),
+         accounts: ClaudeAccounts = ClaudeAccounts(home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser), overflowRouter: OverflowRouter = OverflowRouter(),
          permissionTimeout: UInt64 = 600_000_000_000, permissions: PermissionCenter? = nil, resolve: @escaping () -> URL? = { ClaudeCLIResolver().resolveBundled() ?? ClaudeCLIResolver().resolve() }) {
         self.transport = transport ?? ChatRemoteTransport(); self.cwd = cwd
         self.accounts = accounts; self.overflowRouter = overflowRouter
@@ -88,6 +90,17 @@ final class NativeChatModel: ObservableObject {
     func installUISnapshot(_ value: [ChatEntry]) {
         precondition(UISnapshotMode.enabled)
         entries = value; status = "Ready"; draft = ""; busy = false
+    }
+    func openLink(_ url: URL, title: String = "Artifact") {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        openedLink = ChatOpenedLink(url: url, title: title)
+    }
+    func closeLink() { openedLink = nil }
+    func artifactPageLoaded(_ url: URL, title: String?) {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return }
+        if let index = entries.firstIndex(where: { $0.kind == .artifact && $0.url == url && !$0.artifactTitleProvided }) {
+            entries[index].text = String(title.prefix(200))
+        }
     }
     func stage(_ context: String) {
         draft = draft.isEmpty ? context : draft + "\n\n" + context
@@ -118,6 +131,7 @@ final class NativeChatModel: ObservableObject {
         pendingUser = text; lastPrompt = text; overflowHandled = false
         if !(transport is ChatRemoteTransport) || (connected && !usesTranscript) {
             entries.append(ChatEntry(kind: .user, text: text))
+            addArtifacts(text)
         }
         busy = true; status = "Working · Esc to interrupt"
         assistantIndex = nil; blockTools = [:]
@@ -144,7 +158,7 @@ final class NativeChatModel: ObservableObject {
                         case .remoteControl(let url): self.phoneURL = url; self.remoteControlStatus = "On your phone"
                         case .fallback:
                             self.phoneURL = nil; self.remoteControlStatus = "Phone unavailable · stream-json fallback"
-                            if let text = self.pendingUser { self.entries.append(ChatEntry(kind: .user, text: text)); self.pendingUser = nil }
+                            if let text = self.pendingUser { self.entries.append(ChatEntry(kind: .user, text: text)); self.addArtifacts(text); self.pendingUser = nil }
                         case .transcript(let data): self.receiveTranscript(data)
                         }
                     }
@@ -181,13 +195,14 @@ final class NativeChatModel: ObservableObject {
                 if !isNew {
                     // Some CLI versions append revisions with the same UUID.
                     // Reconcile the row without duplicating tools/results or turns.
-                    if let index = entries.firstIndex(where: { $0.id == uuid }), !text.isEmpty { entries[index].text = text }
+                    if let index = entries.firstIndex(where: { $0.id == uuid }), !text.isEmpty { entries[index].text = text; addArtifacts(text) }
                     if type == "assistant", message["stop_reason"] as? String == "end_turn" { completeTranscriptTurn() }
                     continue
                 }
                 if type == "user" {
                     if !text.isEmpty {
                         entries.append(ChatEntry(id: uuid, kind: .user, text: text))
+                        addArtifacts(text)
                         transcriptTurn = uuid
                         pendingUser = nil; busy = true; status = "Working · Esc to interrupt"
                     }
@@ -197,6 +212,7 @@ final class NativeChatModel: ObservableObject {
                     if !text.isEmpty {
                         firstEvent()
                         entries.append(ChatEntry(id: uuid, kind: .assistant, text: text, turn: renderGeneration))
+                        addArtifacts(text)
                     }
                     for block in blocks where block["type"] as? String == "tool_use" { tool(block) }
                     if message["stop_reason"] as? String == "end_turn" { completeTranscriptTurn() }
@@ -248,23 +264,29 @@ final class NativeChatModel: ObservableObject {
                         entries[row].detail += partial
                     }
                 }
+            case "content_block_stop", "message_stop":
+                if let index = assistantIndex { addArtifacts(entries[index].text) }
             default: break
             }
-        } else if type == "assistant", let message = object["message"] as? [String: Any], let blocks = message["content"] as? [[String: Any]] {
-            let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+        } else if type == "assistant", let message = object["message"] as? [String: Any] {
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            let text = message["content"] as? String ?? blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
             if !text.isEmpty {
                 firstEvent()
-                if let index = assistantIndex { entries[index].text = text }
-                else { appendText(text) }
+                if let index = assistantIndex { entries[index].text = text; addArtifacts(text) }
+                else { appendText(text); addArtifacts(text) }
             }
             for block in blocks where block["type"] as? String == "tool_use" { tool(block) }
-        } else if type == "user", let message = object["message"] as? [String: Any], let blocks = message["content"] as? [[String: Any]] {
+        } else if type == "user", let message = object["message"] as? [String: Any] {
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            addArtifacts(message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: "\n"))
             for block in blocks where block["type"] as? String == "tool_result" { toolResult(block) }
         } else if type == "control_request" {
             permission(object)
         } else if type == "control_cancel_request", let id = object["request_id"] as? String {
             cancelPermission(id)
         } else if type == "result" {
+            if let text = object["result"] as? String { addArtifacts(text) }
             sessionID = object["session_id"] as? String ?? sessionID
             // PTY permissions are withdrawn by the transport only when transcript
             // progress follows the menu. Replayed earlier turns cannot cancel a card.
@@ -285,6 +307,7 @@ final class NativeChatModel: ObservableObject {
             entries.append(ChatEntry(kind: .assistant, text: "", turn: renderGeneration)); assistantIndex = entries.count - 1
         }
         entries[assistantIndex!].text += text
+        addArtifacts(entries[assistantIndex!].text, requireTerminator: true)
     }
     private func tool(_ block: [String: Any]) {
         guard let id = block["id"] as? String, let name = block["name"] as? String else { return }
@@ -295,29 +318,35 @@ final class NativeChatModel: ObservableObject {
     }
     private func toolResult(_ block: [String: Any]) {
         guard let id = block["tool_use_id"] as? String else { return }
-        let content = block["content"]
-        let text = content as? String ?? (content as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
+        let result = ChatArtifactURL.result(block["content"])
+        var text = result.text
+        let isArtifact = entries.contains { $0.id == id && ($0.text == "Artifact" || $0.text.hasPrefix("Artifact ·")) }
+        if Self.artifactURLs(text).isEmpty, block["is_error"] as? Bool != true,
+           let url = ChatArtifactURL.resultURL(block["content"], artifactTool: isArtifact) { text += "\n" + url.absoluteString }
         if let index = entries.firstIndex(where: { $0.id == id }) {
-            entries[index].text += block["is_error"] as? Bool == true ? " · failed" : " · done"
+            if !entries[index].text.hasSuffix(" · done") && !entries[index].text.hasSuffix(" · failed") {
+                entries[index].text += block["is_error"] as? Bool == true ? " · failed" : " · done"
+            }
             entries[index].detail += "\n" + text
         }
-        for url in Self.artifactURLs(text) where !entries.contains(where: { $0.url == url }) {
-            entries.append(ChatEntry(kind: .artifact, text: "Open artifact", url: url))
-        }
+        addArtifacts(text, title: result.title)
         // A versioned public widget contract: JSON in tool-result text, no executable content.
-        if let data = text.data(using: .utf8), let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        if let data = (block["content"] as? String ?? text).data(using: .utf8), let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            value["type"] as? String == "pulsar.mission", value["version"] as? Int == 1, let title = value["title"] as? String {
             entries.append(ChatEntry(kind: .mission, text: String(title.prefix(200)), detail: String((value["status"] as? String ?? "Ready").prefix(200))))
         }
     }
-    static func artifactURLs(_ text: String) -> [URL] {
-        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-        return (detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []).compactMap {
-            guard let url = $0.url, url.scheme == "https", url.host == "claude.ai", url.user == nil, url.password == nil,
-                  url.path.hasPrefix("/artifacts/") || url.path.hasPrefix("/public/artifacts/") else { return nil }
-            return url
+    private func addArtifacts(_ text: String, title: String? = nil, requireTerminator: Bool = false) {
+        for url in ChatArtifactURL.detect(text, requireTerminator: requireTerminator) {
+            let identity = ChatArtifactURL.identity(url)
+            if let index = entries.firstIndex(where: { $0.kind == .artifact && $0.url.flatMap(ChatArtifactURL.identity) == identity }) {
+                if let title { entries[index].text = title; entries[index].artifactTitleProvided = true }
+            } else {
+                entries.append(ChatEntry(kind: .artifact, text: title ?? "Artifact", url: url, artifactTitleProvided: title != nil))
+            }
         }
     }
+    static func artifactURLs(_ text: String) -> [URL] { ChatArtifactURL.detect(text) }
     private func permission(_ object: [String: Any]) {
         guard let id = object["request_id"] as? String, let request = object["request"] as? [String: Any] else { return }
         guard request["subtype"] as? String == "can_use_tool", let tool = request["tool_name"] as? String,
@@ -403,6 +432,7 @@ final class NativeChatModel: ObservableObject {
         status = "Ready · \(account.label)"
     }
     func newConversation() {
+        closeLink()
         lastPrompt = nil; overflowHandled = false
         disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }

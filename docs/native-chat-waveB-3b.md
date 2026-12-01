@@ -1,5 +1,7 @@
 # Native chat: wave B lane 3b
 
+**Current behavior:** [lane 3e](native-chat-waveB-3e.md) supersedes this report’s historical OFF-default gate. CLI chat is the default; `chat.claudeWebFallback` is the temporary web-chat override.
+
 Native chat stays **OFF by default** (`NativeChatSettings.defaultEnabled = false`). A review gate must authorize changing it. This supersedes the historical ON-default gate in the phase 0 report.
 
 The Orchestrator prefers the bundled resolver and starts an interactive foreground CLI under `forkpty`, with `--remote-control "Pulsar Orchestrator"`, default permissions, and an allocated session UUID. The working directory is exclusively `~/Library/Application Support/Pulsar/orchestrator-chat` (0700). Neither the launcher nor Desktop is invoked, and no window is opened or activated by the transport.

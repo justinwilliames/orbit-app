@@ -38,7 +38,12 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var seatGeneration = 0
     private var seatWatcher: DispatchSourceFileSystemObject?
     private var seatDebounce: Task<Void, Never>?
-    private let websiteDataStore = UISnapshotMode.enabled ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore(forIdentifier: ChiefOfStaffWebModel.storeID)
+    /// Also used by the explicitly opted-in, read-only artifact snapshot harness.
+    /// Keep the identifier in one place so captures use the app's existing sign-in.
+    static func persistentWebsiteDataStore() -> WKWebsiteDataStore {
+        WKWebsiteDataStore(forIdentifier: storeID)
+    }
+    private let websiteDataStore = UISnapshotMode.enabled ? WKWebsiteDataStore.nonPersistent() : ChiefOfStaffWebModel.persistentWebsiteDataStore()
     var store: WKWebsiteDataStore { websiteDataStore }
     let chatProcessPool = WKProcessPool()
 
@@ -82,6 +87,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         return value ?? true // navigation fails closed when a draft cannot be checked
     }
     private func navigatePreservingDraft(to url: URL) async -> Bool {
+        guard !NativeChatSettings.enabled() else { return false }
         if webView?.url == url { return true }
         if await hasDraft() { reportNavigationNotice("Draft retained — finish or clear it before changing conversations"); return false }
         if let webView { webView.load(URLRequest(url: url)) }
@@ -259,6 +265,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             return
         }
         store.httpCookieStore.add(self)
+        guard !NativeChatSettings.enabled() else { return }
         watchSeatConfig()
         refreshSeat()
     }
@@ -268,10 +275,20 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         seatWatcher?.cancel()
     }
 
+    /// The persistent cookie store survives; the retired chat page does not keep running.
+    func suspendLegacyChat() {
+        guard !UISnapshotMode.enabled else { return }
+        seatGeneration += 1; seatDebounce?.cancel(); seatWatcher?.cancel(); seatWatcher = nil
+        voiceReplyTask?.cancel(); voiceReplyTask = nil
+        urlObservation = nil
+        if let webView { stopAndDetach(webView) }
+        webView = nil
+    }
+
     func refreshSeat() { refreshSeat(openSession: false) }
 
     private func refreshSeat(openSession: Bool) {
-        guard !UISnapshotMode.enabled else { return }
+        guard !UISnapshotMode.enabled, !NativeChatSettings.enabled() else { return }
         if seatWatcher == nil { watchSeatConfig() }
         seatGeneration += 1
         let generation = seatGeneration
@@ -279,7 +296,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             let session = await Task.detached(priority: .utility) {
                 Self.discoverSession()
             }.value
-            guard let self, self.seatGeneration == generation else { return }
+            guard let self, self.seatGeneration == generation, !NativeChatSettings.enabled() else { return }
             let url = session.url ?? Self.home
             self.chiefOfStaffSessionId = session.id
             self.sessionURL = url
@@ -322,7 +339,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func createMainWebView(at url: URL? = nil) {
-        guard webView == nil else { return }
+        guard webView == nil, !NativeChatSettings.enabled() else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.processPool = chatProcessPool
@@ -804,5 +821,7 @@ struct ChiefOfStaffPanel: View {
         }
         .background(DesignTokens.surface)
         .foregroundStyle(DesignTokens.text)
+        .onAppear { model.refreshSeat() }
+        .onDisappear { if NativeChatSettings.enabled() { model.suspendLegacyChat() } }
     }
 }

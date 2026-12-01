@@ -175,7 +175,7 @@ final class NativeChatRemoteTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("permission.bin")), Data("3\r".utf8))
         XCTAssertTrue(permissions.prompts.contains { $0.state == "timeout" })
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("extra.bin").path))
-        XCTAssertFalse(NativeChatSettings.defaultEnabled)
+        XCTAssertTrue(NativeChatSettings.defaultEnabled)
         let pid = try XCTUnwrap(Int32(String(contentsOf: root.appendingPathComponent("pid.txt"), encoding: .utf8)))
         model.disconnect()
         try await waitUntil { Darwin.kill(pid, 0) == -1 && errno == ESRCH }

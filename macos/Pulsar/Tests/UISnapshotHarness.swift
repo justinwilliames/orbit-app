@@ -23,11 +23,230 @@ final class UISnapshotHarness: XCTestCase {
     private var omitted: [String] = []
     private var completedMatrix = false
     private var checkedWebViews = Set<ObjectIdentifier>()
+    // Only this exact, explicitly injected view may bypass the offline capture policy.
+    private var liveWebView: WKWebView?
+    private var livePageImage: NSImage?
     private var destination = URL(fileURLWithPath: "/tmp")
     private var dark = false
     private let sizes = [CGSize(width: 1440, height: 900), CGSize(width: 1280, height: 800)]
     private var defaults: UserDefaults { UISnapshotMode.defaults }
     private var appearance: String { dark ? "dark" : "light" }
+
+    /// Existing artifact only: no CLI, publish tool, UI interaction, or unrelated page load.
+    func testLiveArtifactSurfaces() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["PULSAR_ARTIFACT_LIVE_TEST"] == "1",
+              let value = env["PULSAR_ARTIFACT_LIVE_URL"], !value.isEmpty else {
+            throw XCTSkip("Set both PULSAR_ARTIFACT_LIVE_TEST=1 and PULSAR_ARTIFACT_LIVE_URL for read-only live captures.")
+        }
+        let url = try XCTUnwrap(URL(string: value))
+        XCTAssertNotNil(ChatArtifactURL.identity(url))
+        guard ChatArtifactURL.identity(url) != nil else { return }
+        let path = try XCTUnwrap(env["PULSAR_UI_SNAPSHOTS"])
+        guard !path.isEmpty else { throw XCTSkip("Set PULSAR_UI_SNAPSHOTS to the live output directory.") }
+        destination = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome) }
+        // WebKit namespaces named stores by the host's bundle identifier as well
+        // as UUID. A normal xctest host would silently open a different store.
+        let infoURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
+        let appInfo = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: infoURL), format: nil) as? [String: Any])
+        let appID = try XCTUnwrap(appInfo["CFBundleIdentifier"] as? String)
+        guard Bundle.main.bundleIdentifier == appID else {
+            XCTFail("Use scripts/ui-snapshots.sh: live WebKit requires Pulsar's bundle identity to select the existing store.")
+            return
+        }
+        _ = NSApplication.shared
+        let store = ChiefOfStaffWebModel.persistentWebsiteDataStore()
+        XCTAssertTrue(store.isPersistent)
+        let pool = WKProcessPool()
+        let size = CGSize(width: 1280, height: 800)
+        var results = ["# Read-only live artifact capture", "URL: \(url.absoluteString)",
+            "Uses Pulsar's persistent claude.ai website data store. No publishing or page interaction."]
+        defer {
+            let rows = entries.map { "- [\($0.name)](\($0.name)) — \($0.fixture)" }
+            try? (results + rows).joined(separator: "\n\n").write(
+                to: destination.appendingPathComponent("LIVE-ARTIFACT-RESULTS.md"), atomically: true, encoding: .utf8)
+        }
+        for isDark in [false, true] {
+            dark = isDark
+            let model = NativeChatModel(accounts: ClaudeAccounts(home: UISnapshotMode.isolatedHome),
+                permissions: PermissionCenter(home: UISnapshotMode.isolatedHome), resolve: { nil })
+            // Exercise URL discovery from exactly one assistant turn, with no transport.
+            let turn: [String: Any] = ["type": "assistant", "message": ["content": [["type": "text", "text": url.absoluteString]]]]
+            var stream = try JSONSerialization.data(withJSONObject: turn)
+            stream.append(0x0a)
+            model.receive(stream)
+            XCTAssertEqual(model.entries.filter { $0.kind == .assistant }.count, 1)
+            XCTAssertEqual(model.entries.filter { $0.kind == .artifact }.count, 1)
+            let card = try XCTUnwrap(model.entries.first { $0.kind == .artifact })
+            XCTAssertEqual(card.url, url)
+            let loader = LiveArtifactPage()
+            let config = ChatArtifactPane.configuration(store: store, pool: pool)
+            config.preferences.inactiveSchedulingPolicy = .none
+            let web = WKWebView(frame: .zero, configuration: config)
+            web.navigationDelegate = loader
+            web.uiDelegate = loader
+            web.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            liveWebView = web
+            livePageImage = nil
+            let noLoads = ChatArtifactPreviews(permitsLoading: false)
+            model.openLink(url, title: card.text)
+            let expanded = try await mount(NativeChatView(model: model, previews: noLoads, makeLinkWebView: { web }), size: size)
+            // Mount before loading so both readiness and rendering concern the visible pane.
+            web.load(URLRequest(url: url))
+            let deadline = Date().addingTimeInterval(20)
+            while Date() < deadline && !loader.complete && loader.failure == nil {
+                loader.sample(web)
+                try await SafeSleep.sleep(.milliseconds(50))
+            }
+            let status = loader.status(web)
+            if !loader.complete { web.stopLoading() }
+            try await settle(expanded)
+            progress("live \(appearance): \(status)")
+            // Snapshot is separately bounded: blocked WebKit helpers must not hang XCTest.
+            var snapshotDone = false
+            web.takeSnapshot(with: nil) { image, error in
+                guard self.liveWebView === web else { return }
+                self.livePageImage = image
+                loader.snapshotFailure = error?.localizedDescription
+                snapshotDone = true
+            }
+            let snapshotDeadline = Date().addingTimeInterval(5)
+            while !snapshotDone && Date() < snapshotDeadline { try await SafeSleep.sleep(.milliseconds(50)) }
+            let pageImage = livePageImage
+            let diagnostic = status + (pageImage == nil ? "; WebKit pixels unavailable: " + (loader.snapshotFailure ?? "snapshot timed out") : "")
+            try await capture(expanded, surface: "chat-artifact-expanded-live", size: size, fixture: diagnostic)
+            dispose(expanded)
+            liveWebView = nil
+            livePageImage = nil
+            model.closeLink()
+            // Reuse this very page's pixels/title for the card; no second network load.
+            let pageTitle = loader.complete && web.url.flatMap(ChatArtifactURL.identity) == ChatArtifactURL.identity(url) ? web.title : nil
+            model.artifactPageLoaded(url, title: pageTitle)
+            let previews = ChatArtifactPreviews(permitsLoading: false,
+                initialPreviews: [url: .init(image: pageImage, title: pageTitle)])
+            let window = try await mount(NativeChatView(model: model, previews: previews), size: size)
+            let title = try XCTUnwrap(model.entries.first { $0.kind == .artifact }).text
+            XCTAssertTrue(Self.visibleText(in: window).contains(title.lowercased().replacingOccurrences(of: "’", with: "'")))
+            try await capture(window, surface: "chat-artifact-card-live", size: size,
+                fixture: "Card title: \(title); " + diagnostic)
+            dispose(window)
+            results.append("\(appearance): card title **\(title)**; expanded view: \(diagnostic)")
+            web.stopLoading()
+            web.navigationDelegate = nil
+            web.uiDelegate = nil
+            // Capture even a sign-in/error page, but do not call a blocked renderer a pass.
+            XCTAssertTrue(loader.complete, "Live page did not finish navigation + document.readyState complete: " + diagnostic)
+            XCTAssertNotNil(pageImage, "Live WebKit pixels unavailable: " + diagnostic)
+        }
+    }
+
+    @MainActor
+    private final class LiveArtifactPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+        var finished = false
+        var complete = false
+        var failure: String?
+        var snapshotFailure: String?
+        private var sampling = false
+        private var pageKind = "not loaded"
+
+        // Read the existing app key only; never create a key or open a keychain prompt.
+        @objc(_webCryptoMasterKeyForWebView:)
+        func webCryptoMasterKey(forWebView webView: WKWebView) -> Data? {
+            guard let data = try? Data(contentsOf: WebCryptoMasterKey.url), data.count == 16 else { return nil }
+            return data
+        }
+        @objc(_webCryptoMasterKeyForWebView:completionHandler:)
+        func webCryptoMasterKey(forWebView webView: WKWebView, completionHandler: @escaping (Data?) -> Void) {
+            completionHandler(webCryptoMasterKey(forWebView: webView))
+        }
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            finished = false; complete = false
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finished = true }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failure = error.localizedDescription }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failure = error.localizedDescription }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failure = "WebKit content process terminated" }
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            // Only passive HTTPS document loads; redirects to claude.ai login remain visible.
+            let url = action.request.url
+            let main = action.targetFrame?.isMainFrame != false
+            let allowed = action.navigationType != .linkActivated && action.navigationType != .formSubmitted
+                && action.request.httpMethod == "GET" && url?.scheme == "https"
+                && (!main || url?.host?.lowercased() == "claude.ai")
+            decisionHandler(allowed ? .allow : .cancel)
+        }
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) { completionHandler() }
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { completionHandler(false) }
+        func sample(_ web: WKWebView) {
+            guard finished, !web.isLoading, !sampling else { return }
+            sampling = true
+            web.evaluateJavaScript("""
+                (() => {
+                    const body = (document.body?.innerText || '').toLowerCase();
+                    const path = location.pathname.toLowerCase();
+                    const signIn = /\\b(log in|sign in|continue with google|continue with email)\\b/.test(body)
+                        || /\\/(login|signin|sign-in)(\\/|$)/.test(path);
+                    const error = /something went wrong|unable to load|artifact not found|page not found|access denied|403 forbidden|404 not found/.test(body);
+                    return {ready: document.readyState, kind: signIn ? 'sign-in page' : error ? 'error page' : 'artifact page candidate (inspect PNG)'};
+                })()
+                """) { value, error in
+                    self.sampling = false
+                    if let value = value as? [String: String], value["ready"] == "complete", self.finished, !web.isLoading {
+                        self.complete = true
+                        self.pageKind = value["kind"] ?? "unknown page"
+                    } else if let error { self.failure = "Readiness check failed: " + error.localizedDescription }
+                }
+        }
+        func status(_ web: WKWebView) -> String {
+            if let failure { return "load error: " + failure }
+            guard complete else { return "timed out after 20 s; navigation finished=\(finished); document.readyState complete=false" }
+            return pageKind + "; navigation finished=true; document.readyState complete=true; page title: " + (web.title ?? "(none)")
+        }
+    }
+
+    /// Lane 3e's focused, offline matrix uses the shipping chat/card/expanded overlay.
+    func testArtifactSurfaces() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_UI_SNAPSHOTS to render local artifact fixtures.")
+        }
+        destination = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("visual", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
+        defer { try? writeIndex(); try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome) }
+        _ = NSApplication.shared
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/artifact-stream.jsonl")
+        let size = CGSize(width: 1280, height: 800)
+        for isDark in [false, true] {
+            dark = isDark
+            let model = NativeChatModel(accounts: ClaudeAccounts(home: UISnapshotMode.isolatedHome),
+                permissions: PermissionCenter(home: UISnapshotMode.isolatedHome), resolve: { nil })
+            model.receive(try Data(contentsOf: fixture))
+            let card = try XCTUnwrap(model.entries.first { $0.kind == .artifact })
+            let previews = ChatArtifactPreviews()
+            let window = try await mount(NativeChatView(model: model, previews: previews), size: size)
+            let deadline = Date().addingTimeInterval(15)
+            while previews.previews[card.url!] == nil && Date() < deadline { try await SafeSleep.sleep(.milliseconds(50)) }
+            try await settle(window)
+            try await capture(window, surface: "chat-artifact-card", size: size,
+                fixture: previews.previews[card.url!]?.image == nil ? "Artifact stream fixture; icon fallback; WebKit unavailable; no network" : "Artifact stream fixture; local placeholder thumbnail; no account or network")
+            dispose(window)
+            model.openLink(try XCTUnwrap(card.url), title: card.text)
+            let expanded = try await mount(NativeChatView(model: model, previews: previews), size: size)
+            try await capture(expanded, surface: "chat-artifact-expanded", size: size,
+                fixture: "same fixture URL; expanded in-app sheet; local placeholder page")
+            dispose(expanded)
+            model.closeLink()
+        }
+        completedMatrix = true
+    }
 
     func testAllSurfaces() async throws {
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
@@ -48,7 +267,7 @@ final class UISnapshotHarness: XCTestCase {
         PulsarAppInfo.snapshotMetadata["NSHumanReadableCopyright"] = "© 2026 Pulsar contributors. Forked from speak (MIT)."
         _ = NSApplication.shared
         NSAnimationContext.current.duration = 0
-        defaults.set(true, forKey: NativeChatSettings.key)
+        defaults.set(false, forKey: NativeChatSettings.fallbackKey)
         defaults.set(true, forKey: "agentBar.expanded")
         defaults.set(300.0, forKey: "agentBar.width")
         defaults.set(true, forKey: "onboarding.complete")
@@ -484,6 +703,7 @@ final class UISnapshotHarness: XCTestCase {
         else { window.setContentSize(size) }
         try await settle(window)
         for web in descendants(host).compactMap({ $0 as? WKWebView }) where !web.isHiddenOrHasHiddenAncestor {
+            if web === liveWebView { continue }
             XCTAssertFalse(web.configuration.websiteDataStore.isPersistent)
             guard checkedWebViews.insert(ObjectIdentifier(web)).inserted else { continue }
             let deadline = Date().addingTimeInterval(10)
@@ -491,10 +711,12 @@ final class UISnapshotHarness: XCTestCase {
             // Keep native surfaces reviewable when the host cannot start WebKit. Any visible
             // missing pane fails its capture and is listed in INDEX; never emit a blank substitute.
             if web.title == "UI snapshot" {
-                XCTAssertTrue(web.url?.isFileURL == true)
-                XCTAssertEqual(web.url?.deletingLastPathComponent().resolvingSymlinksInPath(), UISnapshotMode.isolatedHome.resolvingSymlinksInPath())
+                if web.url?.absoluteString != "about:blank" {
+                    XCTAssertTrue(web.url?.isFileURL == true)
+                    XCTAssertEqual(web.url?.deletingLastPathComponent().resolvingSymlinksInPath(), UISnapshotMode.isolatedHome.resolvingSymlinksInPath())
+                }
                 let title = try await web.evaluateJavaScript("String(document.querySelector('h1') ? document.querySelector('h1').textContent : '')") as? String
-                XCTAssertTrue(["claude.ai content", "Slack content"].contains(title ?? ""), "Only local neutral HTML may be loaded")
+                XCTAssertTrue(["claude.ai content", "Slack content", "Artifact preview"].contains(title ?? ""), "Only local neutral HTML may be loaded")
             }
         }
         XCTAssertEqual(window.frame.origin, OffscreenTestWindow.origin)
@@ -570,6 +792,16 @@ final class UISnapshotHarness: XCTestCase {
             guard visible else { continue }
             let rect = web.convert(web.bounds, to: view)
             guard rect.intersection(view.bounds).width > 2 else { continue }
+            if web === liveWebView {
+                if let livePageImage {
+                    let sx = size.width / view.bounds.width, sy = size.height / view.bounds.height
+                    let y = view.isFlipped ? view.bounds.height - rect.maxY : rect.minY
+                    pages.append((livePageImage, CGRect(x: rect.minX * sx, y: y * sy, width: rect.width * sx, height: rect.height * sy)))
+                }
+                // If WebKit is blocked, preserve the actual native pane and report it.
+                // Never manufacture an artifact/sign-in/error document as a substitute.
+                continue
+            }
             guard web.title == "UI snapshot" else {
                 let name = "\(surface)-\(appearance)-\(Int(size.width)).png"
                 omitted.append(name)

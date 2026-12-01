@@ -404,7 +404,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         guard window == nil else { return }
         let slackEnabled = UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true
         PulsarPerformance.preloadStarted(slackEnabled: slackEnabled)
-        _ = ChiefOfStaffWebModel.shared
+        if !NativeChatSettings.enabled() { _ = ChiefOfStaffWebModel.shared }
         if slackEnabled { slack.preload() }
         window = makeWindow()
         window?.contentView?.layoutSubtreeIfNeeded()

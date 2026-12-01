@@ -6,7 +6,7 @@ import WebKit
 final class UISnapshotWebPage: NSObject, WKNavigationDelegate {
     private static let policy = UISnapshotWebPage()
 
-    static func make(label: String) -> WKWebView {
+    static func make(label: String, inline: Bool = false) -> WKWebView {
         precondition(UISnapshotMode.enabled)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -29,6 +29,11 @@ final class UISnapshotWebPage: NSObject, WKNavigationDelegate {
         <div class="block tall"></div><div class="block"></div><div class="block short"></div>
         </body></html>
         """
+        if inline {
+            // An in-memory local document needs no file sandbox extension or network.
+            view.loadHTMLString(html, baseURL: nil)
+            return view
+        }
         let page = UISnapshotMode.isolatedHome.appendingPathComponent(label == "Slack content" ? "slack.html" : "claude.html")
         do {
             try html.write(to: page, atomically: true, encoding: .utf8)

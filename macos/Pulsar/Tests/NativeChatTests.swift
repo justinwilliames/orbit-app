@@ -154,8 +154,8 @@ final class NativeChatTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(NativeChatSettings.enabled(in: defaults), NativeChatSettings.defaultEnabled)
-        defaults.set(false, forKey: NativeChatSettings.key); XCTAssertFalse(NativeChatSettings.enabled(in: defaults))
-        defaults.set(true, forKey: NativeChatSettings.key); XCTAssertTrue(NativeChatSettings.enabled(in: defaults))
+        defaults.set(true, forKey: NativeChatSettings.fallbackKey); XCTAssertFalse(NativeChatSettings.enabled(in: defaults))
+        defaults.set(false, forKey: NativeChatSettings.fallbackKey); XCTAssertTrue(NativeChatSettings.enabled(in: defaults))
         let fake = ReplayChatTransport()
         let model = NativeChatModel(transport: fake, permissions: try permissionCenter(), resolve: { URL(fileURLWithPath: "/fixture/claude") })
         model.draft = "Fixture"; model.sendDraft()
@@ -207,7 +207,7 @@ final class NativeChatTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         let permissions = try permissionCenter()
         let model = NativeChatModel(transport: ChatProcessTransport(), cwd: directory, permissionTimeout: 500_000_000, permissions: permissions, resolve: { executable })
-        let host = NSHostingView(rootView: NativeChatView(model: model).frame(width: 680, height: 650))
+        let host = NSHostingView(rootView: NativeChatView(model: model, previews: ChatArtifactPreviews(permitsLoading: false)).frame(width: 680, height: 650))
         let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 650), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host; window.orderBack(nil)
         defer { model.disconnect(); window.orderOut(nil); window.contentView = nil }

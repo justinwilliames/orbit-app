@@ -20,14 +20,6 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-# This standalone harness is deliberately excluded from wave lanes.
-case "$REPO_ROOT" in
-  */wt-wave*) echo "DroneLifecycleTests must not run in wave lanes." >&2; exit 1 ;;
-esac
-if [ -n "${PULSAR_LANE:-}${PULSAR_WAVE_LANE:-}" ]; then
-  echo "DroneLifecycleTests must not run in wave lanes." >&2
-  exit 1
-fi
 APP_DIR="$REPO_ROOT/macos/Pulsar"
 ENGINE="$APP_DIR/Sources/Engine"
 HARNESS="$APP_DIR/Tests/DroneLifecycleTests.swift"

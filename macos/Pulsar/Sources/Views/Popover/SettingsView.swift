@@ -72,6 +72,9 @@ struct SettingsView: View {
                 Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
             }.tabItem { Label("Setup", systemImage: "checklist") }.tag(SettingsSection.setup)
+            Form {
+                NativeChatSettingsView()
+            }.formStyle(.grouped).tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }.tag(SettingsSection.advanced)
         }
         .font(.system(size: 13))
         .buttonStyle(SecondaryButtonStyle())

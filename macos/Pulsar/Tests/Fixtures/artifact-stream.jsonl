@@ -1,0 +1,4 @@
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"fixture-artifact","name":"Artifact","input":{"title":"Sample overview"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"fixture-artifact","content":[{"type":"text","text":"{\"title\":\"Sample overview\",\"url\":\"https://claude.ai/code/artifact/00000000-0000-4000-8000-000000000003?view=preview#overview\"}"}]}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Review [Sample overview](https://claude.ai/code/artifact/00000000-0000-4000-8000-000000000003?view=preview#overview)."}]}}
+{"type":"result","is_error":false}

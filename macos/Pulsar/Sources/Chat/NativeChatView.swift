@@ -7,7 +7,9 @@ struct NativeChatView: View {
     @ObservedObject var model: NativeChatModel
     @State private var expanded: Set<String> = []
     @State private var actions = false
-    @State private var artifact: URL?
+    @State private var bookmark = ChatScrollBookmark()
+    var previews: ChatArtifactPreviews = .shared
+    var makeLinkWebView: (() -> WKWebView)? = nil
     @Environment(\.webPanelVisible) private var visible
 
     var body: some View {
@@ -38,15 +40,19 @@ struct NativeChatView: View {
                             if model.entries.isEmpty {
                                 Text("Start a conversation").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 12)
                             }
-                            ForEach(model.entries) { entry in row(entry).id(entry.id) }
+                            ForEach(model.entries) { entry in
+                                row(entry).background(ChatScrollAnchor(id: entry.id, bookmark: bookmark)).id(entry.id)
+                            }
                             Color.clear.frame(height: 1).id("chat-bottom")
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .onChange(of: model.entries) { _, _ in scroll.scrollTo("chat-bottom", anchor: .bottom) }
+                    .onChange(of: model.entries.filter { $0.kind == .user || $0.kind == .assistant }.last) { _, _ in
+                        if model.openedLink == nil { scroll.scrollTo("chat-bottom", anchor: .bottom) }
+                    }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    ChatComposer(text: $model.draft, send: model.sendDraft, interrupt: model.interrupt, focused: visible)
+                    ChatComposer(text: $model.draft, send: model.sendDraft, interrupt: { if model.openedLink != nil { closeLink() } else { model.interrupt() } }, focused: visible && model.openedLink == nil)
                         .frame(minHeight: 52, maxHeight: 100)
                         .accessibilityLabel("Message Orchestrator")
                     HStack {
@@ -62,21 +68,25 @@ struct NativeChatView: View {
                     }
                 }.padding(12)
             }
-            if let artifact {
-                Divider()
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("Artifact").font(.system(size: 13, weight: .semibold))
-                        Spacer()
-                        Button("Close") { self.artifact = nil }
-                    }.padding(12)
-                    ChatArtifactPane(url: artifact)
-                }.frame(minWidth: 280, idealWidth: 420)
-            }
         }
         .font(.system(size: 13))
         .background(DesignTokens.surface)
-        .onExitCommand { model.interrupt(); actions = false }
+        .disabled(model.openedLink != nil)
+        .overlay {
+            if let link = model.openedLink {
+                ZStack {
+                    Color.black.opacity(0.15).contentShape(Rectangle())
+                    ChatLinkSheet(link: link, makeWebView: makeLinkWebView,
+                                  didLoadTitle: { model.artifactPageLoaded(link.url, title: $0) }, close: closeLink)
+                        .padding(24)
+                }
+            }
+        }
+        .environment(\.openURL, OpenURLAction { url in openLink(url, title: "Link"); return .handled })
+        .onExitCommand {
+            if model.openedLink != nil { closeLink() }
+            else { model.interrupt(); actions = false }
+        }
     }
 
     @ViewBuilder private func row(_ entry: ChatEntry) -> some View {
@@ -88,7 +98,7 @@ struct NativeChatView: View {
             }
         case .assistant:
             let generation = entry.turn ?? UUID()
-            ChatMarkdown(text: entry.text) { model.didDrawGlyph(generation: generation) }
+            ChatMarkdown(text: entry.text, didDraw: { model.didDrawGlyph(generation: generation) }, openLink: { openLink($0, title: "Link") })
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .tool:
             VStack(alignment: .leading, spacing: 6) {
@@ -102,9 +112,9 @@ struct NativeChatView: View {
                 if expanded.contains(entry.id) { Text(entry.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled) }
             }
         case .artifact:
-            Button { artifact = entry.url } label: {
-                Label(entry.text, systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading).padding(8)
-            }.buttonStyle(GhostButtonStyle()).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            ChatArtifactCard(entry: entry, previews: previews) {
+                if let url = entry.url { openLink(url, title: entry.text == "Artifact" ? previews.previews[url]?.title ?? entry.text : entry.text) }
+            }
         case .mission:
             HStack {
                 Image(systemName: "flag")
@@ -117,9 +127,69 @@ struct NativeChatView: View {
         case .notice: Text(entry.text).foregroundStyle(DesignTokens.textSecondary)
         }
     }
+    private func openLink(_ url: URL, title: String) {
+        bookmark.capture()
+        model.openLink(url, title: title)
+    }
+    private func closeLink() {
+        model.closeLink()
+        bookmark.restore()
+    }
     private func toggle(_ id: String) {
         if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
     }
+}
+
+/// Lazy stacks may revise their estimated document height as rows become visible.
+/// Preserve the visible row and its viewport offset, rather than an estimated document y.
+@MainActor
+final class ChatScrollBookmark {
+    private final class WeakView {
+        weak var view: NSView?
+        init(_ view: NSView) { self.view = view }
+    }
+    private var anchors: [String: WeakView] = [:]
+    private var saved: (id: String, offset: CGFloat, origin: CGPoint)?
+    func register(_ id: String, view: NSView) { anchors[id] = WeakView(view) }
+    private func scrollView(for view: NSView) -> NSScrollView? {
+        var parent = view.superview
+        while let current = parent {
+            if let scroll = current as? NSScrollView { return scroll }
+            parent = current.superview
+        }
+        return nil
+    }
+    func capture() {
+        let visible = anchors.compactMap { id, reference -> (String, NSView, NSScrollView, CGRect)? in
+            guard let view = reference.view, let scroll = scrollView(for: view) else { return nil }
+            let rect = view.convert(view.bounds, to: scroll.contentView)
+            return rect.intersects(scroll.contentView.bounds) ? (id, view, scroll, rect) : nil
+        }.sorted { $0.3.minY < $1.3.minY }
+        guard let first = visible.first else { saved = nil; return }
+        saved = (first.0, first.3.minY - first.2.contentView.bounds.minY, first.2.contentView.bounds.origin)
+    }
+    func restore() {
+        guard let saved else { return }
+        self.saved = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let view = self.anchors[saved.id]?.view, let scroll = self.scrollView(for: view) else { return }
+            scroll.window?.contentView?.layoutSubtreeIfNeeded()
+            let rect = view.convert(view.bounds, to: scroll.contentView)
+            let target = CGRect(origin: CGPoint(x: saved.origin.x, y: rect.minY - saved.offset), size: scroll.contentView.bounds.size)
+            scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(target).origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+}
+
+private struct ChatScrollAnchor: NSViewRepresentable {
+    let id: String
+    let bookmark: ChatScrollBookmark
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(); view.setAccessibilityElement(false)
+        bookmark.register(id, view: view); return view
+    }
+    func updateNSView(_ view: NSView, context: Context) { bookmark.register(id, view: view) }
 }
 
 /// AppKit draws streaming markdown without a web view. The draw callback measures glyphs,
@@ -127,6 +197,15 @@ struct NativeChatView: View {
 struct ChatMarkdown: NSViewRepresentable {
     var text: String
     var didDraw: () -> Void
+    var openLink: ((URL) -> Void)? = nil
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var openLink: ((URL) -> Void)?
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)), let openLink else { return false }
+            openLink(url); return true
+        }
+    }
     func makeNSView(context: Context) -> ChatGlyphTextView {
         let view = ChatGlyphTextView()
         view.isEditable = false; view.isSelectable = true; view.drawsBackground = false
@@ -135,6 +214,7 @@ struct ChatMarkdown: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: ChatGlyphTextView, context: Context) {
+        context.coordinator.openLink = openLink; view.delegate = context.coordinator
         view.didDraw = didDraw
         if view.source != text {
             view.source = text
@@ -259,60 +339,141 @@ final class ChatComposerTextView: NSTextView {
     }
 }
 
-/// Constructed only after an explicit artifact-card click; chat itself is entirely native.
+/// The expanded page stays inside the module; its overlay never changes transcript geometry.
+/// This also allows all test windows to remain OffscreenTestWindow instances.
+struct ChatLinkSheet: View {
+    let link: ChatOpenedLink
+    var makeWebView: (() -> WKWebView)? = nil
+    var didLoadTitle: (String?) -> Void = { _ in }
+    let close: () -> Void
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.richtext")
+                Text(link.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Spacer()
+                Text(link.url.host ?? "").font(.system(size: 11)).foregroundStyle(.secondary)
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+            }.padding(14)
+            Divider()
+            ChatArtifactPane(url: link.url, makeWebView: makeWebView, didLoadTitle: didLoadTitle)
+        }
+        .background(DesignTokens.surface, in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+        .shadow(radius: 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-artifact-sheet")
+        .onExitCommand(perform: close)
+    }
+}
+
+/// Expanded pages share the exact persistent data store and process pool with legacy chat.
 struct ChatArtifactPane: NSViewRepresentable {
     var url: URL
+    var makeWebView: (() -> WKWebView)? = nil
+    var didLoadTitle: (String?) -> Void = { _ in }
     func makeNSView(context: Context) -> WKWebView {
+        context.coordinator.didLoadTitle = didLoadTitle
+        if let makeWebView {
+            context.coordinator.requestedURL = url
+            return makeWebView() // offline fixture owns its local loading policy
+        }
+        if UISnapshotMode.enabled {
+            context.coordinator.requestedURL = url
+            return UISnapshotWebPage.make(label: "Artifact preview", inline: true)
+        }
         let model = ChiefOfStaffWebModel.shared
-        let config = Self.configuration(store: model.store, pool: model.chatProcessPool)
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = WKWebView(frame: .zero, configuration: Self.configuration(store: model.store, pool: model.chatProcessPool))
         view.navigationDelegate = context.coordinator
-        view.uiDelegate = model
+        view.uiDelegate = context.coordinator
         context.coordinator.requestedURL = url
+        context.coordinator.watchTitle(view)
         view.load(URLRequest(url: url))
         return view
     }
     func updateNSView(_ view: WKWebView, context: Context) {
+        context.coordinator.didLoadTitle = didLoadTitle
         if context.coordinator.requestedURL != url {
             context.coordinator.requestedURL = url
-            view.load(URLRequest(url: url))
+            if !UISnapshotMode.enabled && makeWebView == nil { view.load(URLRequest(url: url)) }
         }
+    }
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.titleObservation = nil
+        view.stopLoading(); view.navigationDelegate = nil; view.uiDelegate = nil
     }
     static func configuration(store: WKWebsiteDataStore, pool: WKProcessPool) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = store
-        config.processPool = pool
+        config.websiteDataStore = store; config.processPool = pool
         return config
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        @objc(_webCryptoMasterKeyForWebView:)
+        func webCryptoMasterKey(forWebView webView: WKWebView) -> Data? { WebCryptoMasterKey.key() }
+        @objc(_webCryptoMasterKeyForWebView:completionHandler:)
+        func webCryptoMasterKey(forWebView webView: WKWebView, completionHandler: @escaping (Data?) -> Void) {
+            completionHandler(WebCryptoMasterKey.key())
+        }
         var requestedURL: URL?
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+        var didLoadTitle: (String?) -> Void = { _ in }
+        var titleObservation: NSKeyValueObservation?
+        func watchTitle(_ view: WKWebView) {
+            titleObservation = view.observe(\.title, options: [.new]) { [weak self] view, _ in self?.publishTitle(view) }
+        }
+        private func publishTitle(_ view: WKWebView) {
+            guard let requestedURL, let identity = ChatArtifactURL.identity(requestedURL),
+                  let currentURL = view.url, ChatArtifactURL.identity(currentURL) == identity else { return }
+            didLoadTitle(view.title)
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { publishTitle(webView) }
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            let url = navigationAction.request.url
-            decisionHandler(url?.scheme == "https" && url?.host == "claude.ai" ? .allow : .cancel)
+            decisionHandler(["https", "http", "about"].contains(action.request.url?.scheme?.lowercased() ?? "") ? .allow : .cancel)
+        }
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+            ChiefOfStaffWebModel.shared.webView(webView, runOpenPanelWith: parameters, initiatedByFrame: frame, completionHandler: completionHandler)
+        }
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor () -> Void) {
+            ChiefOfStaffWebModel.shared.webView(webView, runJavaScriptAlertPanelWithMessage: message, initiatedByFrame: frame, completionHandler: completionHandler)
+        }
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (Bool) -> Void) {
+            ChiefOfStaffWebModel.shared.webView(webView, runJavaScriptConfirmPanelWithMessage: message, initiatedByFrame: frame, completionHandler: completionHandler)
+        }
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            // Keep target=_blank links within this same in-app page and cookie store.
+            if let url = action.request.url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+                webView.load(action.request)
+            }
+            return nil
         }
     }
 }
 
 struct NativeChatSettingsView: View {
-    @AppStorage(NativeChatSettings.key) private var enabled = NativeChatSettings.defaultEnabled
-    var body: some View { Toggle("Use native chat (beta)", isOn: $enabled) }
+    @AppStorage(NativeChatSettings.fallbackKey) private var fallback = false
+    var body: some View { Toggle("Use the claude.ai chat instead (temporary)", isOn: $fallback) }
 }
 
 struct OrchestratorChatSlot: View {
-    @AppStorage(NativeChatSettings.key) private var enabled = NativeChatSettings.defaultEnabled
-    @ObservedObject private var native = NativeChatModel.shared
+    @AppStorage(NativeChatSettings.fallbackKey) private var fallback = false
+    @ObservedObject var native: NativeChatModel = .shared
+    @ObservedObject var connection: ClaudeConnection = .shared
+    var legacyChat: () -> AnyView = { AnyView(ChiefOfStaffPanel(model: .shared)) }
     var body: some View {
         VStack(spacing: 0) {
             PermissionCards()
-            if enabled {
-                ClaudeConnectionGate(feature: .commandCentre) { NativeChatView(model: native) }
-            } else { ChiefOfStaffPanel(model: .shared) }
+            if fallback { legacyChat() }
+            else { ClaudeConnectionGate(connection: connection, feature: .commandCentre) { NativeChatView(model: native) } }
         }
-        .onChange(of: enabled) { _, enabled in if !enabled { native.disconnect() } }
+        .onChange(of: fallback) { _, fallback in if fallback { native.disconnect() } }
         .onReceive(NotificationCenter.default.publisher(for: ClaudeConnection.changed)) { _ in
-            if !ClaudeConnection.shared.connected { native.disconnect() }
+            if !connection.connected { native.disconnect() }
         }
     }
 }
