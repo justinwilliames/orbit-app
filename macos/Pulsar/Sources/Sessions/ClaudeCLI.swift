@@ -12,6 +12,11 @@ struct ClaudeCLIResolver: Sendable {
             let candidate = URL(fileURLWithPath: String(directory)).appendingPathComponent("claude")
             if fm.isExecutableFile(atPath: candidate.path) { return candidate }
         }
+        return resolveBundled()
+    }
+
+    func resolveBundled() -> URL? {
+        let fm = FileManager.default
         let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code")
         func newest(_ directory: URL) -> [URL] {
             ((try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])

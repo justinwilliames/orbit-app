@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # install-hooks.sh — wire Pulsar's Claude Code hooks into the user's
 # ~/.claude/settings.json. Idempotent and non-destructive: it only ADDS the
-# two Pulsar hooks if absent and leaves every other hook untouched.
+# Pulsar hooks if absent and leaves every other hook untouched.
 #
 #   • Stop            → stop-hook.sh           (silent compatibility hook)
 #   • Stop            → chime.sh               (free turn-end sound, no voice)
@@ -9,6 +9,7 @@
 #   • UserPromptSubmit→ turn-start.sh          (stamps turn start for chime.sh)
 #   • SubagentStart   → subagent-start.sh      (registers a drone's presence)
 #   • SubagentStop    → subagent-stop.sh       (fades a drone out)
+#   • PreToolUse      → spawn-routing-hint.sh  (advisory session routing)
 #   • statusLine      → statusline.sh          (Pulsar's persona-aware bar)
 #
 # Together these make Pulsar speak model-side (the model composes a fresh
@@ -26,11 +27,12 @@ CHIME_HOOK="$SCRIPT_DIR/chime.sh"
 TURNSTART_HOOK="$SCRIPT_DIR/turn-start.sh"
 SUBSTART_HOOK="$SCRIPT_DIR/subagent-start.sh"
 SUBSTOP_HOOK="$SCRIPT_DIR/subagent-stop.sh"
+SPAWN_HOOK="$SCRIPT_DIR/spawn-routing-hint.sh"
 STATUSLINE="$SCRIPT_DIR/statusline.sh"
 SETTINGS="${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
 
 for f in "$STOP_HOOK" "$SESSION_HOOK" "$CHIME_HOOK" "$TURNSTART_HOOK" \
-         "$SUBSTART_HOOK" "$SUBSTOP_HOOK" "$STATUSLINE"; do
+         "$SUBSTART_HOOK" "$SUBSTOP_HOOK" "$SPAWN_HOOK" "$STATUSLINE"; do
   [ -f "$f" ] || { echo "Error: missing hook script $f" >&2; exit 1; }
   chmod +x "$f"
 done
@@ -40,7 +42,7 @@ mkdir -p "$(dirname "$SETTINGS")"
 STOP_HOOK="$STOP_HOOK" SESSION_HOOK="$SESSION_HOOK" CHIME_HOOK="$CHIME_HOOK" \
 TURNSTART_HOOK="$TURNSTART_HOOK" \
 SUBSTART_HOOK="$SUBSTART_HOOK" \
-SUBSTOP_HOOK="$SUBSTOP_HOOK" STATUSLINE="$STATUSLINE" SETTINGS="$SETTINGS" python3 <<'PY'
+SPAWN_HOOK="$SPAWN_HOOK" SUBSTOP_HOOK="$SUBSTOP_HOOK" STATUSLINE="$STATUSLINE" SETTINGS="$SETTINGS" python3 <<'PY'
 import copy, json, os, shlex, shutil, sys, tempfile, time
 
 settings_path = os.environ["SETTINGS"]
@@ -102,6 +104,7 @@ added_turnstart = ensure("UserPromptSubmit", turnstart_cmd, 5)
 # when this exact command is absent, so re-running is a no-op.
 added_substart = ensure("SubagentStart", substart_cmd, 5)
 added_substop = ensure("SubagentStop", substop_cmd, 5)
+added_spawn = ensure("PreToolUse", os.environ["SPAWN_HOOK"], 5)
 
 # statusLine is a top-level object, not a hook. Set it only if absent or if it
 # already points at a Pulsar statusline script — never clobber a custom one.

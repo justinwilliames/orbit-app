@@ -14,6 +14,7 @@ struct ProgramsBoard: View {
     @ObservedObject var store: AgentMapStore
     @ObservedObject var presentation: WorkloadPresentation
     var waitingRequest = 0
+    @ObservedObject private var launcher = SessionLauncherService.shared
     @State private var showDone = false
     @State private var showParked = false
     @State private var showPrioritised = false
@@ -37,6 +38,13 @@ struct ProgramsBoard: View {
                 Spacer()
                 Toggle("Show done", isOn: $showDone).toggleStyle(.checkbox)
             }.padding(.horizontal, 20)
+            ForEach(launcher.queued, id: \.id) { request in
+                HStack {
+                    Text(SessionTitle.plain(request.title)).pulsarText(.body)
+                    Spacer()
+                    Button("Start session") { Task { await launcher.approve(request.id) } }
+                }.padding(.horizontal, 20)
+            }
             if let error = board.error { Text(error).pulsarText(.label).padding(.horizontal, 20) }
             if board.missions.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {

@@ -16,6 +16,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var id: String
     var cliSessionId: String?
     var parentId: String?
+    var mission: String? = nil
     var title: String
     var droneCategory: String?
     var state: State = .idle
@@ -153,16 +154,22 @@ actor LiveSessions {
     private var promptSummaries: [String: String] = [:]
     private var desktopTitles: [String: String] = [:]
     private var launchTitles: [String: String] = [:]
+    private var launchParents: [String: String] = [:]
+    private var launchMissions: [String: String] = [:]
 
     func recordLaunched(_ record: LaunchedSession) async {
         launchTitles[record.sessionId] = record.title
+        launchParents[record.sessionId] = record.parent
+        launchMissions[record.sessionId] = record.mission
         if sessions[record.sessionId] == nil {
             sessions[record.sessionId] = LiveSession(id: record.sessionId, cliSessionId: record.sessionId,
-                title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
+                parentId: record.parent, mission: record.mission, title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
                 lastActivityAt: record.startedAt)
         }
         let resolvedTitle = title(for: record.sessionId)
         sessions[record.sessionId]?.title = resolvedTitle
+        sessions[record.sessionId]?.parentId = record.parent
+        sessions[record.sessionId]?.mission = record.mission
         await publish(now: Date())
     }
     func markStopped(_ cliID: String) async {
@@ -275,10 +282,11 @@ actor LiveSessions {
         }
         let projects = home.appendingPathComponent(".claude/projects").path
         let desktop = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions").path
+        let launches = home.appendingPathComponent(".claude/pulsar/session-requests").path
         let config = home.appendingPathComponent(".claude/command-centre.json").path
         watcher = SessionFileEvents(roots: Array(Set(roots))) { [weak self] paths in
             let canonical = paths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
-            guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config
+            guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config || $0.hasPrefix(launches)
                 || projects.hasPrefix($0 + "/") || desktop.hasPrefix($0 + "/") }) else { return }
             Task { await self?.filesChanged(canonical) }
         }
@@ -289,7 +297,8 @@ actor LiveSessions {
     private var watchRoots: [URL] {
         [home.appendingPathComponent(".claude/projects"),
          home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"),
-         home.appendingPathComponent(".claude/command-centre.json")]
+         home.appendingPathComponent(".claude/command-centre.json"),
+         home.appendingPathComponent(".claude/pulsar/session-requests")]
     }
 
     func stop() {
@@ -359,9 +368,11 @@ actor LiveSessions {
                let launches = try? decoder.decode([LaunchedSession].self, from: data) {
                 for record in launches {
                     launchTitles[record.sessionId] = record.title
+                    launchParents[record.sessionId] = record.parent
+                    launchMissions[record.sessionId] = record.mission
                     if sessions[record.sessionId] == nil, !record.ended, record.confirmed {
                         sessions[record.sessionId] = LiveSession(id: record.sessionId, cliSessionId: record.sessionId,
-                            title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
+                            parentId: record.parent, mission: record.mission, title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
                             lastActivityAt: record.startedAt)
                     }
                 }
@@ -419,7 +430,9 @@ actor LiveSessions {
                     startedAt: record.startedAt ?? record.lastActivityAt ?? now,
                     lastActivityAt: record.lastActivityAt.map { min($0, now) } ?? .distantPast)
                 row.title = title(for: record.id, cli: record.cliIDs.first)
-                row.parentId = record.parent
+                let launchParent = record.cliIDs.compactMap { launchParents[$0] }.first
+                row.parentId = launchParent.map { aliases[$0] ?? $0 } ?? record.parent
+                row.mission = record.cliIDs.compactMap { launchMissions[$0] }.first
                 row.cliSessionId = record.cliIDs.first
                 let orchestrator = config.chiefOfStaffSessionId.map { seat in
                     ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains(seat)
@@ -439,6 +452,12 @@ actor LiveSessions {
                     row.status = record.status == "Running" && !record.needsUser ? "Idle" : record.status ?? "Idle"
                 }
                 sessions[row.id] = row
+            }
+            // Explicit spawning-session links override desktop container/shell ancestry.
+            for key in sessions.keys where !key.contains("/agent-") {
+                let cli = sessions[key]?.cliSessionId ?? key
+                if let parent = launchParents[cli] { sessions[key]?.parentId = aliases[parent] ?? parent }
+                sessions[key]?.mission = launchMissions[cli]
             }
             // Desktop records and live hook ids are the only candidates. An unrelated
             // helper process or historical transcript must never invent a map card.

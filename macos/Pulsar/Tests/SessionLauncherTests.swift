@@ -29,9 +29,9 @@ private actor FakeClaudeRunner: ClaudeCLIRunning {
             await withCheckedContinuation { paused = $0 }
         }
         let index = arguments.firstIndex(of: "--session-id")!
-        return ClaudeCLIOutput(status: launchStatus, output: "Started background session \(printedID ?? arguments[index + 1])", pid: 123)
+        return ClaudeCLIOutput(status: launchStatus, output: "Started desktop session \(printedID ?? arguments[index + 1])", pid: 123)
     }
-    func launches() -> [Call] { calls.filter { $0.arguments.first == "--bg" } }
+    func launches() -> [Call] { calls.filter { $0.arguments.first == "--desktop" } }
 }
 
 final class SessionLauncherTests: XCTestCase {
@@ -79,11 +79,11 @@ final class SessionLauncherTests: XCTestCase {
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(call.cwd?.path, home.path)
         let args = call.arguments
-        XCTAssertEqual(Array(args.prefix(6)), ["--bg", "--name", "Repair launcher", "--permission-mode", "acceptEdits", "--session-id"])
+        XCTAssertEqual(Array(args.prefix(6)), ["--desktop", "--name", "Repair launcher", "--permission-mode", "acceptEdits", "--session-id"])
         XCTAssertNotNil(UUID(uuidString: args[6]))
         XCTAssertEqual(args[7], "-w"); XCTAssertTrue(args[8].hasPrefix("repair-launcher-"))
         XCTAssertEqual(Array(args.suffix(4)), ["--model", "sonnet", "--", "Repair the launcher and verify the result."])
-        for forbidden in ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions"] { XCTAssertFalse(args.contains(forbidden)) }
+        for forbidden in ["--bg", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions"] { XCTAssertFalse(args.contains(forbidden)) }
         let result = try result(home)
         XCTAssertEqual(result.status, .started); XCTAssertEqual(result.sessionId, printed)
         XCTAssertEqual(result.open?.attach, "claude attach \(printed)")
@@ -117,7 +117,7 @@ final class SessionLauncherTests: XCTestCase {
         let launcher = SessionLauncher(home: home, cli: cli)
         _ = try request(home)
         await launcher.processPending(enabled: false)
-        XCTAssertEqual(try result(home).status, .rejected)
+        XCTAssertEqual(try result(home).status, .queued)
         let calls = await fake.calls; XCTAssertTrue(calls.isEmpty)
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         XCTAssertFalse(defaults.bool(forKey: "sessionLauncher.enabled"))
@@ -264,7 +264,7 @@ final class SessionLauncherTests: XCTestCase {
         _ = try request(home)
         let launcher = SessionLauncher(home: home, cli: cli, standingApproval: { false })
         await launcher.processPending(enabled: true)
-        XCTAssertEqual(try result(home).status, .rejected)
+        XCTAssertEqual(try result(home).status, .queued)
         let calls = await fake.calls; XCTAssertTrue(calls.isEmpty)
         _ = try request(home, id: "next")
         try Data("corrupt".utf8).write(to: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json"))
@@ -272,6 +272,19 @@ final class SessionLauncherTests: XCTestCase {
         await fresh.processPending(enabled: true)
         let error = await fresh.lastError; XCTAssertNotNil(error)
         let launches = await fake.launches(); XCTAssertTrue(launches.isEmpty)
+    }
+
+    func testLauncherUsesBundledDesktopEvenWhenPATHContainsAnotherCLI() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let bundled = home.appendingPathComponent("Library/Application Support/Claude/claude-code/2.1.0/build/claude.app/Contents/MacOS/claude")
+        try executable(bundled)
+        _ = try request(home)
+        await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
+        let calls = await fake.launches()
+        XCTAssertEqual(calls.first?.path.resolvingSymlinksInPath(), bundled.resolvingSymlinksInPath())
+        XCTAssertEqual(calls.first?.arguments.first, "--desktop")
+        XCTAssertFalse(calls.flatMap(\.arguments).contains("--bg"))
     }
 
     func testResolverPrefersPATHThenNumericNewestBundle() throws {

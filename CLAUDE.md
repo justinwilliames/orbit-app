@@ -116,14 +116,15 @@ When Claude Code spawns sub-agents, each in-flight agent renders as a colour-cod
 - `SubagentStart` → `scripts/subagent-start.sh` (POST `/subagent/start`)
 - `SubagentStop` → `scripts/subagent-stop.sh` (fades the drone out)
 
-Install all hooks (7 total) with `scripts/install-hooks.sh`.
+Install all hooks (8 total) with `scripts/install-hooks.sh`.
 
 ## Hooks
 
-`scripts/install-hooks.sh` wires seven Claude Code hooks:
+`scripts/install-hooks.sh` wires eight Claude Code hooks:
 
 | Hook             | Script                    | Purpose                          |
 |------------------|---------------------------|----------------------------------|
+| PreToolUse       | spawn-routing-hint.sh     | Suggest named sessions for long background briefs |
 | Stop             | stop-hook.sh              | Silent compatibility hook        |
 | Stop             | chime.sh                  | Turn-end sound                   |
 | SessionStart     | session-start-voice.sh    | Bespoke voice directive          |
@@ -156,7 +157,7 @@ The Orchestrator writes a request atomically to
 `~/.claude/pulsar/session-requests/<id>.json` (directory 0700, files at most 0644):
 
 ```json
-{"id":"unique-request-id","title":"Repair launcher","brief":"Concrete task and success criteria","cwd":"/absolute/path/inside/your/home","worktree":true,"requested_by":"Orchestrator"}
+{"id":"unique-request-id","title":"Repair launcher","brief":"Concrete task and success criteria","cwd":"/absolute/path/inside/your/home","worktree":true,"requested_by":"Orchestrator","mission":"ask-id-or-new","parent":"spawning-session-id"}
 ```
 
 Use a fresh safe filename id for each request. Write a temporary file and rename
@@ -165,9 +166,21 @@ UTF-8 file in the user's home; the brief is limited to 20 KB. Titles are at most
 80 characters and display without emoji. Optional `model` accepts the allowlist
 in `SessionLauncher.allowedModels`; omitting it uses the CLI default.
 
-Read `<id>.result.json` for `started`, `queued_cap`, `needs_login`, `rejected`, or
+Use the installed `~/.claude/skills/pulsar/scripts/pulsar-spawn` (see the
+`pulsar-spawn` sibling skill) for every session-worthy task. It accepts `--name`,
+`--mission`, `--cwd`, `--worktree yes|no`, `--brief-file`, `--parent`, and optional
+`--model`. It prints `{session_id, route, name, mission, transcript}` after a
+transcript appears within 30 seconds; `route: queued` returns immediately.
+Mission `new` becomes the request id. Parent is the spawning session, never a
+shell parent. Mission and parent persist in launches.json and actions.log.
+The app uses the bundled CLI with `--desktop --name`; offline the script tries
+`--desktop`, then `-p --permission-mode acceptEdits` if desktop fails. Never use
+`--bg`. Both consumers share one lock and the same rolling-hour history. Offline
+approval and cap come from Pulsar's saved preferences (off by default).
+
+Read `<id>.result.json` for `launching`, `started`, `queued`, `queued_cap`, `needs_login`, `rejected`, or
 `failed`. `queued_cap` retries automatically; `needs_login` retries after the
-connection is restored. Turning approval off rejects pending requests. Every
+connection is restored. With approval off, requests wait for one-click Start session in Missions. Every
 request and outcome is recorded in `log.jsonl` with requester, title, brief hash,
 first 200 characters and timestamp. `launches.json` retains names and rolling-hour
 history; do not overwrite these acknowledgement/history files. An interrupted

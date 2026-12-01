@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# Canonical session launcher, also shipped verbatim by Pulsar Setup.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/runtime-python.sh"
+python3 - "$@" <<'PY'
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+import urllib.request
+import uuid
+
+
+def atomic(path, value):
+    fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as out:
+            json.dump(value, out, sort_keys=True)
+            out.write('\n')
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def read(path, default=None):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return default
+    with os.fdopen(fd) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o133:
+            raise ValueError('Unsafe owner, type or permissions: ' + str(path))
+        return json.load(source)
+
+
+def audit(event, outcome=None):
+    entry = dict(event=event, id=request_id, who=args.parent, title=name,
+                 mission=mission, parent=args.parent, time=stamp(),
+                 briefHash=hashlib.sha256(brief.encode()).hexdigest(), briefPreview=brief[:200])
+    if outcome is not None:
+        entry['outcome'] = outcome
+    for path in [queue / 'log.jsonl', home / '.claude/pulsar/actions.log']:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'a') as out:
+            info = os.fstat(out.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise ValueError('Audit log must be a regular file owned by the current user')
+            os.fchmod(out.fileno(), 0o600)
+            out.write(json.dumps(entry, sort_keys=True) + '\n')
+
+
+def stamp():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def app_up():
+    url = os.environ.get('PULSAR_HEALTH_URL', 'http://127.0.0.1:7865/health')
+    if not re.fullmatch(r'http://127\.0\.0\.1:\d+/health', url):
+        raise ValueError('Health URL must be the loopback /health endpoint')
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=0.3) as response:
+            return response.status == 200
+    except OSError:
+        return False
+
+
+def output(route, session_id=None, transcript=None):
+    print(json.dumps(dict(session_id=session_id, route=route, name=name,
+                          mission=mission, transcript=str(transcript) if transcript else None)))
+
+
+def transcript_for(session_id):
+    if not session_id:
+        return None
+    return next((p for p in (home / '.claude/projects').glob('*/' + session_id + '.jsonl') if p.is_file()), None)
+
+
+def preferences():
+    path = home / 'Library/Preferences/team.yourorbit.Pulsar.plist'
+    if not path.exists():
+        return {}
+    with path.open('rb') as source:
+        return plistlib.load(source)
+
+
+def cli_path():
+    override = os.environ.get('PULSAR_CLAUDE')
+    if override:
+        candidates = [Path(override)]
+    else:
+        root = home / 'Library/Application Support/Claude/claude-code'
+        def numeric(p):
+            return [int(n) if n.isdigit() else n for n in re.split(r'(\d+)', str(p))]
+        candidates = sorted(root.glob('*/*/claude.app/Contents/MacOS/claude'), key=numeric, reverse=True)
+        on_path = shutil.which('claude')
+        if on_path:
+            candidates.append(Path(on_path))
+    return next((str(p) for p in candidates if p.is_file() and os.access(p, os.X_OK)), None)
+
+
+def offline_launch():
+    global offline_owned
+    # The app and this consumer share a lock, registry, cap, audit and acknowledgement.
+    fd = os.open(queue / '.consumer.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError('Timed out waiting for the session queue consumer')
+                time.sleep(0.1)
+        if app_up() or result_path.exists():
+            return
+        offline_owned = True
+        prefs = preferences()
+        if prefs.get('sessionLauncher.enabled') is not True:
+            result = dict(status='queued', reason='Waiting for one-click approval in Missions.')
+            audit('outcome', result)
+            atomic(result_path, result)
+            return
+        records = read(queue / 'launches.json', [])
+        if not isinstance(records, list):
+            raise ValueError('Cannot read launch history')
+        recent = [r for r in records if (datetime.datetime.now(datetime.timezone.utc) -
+                  datetime.datetime.fromisoformat(r['startedAt'].replace('Z', '+00:00'))).total_seconds() < 3600]
+        if len(recent) >= max(1, int(prefs.get('sessionLauncher.hourlyCap', 5))):
+            result = dict(status='queued_cap', reason='Rolling-hour cap reached. Pulsar will retry automatically.')
+            audit('outcome', result)
+            atomic(result_path, result)
+            return
+        executable = cli_path()
+        if not executable:
+            raise ValueError("Pulsar app can't launch: no Claude CLI executable found")
+        session_id = str(uuid.uuid4())
+        record = dict(requestId=request_id, sessionId=session_id, title=name, startedAt=stamp(),
+                      ended=False, confirmed=False, mission=mission, parent=args.parent)
+        records.append(record)
+        result = dict(status='launching', sessionId=session_id,
+                      reason='Launch interrupted. Check Claude before submitting a new request.')
+        atomic(queue / 'launches.json', records)
+        atomic(result_path, result)
+        audit('launch_intent', result)
+        argv = ['--name', name, '--permission-mode', 'acceptEdits', '--session-id', session_id]
+        if args.worktree == 'yes':
+            slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:48]
+            argv += ['-w', slug + '-' + session_id[:8]]
+        if args.model:
+            argv += ['--model', args.model]
+        env = dict(os.environ)
+        env.pop('CLAUDECODE', None)
+        env['PULSAR_PARENT_SESSION_ID'] = args.parent
+        # Child output stays in a private log so stdout is exactly one JSON response.
+        log_path = queue / (request_id + '.cli.log')
+        with log_path.open('w') as log:
+            os.chmod(log_path, 0o600)
+            try:
+                desktop = subprocess.run([executable, '--desktop'] + argv + ['--', brief],
+                                         cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                         stdout=log, stderr=log, timeout=max(0.1, deadline-time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise ValueError('Desktop launch timed out; check Claude before retrying')
+            route = 'desktop'
+            if desktop.returncode != 0:
+                # Print mode is detached with OS process plumbing, never the frozen CLI mode.
+                child = subprocess.Popen([executable, '-p'] + argv + ['--', brief],
+                                         cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                         stdout=log, stderr=log, start_new_session=True)
+                result['pid'] = child.pid
+                route = 'headless'
+            while time.monotonic() < deadline:
+                transcript = transcript_for(session_id)
+                if transcript:
+                    record['confirmed'] = True
+                    atomic(queue / 'launches.json', records)
+                    result = dict(status='started', sessionId=session_id, route=route,
+                                  open=dict(attach='claude attach ' + session_id,
+                                            desktop='claude --desktop --resume ' + session_id))
+                    audit('outcome', result)
+                    atomic(result_path, result)
+                    return
+                if route == 'headless' and child.poll() is not None and child.returncode != 0:
+                    raise ValueError('Headless fallback failed (exit %s); see %s' % (child.returncode, log_path))
+                time.sleep(0.1)
+        raise ValueError('No session transcript within 30 seconds; see ' + str(log_path))
+
+
+offline_owned = False
+try:
+    parser = argparse.ArgumentParser(description='Start a named Pulsar session through its single request queue')
+    for flag in ['name', 'mission', 'cwd', 'brief-file', 'parent']:
+        parser.add_argument('--' + flag, required=True)
+    parser.add_argument('--worktree', choices=['yes', 'no'], required=True)
+    parser.add_argument('--model')
+    args = parser.parse_args()
+    home = Path(os.environ['HOME']).resolve()
+    cwd = Path(args.cwd).resolve(strict=True)
+    if not Path(args.cwd).is_absolute() or not cwd.is_dir() or not cwd.is_relative_to(home):
+        raise ValueError('cwd must be an existing directory inside your home')
+    name = ' '.join(args.name.split())
+    if not name or len(name) > 80 or any(unicodedata.category(c).startswith('C') or unicodedata.category(c) == 'So' for c in name):
+        raise ValueError('Use a plain descriptive name of at most 80 characters')
+    for link in [args.mission, args.parent]:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', link):
+            raise ValueError('Mission and parent must be safe identifiers')
+    models = {'sonnet', 'opus', 'haiku', 'sonnet[1m]', 'opus[1m]', 'claude-sonnet-4-6',
+              'claude-opus-4-6', 'claude-opus-4-5', 'claude-sonnet-4-5', 'claude-haiku-4-5'}
+    if args.model and args.model not in models:
+        raise ValueError('Model is not in the allowed list')
+    # Embed the brief, so later edits or a file outside HOME cannot change the approved request.
+    with open(args.brief_file, 'rb') as source:
+        brief = source.read(20481).decode('utf-8')
+    if not brief.strip() or len(brief.encode()) > 20480:
+        raise ValueError('Brief must be nonempty UTF-8 of at most 20 KB')
+    queue = home / '.claude/pulsar/session-requests'
+    queue.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if queue.is_symlink() or not queue.resolve().is_relative_to(home) or queue.stat().st_uid != os.getuid():
+        raise ValueError('Unsafe request directory')
+    queue.chmod(0o700)
+    request_id = str(uuid.uuid4())
+    mission = request_id if args.mission == 'new' else args.mission
+    request = dict(id=request_id, title=name, brief=brief, cwd=str(cwd), worktree=args.worktree == 'yes',
+                   requested_by=args.parent, mission=mission, parent=args.parent)
+    if args.model:
+        request['model'] = args.model
+    result_path = queue / (request_id + '.result.json')
+    atomic(queue / (request_id + '.json'), request)
+    deadline = time.monotonic() + 30
+    if not app_up():
+        audit('request')
+        offline_launch()
+    while time.monotonic() < deadline:
+        result = read(result_path)
+        if result:
+            status = result['status']
+            if status in ['queued', 'queued_cap']:
+                output('queued')
+                sys.exit(0)
+            if status in ['rejected', 'needs_login', 'failed']:
+                raise ValueError(result.get('reason', status))
+            session_id = result.get('sessionId')
+            transcript = transcript_for(session_id)
+            if status == 'started' and transcript:
+                output(result.get('route', 'desktop'), session_id, transcript)
+                sys.exit(0)
+        time.sleep(0.1)
+    raise ValueError('No session transcript or queue acknowledgement within 30 seconds')
+except (OSError, ValueError, KeyError, TypeError) as error:
+    if offline_owned:
+        failure = dict(status='failed', reason=str(error))
+        previous = read(result_path, {})
+        if previous.get('sessionId'):
+            failure['sessionId'] = previous['sessionId']
+        audit('outcome', failure)
+        atomic(result_path, failure)
+    print('pulsar-spawn: ' + str(error), file=sys.stderr)
+    sys.exit(1)
+PY

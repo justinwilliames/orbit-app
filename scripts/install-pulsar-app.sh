@@ -11,12 +11,22 @@ TARGET="/Applications/Pulsar.app"
 # Build first
 "$SCRIPT_DIR/build-pulsar-app.sh"
 
+ICON_CHANGED=true
+if [ -f "$TARGET/Contents/Resources/AppIcon.icns" ] && cmp -s "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$TARGET/Contents/Resources/AppIcon.icns"; then
+  ICON_CHANGED=false
+fi
+
 if [ -d "$TARGET" ]; then
   echo "Removing existing $TARGET ..."
   rm -rf "$TARGET"
 fi
 
 cp -R "$APP_BUNDLE" "$TARGET"
+touch "$TARGET"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET"
+if [ "$ICON_CHANGED" = true ]; then
+  killall Dock 2>/dev/null || true
+fi
 
 # Strip quarantine attribute since the bundle isn't notarised
 xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true

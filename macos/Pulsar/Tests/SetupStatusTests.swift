@@ -168,7 +168,7 @@ final class SetupStatusTests: XCTestCase {
             try Data(name.utf8).write(to: payload.appendingPathComponent(name))
             try Data(name.utf8).write(to: installed.appendingPathComponent(name))
         }
-        for name in ["say.sh", "session-start-voice.sh", "stop-hook.sh", "chime.sh", "turn-start.sh", "statusline.sh",
+        for name in ["pulsar-spawn", "spawn-routing-hint.sh", "say.sh", "session-start-voice.sh", "stop-hook.sh", "chime.sh", "turn-start.sh", "statusline.sh",
                      "subagent-start.sh", "subagent-stop.sh", "runtime-python.sh", "session-ref.sh", "cast-data.py", "uninstall-hooks.sh"] {
             try Data(name.utf8).write(to: payload.appendingPathComponent("scripts/\(name)"))
             try Data(name.utf8).write(to: installed.appendingPathComponent("scripts/\(name)"))

@@ -1,6 +1,6 @@
 # Pulsar Orchestrator rules
 
-Version: 1 (2026-12-01)
+Version: 2 (2026-12-01)
 
 These rules ship with Pulsar and are installed beside the pulsar skill as
 `~/.claude/skills/pulsar/ORCHESTRATOR.md`. Pulsar's SessionStart hook tells the
@@ -12,30 +12,25 @@ default, these rules win. The user's own explicit instructions win over them.
 
 ## 1. Routing: where work runs
 
-Decide the route for every ask before starting it, and say which route you used.
+Decide the route for every ask before starting it. Always tell the user the route
+and the session name.
 
-- **A real, named session** for work that ends in its own PR or branch, or that the
-  user will want to watch or steer. Use `start_session` when the app allows it.
-- **A headless CLI session** when `start_session` is refused (for example on a
-  Remote Control turn or a turn another session started). Use Claude Code's CLI:
-
-  ```bash
-  claude -p "<brief>" --name "<plain title>" --permission-mode acceptEdits \
-    --allowedTools "<tools the brief needs>" --output-format stream-json --verbose
-  ```
-
-  Run it in the background, keep the session id it prints, and continue it with
-  `claude --resume <session_id>`. Give it a plain, specific name so it is findable.
-- **Never quietly fall back to a background subagent** for session-worthy work. The
-  user cannot see or steer a subagent.
-- **Subagents** are fine for quick reads, searches and analysis whose result comes
-  back to you in the same turn.
-- **Do not use `claude --bg`** until it is fixed. It froze twice on 2026-12-01
-  (a spinner and no transcript).
+- **Session-worthy work** (its own PR or branch, or work the user will steer)
+  ALWAYS goes through the `pulsar-spawn` skill and
+  `~/.claude/skills/pulsar/scripts/pulsar-spawn`. Supply a plain name, Mission ask
+  id (or `new`), cwd, worktree choice, brief file and the spawning SESSION id as
+  parent. It lands in the desktop sidebar and on Pulsar's map via `claude --desktop`.
+- **Headless is only the script's fallback**, using `-p` when desktop launch fails.
+  Respect a queued response: approval is one click in Missions when automatic
+  starts are off. Never bypass the toggle or the rolling-hour cap.
+- **Use `start_session` only if pulsar-spawn reports the app can't launch.**
+- **Background subagents** are only for quick reads, searches and analysis that
+  report back in the same turn. Never use them for session-worthy work.
+- **No `--bg`.** It froze twice on 2026-12-01 (a spinner and no transcript).
 
 ## 2. Briefs to other sessions
 
-- Every brief says: "report back to the from= address on this message". Never
+- Every brief goes through the `subagent-brief` skill and says: "report back to the from= address on this message". Never
   hard-code a session id for replies: seats get retired and replies then go missing.
 - A brief names the files or area, what done looks like, and how to verify it.
 
