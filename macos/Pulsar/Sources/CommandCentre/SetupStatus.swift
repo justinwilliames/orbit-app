@@ -52,6 +52,8 @@ struct SetupStatus {
     var orchestratorExists = false
     var seatsReady = false
     var hooksAndSkillsReady = false
+    /// Installed Pulsar skill files that differ from this build's; setup refreshes them.
+    var staleSkillFiles = 0
     var plugin: PluginState = .missing
     var notificationsGranted = false
     var microphoneGranted = false
@@ -133,7 +135,10 @@ struct SetupStatus {
             status.seatsReady = team != router && found.contains(team) && found.contains(router)
         }
         let claudeDir = home.appendingPathComponent(".claude")
-        status.hooksAndSkillsReady = ClaudeIntegrationInstaller(claudeDir: claudeDir).installedGroups().isSuperset(of: [.voice, .drones])
+        let installer = ClaudeIntegrationInstaller(claudeDir: claudeDir)
+        status.staleSkillFiles = installer.staleSkillFileCount()
+        status.hooksAndSkillsReady = installer.installedGroups().isSuperset(of: [.voice, .drones])
+            && status.staleSkillFiles == 0
             && ClaudeAddOns.isWorkspaceSkillInstalled(claudeDir: claudeDir)
             && ["skills/pulsar/SKILL.md", "skills/pulsar-team/SKILL.md"].allSatisfy {
                 fm.fileExists(atPath: claudeDir.appendingPathComponent($0).path)

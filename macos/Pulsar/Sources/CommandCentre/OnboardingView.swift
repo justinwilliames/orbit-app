@@ -276,6 +276,10 @@ struct OnboardingView: View {
             if let message = setup.message { Text(message).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary) }
             if let error = setup.error { Text(error).font(.system(size: DesignTokens.TypeSize.caption)) }
         case .integration:
+            if model.hasRead && model.status.staleSkillFiles > 0 {
+                let n = model.status.staleSkillFiles
+                Text("\(n) installed Pulsar skill file\(n == 1 ? " is" : "s are") older than this version of Pulsar. Install updates \(n == 1 ? "it" : "them").").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+            }
             if model.hasRead && model.status.plugin == .unavailable {
                 Text("Orchestrator plugin unavailable — setup can continue without it.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }

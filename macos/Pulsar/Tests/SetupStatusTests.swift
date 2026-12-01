@@ -150,4 +150,29 @@ final class SetupStatusTests: XCTestCase {
         check(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == prompt, "Query round-trip")
         print("SetupStatus tests: \(checks) checks passed")
     }
+
+    func testStaleInstalledSkillFilesAreCountedUntilSetupRefreshesThem() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = root.appendingPathComponent("payload"), claude = root.appendingPathComponent(".claude")
+        let installed = claude.appendingPathComponent("skills/pulsar")
+        for dir in [payload.appendingPathComponent("scripts"), installed.appendingPathComponent("scripts")] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let installer = ClaudeIntegrationInstaller(claudeDir: claude, payloadDir: payload)
+        XCTAssertEqual(ClaudeIntegrationInstaller(claudeDir: root.appendingPathComponent("none"), payloadDir: payload).staleSkillFileCount(), 0)
+        // Mirror every shipped file, then make the installed say.sh an older copy.
+        for name in ["SKILL.md", "CANON.md", "voices.json"] {
+            try Data(name.utf8).write(to: payload.appendingPathComponent(name))
+            try Data(name.utf8).write(to: installed.appendingPathComponent(name))
+        }
+        for name in ["say.sh", "session-start-voice.sh", "stop-hook.sh", "chime.sh", "turn-start.sh", "statusline.sh",
+                     "subagent-start.sh", "subagent-stop.sh", "runtime-python.sh", "session-ref.sh", "uninstall-hooks.sh"] {
+            try Data(name.utf8).write(to: payload.appendingPathComponent("scripts/\(name)"))
+            try Data(name.utf8).write(to: installed.appendingPathComponent("scripts/\(name)"))
+        }
+        XCTAssertEqual(installer.staleSkillFileCount(), 0)
+        try Data("old say.sh".utf8).write(to: installed.appendingPathComponent("scripts/say.sh"))
+        XCTAssertEqual(installer.staleSkillFileCount(), 1)
+    }
 }

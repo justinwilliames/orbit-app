@@ -851,6 +851,18 @@ extension ClaudeIntegrationInstaller {
         return report
     }
 
+    /// How many installed skill files differ from the ones this build of Pulsar ships.
+    /// Non-zero after an app update until setup runs again, so a stale say.sh (for
+    /// example one that predates `--agent` handling) shows up as setup work to do.
+    /// Zero when the skill isn't installed or the bundle has no payload.
+    func staleSkillFileCount() -> Int {
+        let skillDir = claudeDir.appendingPathComponent("skills/pulsar", isDirectory: true)
+        guard let payloadDir, FileManager.default.fileExists(atPath: payloadDir.path),
+              FileManager.default.fileExists(atPath: skillDir.path) else { return 0 }
+        return payloadDifferences(payloadDir: payloadDir, skillDir: skillDir,
+                                  scriptsDir: skillDir.appendingPathComponent("scripts", isDirectory: true))
+    }
+
     /// How many payload files differ from (or are missing in) the installed skill.
     private func payloadDifferences(payloadDir: URL, skillDir: URL, scriptsDir: URL) -> Int {
         let fm = FileManager.default
