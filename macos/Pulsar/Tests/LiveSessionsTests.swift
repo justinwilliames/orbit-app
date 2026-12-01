@@ -175,6 +175,10 @@ final class LiveSessionsTests: XCTestCase {
         try remainder.seekToEnd(); try remainder.write(contentsOf: Data("end\"}\n".utf8)); try remainder.close()
         await engine.refresh()
         snapshot = await engine.snapshot()
+        XCTAssertEqual(snapshot.live.count, 1) // An untimestamped record cannot change conversation state.
+        try writer.append(type: "session_end")
+        await engine.refresh()
+        snapshot = await engine.snapshot()
         XCTAssertTrue(snapshot.live.isEmpty)
         try Data().write(to: writer.transcript, options: .atomic)
         try writer.append(tool: "Write")

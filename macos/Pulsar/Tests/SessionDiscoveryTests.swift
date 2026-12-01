@@ -13,8 +13,20 @@ final class SessionDiscoveryTests: XCTestCase {
     @discardableResult private func transcript(_ root: URL, _ id: String, _ lines: [[String: Any]], old: Bool = false) throws -> URL {
         let path = root.appendingPathComponent(".claude/projects/worktree/nested/\(id).jsonl")
         try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var records = lines
+        if !old {
+            let stamp = ISO8601DateFormatter().string(from: Date())
+            for index in records.indices where ["assistant", "user", "result", "session_end"].contains(records[index]["type"] as? String ?? "") && records[index]["timestamp"] == nil {
+                records[index]["timestamp"] = stamp
+            }
+            // Naming metadata and file mtime cannot establish liveness; fresh fixtures
+            // include a real timestamped conversation record.
+            if !records.contains(where: { ["assistant", "user", "result", "session_end"].contains($0["type"] as? String ?? "") }) {
+                records.append(["type": "assistant", "timestamp": stamp, "message": ["content": [["type": "tool_use", "id": "fixture", "name": "Read", "input": ["file_path": "Sources/Example.swift"]]]]])
+            }
+        }
         var data = Data()
-        for line in lines { data.append(try JSONSerialization.data(withJSONObject: line)); data.append(10) }
+        for line in records { data.append(try JSONSerialization.data(withJSONObject: line)); data.append(10) }
         try data.write(to: path)
         if old { try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: path.path) }
         return path

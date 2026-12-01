@@ -7,8 +7,8 @@ struct LoopSignal: Codable, Hashable, Sendable {
     var evidence: String
     var isPositive: Bool {
         switch kind {
-        case .repeatedFailure, .editPingPong, .failingTest, .polling, .repeatedRead: return true
-        case .noProgress, .scopeDrift: return false
+        case .repeatedFailure, .editPingPong, .failingTest, .polling: return true
+        case .noProgress, .scopeDrift, .repeatedRead: return false
         }
     }
 }
@@ -93,6 +93,7 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
         events.removeAll(); observations = []
     }
     mutating func observe(_ raw: [String: Any], at: Date) {
+        guard SessionRecoveryEvidence.isConversation(raw) else { return }
         let message = raw["message"] as? [String: Any] ?? [:]
         let role = message["role"] as? String ?? raw["type"] as? String ?? ""
         guard ["assistant", "user"].contains(role) else { return }
@@ -119,7 +120,7 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
                 let input = block["input"] as? [String: Any] ?? [:]
                 let name = block["name"] as? String ?? "tool"
                 let command = Self.clip(input["command"] as? String ?? "", bytes: 300)
-                let path = Self.clip(input["file_path"] as? String ?? input["path"] as? String ?? "", bytes: 240)
+                let path = Self.clip(input["file_path"] as? String ?? input["path"] as? String ?? input["url"] as? String ?? "", bytes: 240)
                 let plan = input["plan"] as? [[String: Any]] ?? input["todos"] as? [[String: Any]] ?? []
                 let completed = plan.filter { $0["status"] as? String == "completed" }.count
                 let signature = Self.hash(name + String(decoding: (try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])) ?? Data(), as: UTF8.self))
@@ -155,16 +156,17 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
                 let polling = cmd.range(of: #"(^|[\s;&|])(sleep|watch)\s|\bpoll\b"#, options: .regularExpression) != nil || ["taskoutput", "sleep", "wait", "poll"].contains(name)
                 let reading = !failed && ["read", "read_file"].contains(name) && output.utf8.count >= 16_384
                 let editing = !failed && ["edit", "str_replace", "edit_file"].contains(name) && call.before != call.after
-                let paths = call.path.isEmpty ? Self.pathReferences(call.command) : [call.path]
+                let monitoring = Self.monitoringRead(call)
+                let paths = monitoring ? [] : (call.path.isEmpty ? Self.pathReferences(call.command) : [call.path])
                 if passed || committed || written || plan {
                     progress(at: at)
                 } else {
                     var recent = observations ?? []
                     recent.append(Observation(at: at, identity: identity,
                         failure: failed ? identity + " → " + error : nil,
-                        test: failed && isTest ? error : nil, read: reading ? call.path : nil,
+                        test: failed && isTest ? error : nil, read: reading && !monitoring ? call.path : nil,
                         edit: editing ? Edit(path: call.path, before: call.before, after: call.after) : nil,
-                        poll: polling, paths: paths, tool: call.name))
+                        poll: polling, paths: paths, tool: monitoring ? "" : call.name))
                     observations = Array(recent.suffix(256))
                 }
                 summary += " → " + Self.clip(failed ? error : output, bytes: 240)
@@ -182,6 +184,13 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
         let pattern = #"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_./*-]*|\b[A-Za-z0-9_-]+\.(?:swift|py|js|ts|tsx|md|json|sh)\b"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]).trimmingCharacters(in: CharacterSet(charactersIn: "*.,;:!?")) } }
+    }
+    private static func monitoringRead(_ call: Call) -> Bool {
+        let name = call.name.lowercased(), command = call.command.lowercased()
+        guard ["read", "read_file", "bash", "shell", "webfetch", "fetch"].contains(name) else { return false }
+        if ["write", "edit", "rm ", "tee ", " >>", " >"].contains(where: command.contains) { return false }
+        let value = (call.path + " " + command).lowercased()
+        return ["actions.log", "permission-feed.jsonl", "api.github.com", "gh run ", "gh pr checks", "/actions/runs"].contains(where: value.contains)
     }
     private static func inScope(_ path: String, areas: [String]) -> Bool {
         guard !areas.isEmpty else { return true } // A prose brief is not a path allowlist.
@@ -258,11 +267,11 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
         }
         if polls >= 5 { result.append(.init(kind: .polling, evidence: "Polling/sleep calls \(polls)x without progress")) }
         var drift: [String: Int] = [:]
-        if let brief {
+        if let brief, !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let areas = scopePaths ?? Self.pathReferences(brief)
             for path in accesses where !Self.inScope(path, areas: areas) { drift[path, default: 0] += 1 }
             let allowed = scopeTools ?? Self.explicitTools(brief)
-            if !allowed.isEmpty { for tool in toolAccesses where !allowed.contains(tool) { drift["tool " + tool, default: 0] += 1 } }
+            if !allowed.isEmpty { for tool in toolAccesses where !tool.isEmpty && !allowed.contains(tool) { drift["tool " + tool, default: 0] += 1 } }
         }
         if drift.values.reduce(0, +) >= 3 {
             result.append(.init(kind: .scopeDrift, evidence: "Outside brief area: " + drift.sorted { $0.key < $1.key }.map { "\($0.key) (\($0.value)x)" }.joined(separator: ", ")))
