@@ -16,17 +16,24 @@ struct ProgramsBoard: View {
     var waitingRequest = 0
     @ObservedObject private var launcher = SessionLauncherService.shared
     var body: some View {
-        ClaudeConnectionGate(connection: connection, feature: .missions) {
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+            RoutingProposalCard()
+            ClaudeConnectionGate(connection: connection, feature: .missions) {
+                VStack(alignment: .leading, spacing: 0) {
                 // Sessions waiting for one click because automatic starts are off.
                 ForEach(launcher.queued, id: \.id) { request in
                     HStack {
-                        Text(SessionTitle.plain(request.title)).pulsarText(.body)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(SessionTitle.plain(request.title)).pulsarText(.body)
+                            Text("Pending: \(request.taskKind?.rawValue ?? "reasoning") route checked after approval").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            if let triage = request.triage { Text(triage.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                        }
                         Spacer()
                         Button("Start session") { Task { await launcher.approve(request.id) } }
                     }.padding(.horizontal, 20).padding(.vertical, 6)
                 }
                 AnswerInboxView(waitingRequest: waitingRequest)
+                }
             }
         }
     }

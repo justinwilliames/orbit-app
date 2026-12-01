@@ -9,7 +9,7 @@ shift
 name=$(head -n 1 "$brief" | cut -c 1-160)
 export PULSAR_CODEX_NAME="${name// /_}"
 parent=${CLAUDE_CODE_SESSION_ID:-${CLAUDE_CODE_HOST_SESSION_ID:-}}
-worker="worker-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+worker="${PULSAR_CODEX_WORKER_ID:-worker-$(uuidgen | tr '[:upper:]' '[:lower:]')}"
 export PULSAR_CODEX_WORKER_ID="$worker"
 token_file="${PULSAR_TOKEN_FILE:-$HOME/.pulsar/daemon-token}"
 token=$(tr -d '\r\n' < "$token_file" 2>/dev/null || true)
@@ -22,4 +22,37 @@ notify() {
 }
 trap 'notify stop' EXIT
 notify start
-codex exec "$@" - < "$brief"
+# Port of intelligent-delegation's installed/login/model preflight and Claude bridge.
+. "$(dirname "$0")/codex_bridge.sh"
+model=""; effort=medium; sandbox=workspace-write; oss=0
+previous=""
+for argument in "$@"; do
+  case "$previous" in
+    -m|--model) model="$argument" ;;
+    -s|--sandbox) sandbox="$argument" ;;
+    -c) case "$argument" in model_reasoning_effort=*) effort=${argument#*=}; effort=$(printf '%s' "$effort" | tr -d '"') ;; esac ;;
+  esac
+  [ "$argument" != --oss ] || oss=1
+  previous="$argument"
+done
+if [ "$oss" = 0 ]; then
+  codex_bridge_preflight "$model"
+  if [ "$CODEX_BRIDGE_OK" != 1 ]; then
+    claude_bin=$(codex_bridge_find_claude)
+    [ -n "$claude_bin" ] || { echo 'Connect Claude Code or Codex in its own tool.' >&2; exit 1; }
+    lane=impl
+    case "$model:$effort" in *astra*|*:high|*:xhigh) lane=review ;; esac
+    cmodel=$(codex_bridge_claude_model "$lane")
+    # Probe auth without emitting login details.
+    "$claude_bin" auth status 2>/dev/null | /usr/bin/jq -e '.loggedIn == true' >/dev/null || exit 1
+    codex_bridge_note "$CODEX_BRIDGE_REASON" "$cmodel"
+    "$claude_bin" -p --model "$cmodel" --permission-mode "$(codex_bridge_permission_mode "$sandbox")" < "$brief"
+    exit $?
+  fi
+else
+  CODEX_BRIDGE_BIN=${CODEX_BIN:-codex}
+fi
+"$CODEX_BRIDGE_BIN" exec "$@" - < "$brief" &
+child=$!
+trap 'kill -TERM "$child" 2>/dev/null || true; notify stop; exit 143' TERM INT
+wait "$child"

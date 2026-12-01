@@ -83,7 +83,7 @@ final class ClaudeIntegrationInstaller {
     // Files that make up the payload. Kept in lockstep with
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
-        "pulsar-spawn",
+        "pulsar-spawn", "pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh",
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
         "subagent-start.sh", "subagent-stop.sh",
@@ -175,7 +175,7 @@ final class ClaudeIntegrationInstaller {
         // The sibling pulsar-team skill, same ownership discipline as install:
         // only remove a dir whose SKILL.md is ours. A user's hand-authored skill
         // of that name survives an uninstall untouched.
-        for name in ["pulsar-team", "pulsar-spawn"] {
+        for name in ["pulsar-team", "pulsar-spawn", "pulsar-delegation"] {
             let directory = claudeDir.appendingPathComponent("skills/" + name)
             let body = (try? String(contentsOf: directory.appendingPathComponent("SKILL.md"), encoding: .utf8)) ?? ""
             if body.contains("name: " + name) { try? fm.removeItem(at: directory) }
@@ -243,8 +243,10 @@ final class ClaudeIntegrationInstaller {
 
             // Sibling skills are discovered one level below ~/.claude/skills.
             // Preserve any directory whose SKILL.md is not Pulsar-owned.
-            for name in ["pulsar-team", "pulsar-spawn"] {
-                let source = payloadDir.appendingPathComponent("skills/" + name)
+            for name in ["pulsar-team", "pulsar-spawn", "pulsar-delegation"] {
+                let approved = claudeDir.appendingPathComponent("pulsar/delegation")
+                let source = name == "pulsar-delegation" && fm.fileExists(atPath: approved.appendingPathComponent("policy.json").path)
+                    ? approved : payloadDir.appendingPathComponent("skills/" + name)
                 guard fm.fileExists(atPath: source.path) else { continue }
                 let dest = skillDir.deletingLastPathComponent().appendingPathComponent(name)
                 let marker = dest.appendingPathComponent("SKILL.md")
@@ -254,6 +256,10 @@ final class ClaudeIntegrationInstaller {
                 }
                 try fm.createDirectory(at: dest, withIntermediateDirectories: true)
                 try copyReplacing(source.appendingPathComponent("SKILL.md"), to: marker)
+                let policy = source.appendingPathComponent("policy.json")
+                if fm.fileExists(atPath: policy.path) {
+                    try copyReplacing(policy, to: dest.appendingPathComponent("policy.json"))
+                }
                 let sourceScripts = source.appendingPathComponent("scripts")
                 for file in (try? fm.contentsOfDirectory(atPath: sourceScripts.path)) ?? [] where file.hasSuffix(".sh") {
                     let scripts = dest.appendingPathComponent("scripts")
@@ -857,12 +863,18 @@ extension ClaudeIntegrationInstaller {
         var pairs = Self.rootFiles.map { (payloadDir.appendingPathComponent($0), skillDir.appendingPathComponent($0)) }
         pairs += Self.scriptNames.map { (payloadDir.appendingPathComponent("scripts/\($0)"), scriptsDir.appendingPathComponent($0)) }
         pairs.append((PulsarResources.url(forResource: "cast", withExtension: "json")!, skillDir.appendingPathComponent("cast.json")))
-        for name in ["pulsar-team", "pulsar-spawn"] {
-            let source = payloadDir.appendingPathComponent("skills/" + name + "/SKILL.md")
+        for name in ["pulsar-team", "pulsar-spawn", "pulsar-delegation"] {
+            let approved = claudeDir.appendingPathComponent("pulsar/delegation")
+            let source = name == "pulsar-delegation" && fm.fileExists(atPath: approved.appendingPathComponent("policy.json").path)
+                ? approved.appendingPathComponent("SKILL.md") : payloadDir.appendingPathComponent("skills/" + name + "/SKILL.md")
             let dest = skillDir.deletingLastPathComponent().appendingPathComponent(name + "/SKILL.md")
             let existing = (try? String(contentsOf: dest, encoding: .utf8)) ?? ""
             if fm.fileExists(atPath: source.path), !fm.fileExists(atPath: dest.path) || existing.contains("name: " + name) {
                 pairs.append((source, dest))
+                let policy = source.deletingLastPathComponent().appendingPathComponent("policy.json")
+                if fm.fileExists(atPath: policy.path) {
+                    pairs.append((policy, dest.deletingLastPathComponent().appendingPathComponent("policy.json")))
+                }
             }
         }
         return pairs.filter { !fm.contentsEqual(atPath: $0.0.path, andPath: $0.1.path) }.count

@@ -13,7 +13,10 @@ default, these rules win. The user's own explicit instructions win over them.
 ## 1. Routing: where work runs
 
 Decide the route for every ask before starting it. Always tell the user the route
-and the session name.
+and the session name. Read the sibling `pulsar-delegation` skill for the six-question
+triage and shared fit-first model table. Supply `--task-kind` to `pulsar-spawn`;
+add `--outward` for any live or connector work under another task kind. Leave
+`--model` unset for policy selection. Fable is metered and explicit-only.
 
 - **Session-worthy work** (its own PR or branch, or work the user will steer)
   ALWAYS goes through the `pulsar-spawn` skill and

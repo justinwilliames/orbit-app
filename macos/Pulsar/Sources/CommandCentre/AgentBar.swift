@@ -186,6 +186,7 @@ struct AgentBar: View {
                                             if state != .waiting {
                                                 Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                             }
+                                            Text(row.routeLine).font(.caption2).foregroundStyle(.secondary).lineLimit(1).help(row.routeLine)
                                             Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.secondary)
                                         }
                                     }.contentShape(Rectangle())

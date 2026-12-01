@@ -14,6 +14,9 @@ struct SessionLaunchRequest: Codable, Sendable {
     var requested_by: String
     var mission: String? = nil
     var parent: String? = nil
+    var taskKind: RoutingTaskKind? = nil
+    var triage: DelegationTriage? = nil
+    var outward: Bool? = nil
 }
 
 struct SessionLaunchResult: Codable, Equatable, Sendable {
@@ -25,6 +28,7 @@ struct SessionLaunchResult: Codable, Equatable, Sendable {
     var pid: Int32?
     var reason: String?
     var open: Open?
+    var modelRoute: ModelRoute? = nil
 }
 
 struct LaunchedSession: Codable, Sendable {
@@ -36,12 +40,18 @@ struct LaunchedSession: Codable, Sendable {
     var confirmed = true
     var mission: String? = nil
     var parent: String? = nil
+    var modelRoute: ModelRoute? = nil
+    var pid: Int32? = nil
+
 }
 
 /// Serial, durable request consumption. The result is the acknowledgement; requests are never deleted.
 actor SessionLauncher {
-    static let allowedModels: Set<String> = ["sonnet", "opus", "haiku", "sonnet[1m]", "opus[1m]",
-        "claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"]
+    static let allowedModels: Set<String> = {
+        let table = (try? RoutingPolicy.bundled())?.models.values.map(\.model).filter { $0 != "*" } ?? []
+        return Set(table).union(["sonnet", "opus", "haiku", "fable", "sonnet[1m]", "opus[1m]"])
+    }()
+    private let providers: (any RoutingProviderDiscovering)?
     private let home: URL
     private let cli: ClaudeCLI
     private let fileUID: uid_t
@@ -54,10 +64,12 @@ actor SessionLauncher {
     private var registryURL: URL { directory.appendingPathComponent("launches.json") }
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, cli: ClaudeCLI = ClaudeCLI(), fileUID: uid_t = getuid(),
+         providers: (any RoutingProviderDiscovering)? = nil,
          standingApproval: (@Sendable () async -> Bool)? = nil,
          started: @escaping @Sendable (LaunchedSession) async -> Void = { _ in },
          connectionChanged: @escaping @Sendable (ClaudeCLIStatus) async -> Void = { _ in }) {
         self.home = home.resolvingSymlinksInPath(); self.cli = cli; self.fileUID = fileUID
+        self.providers = providers
         self.standingApproval = standingApproval
         self.started = started; self.connectionChanged = connectionChanged
     }
@@ -163,7 +175,8 @@ actor SessionLauncher {
         guard request.cwd.hasPrefix("/"), insideHome(cwd), FileManager.default.fileExists(atPath: cwd.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw Invalid("cwd must be an existing directory inside your home.")
         }
-        if let model = request.model, !Self.allowedModels.contains(model) { throw Invalid("Model is not in the allowed list.") }
+        let currentModels = Set((try? RoutingPolicy.bundled(home: home))?.models.values.map(\.model) ?? [])
+        if let model = request.model, !Self.allowedModels.union(currentModels).contains(model) { throw Invalid("Model is not in the allowed list.") }
         guard (request.brief == nil) != (request.briefPath == nil) else { throw Invalid("Supply exactly one of brief or briefPath.") }
         let brief: String
         if let path = request.briefPath {
@@ -176,12 +189,13 @@ actor SessionLauncher {
         guard !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, brief.utf8.count <= 20_480 else { throw Invalid("Brief must be nonempty and at most 20 KB.") }
         return brief
     }
-    static func arguments(request: SessionLaunchRequest, sessionID: String) -> [String] {
+    static func arguments(request: SessionLaunchRequest, sessionID: String, effort: String? = nil) -> [String] {
         var args = ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", SessionTitle.plain(request.title), "--permission-mode", "acceptEdits", "--session-id", sessionID]
         if request.worktree {
             let slug = SessionTitle.plain(request.title).lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
             args += ["-w", String(slug.prefix(48)) + "-" + sessionID.prefix(8)]
         }
+        if let effort { args += ["--effort", effort] }
         if let model = request.model { args += ["--model", model] }
         return args
     }
@@ -232,8 +246,8 @@ actor SessionLauncher {
                 if let record = launches.first(where: { $0.requestId == id }) {
                     if previous == nil || previous?.status == .launching {
                         let recovered = record.confirmed
-                            ? SessionLaunchResult(status: .started, sessionId: record.sessionId, route: "headless", reason: Self.headlessReason,
-                                open: .init(attach: "claude attach \(record.sessionId)", desktop: Self.desktopCommand(record.sessionId)))
+                            ? SessionLaunchResult(status: .started, sessionId: record.sessionId, route: record.modelRoute?.provider == .claude || record.modelRoute == nil ? "headless" : record.modelRoute?.provider.rawValue,
+                                reason: record.modelRoute?.line ?? Self.headlessReason, modelRoute: record.modelRoute)
                             : SessionLaunchResult(status: .failed, sessionId: record.sessionId, reason: "Launch interrupted. Check Claude before submitting a new request.")
                         try write(recovered, to: resultURL)
                     }
@@ -275,6 +289,21 @@ actor SessionLauncher {
 
                         } else {
                             guard let executable = cli.resolver.resolveBundled() ?? auth?.path else { throw Invalid("Connect Claude Code before starting sessions.") }
+                            let policy = try RoutingPolicy.bundled(home: home)
+                            let health = await providers?.discover(claude: auth!) ?? [ProviderHealth(id: .claude,
+                                available: true, status: "Connected", executable: executable.path)]
+                            let selected = try policy.resolve(kind: validated.taskKind ?? .reasoning,
+                                triage: validated.triage ?? .init(), providers: health,
+                                explicitModel: validated.model, outward: validated.outward == true)
+                            let explicit = validated.model
+                            validated.model = selected.model
+                            // Preserve supported aliases on explicit Claude requests.
+                            if selected.provider == .claude, let explicit,
+                               let alias = policy.models[explicit.replacingOccurrences(of: "[1m]", with: "")], alias.model == selected.model {
+                                validated.model = explicit
+                            }
+                            let stillAutomatic = await standingApproval?() ?? enabled
+                            guard id == approvedRequestID || stillAutomatic else { throw Invalid("Session approval was revoked before launch.") }
                             let workingDirectory = URL(fileURLWithPath: validated.cwd).resolvingSymlinksInPath()
                             var isDirectory: ObjCBool = false
                             guard insideHome(workingDirectory), FileManager.default.fileExists(atPath: workingDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -287,10 +316,37 @@ actor SessionLauncher {
                             try write(intent, to: resultURL)
                             try log(event: "launch_intent", id: id, request: request, brief: brief, result: intent, now: now)
                             let record = LaunchedSession(requestId: id, sessionId: sessionID, title: SessionTitle.plain(validated.title), startedAt: fixedTime ?? Date(), confirmed: false,
-                                mission: validated.mission == "new" ? id : validated.mission, parent: validated.parent)
+                                mission: validated.mission == "new" ? id : validated.mission, parent: validated.parent, modelRoute: selected)
                             launches.append(record); launches = try persistLaunches(launches)
                             attemptedLaunch = true
-                            let output = await cli.runner.run(executable: executable, arguments: Self.arguments(request: validated, sessionID: sessionID),
+                            if selected.provider != .claude {
+                                let worker = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-worker.py")
+                                guard FileManager.default.isExecutableFile(atPath: worker.path) else { throw Invalid("Run Pulsar Setup to install the model worker.") }
+                                let briefURL = directory.appendingPathComponent(id + ".brief.txt")
+                                try Data(brief.utf8).write(to: briefURL, options: .atomic)
+                                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: briefURL.path)
+                                var args = ["--provider", selected.provider.rawValue, "--model", selected.model,
+                                    "--effort", selected.effort, "--brief-file", briefURL.path,
+                                    "--cwd", workingDirectory.path, "--id", sessionID, "--home", home.path,
+                                    "--kind", validated.outward == true ? "outward" : (validated.taskKind ?? .reasoning).rawValue]
+                                if validated.worktree { args.append("--worktree") }
+                                if let executable = health.first(where: { $0.id == selected.provider })?.executable {
+                                    args += ["--executable", executable]
+                                }
+                                let delivery = await cli.runner.start(executable: worker, arguments: args, cwd: workingDirectory,
+                                    log: directory.appendingPathComponent(id + ".cli.log"))
+                                guard delivery.status == 0 else { throw Invalid("Model worker failed to start. Check its CLI log.") }
+                                launches[launches.count - 1].confirmed = true
+                                launches[launches.count - 1].pid = delivery.pid
+                                launches = try persistLaunches(launches)
+                                let result = SessionLaunchResult(status: .started, sessionId: sessionID, route: selected.provider.rawValue,
+                                    pid: delivery.pid, reason: selected.line, modelRoute: selected)
+                                try log(event: "outcome", id: id, request: request, brief: brief, result: result, now: now)
+                                try write(result, to: resultURL)
+                                await started(launches.last!)
+                                continue
+                            }
+                            let output = await cli.runner.run(executable: executable, arguments: Self.arguments(request: validated, sessionID: sessionID, effort: explicit == nil ? selected.effort : nil),
                                 cwd: workingDirectory, timeout: 60)
                             guard output.status == 0, let captured = Self.printedID(output.output) else {
                                 throw Invalid("READY seed failed or did not return a JSON session_id. Check Claude before retrying.")
@@ -331,16 +387,18 @@ actor SessionLauncher {
                                 }
                             }
                             var resume = ["-p", "--resume", captured, "--permission-mode", "acceptEdits"]
+                            if explicit == nil { resume += ["--effort", selected.effort] }
                             if let model = validated.model { resume += ["--model", model] }
-                            let delivery = await cli.runner.start(executable: executable,
+                            let delivery = await cli.runner.startRouted(executable: executable,
                                 arguments: resume + ["--", brief], cwd: resumeDirectory,
-                                log: directory.appendingPathComponent(id + ".cli.log"))
+                                log: directory.appendingPathComponent(id + ".cli.log"), home: home,
+                                kind: validated.outward == true ? .outward : (validated.taskKind ?? .reasoning), route: selected, session: captured)
                             guard delivery.status == 0 else { throw Invalid("Headless resume failed (exit \(delivery.status)). Check Claude before retrying.") }
                             launches[launches.count - 1].confirmed = true
                             launches = try persistLaunches(launches)
                             result = SessionLaunchResult(status: .started, sessionId: captured, route: "headless", pid: delivery.pid,
                                 reason: Self.headlessReason,
-                                open: .init(attach: "claude attach \(captured)", desktop: Self.desktopCommand(captured)))
+                                open: .init(attach: "claude attach \(captured)", desktop: Self.desktopCommand(captured)), modelRoute: selected)
                             await started(launches.last!)
                         }
                     }
@@ -349,6 +407,10 @@ actor SessionLauncher {
                         try write(result, to: resultURL)
                     }
                 } catch {
+                    if attemptedLaunch, let record = launches.first(where: { $0.requestId == id }), let route = record.modelRoute {
+                        try? RoutingLearning.append(RoutingOutcome(at: Date(), kind: request?.outward == true ? .outward : (request?.taskKind ?? .reasoning),
+                            model: route.model, outcome: .fail, minutes: max(0, Date().timeIntervalSince(record.startedAt) / 60), session: record.sessionId), home: home)
+                    }
                     let result = SessionLaunchResult(status: attemptedLaunch ? .failed : .rejected,
                         sessionId: launches.first { $0.requestId == id }?.sessionId, reason: error.localizedDescription)
                     if previous == nil { try log(event: "request", id: id, request: request, brief: brief, result: nil, now: now) }
@@ -375,6 +437,19 @@ actor SessionLauncher {
 
     func stop(sessionID: String) async -> String? {
         guard UUID(uuidString: sessionID) != nil else { return "Invalid CLI session id." }
+        if let record = read([LaunchedSession].self, at: registryURL)?.first(where: { $0.sessionId == sessionID }),
+           let route = record.modelRoute, route.provider != .claude {
+            guard !record.ended, let pid = record.pid, pid > 1 else { return "Worker is already stopped or has no process handle." }
+            let identity = await cli.runner.run(executable: URL(fileURLWithPath: "/bin/ps"),
+                arguments: ["-p", String(pid), "-o", "command="], cwd: nil, timeout: 5)
+            guard identity.status == 0, identity.output.contains("pulsar-worker.py"),
+                  identity.output.contains("--id " + sessionID) else { return "Worker has exited; its process handle is no longer valid." }
+            let output = await cli.runner.run(executable: URL(fileURLWithPath: "/bin/kill"), arguments: ["-TERM", String(pid)], cwd: nil, timeout: 5)
+            guard output.status == 0 else { return "Worker has exited or could not be stopped." }
+            var records = read([LaunchedSession].self, at: registryURL) ?? []
+            if let i = records.firstIndex(where: { $0.sessionId == sessionID }) { records[i].ended = true; try? write(records, to: registryURL) }
+            return nil
+        }
         let status = await cli.status(); await connectionChanged(status)
         guard status.loggedIn, let path = status.path else { return status.reason ?? "Connect Claude Code." }
         let output = await cli.runner.run(executable: path, arguments: ["stop", sessionID], cwd: nil, timeout: 15)
@@ -393,7 +468,7 @@ final class SessionLauncherService: ObservableObject {
     let launcher: SessionLauncher
     private var task: Task<Void, Never>?
     init() {
-        launcher = SessionLauncher(standingApproval: {
+        launcher = SessionLauncher(providers: ProviderDiscovery(), standingApproval: {
             await MainActor.run { UserDefaults.standard.bool(forKey: "sessionLauncher.enabled") }
         }, started: { record in await LiveSessions.shared.recordLaunched(record) },
             connectionChanged: { status in await ClaudeConnection.shared.accept(status) })
@@ -421,7 +496,9 @@ final class SessionLauncherService: ObservableObject {
         error = await launcher.lastError
     }
     func stop(_ row: LiveSession) async -> String? {
-        guard ClaudeConnection.shared.connected else { return "Connect Claude Code to stop this session." }
+        guard row.modelRoute.map({ $0.provider != .claude }) == true || ClaudeConnection.shared.connected else {
+            return "Connect Claude Code to stop this session."
+        }
         let id = row.cliSessionId ?? row.id
         let error = await launcher.stop(sessionID: id)
         if error == nil { await LiveSessions.shared.markStopped(id) }

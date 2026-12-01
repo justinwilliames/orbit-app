@@ -253,7 +253,7 @@ final class SessionLauncherTests: XCTestCase {
         await launcher.processPending(enabled: true)
         let launches = await fake.launches()
         let call = try XCTUnwrap(launches.first)
-        XCTAssertFalse(call.arguments.contains("--model")); XCTAssertFalse(call.arguments.contains("-w"))
+        XCTAssertTrue(call.arguments.contains("--model")); XCTAssertTrue(call.arguments.contains("claude-opus-5-5")); XCTAssertFalse(call.arguments.contains("-w"))
         XCTAssertFalse(call.arguments.contains("-This is still a positional brief"))
         let delivery = await fake.calls.last
         XCTAssertEqual(Array(delivery!.arguments.suffix(2)), ["--", "-This is still a positional brief"])
@@ -462,4 +462,65 @@ final class SessionLauncherTests: XCTestCase {
         let missions = try String(contentsOf: source.appendingPathComponent("CommandCentre/MissionsView.swift"), encoding: .utf8)
         XCTAssertTrue(missions.contains("feature: .missions)"))
     }
+}
+
+
+extension SessionLauncherTests {
+    func testTaskKindChoosesCodexWorkerAndPersistsRouteWithFakeProviders() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let worker = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-worker.py")
+        try executable(worker)
+        let path = try request(home, worktree: false, model: nil)
+        var value = try JSONDecoder().decode(SessionLaunchRequest.self, from: Data(contentsOf: path))
+        value.taskKind = .coding
+        try JSONEncoder().encode(value).write(to: path)
+        let providers = RoutingFixtureProviders(values: [
+            .init(id: .claude, available: true, status: "Connected"),
+            .init(id: .codex, available: true, status: "Connected", executable: home.appendingPathComponent("bin/codex").path,
+                  models: ["gpt-6.1-sol"])])
+        let launcher = SessionLauncher(home: home, cli: cli, providers: providers)
+        await launcher.processPending(enabled: true)
+        let output = try result(home)
+        XCTAssertEqual(output.status, .started)
+        XCTAssertEqual(output.route, "codex")
+        XCTAssertEqual(output.modelRoute?.model, "gpt-6.1-sol")
+        let calls = await fake.calls
+        XCTAssertEqual(calls.last?.path, worker)
+        XCTAssertTrue(calls.last?.arguments.contains("gpt-6.1-sol") == true)
+        XCTAssertFalse(calls.contains { $0.arguments.contains("--session-id") })
+        await launcher.processPending(enabled: true)
+        let after = await fake.calls
+        XCTAssertEqual(after.count, calls.count, "Durable acknowledgement prevents duplicate worker starts")
+    }
+
+    func testCodingKindWithoutOptionalProvidersUsesClaudeModelFlag() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        let path = try request(home, worktree: false, model: nil)
+        var value = try JSONDecoder().decode(SessionLaunchRequest.self, from: Data(contentsOf: path))
+        value.taskKind = .coding
+        try JSONEncoder().encode(value).write(to: path)
+        await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
+        XCTAssertEqual(try result(home).modelRoute?.model, "claude-sonnet-5-5")
+        let launches = await fake.launches()
+        XCTAssertTrue(launches.first?.arguments.contains("claude-sonnet-5-5") == true)
+    }
+
+    func testExplicitExhaustedFableDoesNotLeakIntoClaudeArguments() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        _ = try request(home, model: "fable")
+        let providers = RoutingFixtureProviders(values: [.init(id: .claude, available: true, status: "Connected",
+            modelRemaining: ["claude-fable-5-1": 0])])
+        await SessionLauncher(home: home, cli: cli, providers: providers).processPending(enabled: true)
+        let launches = await fake.launches()
+        XCTAssertTrue(launches.first?.arguments.contains("claude-opus-5-5") == true)
+        XCTAssertEqual(try result(home).modelRoute?.label, "Opus")
+    }
+}
+
+struct RoutingFixtureProviders: RoutingProviderDiscovering {
+    var values: [ProviderHealth]
+    func discover(claude: ClaudeCLIStatus) async -> [ProviderHealth] { values }
 }

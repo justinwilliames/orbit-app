@@ -74,6 +74,7 @@ struct WorkloadCard<Actions: View>: View {
     let selected: Bool
     let open: () -> Void
     var focus: FocusState<String?>.Binding? = nil
+    @ObservedObject private var routingSessions = LiveSessionStore.shared
     @ViewBuilder var actions: Actions
     var body: some View {
         VStack(alignment: .leading, spacing: item.need == nil ? 4 : 12) {
@@ -102,6 +103,10 @@ struct WorkloadCard<Actions: View>: View {
                         }
                     }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    let route = item.mission?.liveSessions.compactMap(\.modelRoute).first?.line
+                        ?? routingSessions.snapshot.sessions.first { $0.id == item.node.id || item.node.cliIds.contains($0.cliSessionId ?? $0.id) }?.routeLine
+                        ?? "Model unknown: route not recorded"
+                    Text(route).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(route)
                     if !item.summary.isEmpty {
                         Text(item.summary).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }

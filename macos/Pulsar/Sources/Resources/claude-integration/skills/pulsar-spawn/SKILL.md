@@ -1,6 +1,6 @@
 ---
 name: pulsar-spawn
-description: Start session-worthy work as a named Claude session through Pulsar's approved request queue, linked to its Mission and spawning session.
+description: Start session-worthy work as a named model session through Pulsar's approved request queue, linked to its Mission and spawning session.
 ---
 
 Use this for work with its own PR or branch, or work the user will steer.
@@ -13,29 +13,42 @@ Run the installed canonical script:
 ~/.claude/skills/pulsar/scripts/pulsar-spawn \
   --name "Repair session routing" --mission "<Missions ask id or new>" \
   --cwd "/absolute/project/path" --worktree yes \
-  --brief-file "/absolute/brief.txt" --parent "<your spawning session id>"
+  --brief-file "/absolute/brief.txt" --parent "<your spawning session id>" --task-kind coding
 ```
 
 `--model` is optional. Use a plain title of at most 80 characters, a UTF-8 brief
 of at most 20 KB and a working directory inside the user's home. Parent is the
-spawning SESSION id, never a shell PID or shell parent. Omit model for CLI default.
+spawning SESSION id, never a shell PID or shell parent. Omit model for Pulsar's
+fit-first policy. Read the sibling `pulsar-delegation` skill before choosing a task
+kind; its `policy.json` is also used by the app. Use `--task-kind` (reasoning,
+architecture, ambiguous, build, integration, coding, tests, review, copy, outward,
+browser, messaging, crm, large-surface, mechanical, lint, rename, summary, lookup,
+classify). Any live or connector-bound task also needs `--outward` if its kind
+is otherwise mechanical or coding. Usage never outranks fit; Fable is explicit-only.
+Triage evidence is accepted through `--read-tokens`, `--independent-units`,
+`--parallel-units`, `--context-fraction` and `--fresh-window`.
 
 The script atomically submits to Pulsar's existing session-requests queue. When
-Pulsar is running, its launcher uses the bundled CLI. Both consumers first run
+Pulsar is running, its launcher checks provider health and resolves the route.
+Claude routes use the bundled CLI. Both consumers first run
 `claude -p "Reply with exactly: READY" --name <title> --output-format json`,
 then deliver the brief using `claude -p --resume <session_id> -- <brief>`.
 The route is currently `headless` to preserve focus: Claude's installed
 `claude://resume?session=<id>` handler activates its window even with `open -g`.
 No automatic Desktop/PTY handoff or focus restoration is performed. This route
 creates the named session on Pulsar's map; Desktop sidebar import is deferred.
+Precise coding, tests and review use `scripts/codex.sh` when available; its health
+bridge falls back to Claude. Local routes are limited to low-risk mechanical
+work and can never receive outward work. Claude-only installations are supported.
 Never use `--bg`. Do not launch a parallel request or retry an interrupted launch
 until its allocated session has been checked.
 
-Read the single JSON response: `session_id`, `route`, `name`, `mission`, `transcript`, and `reason`. Always tell the user the route and session name.
+Read the single JSON response: `session_id`, `route`, `name`, `mission`, `transcript`, `reason`, and `modelRoute`. Always tell the user the route, session name,
+and `modelRoute.label: modelRoute.why`.
 `route: queued`
 means Missions has the request for one-click approval (or the rolling-hour cap);
 do not bypass it or change the automatic-start toggle. A started response means
-the transcript exists. A nonzero exit explains the failure on stderr.
+a Claude transcript or worker log exists. A nonzero exit explains the failure on stderr.
 
 Use `start_session` only if pulsar-spawn reports that the app cannot launch.
 Background subagents are only for quick reads reporting back in the same turn.

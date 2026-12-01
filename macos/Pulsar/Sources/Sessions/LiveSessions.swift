@@ -17,6 +17,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var cliSessionId: String?
     var parentId: String?
     var mission: String? = nil
+    var modelRoute: ModelRoute? = nil
     var title: String
     var droneCategory: String?
     var state: State = .idle
@@ -31,6 +32,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var isHeadless = false
     var elapsed: Double = 0
     var live = false
+
+    var routeLine: String { modelRoute?.line ?? "Model unknown: route not recorded" }
 
     var castCategory: String { droneCategory ?? DroneRegistry.assignedCategory(id: id, title: title) }
     var displayTitle: String {
@@ -207,13 +210,14 @@ actor LiveSessions {
         launchMissions[record.sessionId] = record.mission
         if sessions[record.sessionId] == nil {
             sessions[record.sessionId] = LiveSession(id: record.sessionId, cliSessionId: record.sessionId,
-                parentId: record.parent, mission: record.mission, title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
+                parentId: record.parent, mission: record.mission, modelRoute: record.modelRoute, title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
                 lastActivityAt: record.startedAt, isHeadless: true)
         }
         let resolvedTitle = title(for: record.sessionId)
         sessions[record.sessionId]?.title = resolvedTitle
         sessions[record.sessionId]?.parentId = record.parent
         sessions[record.sessionId]?.mission = record.mission
+        sessions[record.sessionId]?.modelRoute = record.modelRoute
         await publish(now: Date())
     }
     func markStopped(_ cliID: String) async {
@@ -462,9 +466,10 @@ actor LiveSessions {
                     launchTitles[record.sessionId] = record.title
                     launchParents[record.sessionId] = record.parent
                     launchMissions[record.sessionId] = record.mission
+                    sessions[record.sessionId]?.modelRoute = record.modelRoute
                     if sessions[record.sessionId] == nil, !record.ended, record.confirmed {
                         sessions[record.sessionId] = LiveSession(id: record.sessionId, cliSessionId: record.sessionId,
-                            parentId: record.parent, mission: record.mission, title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
+                            parentId: record.parent, mission: record.mission, modelRoute: record.modelRoute, title: record.title, state: .thinking, status: "Starting", startedAt: record.startedAt,
                             lastActivityAt: record.startedAt, isHeadless: true)
                     }
                 }
@@ -723,6 +728,20 @@ actor LiveSessions {
             if tails.count > 256 {
                 tails = Dictionary(uniqueKeysWithValues: tails.sorted { $0.value.lastLiveAt > $1.value.lastLiveAt }.prefix(256).map { ($0.key, $0.value) })
             }
+            // Index awaits can discover a newly seeded transcript after the registry
+            // read above. Reconcile its launch links before publishing that first row.
+            if let data = try? Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json")),
+               let launches = try? decoder.decode([LaunchedSession].self, from: data) {
+                for record in launches {
+                    launchParents[record.sessionId] = record.parent
+                    launchMissions[record.sessionId] = record.mission
+                    for key in sessions.keys where sessions[key]?.isAgent == false && sessions[key]?.cliSessionId == record.sessionId {
+                        if let parent = record.parent { sessions[key]?.parentId = aliases[parent] ?? parent }
+                        sessions[key]?.mission = record.mission
+                        sessions[key]?.modelRoute = record.modelRoute
+                    }
+                }
+            }
         }
         await publish(now: now)
         refreshing = false
@@ -962,6 +981,22 @@ actor LiveSessions {
     }
 
     func log(for cli: String) async throws -> String {
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let queue = home.appendingPathComponent(".claude/pulsar/session-requests")
+        if let data = try? Data(contentsOf: queue.appendingPathComponent("launches.json")),
+           let records = try? decoder.decode([LaunchedSession].self, from: data),
+           let record = records.first(where: { $0.sessionId == cli }),
+           let route = record.modelRoute, route.provider != .claude, SessionLauncher.safeID(record.requestId) {
+            let fd = Darwin.open(queue.appendingPathComponent(record.requestId + ".cli.log").path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw CocoaError(.fileNoSuchFile) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadNoPermission) }
+            let size = try handle.seekToEnd()
+            try handle.seek(toOffset: size > 65_536 ? size - 65_536 : 0)
+            return String(decoding: try handle.readToEnd() ?? Data(), as: UTF8.self)
+        }
         guard let url = await reader.transcriptURLs(cliIDs: [cli]).first(where: { $0.deletingPathExtension().lastPathComponent == cli }) else {
             throw CocoaError(.fileNoSuchFile)
         }

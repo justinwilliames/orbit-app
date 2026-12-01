@@ -20,7 +20,7 @@ The nine-drone, five-round hardening pass. Each drone has a distinct background,
 
 **When to use:** end-of-sprint product gates, pre-launch ship reviews, any "is this actually ready" question too big for a single lens. Also useful when a feature works but something feels off — the team will find it.
 
-**When NOT to use:** for a single design decision (use a lens-specific skill — `advanced-prd-writer` for spec work, `claude-build-hardening` for engineering hardening). For purely operational decisions (use `intelligent-delegation` to pick a one-shot agent). For early-stage exploration with nothing to review yet.
+**When NOT to use:** for a single design decision (use a lens-specific skill — `advanced-prd-writer` for spec work, `claude-build-hardening` for engineering hardening). For purely operational decisions (use `pulsar-delegation` to pick a one-shot agent). For early-stage exploration with nothing to review yet.
 
 ---
 
@@ -639,16 +639,14 @@ That is a valid sign-off, not a skipped one.
 
 ## 3. Routing intelligence — MODEL TRIAGE (do this BEFORE spawning)
 
-**Triage the right model per drone up front — do not default everything to Opus.** A faster model is often better: it returns sooner and, on a well-scoped lens, is just as good. Blanket-Opus wastes time and budget.
-
-For each drone at each spawn, pick the model by the *reasoning depth its lens demands this round*:
-
-- **Fable 5 (`claude-fable-5`)** — apex tier, reserved for the R4 cross-round orchestrator synthesis (where depth AND judgment are both load-bearing) or any single lens where the target is unusually complex and judgment-heavy. Costs ~2× Opus — use sparingly, not by default. If Fable is unavailable (access lapsed), substitute Opus 4.8 with ultrathink for that lens — never silently drop apex work to Sonnet.
-- **Opus** — deep, judgement-heavy lenses: adversarial QA + security (Sentinel), the data model AND the analysis on top of it (Voyager), design taste across flow, craft and brand in one head (Nebula), prioritisation under ambiguity (Vector), and the synthesis/escalation seat (Pulsar). Also any drone whose Round-3 convergence or Round-4 synthesis hinges on reconciling conflicting evidence.
-- **Sonnet** — lenses that are sharp but bounded: engineering against the codebase's own idiom (Nova), platform and release mechanics (Atlas), positioning and docs (Echo), funnel and lifecycle (Iris). Sonnet is the default for these — reach for Opus only if the specific target makes the lens unusually deep this round.
-- **Haiku** — genuinely narrow, high-volume sub-tasks a lens might spin off (tag every string, check every route, enumerate every error state). Not for a full drone diagnosis.
-
-Each drone's `model_preference` (§1) is the starting hint; the triage can override it for the specific target and round. This mirrors `intelligent-delegation`'s tier logic — if that skill is loaded, route through it and pass the drone's `model_preference` as the hint. If not, set the `model` parameter on the Agent tool directly from the triage above.
+Read the sibling `pulsar-delegation` skill and use its shared `policy.json`.
+Run its six-question triage for each drone's actual work. A `model_preference`
+is a hint, never an entitlement or a reason to override fit. Claude owns design,
+ambiguous judgment, copy and all outward/connector work. Codex earns precise
+coding and independent code-review lanes when healthy. Low-risk mechanical work
+may use local; live work never does. Usage only breaks equal-fit ties. Fable is
+metered and explicit-only, never an automatic synthesis or escalation choice.
+A missing Codex/local provider leaves every lane on the appropriate Claude tier.
 
 **Workflow-engine visualisation (the user's standing ask, 30 Jul 2026).** When a round is a
 pure parallel fan-out — R1, R3, R5 — run it as ONE Workflow call so the user gets the live

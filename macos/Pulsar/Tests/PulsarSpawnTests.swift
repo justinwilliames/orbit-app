@@ -53,6 +53,16 @@ final class PulsarSpawnTests: XCTestCase {
         let open = home.appendingPathComponent("bin/open")
         try "#!/bin/sh\necho unexpected-open >> \"\(home.path)/open-calls\"\nexit 1\n".write(to: open, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: open.path)
+        let scripts = home.appendingPathComponent(".claude/skills/pulsar/scripts")
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+        for name in ["pulsar-worker.py", "pulsar-routing.py"] {
+            try FileManager.default.copyItem(at: repo.appendingPathComponent("scripts/" + name), to: scripts.appendingPathComponent(name))
+        }
+        let policy = home.appendingPathComponent(".claude/skills/pulsar-delegation")
+        try FileManager.default.createDirectory(at: policy, withIntermediateDirectories: true)
+        for name in ["policy.json", "SKILL.md"] {
+            try FileManager.default.copyItem(at: repo.appendingPathComponent("skills/pulsar-delegation/" + name), to: policy.appendingPathComponent(name))
+        }
         return fixture
     }
     private struct Running: @unchecked Sendable {
@@ -60,8 +70,16 @@ final class PulsarSpawnTests: XCTestCase {
         var stdout: Pipe
         var stderr: Pipe
         func finish() async throws -> (Int32, String, String) {
-            await Task.detached {
-                process.waitUntilExit()
+            // Keep the launch thread's run loop free to observe termination when
+            // this fixture follows AppKit tests in the full suite.
+            let deadline = Date().addingTimeInterval(40)
+            while process.isRunning, Date() < deadline { try await SafeSleep.sleep(.milliseconds(10)) }
+            guard !process.isRunning else {
+                process.terminate()
+                throw NSError(domain: "PulsarSpawnTests", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Fixture launcher did not exit within 40 seconds"])
+            }
+            return await Task.detached {
                 return (process.terminationStatus,
                         String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self),
                         String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
@@ -245,7 +263,12 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertEqual(result["status"] as? String, "started")
         await launcher.processPending(enabled: false)
         let queued = await launcher.queuedRequests(); XCTAssertEqual(queued.count, 1)
+        let deadline = Date().addingTimeInterval(3)
+        while try calls(fixture).count < 2, Date() < deadline { try await SafeSleep.sleep(.milliseconds(10)) }
         XCTAssertEqual(try calls(fixture).count, 2)
+        let outcomePath = fixture.home.appendingPathComponent(".claude/pulsar/routing-outcomes.jsonl")
+        while !FileManager.default.fileExists(atPath: outcomePath.path), Date() < deadline { try await SafeSleep.sleep(.milliseconds(10)) }
+        XCTAssertEqual(RoutingLearning.read(home: fixture.home).first?.model, "claude-sonnet-5-5")
     }
     func testOfflineRollingHourCapAndInvalidInputNeverInvokeCLI() async throws {
         let fixture = try fixture()
@@ -317,7 +340,9 @@ final class PulsarSpawnTests: XCTestCase {
         try installer.install(); try installer.install()
         XCTAssertFalse(FileManager.default.fileExists(atPath: retired.path))
         for (source, installed) in [("scripts/pulsar-spawn", "skills/pulsar/scripts/pulsar-spawn"),
-            ("pulsar-spawn/SKILL.md", "skills/pulsar-spawn/SKILL.md"), ("ORCHESTRATOR.md", "skills/pulsar/ORCHESTRATOR.md")] {
+            ("pulsar-spawn/SKILL.md", "skills/pulsar-spawn/SKILL.md"),
+            ("skills/pulsar-delegation/SKILL.md", "skills/pulsar-delegation/SKILL.md"),
+            ("skills/pulsar-delegation/policy.json", "skills/pulsar-delegation/policy.json"), ("ORCHESTRATOR.md", "skills/pulsar/ORCHESTRATOR.md")] {
             XCTAssertEqual(try Data(contentsOf: repo.appendingPathComponent(source)), try Data(contentsOf: claude.appendingPathComponent(installed)))
         }
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: claude.appendingPathComponent("skills/pulsar/scripts/pulsar-spawn").path))
@@ -329,6 +354,7 @@ final class PulsarSpawnTests: XCTestCase {
         try installer.uninstall()
         XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar-spawn").path))
         XCTAssertEqual(try json(settings)["hooks"] as? NSDictionary, foreign["hooks"] as? NSDictionary)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar-delegation").path))
         let custom = claude.appendingPathComponent("skills/pulsar-spawn")
         try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
         try Data("User-owned skill".utf8).write(to: custom.appendingPathComponent("SKILL.md"))

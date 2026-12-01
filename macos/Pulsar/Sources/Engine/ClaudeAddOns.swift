@@ -255,7 +255,10 @@ enum ClaudeAddOns {
        is standing approval for new work sessions, without asking via Missions each
        time. For every session-worthy task, use the pulsar-spawn skill and
        ~/.claude/skills/pulsar/scripts/pulsar-spawn with --name, --mission,
-       --cwd, --worktree yes|no, --brief-file and --parent (your session id).
+       --cwd, --worktree yes|no, --brief-file, --parent (your session id), and
+       --task-kind from the sibling pulsar-delegation skill. That skill and the app
+       share one fit-first table. Add --outward for any live or connector boundary.
+       Omit --model for automatic routing; Fable is metered and explicit-only.
        Prepare briefs with subagent-brief; every brief says "report back to the
        from= address on this message". The script uses the existing request
        queue, seeds a named session with READY and resumes with the real brief

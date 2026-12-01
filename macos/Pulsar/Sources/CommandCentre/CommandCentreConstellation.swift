@@ -430,6 +430,8 @@ struct CommandCentreSessionCard: View {
             FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 40 : 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).truncationMode(.tail)
+                let route = inboxSessions.snapshot.sessions.first { $0.id == source.id || $0.cliSessionId == source.id }?.routeLine ?? "Model unknown: route not recorded"
+                Text(route).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(route)
                 if source.isHeadless { HeadlessSessionTag() }
                 if needsYou { WaitingOnYou() } else {
                     Label(activity.rawValue, systemImage: activity.symbol)

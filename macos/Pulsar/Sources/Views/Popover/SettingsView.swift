@@ -26,6 +26,7 @@ struct SettingsView: View {
                 }
                 Divider()
                 ClaudeConnectionView()
+                ProviderSettingsView()
                 SessionLauncherSettings()
                 Divider()
                 recoveryBanners
