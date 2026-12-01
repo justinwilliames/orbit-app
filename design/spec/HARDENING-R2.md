@@ -148,9 +148,9 @@ The divider grip fades through `.transition(.opacity)` and an unconditional anim
 
 ### R2-16 — minor — small source/spec mismatches are becoming parallel design systems
 
-**Evidence:** `DesignTokens.swift:38,98`; `Components.swift:28–32`; `PanelSkin.swift:70–72`; `SPEC.md:37,57,61,67,88`.
+**Evidence:** `DesignTokens.swift:38,98`; `Components.swift:28–32`; `SPEC.md:37,57,61,67,88`.
 
-Detail is 360pt instead of the specified 420pt; the segmented accent underline appears in light as well as dark; `raisedSurface` aliases translucent fill while `raised` means the actual raised surface; web panels force system typography despite the content-font skin contract. These are smaller than the layout and delivery defects, but make future fixes ambiguous. R1 resolutions did not explicitly adopt all R1 replacements, so unadopted advice should not be mislabeled a spec violation.
+Detail is 360pt instead of the specified 420pt; the segmented accent underline appears in light as well as dark; `raisedSurface` aliases translucent fill while `raised` means the actual raised surface. Embedded web apps retain their own typography and layout per the owner’s decision. These are smaller than the layout and delivery defects, but make future fixes ambiguous. R1 resolutions did not explicitly adopt all R1 replacements, so unadopted advice should not be mislabeled a spec violation.
 
 **Concrete fix:** after resolving responsive sizing, choose one canonical inspector width and update the spec or implementation explicitly. Keep selection treatment consistent across the documented appearances. Rename surface aliases by role, and decide/document native/service/content typography boundaries. Preserve the working registered-font fallback; do not reopen WOFF2 feasibility merely because R1 originally questioned it.
 

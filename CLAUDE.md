@@ -105,6 +105,8 @@ native full screen) and back to menu-bar-only when it closes.
 - **Home** is gated by `feature.home` (default false); its readers and watchers stay off while hidden.
 - The routing Map shows running sessions or hops from the last ten minutes, excluding retired, archived, tucked and superseded routine runs.
 - The Orchestrator and Slack panels stay mounted across tab changes; refresh or ⌘R reloads the visible panel.
+Slack and claude.ai appear as their normal web apps; for dark mode in Slack, turn on Slack → Preferences → Themes → Sync with OS setting.
+
 - `SlackPanel` is a top-level WKWebView (Slack sends `X-Frame-Options: SAMEORIGIN`, so no iframe).
 - There is no "Arrange with Claude": Pulsar never tiles or docks the Claude app (removed
   30 Nov 2026; the point is not to need Claude in the foreground).

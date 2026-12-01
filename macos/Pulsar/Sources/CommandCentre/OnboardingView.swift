@@ -249,7 +249,7 @@ struct OnboardingView: View {
         case .team:
             return "Open the Orchestrator tab and sign in to claude.ai. Done follows that panel's sign-in status."
         case .slack:
-            return "Show the Slack panel and sign in to your own workspace. Done follows the panel's sign-in status. You can skip this."
+            return "Show the Slack panel and sign in to your own workspace. Done follows the panel's sign-in status. You can skip this. Slack and claude.ai appear as their normal web apps; for dark mode in Slack, turn on Slack → Preferences → Themes → Sync with OS setting."
         }
     }
 

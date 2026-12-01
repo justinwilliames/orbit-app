@@ -160,6 +160,8 @@ One place to work all day with your agents. Open it from the menu-bar popover.
 - **Slack.** A Slack client in a side column, with its own sign-in kept separate from
   everything else in Pulsar. Links that leave Slack open in your browser.
 
+Slack and claude.ai appear as their normal web apps; for dark mode in Slack, turn on Slack → Preferences → Themes → Sync with OS setting.
+
 Optional, personal settings live in `~/.claude/command-centre.json`, never in this repo:
 
 ```json
