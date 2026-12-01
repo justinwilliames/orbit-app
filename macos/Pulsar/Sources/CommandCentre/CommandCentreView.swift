@@ -110,12 +110,13 @@ struct CommandCentreView: View {
             }
             // Speech and action outcomes overlay the content; the header never changes height.
             .overlay(alignment: .topLeading) { SpeakingPanel(viewModel: viewModel) }
-            .overlay(alignment: .bottomTrailing) {
-                VStack(alignment: .trailing, spacing: DesignTokens.Space.sm) {
-                    RemovalStatusBanner(store: store)
-                    AcceptStatusBanner(store: store)
-                }.padding(DesignTokens.Space.lg)
+            .overlay(alignment: .topTrailing) {
+                ActionToast(activity: .shared).padding(DesignTokens.Space.lg)
             }
+        }
+        .background {
+            Button("Undo queued actions") { store.undoQueuedActions() }
+                .keyboardShortcut("z", modifiers: [.command, .shift]).hidden()
         }
         .background {
             Button("Reload panel") { reloadPanel()
@@ -340,6 +341,7 @@ struct CommandCentreView: View {
             .help("Toggle Slack (⌘\\)")
             .accessibilityLabel("Slack")
             .accessibilityValue(slack.unread > 0 ? "\(slack.unread) unread" : slack.hasUnread ? "Unread messages" : "No unread messages")
+            ActivityLogButton(activity: .shared)
             Button { showsSettings = true } label: { Icon(.settings, size: .medium) }
                 .buttonStyle(GhostButtonStyle())
                 .help("Settings (⌘,)").accessibilityLabel("Settings")

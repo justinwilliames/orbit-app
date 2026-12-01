@@ -4,13 +4,21 @@ import Darwin
 import SwiftUI
 import WebKit
 
-/// Shared page input path. Chat only inserts; Accept uses the sole submission transaction.
+/// Page-only input: works in the persistent off-screen web view without a key window.
+/// Chat inserts; only explicit Accept and committed Remove actions submit.
 enum OrchestratorComposer {
     static let findEditor = """
-        const editors = [...document.querySelectorAll('[contenteditable="true"], textarea')]
-            .filter(e => e.getClientRects().length && !e.disabled && !e.readOnly
-                && !e.closest('[aria-hidden="true"]'));
-        const editor = editors.length === 1 ? editors[0] : null;
+        const content = e => (e.value ?? e.innerText ?? '').replace(/\\r\\n/g, '\\n').trimEnd();
+        const usable = e => !e.disabled && !e.readOnly && !e.closest('[aria-hidden="true"]');
+        const candidates = root => [...root.querySelectorAll('[contenteditable="true"][role="textbox"], textarea')].filter(usable);
+        const main = document.querySelector('main') || document;
+        const forms = [...main.querySelectorAll('form')].filter(f => candidates(f).length);
+        const form = forms.length === 1 ? forms[0] : null;
+        const editors = candidates(form || main);
+        const rich = editors.filter(e => e.matches('.ProseMirror[contenteditable="true"][role="textbox"]'));
+        const textboxes = editors.filter(e => e.matches('[contenteditable="true"][role="textbox"]'));
+        const editor = forms.length > 1 ? null : rich.length === 1 ? rich[0]
+            : textboxes.length === 1 ? textboxes[0] : editors.length === 1 ? editors[0] : null;
         """
 
     static func encoded(_ text: String) -> String {
@@ -18,28 +26,36 @@ enum OrchestratorComposer {
         return String(decoding: data, as: UTF8.self) + "[0]"
     }
 
-    static func insertion(_ text: String, requiresEmpty: Bool = false) -> String {
+    static let selectAll = """
+        editor.focus();
+        if (editor.tagName === 'TEXTAREA') editor.setSelectionRange(0, editor.value.length);
+        else {
+            const range = document.createRange(); range.selectNodeContents(editor);
+            const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+        }
+        """
+
+    static let messages = "document.querySelectorAll('[data-testid=\"user-message\"], [data-message-author-role=\"user\"], [data-is-user-message=\"true\"]')"
+
+    static func insertion(_ text: String, requiresEmpty: Bool = false, retry: Bool = false) -> String {
         """
         (() => {
             \(findEditor)
             if (!editor) return 'missing';
-            const before = editor.value ?? editor.innerText ?? '';
-            if (\(requiresEmpty ? "true" : "false") && before.trim()) return 'occupied';
+            const before = content(editor);
             const text = \(encoded(text));
-            editor.focus();
-            const end = () => {
-                if (editor.tagName === 'TEXTAREA') {
-                    editor.setSelectionRange(editor.value.length, editor.value.length);
-                } else {
-                    const range = document.createRange(); range.selectNodeContents(editor); range.collapse(false);
-                    const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
-                }
-            };
-            end();
+            if (\(requiresEmpty ? "true" : "false") && before.trim() && before !== text) return 'occupied';
+            if (!\(retry ? "true" : "false")) window.__pulsarMessages = new Set(\(messages));
+            window.__pulsarEditor = editor;
+            window.__pulsarPayload = text;
+            \(selectAll)
+            if (!\(requiresEmpty ? "true" : "false")) {
+                if (editor.tagName === 'TEXTAREA') editor.setSelectionRange(editor.value.length, editor.value.length);
+                else window.getSelection().collapseToEnd();
+            }
             document.execCommand('insertText', false, text);
-            const after = editor.value ?? editor.innerText ?? '';
-            end();
-            if (after === text) { window.__pulsarEditor = editor; window.__pulsarMessages = new Set(document.querySelectorAll('[data-testid="user-message"], [data-message-author-role="user"], [data-is-user-message="true"]')); }
+            editor.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
+            const after = content(editor);
             return after.includes(text) ? 'inserted' : after === before ? 'unchanged' : 'partial';
         })()
         """
@@ -47,13 +63,62 @@ enum OrchestratorComposer {
 
     static func confirmation(_ payload: String) -> String {
         """
-        (() => [...document.querySelectorAll('[data-testid="user-message"], [data-message-author-role="user"], [data-is-user-message="true"]')]
-            .some(e => !e.isContentEditable && !e.closest('[contenteditable="true"]')
-                && !window.__pulsarMessages?.has(e)
-                // Sites reflow whitespace when rendering a message, so match the per-send nonce
-                // line and the via marker rather than the exact text.
-                && \(encoded(payload)).split('\\n').filter(l => l.startsWith('[pulsar:') || l.startsWith('(via: one-click accept)'))
-                    .every(l => (e.innerText || '').includes(l.trim()))))()
+        (() => {
+            \(findEditor)
+            if (!editor || (content(editor)).trim()) return false;
+            const payload = \(encoded(payload));
+            const nonce = payload.match(/\\[pulsar:[^\\]]+\\]/)?.[0];
+            const via = payload.includes('one-click remove') ? '(via: one-click remove)' : '(via: one-click accept)';
+            return !!nonce && [...\(messages)].some(e => !e.isContentEditable && !e.closest('[contenteditable="true"]')
+                && !window.__pulsarMessages?.has(e) && (e.innerText || '').includes(nonce) && (e.innerText || '').includes(via));
+        })()
+        """
+    }
+
+    static func holds(_ text: String) -> String {
+        "(() => { \(findEditor) return !!editor && (content(editor)) === \(encoded(text)); })()"
+    }
+
+    static func clear(_ text: String) -> String {
+        """
+        (() => {
+            \(findEditor)
+            if (!editor) return false;
+            // Leave a pre-existing private draft alone; remove any text from our transaction.
+            const value = content(editor);
+            if (!value.trim()) return true;
+            if (!(window.__pulsarPayload === \(encoded(text)) && editor === window.__pulsarEditor) && !value.includes(\(encoded(text)))) return false;
+            \(selectAll)
+            document.execCommand('delete', false, null);
+            if ((content(editor)).trim()) {
+                if (editor.tagName === 'TEXTAREA') {
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor, '');
+                } else window.getSelection().deleteFromDocument();
+            }
+            editor.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'deleteContentBackward', data: null}));
+            return !(content(editor)).trim();
+        })()
+        """
+    }
+
+    static func dispatch(_ text: String) -> String {
+        """
+        (() => {
+            \(findEditor)
+            if (!editor || editor !== window.__pulsarEditor || (content(editor)) !== \(encoded(text))) return 'changed';
+            const composerForm = editor.closest('form');
+            const scope = composerForm || main;
+            const button = composerForm?.querySelector('button[type="submit"]')
+                || [...scope.querySelectorAll('button[aria-label]')].find(b => /send/i.test(b.getAttribute('aria-label') || ''));
+            if (button) {
+                if (button.disabled || button.getAttribute('aria-disabled') === 'true') return 'disabled';
+                button.click();
+            } else {
+                for (const type of ['keydown', 'keypress', 'keyup'])
+                    editor.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', shiftKey: false, bubbles: true, cancelable: true }));
+            }
+            return 'dispatched';
+        })()
         """
     }
 }
@@ -66,7 +131,7 @@ struct AcceptedAction: Sendable {
 }
 
 struct AcceptJournal {
-    enum Kind: String, Codable, CaseIterable { case accept }
+    enum Kind: String, Codable, CaseIterable { case accept, remove }
     enum State: String, Codable { case queued, dispatched, confirmed, unknown, cancelled }
     struct Entry: Codable, Equatable {
         let id: String
@@ -78,6 +143,9 @@ struct AcceptJournal {
         var title: String? = nil
         var state: State
         var kind: Kind = .accept
+        var transportVersion: Int = 2
+        var dismissed: Bool = false
+        var createdAt: Date = Date()
     }
     let url: URL
     static var application: Self {
@@ -93,8 +161,6 @@ struct AcceptJournal {
         guard data.isEmpty || data.last == 10 else { throw CocoaError(.fileReadCorruptFile) }
         var latest: [String: Entry] = [:]
         for line in data.split(separator: 10) {
-            let raw = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any]
-            if raw?["kind"] as? String == "remove" { continue }
             let entry = try JSONDecoder().decode(Entry.self, from: Data(line))
             let hex = CharacterSet(charactersIn: "0123456789abcdef")
             guard !entry.id.isEmpty, !entry.requestID.isEmpty, UUID(uuidString: entry.nonce) != nil,
@@ -138,7 +204,7 @@ struct AcceptJournal {
 // Missing kind means an Accept written by an earlier Pulsar version.
 extension AcceptJournal.Entry {
     private enum CodingKeys: String, CodingKey {
-        case id, requestID, actionHash, nonce, destination, payloadDigest, title, state, kind
+        case id, requestID, actionHash, nonce, destination, payloadDigest, title, state, kind, transportVersion, dismissed, createdAt
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -149,12 +215,19 @@ extension AcceptJournal.Entry {
         destination = try values.decode(String.self, forKey: .destination)
         payloadDigest = try values.decode(String.self, forKey: .payloadDigest)
         title = try values.decodeIfPresent(String.self, forKey: .title)
-        state = try values.decode(AcceptJournal.State.self, forKey: .state)
+        let rawState = try values.decode(String.self, forKey: .state)
+        guard let decodedState = rawState == "notSent" ? .cancelled : AcceptJournal.State(rawValue: rawState) else {
+            throw DecodingError.dataCorruptedError(forKey: .state, in: values, debugDescription: "Unknown send state")
+        }
+        state = decodedState
+        createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date(timeIntervalSince1970: 0)
+        transportVersion = try values.decodeIfPresent(Int.self, forKey: .transportVersion) ?? 1
+        dismissed = try values.decodeIfPresent(Bool.self, forKey: .dismissed) ?? false
         kind = try values.decodeIfPresent(AcceptJournal.Kind.self, forKey: .kind) ?? .accept
     }
 }
 
-/// One native/page transaction shared by Chat, navigation, reload and Accept.
+/// One native/page transaction shared by Chat, navigation, reload, Accept and Remove.
 @MainActor
 final class ComposerCoordinator {
     static let shared = ComposerCoordinator()
@@ -178,7 +251,7 @@ final class OrchestratorSender: ObservableObject {
             case .sent: return "Shown in Orchestrator conversation"
             case .unconfirmed: return "Couldn't confirm — check the Orchestrator"
             case .persistenceFailed: return "Orchestrator journal unavailable — sending locked"
-            case .notAttempted: return "Not sent — check the Orchestrator composer, then retry"
+            case .notAttempted: return "Couldn't confirm — retry available"
             }
         }
     }
@@ -191,13 +264,15 @@ final class OrchestratorSender: ObservableObject {
     private var pending: [String: Task<Void, Never>] = [:]
     private var taskNonces: [String: String] = [:]
     private let journal: AcceptJournal
+    let activity: ActionActivity
     private let delay: (Duration) async throws -> Void
     private let deliver: ((SessionContext, String) async -> Bool)?
 
     init(journal: AcceptJournal = .application,
          delay: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-         deliver: ((SessionContext, String) async -> Bool)? = nil) {
+         deliver: ((SessionContext, String) async -> Bool)? = nil, activity: ActionActivity? = nil) {
         self.journal = journal; self.delay = delay; self.deliver = deliver
+        self.activity = activity ?? (journal.url == AcceptJournal.application.url ? .shared : ActionActivity(url: journal.url.appendingPathExtension("activity.json")))
         restore()
     }
     func restore() {
@@ -205,14 +280,22 @@ final class OrchestratorSender: ObservableObject {
         do {
             var restored = try journal.read()
             for index in restored.indices {
+                let previous = restored[index]
+                if restored[index].transportVersion < 2 && [.unknown, .dispatched, .cancelled].contains(restored[index].state) {
+                    restored[index].dismissed = true
+                }
                 if restored[index].state == .dispatched || restored[index].state == .queued {
                     restored[index].state = restored[index].state == .dispatched ? .unknown : .cancelled
-                    try journal.append(restored[index])
                 }
+                if restored[index] != previous { try journal.append(restored[index]) }
             }
             entries = Dictionary(uniqueKeysWithValues: restored.map { ($0.id, $0) })
             phases = [:]; accepted = []
             for entry in restored {
+                activity.restore(id: entry.id, kind: entry.kind == .accept ? "Accept" : "Remove", title: entry.title ?? "Proposal",
+                    outcome: entry.state == .confirmed ? Phase.sent.notice : entry.state == .cancelled ? "Dismissed" : Phase.unconfirmed.notice,
+                    time: entry.createdAt, retry: entry.kind == .accept && entry.state == .unknown ? { [weak self] in self?.checkConversation(entry.requestID) } : nil)
+                guard entry.kind == .accept else { continue } // Legacy Remove records are history only.
                 switch entry.state {
                 case .confirmed: accepted.insert(entry.requestID); phases[entry.requestID] = .sent
                 case .unknown, .dispatched: phases[entry.requestID] = .unconfirmed
@@ -225,7 +308,9 @@ final class OrchestratorSender: ObservableObject {
                 accepted.formUnion(try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: legacy)))
             }
             journalError = nil
-        } catch { journalError = "Couldn't read or save the Orchestrator journal. Repair the journal and choose Retry journal; uncertain sends remain locked." }
+        } catch {
+            activity.record(id: "journal-error", kind: "Accept", title: "Orchestrator journal", outcome: "Journal unavailable", showToast: false, retry: { [weak self] in self?.restore() })
+            journalError = "Couldn't read or save the Orchestrator journal. Repair the journal and choose Retry journal; uncertain sends remain locked." }
     }
     func canAccept(_ id: String) -> Bool {
         journalError == nil && !accepted.contains(id) && (phases[id] == nil || phases[id] == .notAttempted)
@@ -235,7 +320,7 @@ final class OrchestratorSender: ObservableObject {
         catch { journalError = "Couldn't save Orchestrator journal. No further sends are allowed until it is repaired."; throw error }
     }
 
-    /// Only explicit Accept activations can queue a submission.
+    /// Only explicit Accept activations can queue an Accept submission.
     func accept(_ action: AcceptedAction) {
         guard !action.context.suggestedReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         enqueue(action.context, itemID: action.requestID, hash: action.hash)
@@ -248,13 +333,20 @@ final class OrchestratorSender: ObservableObject {
         let destination = deliver == nil ? ChiefOfStaffWebModel.shared.sessionURL : URL(string: "https://claude.ai/code/session_fixture")!
         guard ChiefOfStaffWebModel.isClaude(destination), destination.path.hasPrefix("/code/") else {
             phases[itemID] = .notAttempted
+            activity.record(kind: "Accept", title: context.title, outcome: Phase.notAttempted.notice, retry: { [weak self] in self?.accept(AcceptedAction(requestID: itemID, context: context)) })
             return false
         }
         let nonce = UUID().uuidString.lowercased()
         var entry = AcceptJournal.Entry(id: UUID().uuidString, requestID: itemID, actionHash: hash,
             nonce: nonce, destination: destination.absoluteString, payloadDigest: AcceptJournal.digest(Self.acceptedText(context, nonce: nonce)), title: context.title, state: .queued)
-        do { try persist(entry) } catch { phases[itemID] = .persistenceFailed; return false }
+        do { try persist(entry) } catch {
+            phases[itemID] = .persistenceFailed
+            activity.record(kind: "Accept", title: context.title, outcome: Phase.persistenceFailed.notice, retry: { [weak self] in self?.restore() })
+            return false
+        }
         phases[itemID] = .undoable
+        activity.record(id: entry.id, kind: "Accept", title: context.title, outcome: Phase.undoable.notice,
+                        undo: { [weak self] in self?.undo(itemID) })
         taskNonces[itemID] = nonce
         pending[itemID] = Task { [weak self] in
             guard let self else { return }
@@ -269,8 +361,9 @@ final class OrchestratorSender: ObservableObject {
             let boundary: (String) throws -> Void = { destination in
                 guard !Task.isCancelled, self.phases[itemID] == .undoable, destination == entry.destination else { throw CancellationError() }
                 entry.state = .dispatched
-                try self.persist(entry) // durable intent BEFORE the only Enter dispatch
+                try self.persist(entry) // durable intent before page submission
                 self.phases[itemID] = .sending
+                self.activity.expireUndo(entry.id)
             }
             let outcome: Delivery
             if let deliver = self.deliver {
@@ -282,6 +375,7 @@ final class OrchestratorSender: ObservableObject {
             entry.state = outcome == .confirmed ? .confirmed : outcome == .unknown ? .unknown : .cancelled
             do { try self.persist(entry) } catch {
                 self.phases[itemID] = entry.state == .cancelled ? .persistenceFailed : .unconfirmed
+                self.activity.record(id: entry.id, kind: "Accept", title: context.title, outcome: self.phases[itemID]!.notice, retry: { [weak self] in self?.restore() })
                 return
             }
             switch outcome {
@@ -289,6 +383,10 @@ final class OrchestratorSender: ObservableObject {
             case .unknown: self.phases[itemID] = .unconfirmed
             case .notAttempted: self.phases[itemID] = .notAttempted
             }
+            let retry: (() -> Void)? = outcome == .confirmed ? nil : outcome == .unknown
+                ? { [weak self] in self?.checkConversation(itemID) }
+                : { [weak self] in self?.accept(AcceptedAction(requestID: itemID, context: context)) }
+            self.activity.record(id: entry.id, kind: "Accept", title: context.title, outcome: self.phases[itemID]!.notice, retry: retry)
         }
         return true
     }
@@ -298,13 +396,24 @@ final class OrchestratorSender: ObservableObject {
         taskNonces[id] = nil
         guard var entry = entries.values.first(where: { $0.requestID == id && $0.state == .queued }) else { return }
         entry.state = .cancelled
-        do { try persist(entry); phases[id] = nil } catch { phases[id] = .persistenceFailed }
+        do {
+            try persist(entry); phases[id] = nil
+            activity.record(id: entry.id, kind: "Accept", title: entry.title ?? "Proposal", outcome: "Undone")
+        } catch {
+            phases[id] = .persistenceFailed
+            activity.record(id: entry.id, kind: "Accept", title: entry.title ?? "Proposal", outcome: Phase.persistenceFailed.notice, retry: { [weak self] in self?.restore() })
+        }
     }
-    func label(for id: String) -> String { entries.values.first { $0.requestID == id }?.title ?? "Proposal" }
     func checkConversation(_ id: String) {
         guard let entry = entries.values.first(where: { $0.requestID == id && $0.state == .unknown }),
               let url = URL(string: entry.destination), ChiefOfStaffWebModel.isClaude(url), url.path.hasPrefix("/code/") else { return }
         Task {
+            defer {
+                if self.phases[id] != .sent {
+                    self.activity.record(id: entry.id, kind: "Accept", title: entry.title ?? "Proposal", outcome: Phase.unconfirmed.notice,
+                                         retry: { [weak self] in self?.checkConversation(id) })
+                }
+            }
             do { try await ComposerCoordinator.shared.acquire() } catch { return }
             defer { ComposerCoordinator.shared.release() }
             guard let webView = await ChiefOfStaffWebModel.shared.conversationWebView(at: url) else { return }
@@ -315,9 +424,12 @@ final class OrchestratorSender: ObservableObject {
                     .map(e => (e.innerText || '').replace(/\\r\\n/g, '\\n')))()
                 """) as? [String]
             guard webView.url == url, ChiefOfStaffWebModel.shared.documentGeneration == generation,
-                  values?.contains(where: { AcceptJournal.digest($0) == entry.payloadDigest }) == true else { return }
+                  values?.contains(where: { $0.contains("[pulsar:\(entry.nonce)]") && $0.contains("(via: one-click accept)") }) == true else { return }
             var confirmed = entry; confirmed.state = .confirmed
-            do { try self.persist(confirmed); self.accepted.insert(id); self.phases[id] = .sent } catch { self.phases[id] = .unconfirmed }
+            do {
+                try self.persist(confirmed); self.accepted.insert(id); self.phases[id] = .sent
+                self.activity.record(id: entry.id, kind: "Accept", title: entry.title ?? "Proposal", outcome: Phase.sent.notice)
+            } catch { self.phases[id] = .unconfirmed }
         }
     }
     func cancelQueued() { for id in Array(phases.keys) where phases[id] == .undoable { undo(id) } }
@@ -327,14 +439,48 @@ final class OrchestratorSender: ObservableObject {
     }
     static func sendAccepted(_ context: SessionContext, nonce: String, destination expectedDestination: URL,
                              beforeDispatch: (String) throws -> Void) async -> Delivery {
-        guard let webView = await ChiefOfStaffWebModel.shared.acceptedWebView(expectedURL: expectedDestination) else { return .notAttempted }
+        await send(text: acceptedText(context, nonce: nonce), kind: "accept", destination: expectedDestination, beforeDispatch: beforeDispatch)
+    }
+
+    static func removedText(_ requests: [MarkDoneQueue.Request], nonce: String) -> String {
+        requests.map { request in
+            let title = request.title.components(separatedBy: .newlines).joined(separator: " ")
+            return "Remove: mark \(title) (\(request.sessionId)) done in the sidebar. Don't archive or delete. (via: one-click remove) [pulsar:\(nonce)]"
+        }.joined(separator: "\n")
+    }
+
+    /// Called once per committed Undo group, after local removal has already succeeded.
+    static func sendRemoved(_ requests: [MarkDoneQueue.Request]) async -> Delivery {
+        guard !requests.isEmpty else { return .notAttempted }
+        do { try await ComposerCoordinator.shared.acquire() } catch { return .notAttempted }
+        defer { ComposerCoordinator.shared.release() }
+        let destination = ChiefOfStaffWebModel.shared.sessionURL
+        let nonce = UUID().uuidString.lowercased()
+        return await send(text: removedText(requests, nonce: nonce), kind: "remove", destination: destination, beforeDispatch: { _ in })
+    }
+
+    private static func send(text: String, kind: String, destination expectedDestination: URL,
+                             beforeDispatch: (String) throws -> Void) async -> Delivery {
+        guard let webView = await ChiefOfStaffWebModel.shared.acceptedWebView(expectedURL: expectedDestination) else {
+            log(kind, "page", false); return .notAttempted
+        }
+        log(kind, "page", true)
         let destination = webView.url
         let generation = ChiefOfStaffWebModel.shared.documentGeneration
-        return await performSubmission(context, nonce: nonce, evaluate: { script in
+        let outcome = await performSubmission(text: text, kind: kind, evaluate: { script in
             guard webView.url == destination, !webView.isLoading,
                   ChiefOfStaffWebModel.shared.documentGeneration == generation else { throw PageChanged.destination }
             return try await webView.evaluateJavaScript(script) ?? NSNull()
         }, beforeDispatch: { try beforeDispatch(destination?.absoluteString ?? "") })
+        if outcome != .confirmed {
+            // A same-URL SPA rerender can invalidate the guarded transaction. Cleanup still runs
+            // against that conversation and only removes the payload owned by this transaction.
+            if webView.url == destination {
+                let cleared = (try? await webView.evaluateJavaScript(OrchestratorComposer.clear(text))) as? Bool == true
+                log(kind, "cleanup", cleared)
+            }
+        }
+        return outcome
     }
     private enum PageChanged: Error { case destination }
 
@@ -349,73 +495,67 @@ final class OrchestratorSender: ObservableObject {
                            beforeDispatch: () throws -> Void,
                            pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) },
                            now: () -> Date = Date.init) async -> Delivery {
-        let text = acceptedText(context, nonce: nonce)
-        var possibleDispatch = false
-        do {
-            let inserted = try await evaluate(OrchestratorComposer.insertion(text, requiresEmpty: true)) as? String
-            guard inserted == "inserted" else { return .notAttempted }
-            try beforeDispatch()
-            possibleDispatch = true
-            let dispatched = try await evaluate("""
-                (() => {
-                    \(OrchestratorComposer.findEditor)
-                    const normalize = s => s.replace(/\\r\\n/g, '\\n');
-                    if (!editor || editor !== window.__pulsarEditor || normalize(editor.value ?? editor.innerText ?? '') !== normalize(\(OrchestratorComposer.encoded(text)))) return false;
-                    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', shiftKey: false, bubbles: true, cancelable: true }));
-                    return true;
-                })()
-                """) as? Bool
-            guard dispatched == true else { return .notAttempted }
-            let deadline = now().addingTimeInterval(10)
-            while now() < deadline {
-                if try await evaluate(OrchestratorComposer.confirmation(text)) as? Bool == true { return .confirmed }
-                try await pause()
-            }
-        } catch { return error is PageChanged ? .notAttempted : possibleDispatch ? .unknown : .notAttempted }
-        return .unknown
+        await performSubmission(text: acceptedText(context, nonce: nonce), kind: "accept", evaluate: evaluate,
+                                beforeDispatch: beforeDispatch, pause: pause, now: now)
     }
-}
 
-/// Root-level lifetime: scrolling, switching areas and card removal cannot hide Undo.
-struct AcceptStatusBanner: View {
-    @ObservedObject var store: AgentMapStore
-    @ObservedObject private var sender = OrchestratorSender.shared
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let error = sender.journalError {
-                HStack { Text(error); Button("Retry journal") { sender.restore() } }
-            }
-            // Only the newest action that can still be undone; outcomes and old failures stay in
-            // the journal, never stacked in the window.
-            ForEach(sender.phases.filter { $0.value == .undoable }.keys.sorted().suffix(1), id: \.self) { id in
-                if let phase = sender.phases[id], phase != .sent {
-                    HStack {
-                        Text(sender.label(for: id) + " · " + phase.notice).lineLimit(2)
-                        Spacer()
-                        if phase == .undoable {
-                            Button("Undo") { sender.undo(id) }
-                                .accessibilityLabel("Undo queued Accept for \(id)")
-                        } else {
-                            Button("Open Orchestrator") {
-                                NotificationCenter.default.post(name: SessionLink.showOrchestrator, object: nil)
-                                if let entry = sender.entries.values.first(where: { $0.requestID == id }),
-                                   let url = URL(string: entry.destination), ChiefOfStaffWebModel.isClaude(url) { ChiefOfStaffWebModel.shared.openSession(url) }
-                            }
-                            if phase == .unconfirmed { Button("Check conversation") { sender.checkConversation(id) } }
-                        }
-                    }
+    static func log(_ kind: String, _ step: String, _ ok: Bool) {
+        NSLog("[Pulsar] send %@ step %@ %@", kind, step, ok ? "ok" : "fail")
+    }
+
+    static func performSubmission(text: String, kind: String,
+                           evaluate: (String) async throws -> Any,
+                           beforeDispatch: () throws -> Void,
+                           pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(100)) },
+                           now: () -> Date = Date.init) async -> Delivery {
+        var possibleDispatch = false
+        var ownsInsertion = false
+        var outcome: Delivery = .notAttempted
+        do {
+            for attempt in 0...1 {
+                ownsInsertion = true
+                let inserted = try await evaluate(OrchestratorComposer.insertion(text, requiresEmpty: true, retry: attempt > 0)) as? String
+                log(kind, attempt == 0 ? "insert" : "retry-insert", inserted == "inserted")
+                ownsInsertion = inserted != "missing" && inserted != "occupied"
+                guard inserted == "inserted" else { break }
+                if attempt == 0 {
+                    try beforeDispatch()
+                    log(kind, "intent", true)
                 }
+                let enabledDeadline = now().addingTimeInterval(1.5)
+                var dispatch: String?
+                repeat {
+                    // Intent is durable before evaluating any script that can click Send.
+                    possibleDispatch = true
+                    dispatch = try await evaluate(OrchestratorComposer.dispatch(text)) as? String
+                    if dispatch != "disabled" { break }
+                    try await pause()
+                } while now() < enabledDeadline
+                log(kind, "dispatch", dispatch == "dispatched")
+                guard dispatch == "dispatched" else { break }
+                outcome = .unknown
+                let deadline = now().addingTimeInterval(2)
+                repeat {
+                    if try await evaluate(OrchestratorComposer.confirmation(text)) as? Bool == true {
+                        log(kind, "confirm", true)
+                        return .confirmed
+                    }
+                    try await pause()
+                } while now() < deadline
+                log(kind, "confirm", false)
+                // Retry only when the original payload is still present, never after it cleared.
+                let retained = try await evaluate(OrchestratorComposer.holds(text)) as? Bool == true
+                log(kind, "retained", retained)
+                if !retained { break }
             }
+        } catch {
+            log(kind, "transaction", false)
+            outcome = possibleDispatch ? .unknown : .notAttempted
         }
-        .pulsarText(.label).padding(.horizontal, 16)
-        .padding(.vertical, sender.phases.values.contains(.undoable) || sender.journalError != nil ? 10 : 0)
-        .background(sender.phases.values.contains(.undoable) || sender.journalError != nil ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium))
-        .frame(maxWidth: 420, alignment: .trailing)
-        .accessibilityElement(children: .contain)
-        .background {
-            Button("Undo queued actions") {
-                store.undoQueuedActions()
-            }.keyboardShortcut("z", modifiers: [.command, .shift]).hidden()
+        if ownsInsertion {
+            let cleared = (try? await evaluate(OrchestratorComposer.clear(text))) as? Bool == true
+            log(kind, "clear", cleared)
         }
+        return outcome
     }
 }

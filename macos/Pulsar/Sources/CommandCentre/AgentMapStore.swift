@@ -659,6 +659,9 @@ final class AgentMapStore: ObservableObject {
     private let clearedURL: URL
     private let markDoneURL: URL
     private let removalDelay: (Duration) async throws -> Void
+    private let removalDeliver: ([MarkDoneQueue.Request]) async -> OrchestratorSender.Delivery
+    private let activity: ActionActivity
+    private var removalActivityID = UUID().uuidString
     private var removalTask: Task<Void, Never>?
     private var removalGeneration = UUID()
     private struct Removal {
@@ -670,10 +673,14 @@ final class AgentMapStore: ObservableObject {
     private var removalGroup: [Removal] = []
 
     init(clearedURL: URL = TuckAway.url, markDoneURL: URL = MarkDoneQueue.url,
-         removalDelay: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+         removalDelay: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         removalDeliver: @escaping ([MarkDoneQueue.Request]) async -> OrchestratorSender.Delivery = { await OrchestratorSender.sendRemoved($0) },
+         activity: ActionActivity? = nil) {
         self.clearedURL = clearedURL
         self.markDoneURL = markDoneURL
         self.removalDelay = removalDelay
+        self.removalDeliver = removalDeliver
+        self.activity = activity ?? (clearedURL == TuckAway.url ? .shared : ActionActivity(url: clearedURL.appendingPathExtension("activity.json")))
         loadTucked()
     }
 
@@ -703,10 +710,16 @@ final class AgentMapStore: ObservableObject {
             records[run.id] = TuckAway.Record(clearedAt: now, rule: "removed", by: "user",
                 activityAtClear: run.activity, keep: false, scheduledTaskId: routine)
         }
-        guard persist(records) else { return }
+        guard persist(records) else {
+            activity.record(kind: "Remove", title: node.title, outcome: tuckError ?? "Couldn't save removal")
+            return
+        }
+        if removalGroup.isEmpty { removalActivityID = UUID().uuidString }
         removalGroup.append(Removal(previous: previous, ids: ids, routine: routine,
             request: routine == nil ? MarkDoneQueue.Request(sessionId: id, title: node.title, requestedAt: now) : nil))
         removalCount = removalGroup.count
+        activity.record(id: removalActivityID, kind: "Remove", title: node.title,
+                        outcome: "\(removalCount) removed", undo: { [weak self] in self?.undoRemovals() })
         removalTask?.cancel()
         let generation = UUID()
         removalGeneration = generation
@@ -718,8 +731,29 @@ final class AgentMapStore: ObservableObject {
             self.removalCount = 0
             self.removalTask = nil
             let url = self.markDoneURL
-            // Best effort, independent of the composer and of the UI lifetime.
-            Task.detached(priority: .utility) { try? MarkDoneQueue.append(requests, to: url) }
+            let activity = self.activity
+            let activityID = self.removalActivityID
+            let title = requests.count == 1 ? requests[0].title : "\(requests.count) sessions"
+            activity.expireUndo(activityID)
+            guard !requests.isEmpty else {
+                activity.record(id: activityID, kind: "Remove", title: "Scheduled runs", outcome: "Removed locally")
+                return
+            }
+            let deliver = self.removalDeliver
+            // Independent task: a later Remove/Undo group cannot cancel a committed batch.
+            Task {
+                let delivery = await deliver(requests)
+                if delivery == .confirmed {
+                    activity.record(id: activityID, kind: "Remove", title: title, outcome: "Marked done request sent")
+                } else {
+                    let queued = await Task.detached(priority: .utility) {
+                        do { try MarkDoneQueue.append(requests, to: url); return true }
+                        catch { return false }
+                    }.value
+                    OrchestratorSender.log("remove", "fallback", queued)
+                    activity.recordFallback(id: activityID, title: title, requests: requests, queue: url, saved: queued)
+                }
+            }
         }
     }
 
@@ -735,6 +769,7 @@ final class AgentMapStore: ObservableObject {
         removalGeneration = UUID()
         removalGroup = []
         removalCount = 0
+        activity.record(id: removalActivityID, kind: "Remove", title: "Workload", outcome: "Undone")
     }
 
     func undoQueuedActions() {
@@ -805,7 +840,10 @@ final class AgentMapStore: ObservableObject {
     private func cancelRemoval(containing id: String, routine: String? = nil) {
         removalGroup.removeAll { $0.ids.contains(id) || (routine != nil && $0.routine == routine) }
         removalCount = removalGroup.count
-        if removalGroup.isEmpty { removalTask?.cancel(); removalTask = nil }
+        if removalGroup.isEmpty {
+            removalTask?.cancel(); removalTask = nil
+            activity.record(id: removalActivityID, kind: "Remove", title: "Workload", outcome: "Removal cleared · session active again")
+        }
     }
 
     private func updateTucked(_ snap: AgentMapSnapshot) {

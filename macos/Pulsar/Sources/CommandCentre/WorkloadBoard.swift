@@ -331,27 +331,8 @@ private struct WorkloadActions: View {
     let item: WorkloadCardItem
     var showsAccept = true
     @ObservedObject private var sender = OrchestratorSender.shared
-    @ObservedObject private var panel = ChiefOfStaffWebModel.shared
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
-            if let phase = sender.phases[item.id] {
-                VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
-                    Text(phase.notice).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
-                    if phase == .undoable {
-                        Button("Undo") { sender.undo(item.id) }.buttonStyle(SecondaryButtonStyle())
-                    }
-                    if phase == .unconfirmed {
-                        Button("Open the Orchestrator") {
-                            NotificationCenter.default.post(name: SessionLink.showOrchestrator, object: nil)
-                        }.buttonStyle(SecondaryButtonStyle())
-                    }
-                }.accessibilityAddTraits(.updatesFrequently)
-            } else if sender.accepted.contains(item.id) {
-                Text("Accepted").pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
-            }
-            if panel.contextSessionId == item.node.id, let notice = panel.pasteNotice {
-                Text(notice).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
-            }
             HStack(spacing: DesignTokens.Space.sm) {
                 Button("Chat") { SessionLink.chat(item.context) }.buttonStyle(SecondaryButtonStyle()).accessibilityLabel("Reply in chat about " + item.node.title)
                 if showsAccept, let action = item.action {
@@ -461,23 +442,5 @@ private struct CardFocus: ViewModifier {
     let id: String
     @ViewBuilder func body(content: Content) -> some View {
         if let binding { content.focused(binding, equals: id) } else { content }
-    }
-}
-
-/// Occupies layout space below the content, away from the header and speaking strip.
-struct RemovalStatusBanner: View {
-    @ObservedObject var store: AgentMapStore
-    var body: some View {
-        if store.removalCount > 0 {
-            HStack(spacing: 4) {
-                Text("\(store.removalCount) removed ·")
-                Button("Undo") { store.undoRemovals() }.buttonStyle(.plain).underline()
-            }
-            .pulsarText(.label)
-            .padding(12)
-            .frame(maxWidth: .infinity)
-            .background(DesignTokens.raised)
-            .accessibilityElement(children: .contain)
-        }
     }
 }

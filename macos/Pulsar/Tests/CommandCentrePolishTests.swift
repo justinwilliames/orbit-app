@@ -363,11 +363,11 @@ final class RedesignFoundationTests: XCTestCase {
         var polls = 0
         let confirmed = await OrchestratorSender.submitOnce(node("first").context, nonce: "abcd1234", evaluate: { script in
             scripts.append(script)
-            if script.contains("execCommand") { return "inserted" }
-            if script.contains("new KeyboardEvent") { return true }
+            if script.contains("execCommand('insertText'") { return "inserted" }
+            if script.contains("new KeyboardEvent") { return "dispatched" }
             polls += 1
             XCTAssertTrue(script.contains("[data-testid=\"user-message\"]"))
-            XCTAssertTrue(script.contains("(via: one-click accept) [pulsar:abcd1234]"))
+            XCTAssertTrue(script.contains("[pulsar:abcd1234]"))
             return polls == 2
         }, pause: {})
         XCTAssertTrue(confirmed)
@@ -377,22 +377,23 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertTrue(scripts[0].contains("execCommand('insertText', false, text)"))
     }
 
-    func testTimeoutAndMissingComposerNeverResubmit() async {
+    func testTimeoutAndMissingComposerLeaveNoInsertedText() async {
         for insertion in ["inserted", "missing", "occupied", "partial"] {
             var dispatches = 0
             var clock = Date(timeIntervalSince1970: 0)
             let confirmed = await OrchestratorSender.submitOnce(node("first").context, nonce: "abcd1234", evaluate: { script in
-                if script.contains("execCommand") { return insertion }
-                if script.contains("new KeyboardEvent") { dispatches += 1; return true }
+                if script.contains("execCommand('insertText'") { return insertion }
+                if script.contains("execCommand('delete'") { return true }
+                if script.contains("new KeyboardEvent") { dispatches += 1; return "dispatched" }
                 return false
             }, pause: { clock += 1 }, now: { clock })
             XCTAssertFalse(confirmed)
             XCTAssertEqual(dispatches, insertion == "inserted" ? 1 : 0)
-            XCTAssertEqual(clock.timeIntervalSince1970, insertion == "inserted" ? 10 : 0)
+            XCTAssertEqual(clock.timeIntervalSince1970, insertion == "inserted" ? 2 : 0)
         }
     }
 
-    func testSubmissionExistsOnlyForExplicitAccept() throws {
+    func testSubmissionExistsOnlyForExplicitAcceptAndCommittedRemove() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         let submit = try NSRegularExpression(pattern: #"\.\s*(?:requestSubmit|submit|dispatchEvent)\s*\(|new\s+KeyboardEvent\s*\(|(?:key|code)\s*:\s*['\"](?:Enter|NumpadEnter)['\"]|keyCode\s*[:=]\s*(?:13|36)\b"#)
@@ -401,18 +402,22 @@ final class RedesignFoundationTests: XCTestCase {
             let source = try String(contentsOf: file, encoding: .utf8)
             if file.lastPathComponent != "OrchestratorSender.swift" {
                 XCTAssertFalse(source.contains("sendAccepted(") || source.contains("submitOnce(") || source.contains("performSubmission("), file.lastPathComponent)
+                if file.lastPathComponent != "AgentMapStore.swift" { XCTAssertFalse(source.contains("sendRemoved("), file.lastPathComponent) }
             }
             if submit.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)) != nil { submissionFiles.insert(file.lastPathComponent) }
         }
         XCTAssertEqual(submissionFiles, ["OrchestratorSender.swift"])
         let sender = try String(contentsOf: sources.appendingPathComponent("CommandCentre/OrchestratorSender.swift"), encoding: .utf8)
         XCTAssertEqual(sender.components(separatedBy: "new KeyboardEvent(").count - 1, 1)
-        XCTAssertEqual(sender.components(separatedBy: ".dispatchEvent(").count - 1, 1)
-        XCTAssertEqual(AcceptJournal.Kind.allCases, [.accept])
+        XCTAssertEqual(sender.components(separatedBy: ".click()").count - 1, 1)
+        XCTAssertEqual(AcceptJournal.Kind.allCases, [.accept, .remove])
         XCTAssertEqual(sender.components(separatedBy: "enqueue(").count - 1, 2) // Accept plus the private implementation
         XCTAssertTrue(sender.contains("enqueue(action.context, itemID: action.requestID, hash: action.hash)"))
         XCTAssertEqual(sender.components(separatedBy: "Self.sendAccepted(").count - 1, 1)
-        XCTAssertEqual(sender.components(separatedBy: "await performSubmission(").count - 1, 2)
+        XCTAssertEqual(sender.components(separatedBy: "await performSubmission(").count - 1, 3)
+        XCTAssertEqual(sender.components(separatedBy: "await send(text:").count - 1, 2)
+        XCTAssertTrue(sender.contains("static func sendRemoved("))
+        XCTAssertTrue(sender.contains("kind: \"remove\""))
         let chat = try String(contentsOf: sources.appendingPathComponent("CommandCentre/ChiefOfStaffPanel.swift"), encoding: .utf8)
         XCTAssertTrue(chat.contains("OrchestratorComposer.insertion(context)"))
         XCTAssertFalse(chat.contains("sendAccepted("))
@@ -427,46 +432,116 @@ final class OrchestratorPageInputTests: XCTestCase {
         }
     }
 
-    /// A local page exercises WebKit's actual input and keyboard paths; never contacts claude.ai.
-    func testChatInsertsWithoutSendingAndAcceptSendsOnceOffscreen() async throws {
+    /// WebKit's actual contenteditable/input path, in a mounted non-key off-screen window.
+    func testChatInsertsAndAcceptAndRemoveEachSendOnceOffscreen() async throws {
         try requireWebKitHelpers()
-        for editor in ["<div contenteditable='true' role='textbox'></div>", "<textarea></textarea>"] {
-            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400),
-                                    configuration: {
-                let config = WKWebViewConfiguration(); config.websiteDataStore = .nonPersistent(); return config
-            }())
-            webView.loadHTMLString("""
-                <!doctype html><html><body>\(editor)
-                <script>
-                window.sends = 0;
-                const e = document.querySelector('[contenteditable], textarea');
-                e.addEventListener('keydown', event => {
-                    if (event.key === 'Enter' && !event.shiftKey) {
-                        event.preventDefault(); window.sends++;
-                        const message = document.createElement('div');
-                        message.dataset.testid = 'user-message';
-                        message.textContent = e.value ?? e.innerText;
-                        document.body.appendChild(message);
-                        if (e.tagName === 'TEXTAREA') e.value = ''; else e.textContent = '';
-                    }
-                });
-                </script></body></html>
-                """, baseURL: nil)
-            let deadline = Date().addingTimeInterval(5)
-            while webView.isLoading && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
-            let context = SessionContext(id: "local_fixture", title: "Fixture", ask: "A full ask\nwith a second line", suggestedReply: "Do the proposed action")
-            let chat = try await webView.evaluateJavaScript(OrchestratorComposer.insertion(context.block())) as? String
-            XCTAssertEqual(chat, "inserted")
-            let chatSends = try await webView.evaluateJavaScript("window.sends") as? Int
-            XCTAssertEqual(chatSends, 0)
-            let focused = try await webView.evaluateJavaScript("document.activeElement.matches('[contenteditable], textarea')") as? Bool
-            XCTAssertEqual(focused, true)
-            _ = try await webView.evaluateJavaScript("(() => { const e = document.activeElement; if(e.tagName === 'TEXTAREA') e.value = ''; else e.textContent = ''; })()")
-            let sent = await OrchestratorSender.submitOnce(context, nonce: "fixture1", evaluate: { try await webView.evaluateJavaScript($0) ?? NSNull() })
-            XCTAssertTrue(sent)
-            let sends = try await webView.evaluateJavaScript("window.sends") as? Int
-            XCTAssertEqual(sends, 1)
+        for editor in ["<div class='ProseMirror' contenteditable='true' role='textbox'></div>", "<textarea></textarea>"] {
+            for kind in ["accept", "remove"] {
+                let webView = try await fixture(editor: editor)
+                let context = SessionContext(id: "local_fixture", title: "Fixture", ask: "A full ask\nwith a second line", suggestedReply: "Do the proposed action")
+                let chat = try await webView.evaluateJavaScript(OrchestratorComposer.insertion(context.block())) as? String
+                XCTAssertEqual(chat, "inserted")
+                let chatSends = try await webView.evaluateJavaScript("window.sends") as? Int
+                XCTAssertEqual(chatSends, 0)
+                _ = try await webView.evaluateJavaScript(OrchestratorComposer.clear(context.block()))
+                let text = kind == "accept" ? OrchestratorSender.acceptedText(context, nonce: "fixture1")
+                    : OrchestratorSender.removedText([.init(sessionId: context.id, title: context.title, requestedAt: 0)], nonce: "fixture1")
+                let result = await OrchestratorSender.performSubmission(text: text, kind: kind,
+                    evaluate: { try await webView.evaluateJavaScript($0) ?? NSNull() }, beforeDispatch: {})
+                XCTAssertEqual(result, .confirmed)
+                let sends = try await webView.evaluateJavaScript("window.sends") as? Int
+                let empty = try await webView.evaluateJavaScript("!(e.value ?? e.innerText).trim()") as? Bool
+                let readback = try await webView.evaluateJavaScript(OrchestratorComposer.confirmation(text)) as? Bool
+                XCTAssertEqual(sends, 1)
+                XCTAssertEqual(empty, true)
+                XCTAssertEqual(readback, true)
+                XCTAssertFalse(fixtureWindow?.isKeyWindow ?? true)
+            }
         }
+    }
+
+    private var fixtureWindow: NSWindow?
+    private func fixture(editor: String = "<div class='ProseMirror' contenteditable='true' role='textbox'></div>", mode: String = "success") async throws -> WKWebView {
+        let config = WKWebViewConfiguration(); config.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: config)
+        fixtureWindow = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        fixtureWindow?.contentView = webView
+        webView.loadHTMLString("""
+            <!doctype html><html><body><main><form>\(editor)<button type="submit" disabled>Send</button></form></main>
+            <script>
+            window.sends = 0; window.clicks = 0; window.inputs = 0;
+            const e = document.querySelector('[contenteditable], textarea');
+            const button = document.querySelector('button');
+            e.addEventListener('input', () => {
+                window.inputs++;
+                setTimeout(() => { button.disabled = \(mode == "disabled" ? "true" : "false"); }, 150);
+            });
+            document.querySelector('form').addEventListener('submit', event => {
+                event.preventDefault(); window.clicks++;
+                if ('\(mode)' === 'retained' || ('\(mode)' === 'retry' && window.clicks === 1)) return;
+                window.sends++;
+                if ('\(mode)' !== 'no-readback') {
+                    const message = document.createElement('div');
+                    message.dataset.testid = 'user-message'; message.textContent = e.value ?? e.innerText;
+                    document.body.appendChild(message);
+                }
+                if (e.tagName === 'TEXTAREA') e.value = ''; else e.textContent = '';
+            });
+            </script></body></html>
+            """, baseURL: nil)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if !webView.isLoading, (try? await webView.evaluateJavaScript("typeof e !== 'undefined'")) as? Bool == true { return webView }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Fixture failed to load")
+        return webView
+    }
+
+    func testRetainedComposerRetriesOnceAndClearsOnFailure() async throws {
+        try requireWebKitHelpers()
+        for kind in ["accept", "remove"] {
+            for mode in ["retained", "disabled", "no-readback", "retry"] {
+                let webView = try await fixture(mode: mode)
+                let text = "Fixture (via: one-click \(kind)) [pulsar:fixture-\(mode)]"
+                let result = await OrchestratorSender.performSubmission(text: text, kind: kind,
+                    evaluate: { try await webView.evaluateJavaScript($0) ?? NSNull() }, beforeDispatch: {})
+                XCTAssertEqual(result, mode == "retry" ? .confirmed : mode == "disabled" ? .notAttempted : .unknown)
+                let empty = try await webView.evaluateJavaScript("!(e.value ?? e.innerText).trim()") as? Bool
+                let clicks = try await webView.evaluateJavaScript("window.clicks") as? Int
+                XCTAssertEqual(empty, true)
+                XCTAssertEqual(clicks, mode == "disabled" ? 0 : mode == "no-readback" ? 1 : 2)
+            }
+        }
+    }
+
+    func testRemoveWebKitFailureClearsComposerAndUsesQueueFallback() async throws {
+        try requireWebKitHelpers()
+        let webView = try await fixture(mode: "retained")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = root.appendingPathComponent("queue.json")
+        let activity = ActionActivity(url: root.appendingPathComponent("activity.json"))
+        var deliveries = 0
+        let store = AgentMapStore(clearedURL: root.appendingPathComponent("cleared.json"), markDoneURL: queue,
+            removalDelay: { _ in }, removalDeliver: { requests in
+                deliveries += 1
+                return await OrchestratorSender.performSubmission(text: OrchestratorSender.removedText(requests, nonce: "failure"), kind: "remove",
+                    evaluate: { try await webView.evaluateJavaScript($0) ?? NSNull() }, beforeDispatch: {})
+            }, activity: activity)
+        let node = AgentNode(id: "local_fixture", title: "Fixture", depth: 0, role: .program, region: nil,
+            state: .idle, detail: "", openPRs: 0, lastActivityAt: 100, children: [])
+        store.apply(AgentMapSnapshot(workloadNodes: [node], tuckSessions: [.init(id: node.id, state: .idle, activity: 100)]))
+        store.remove(node.id)
+        let deadline = Date().addingTimeInterval(8)
+        while activity.toast?.outcome != "Removed locally · queued for Orchestrator" && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(deliveries, 1)
+        XCTAssertEqual(activity.toast?.outcome, "Removed locally · queued for Orchestrator")
+        let empty = try await webView.evaluateJavaScript("!(e.value ?? e.innerText).trim()") as? Bool
+        XCTAssertEqual(empty, true)
+        XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: queue)).map(\.sessionId), [node.id])
     }
 
     func testConfirmationRejectsComposerAndAssistantEcho() async throws {

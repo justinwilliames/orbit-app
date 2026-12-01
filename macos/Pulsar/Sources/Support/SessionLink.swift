@@ -34,7 +34,7 @@ enum SessionLink {
 
     @MainActor static func chat(_ context: SessionContext) {
         present()
-        ChiefOfStaffWebModel.shared.accept(context.block(), sessionId: context.id)
+        ChiefOfStaffWebModel.shared.accept(context.block(), sessionId: context.id, title: context.title)
     }
 
     @MainActor private static func present() {

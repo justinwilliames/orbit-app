@@ -64,6 +64,11 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             viewingSession = true
         }
     }
+    private func reportNavigationNotice(_ message: String) {
+        pasteNotice = message
+        ActionActivity.shared.record(kind: "Chat", title: "Orchestrator", outcome: message)
+    }
+
     private func hasDraft() async -> Bool {
         guard let webView else { return false }
         let value = try? await webView.evaluateJavaScript("""
@@ -74,7 +79,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
     private func navigatePreservingDraft(to url: URL) async -> Bool {
         if webView?.url == url { return true }
-        if await hasDraft() { pasteNotice = "Draft retained — finish or clear it before changing conversations"; return false }
+        if await hasDraft() { reportNavigationNotice("Draft retained — finish or clear it before changing conversations"); return false }
         if let webView { webView.load(URLRequest(url: url)) }
         else { createMainWebView(at: url) }
         return true
@@ -83,12 +88,18 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         Task {
             do { try await ComposerCoordinator.shared.acquire() } catch { return }
             defer { ComposerCoordinator.shared.release() }
-            guard !(await hasDraft()) else { pasteNotice = "Draft retained — finish or clear it before reloading"; return }
+            guard !(await hasDraft()) else { reportNavigationNotice("Draft retained — finish or clear it before reloading"); return }
             webView?.reload()
         }
     }
 
-    func accept(_ context: String, sessionId: String) {
+    private var chatActivityID = UUID().uuidString
+    private var chatTitle = "Session"
+
+    func accept(_ context: String, sessionId: String, title: String = "Session") {
+        chatActivityID = UUID().uuidString
+        chatTitle = title
+        ActionActivity.shared.record(id: chatActivityID, kind: "Chat", title: title, outcome: "Copied · opening Orchestrator")
         contextSessionId = sessionId
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(context, forType: .string)
@@ -105,15 +116,17 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
               let window = webView.window, window.isKeyWindow,
               window.makeFirstResponder(webView) else { return }
         pendingContext = nil
+        let activityID = chatActivityID
+        let title = chatTitle
         Task { @MainActor in
             do { try await ComposerCoordinator.shared.acquire() } catch { return }
             defer { ComposerCoordinator.shared.release() }
             let generation = self.documentGeneration
             guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else {
-                self.copiedFallback(); return
+                self.copiedFallback(context: context, id: activityID, title: title); return
             }
             let result = try? await webView.evaluateJavaScript(OrchestratorComposer.insertion(context)) as? String
-            if result == "inserted", self.documentGeneration == generation { self.pasteNotice = nil; return }
+            if result == "inserted", self.documentGeneration == generation { self.pasteNotice = nil; self.recordChatInserted(id: activityID, title: title); return }
             // Native paste is safe only if the page reports that nothing was inserted.
             if result == "unchanged", self.documentGeneration == generation, self.webView === webView, window.isKeyWindow,
                NSPasteboard.general.string(forType: .string) == context,
@@ -124,13 +137,23 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
                         return !!e && (e.isContentEditable || e.tagName === 'TEXTAREA')
                             && (e.value || e.innerText || '').includes(\(OrchestratorComposer.encoded(context))); })()
                     """) as? Bool
-                if confirmed == true { self.pasteNotice = nil; return }
+                if confirmed == true { self.pasteNotice = nil; self.recordChatInserted(id: activityID, title: title); return }
             }
-            self.copiedFallback()
+            self.copiedFallback(context: context, id: activityID, title: title)
         }
     }
 
-    private func copiedFallback() {
+    private func recordChatInserted(id: String, title: String) {
+        ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Ready in Orchestrator")
+    }
+
+    private func copiedFallback(context: String, id: String, title: String) {
+        ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Copied · paste into Orchestrator",
+                                     retry: { [weak self] in
+                                         guard let self else { return }
+                                         self.chatActivityID = id; self.chatTitle = title
+                                         self.pendingContext = context; self.pasteContextIfReady()
+                                     })
         pasteNotice = "Copied — paste into the Orchestrator"
         NSLog("Pulsar Chat: composer insertion unavailable; copied context for manual paste")
     }
@@ -686,10 +709,6 @@ struct ChiefOfStaffPanel: View {
             .frame(height: 36)
             .background(DesignTokens.surfaceAlt)
             Divider()
-            if let notice = model.pasteNotice {
-                Text(notice).pulsarText(.label)
-                    .foregroundStyle(DesignTokens.textSecondary).padding(6)
-            }
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")
                     .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)

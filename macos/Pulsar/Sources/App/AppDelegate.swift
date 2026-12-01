@@ -109,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         BundledFonts.register()
         AppLedger.start()
+        _ = OrchestratorSender.shared // Migrate stale composer journal presentation on launch.
         AppDelegate.shared = self
         agentStore.onChange = { snap in
             let n = snap.needs.count
