@@ -38,7 +38,12 @@ struct FaceView: View {
         let geometry = FaceGeometry(size: size)
         let shape = AvatarShape()
         ZStack {
-            if SeatMarkIdentity(category: category) == .commandCentre {
+            if !AgentPresentation.shared.personasEnabled {
+                shape.fill(droneColor(for: resolved).opacity(0.12))
+                Image(systemName: AgentPresentation.symbol(for: resolved))
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundStyle(.primary)
+            } else if SeatMarkIdentity(category: category) == .commandCentre {
                 CommandCentreMark(size: size)
             } else if let portraitManager {
                 PortraitView(voiceName: DroneRegistry.speaker(for: resolved).name, amplitude: amplitude,
@@ -60,6 +65,8 @@ struct FaceView: View {
                 .strokeBorder(DesignTokens.cardSurface, lineWidth: geometry.insetGap)
             shape.strokeBorder(droneColor(for: resolved), lineWidth: geometry.ringWidth)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(DroneRegistry.speaker(for: resolved).name)
         .help("\(DroneRegistry.speaker(for: resolved).name) · \(droneRole(for: resolved))")
     }
 }

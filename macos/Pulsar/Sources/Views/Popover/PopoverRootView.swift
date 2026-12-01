@@ -130,6 +130,11 @@ struct PopoverRootView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             Divider()
+            Text("Running sessions").font(.headline)
+            ForEach(Array(sessions.snapshot.live.prefix(3))) { session in
+                Text(session.displayTitle).lineLimit(1).foregroundStyle(DesignTokens.textSecondary)
+            }
+            if sessions.snapshot.live.isEmpty { Text("No running sessions").foregroundStyle(DesignTokens.textSecondary) }
             Button {
                 if !modelReady || viewModel.connectionStatus != .connected || health.failure != nil {
                     if !SettingsWindowAction.shared.open(section: .voice) { openSettings() }

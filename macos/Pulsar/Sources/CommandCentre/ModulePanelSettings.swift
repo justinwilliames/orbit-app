@@ -14,17 +14,17 @@ struct ModulePanelSettings: View {
                 Text(slack.signedIn ? "Signed in to Slack" + (slack.workspaceName.map { " · \($0)" } ?? "") : "Not signed in")
                     .font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: DesignTokens.Space.sm)
-                Button(slack.signedIn ? "Sign out" : "Sign in") {
+                Button(slack.signedIn ? "Sign out" : "Connect Slack") {
                     if slack.signedIn { slack.signOut() } else { openSlack() }
                 }
                     .buttonStyle(GhostButtonStyle()).disabled(slack.signingOut)
             }
             HStack {
-                Text("Claude").font(.system(size: 13))
-                Text(orchestrator.signedIn ? "Signed in to claude.ai" : "Not signed in to claude.ai")
+                Text("Claude app").font(.system(size: 13))
+                Text(orchestrator.signedIn ? "Connected to the Claude app" : "Claude app not connected")
                     .font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: DesignTokens.Space.sm)
-                Button(orchestrator.signedIn ? "Sign out" : "Sign in") {
+                Button(orchestrator.signedIn ? "Sign out" : "Connect the Claude app") {
                     if orchestrator.signedIn { orchestrator.signOut() } else { openPulsarTeam() }
                 }
                     .buttonStyle(GhostButtonStyle()).disabled(orchestrator.signingOut)

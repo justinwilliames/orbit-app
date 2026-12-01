@@ -693,7 +693,7 @@ final class CommandCentreMarkTests: XCTestCase {
         let strip = try String(contentsOf: sources.appendingPathComponent("AgentBar.swift"), encoding: .utf8)
         XCTAssertTrue(map.contains("LiveMapView(flow: snapshot"))
         let scene = try String(contentsOf: sources.appendingPathComponent("LiveMapScene.swift"), encoding: .utf8)
-        XCTAssertTrue(scene.contains("title: \"Pulsar Orchestrator\", category: \"pulsar\""))
+        XCTAssertTrue(scene.contains("AgentPresentation.shared.personasEnabled ? \"Pulsar Orchestrator\""))
         // The core has no autonomous rotation/animation; finite traffic owns the clock.
         let renderer = try String(contentsOf: sources.appendingPathComponent("LiveMapRenderer.swift"), encoding: .utf8)
         XCTAssertFalse(renderer.contains("repeatForever"))
@@ -702,7 +702,7 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
-        XCTAssertTrue(strip.contains("FaceView(category: category, size: 56"))
+        XCTAssertTrue(strip.contains("CastStageView(viewModel: viewModel"))
         let face = try String(contentsOf: sources.deletingLastPathComponent().appendingPathComponent("Views/Shared/FaceView.swift"), encoding: .utf8)
         XCTAssertTrue(face.contains("CommandCentreMark(size: size)"))
         for source in [shell, strip] {

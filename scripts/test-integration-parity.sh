@@ -62,4 +62,8 @@ grep -q 'lsregister -f' "$REPO_ROOT/scripts/install-pulsar-app.sh"
 
 PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/test-routing.py"
 
+cmp "$REPO_ROOT/scripts/cast-data.py" "$CLAUDE_PAYLOAD/scripts/cast-data.py"
+cmp "$REPO_ROOT/macos/Pulsar/Sources/Resources/cast.json" "$CLAUDE_PAYLOAD/cast.json"
+cmp "$CLAUDE_PAYLOAD/cast.json" "$CODEX_PAYLOAD/cast.json"
+python3 "$REPO_ROOT/scripts/test-polish-voice.py"
 echo "Integration parity checks passed."

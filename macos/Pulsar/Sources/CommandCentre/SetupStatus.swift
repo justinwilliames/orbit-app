@@ -48,6 +48,7 @@ struct SetupStatus {
 
     enum PluginState { case installed, missing, unavailable }
 
+    var voiceReady = false
     var claudeAppFound = false
     var claudeCLIFound = false
     var claudeLoggedIn = false
@@ -64,7 +65,7 @@ struct SetupStatus {
 
     var claudeReady: Bool { claudeCLIFound && claudeLoggedIn }
     var integrationReady: Bool { hooksAndSkillsReady && plugin != .missing }
-    var requiredDone: Bool { claudeReady && seatsReady && integrationReady && teamSignedIn }
+    var requiredDone: Bool { claudeReady && seatsReady && integrationReady && voiceReady && teamSignedIn }
 
     /// Supplied only by the opt-in XCTest harness; no CLI, cookies or permission probes.
     @MainActor static var snapshotValue = SetupStatus()
@@ -73,7 +74,7 @@ struct SetupStatus {
     static func read(slack: SlackWebModel? = nil) async -> SetupStatus {
         if UISnapshotMode.enabled { return snapshotValue }
         let slack = slack ?? SlackWebModel()
-        return await read(home: FileManager.default.homeDirectoryForCurrentUser,
+        var status = await read(home: FileManager.default.homeDirectoryForCurrentUser,
             claudeAppFound: NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeApp.bundleID) != nil,
             claudeCLIFound: ClaudeConnection.shared.status.path != nil,
             claudeLoggedIn: ClaudeConnection.shared.connected,
@@ -86,6 +87,8 @@ struct SetupStatus {
             microphone: { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
             team: { await ChiefOfStaffWebModel.shared.refreshSignIn(); return ChiefOfStaffWebModel.shared.signedIn },
             slack: { await slack.refreshSignIn(); return slack.signedIn })
+        status.voiceReady = KokoroVoiceClient.isSupported && KokoroVoiceClient.isInstalled()
+        return status
     }
 
     @MainActor

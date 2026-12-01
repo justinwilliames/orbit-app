@@ -90,6 +90,16 @@ struct DaemonAPI: Sendable {
         try await post("cache/play", body: ["key": key])
     }
 
+    func speakWorkLine(_ line: String, context: CastWorkContext) async throws {
+        var body: [String: Any] = ["text": line, "agent": context.category, "source": "cast-tap"]
+        if let ref = context.sessionRef { body["session_ref"] = ref }
+        if let title = context.sessionTitle { body["session"] = title }
+        let data = try await post("speak", body: body)
+        if let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any], raw["error"] != nil || raw["dropped"] as? Bool == true {
+            throw URLError(.cannotLoadFromNetwork)
+        }
+    }
+
     func previewVoice(agent: String) async throws {
         let data = try await post("speak", body: ["text": "The build is ready. Here is a quick voice preview.", "agent": agent, "source": "settings-preview"])
         if let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -110,8 +120,10 @@ struct DaemonAPI: Sendable {
         try await get(DaemonSettings.self, url: baseURL.appendingPathComponent("settings"))
     }
 
-    func saveSettings(voices: String? = nil, muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async throws -> SettingsSaveResponse {
+    func saveSettings(personasEnabled: Bool? = nil, generateLines: Bool? = nil, voices: String? = nil, muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async throws -> SettingsSaveResponse {
         var body: [String: Any] = [:]
+        if let personasEnabled { body["personas_enabled"] = personasEnabled }
+        if let generateLines { body["generate_lines"] = generateLines }
         if let voices { body["voices"] = voices }
         if let muted { body["muted"] = muted }
         if let expletivesEnabled { body["expletives_enabled"] = expletivesEnabled }

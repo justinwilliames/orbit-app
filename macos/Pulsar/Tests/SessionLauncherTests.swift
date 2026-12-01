@@ -476,10 +476,11 @@ final class SessionLauncherTests: XCTestCase {
             defer { window.orderOut(nil); window.contentView = nil }
             host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
             let text = labels(host).joined(separator: "\n")
-            XCTAssertTrue(text.contains("Check again"), text)
+            XCTAssertTrue(text.contains("Connection checks run automatically."), text)
             if state.loggedIn { XCTAssertTrue(text.contains("Connected"), text) }
-            else if let command = state.loginCommand {
-                XCTAssertTrue(text.contains(command), text)
+            else if state.loginCommand != nil {
+                XCTAssertTrue(text.contains("Sign in to Claude Code in Terminal."), text)
+                XCTAssertFalse(text.contains(path.path), "Settings should not show executable paths")
                 XCTAssertTrue(text.contains("Copy"), text)
                 XCTAssertTrue(text.contains("Open in Terminal"), text)
             } else { XCTAssertTrue(text.contains("Install Claude Code — official instructions"), text) }

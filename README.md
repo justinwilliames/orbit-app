@@ -11,7 +11,7 @@
 
 </div>
 
-**Pulsar sits on top of Claude and levels it up in one click.** Install the app and it sets up everything else: on-device voice (Kokoro), Claude Code hooks, a cast of named agents with their own voices, an optional persona, the Pulsar: Chief of Staff plugin, and a Command Centre window where you can see every session, what needs you, and Slack, beside the real Claude app. Nothing you've already set up in Claude is replaced. Pulsar shows you each change before it makes it, backs up your settings first, and removes itself cleanly.
+**Pulsar tells you when your AI is done, so you can stop watching the screen.** Install the app and it sets up everything else: on-device voice (Kokoro), Claude Code hooks, a cast of named agents with their own voices, an optional persona, the Pulsar: Chief of Staff plugin, and a Command Centre window where you can see every session, what needs you, and Slack, beside the real Claude app. Nothing you've already set up in Claude is replaced. Pulsar shows you each change before it makes it, backs up your settings first, and removes itself cleanly.
 
 It lives in the macOS menu bar and also works with Codex: it speaks when a turn finishes and shows parallel subagents as animated characters.
 
@@ -61,44 +61,33 @@ The characters are fictional lenses for agent work, not real people or employees
    xattr -dr com.apple.quarantine "/Applications/Pulsar.app"
    ```
 
-3. Follow the setup walkthrough (each step reports **Done**, **Skipped**, or **Failed** with a fix):
-   - **0 — Welcome:** read the unsigned-app and Gatekeeper note.
-   - **1 — Connect to Claude:** install [Claude desktop](https://claude.ai/download), sign in,
-     and start a Code session. Pulsar checks the desktop app, `~/.claude` and the Claude CLI.
-   - **2 — Your two seats:** choose **Set up my workspace**, paste `/pulsar-workspace` into
-     a Claude Code session and run it. It creates two unpinned seats in **🛰️**:
-     **🧭 Orchestrator** (voice and front door) and **🛰️ Command Centre** (router).
-     Orchestrator enables Remote Control on itself using the desktop session tool.
-     The skill discovers both ids and merges `chiefOfStaffSessionId` and `commandCentreSessionId`
-     into `~/.claude/command-centre.json`, preserving other keys. Return and **Check again**;
-     both ids and their session files must exist.
-   - **3 — Install into Claude:** install the hooks, skills and Orchestrator plugin.
-     Settings are backed up and merged. Reload plugins or start a new Claude session afterward.
-     A bundled plugin marketplace is preferred; if absent, configure an accessible marketplace
-     with `commandCentrePluginSource` in `~/.claude/command-centre.json`. Missing or unreachable
-     plugin sources (including HTTP 404) show a fix and do not count as Done.
-   - **4 — Notifications:** turn notifications on to request permission, or **Skip**.
-   - **5 — Microphone:** enable voice input features to request permission, or **Skip**.
-     Voice output does not need the microphone.
-   - **6 — Claude sign-in:** open the **Orchestrator** tab and sign in to claude.ai;
-     completion follows the panel's sign-in status.
-   - **7 — Slack (optional):** show the Slack panel and sign in to your own workspace, or **Skip**.
-4. In Settings → **Installation options and voice output**, download **Kokoro (315 MB)** for local voice output.
+3. Follow the numbered setup walkthrough. Checks run automatically and every blocked action explains what remains:
+   - **1 — Welcome:** Pulsar tells you when your AI is done, so you can stop watching the screen.
+   - **2 — Connect Claude Code:** install Claude Code and sign in through Terminal. The Claude app is optional for this connection.
+   - **3 — Create your workspace:** create or reuse the two workspace sessions in the Claude app. Return to Pulsar; detection is automatic.
+   - **4 — Connect Pulsar to Claude Code:** connect the hooks, skills and Chief of Staff plugin. Existing settings are merged and backed up.
+   - **5 — Download voice:** download the required 315 MB model once, with progress and cancellation.
+   - **6 — Notifications (optional):** allow notifications or choose **Skip**.
+   - **7 — Microphone (optional):** allow voice input or choose **Skip**. Spoken output needs no microphone.
+   - **8 — Connect the Claude app panel:** open the panel and sign in.
+   - **9 — Slack (optional):** connect your workspace or choose **Skip**, then **Open live work**. Pulsar opens the first waiting mission, or the live map.
+4. Settings → **Agents** has **Agent names and personas** on by default. Turn it off for plain role titles, SF Symbols and a shared neutral voice.
+   **Generate lines with your Claude CLI** is off by default. When enabled, tapping an agent can send recent status sentences to your own Claude account; local templates handle missing, signed-out or slow CLI responses.
 
-Every walkthrough step is available in Settings/Setup with **Run again**.
-The walkthrough View still needs mounting by the app integrator; see [macOS setup](docs/SETUP_MAC.md#walkthrough-integration).
+Leaving setup requires confirmation. Live features stay gated by the Claude Code connection, and **Finish setup** stays visible. Each walkthrough step is available in Settings → **Connect** with **Redo**.
+
 This checkout contains a plugin payload placeholder rather than the separate plugin's source;
 release packaging must supply that marketplace for a complete download-only install.
 
 ## Connect Claude Code
 
-In Pulsar's **Settings** tab, choose **Set up Claude Code**, then restart Claude Code. The installer backs up `~/.claude/settings.json`, installs the **Pulsar** and **Orchestrator** skills plus all lifecycle hooks, and preserves unrelated hooks and settings.
+In Pulsar's **Settings** tab, choose **Connect Claude Code**, then restart Claude Code. The installer backs up `~/.claude/settings.json`, installs the **Pulsar** and **Orchestrator** skills plus all lifecycle hooks, and preserves unrelated hooks and settings.
 
 To remove the integration, use **Remove from Claude Code** in the same panel.
 
 ## Connect Codex
 
-In Pulsar's **Settings** tab, choose **Set up Codex**. Pulsar installs its local plugin through the Codex CLI, which makes the **Pulsar** and **Orchestrator** skills plus lifecycle hooks available together. Review Codex's hook trust prompt, then start a new task.
+In Pulsar's **Settings** tab, choose **Connect Codex**. Pulsar installs its local plugin through the Codex CLI, which makes the **Pulsar** and **Orchestrator** skills plus lifecycle hooks available together. Review Codex's hook trust prompt, then start a new task.
 
 Choose **Set up both** to install the Claude Code and Codex integrations in one pass. Each integration can still be reinstalled or removed independently.
 

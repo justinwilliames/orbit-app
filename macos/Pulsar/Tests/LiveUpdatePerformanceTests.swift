@@ -59,6 +59,11 @@ final class LiveUpdatePerformanceTests: XCTestCase {
         XCTAssertEqual(sessions.snapshot.sessions[0].status, "A real status change")
         sessions.apply(value, now: now.addingTimeInterval(61))
         XCTAssertEqual(sessionChanges, 2, "Freshness changes once at the minute boundary")
+        value.castWork = [.init(category: "nova", sessionID: "fixture", sentence: "A recent completed step", timestamp: now)]
+        sessions.apply(value, now: now.addingTimeInterval(61))
+        XCTAssertEqual(sessionChanges, 3, "A new cast fact must reach tap-to-talk even with unchanged session rows")
+        sessions.apply(value, now: now.addingTimeInterval(61))
+        XCTAssertEqual(sessionChanges, 3, "Repeated cast facts must remain equality-gated")
     }
 
     func testSSEBatchesSnapshotsAndPreservesSpeechAndHistoryOrder() async throws {

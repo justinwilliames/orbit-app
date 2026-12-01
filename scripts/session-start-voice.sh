@@ -106,12 +106,21 @@ else
   REGISTER_NOTE="POLITE: no profanity; keep the speaker's cast personality."
 fi
 
-CAST_PERSONALITIES=$(python3 "$SCRIPT_DIR/cast-data.py" --all) || emit
+CAST_PERSONALITIES=$(PULSAR_SETTINGS_JSON="$SETTINGS" python3 "$SCRIPT_DIR/cast-data.py" --all) || emit
 
+PERSONAS=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .personas_enabled == false then "false" else "true" end')
+if [ "$PERSONAS" = "false" ]; then
+  DIRECTIVE="Voice is active this session. At the end of an eligible turn, compose one factual line about the current work and call:
+  ${SAY} \"<fresh factual update>\"
+Use plain role titles only. Do not use character names, persona voices, jokes, references or catchphrases. Include the role instructions below in every spawn prompt. Category ids in --agent are routing metadata only; never say them aloud. The daemon uses the default voice for every role. Subtitles must match the spoken line. Respect mute and enqueue instead of talking over a playing line. Stay silent if say.sh fails.
+${CAST_PERSONALITIES}"
+else
 DIRECTIVE="Voice is ACTIVE this session — the Pulsar app is running. At the end of each eligible assistant turn, compose a line about what actually happened and call:
   ${SAY} \"<fresh line about current work>\"
 Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny. Each drone uses the cast personality below: preamble, bio, talk, humour and examples. Include the matching block verbatim in every drone seat/spawn prompt.
 ${CAST_PERSONALITIES} No drone borrows another's register. Make a reference only when this work earns it; most lines make none. Never reuse a joke from earlier in the session. ${REGISTER_NOTE} Do not talk over a playing line. Respect mute, and stay silent if say.sh fails."
+
+fi
 
 # Emit as SessionStart additionalContext (JSON on stdout). emit() passes the text
 # via stdin so multi-line text with quotes can't be mangled by the shell.

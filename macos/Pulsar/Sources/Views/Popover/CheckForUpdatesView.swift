@@ -17,7 +17,7 @@ final class CheckForUpdatesViewModel: ObservableObject {
 }
 
 /// The "Updates" block in Settings — shows the running version and a manual
-/// "Check for Updates…" button. Sparkle handles the rest (download, EdDSA
+/// "Check for updates…" button. Sparkle handles the rest (download, EdDSA
 /// signature validation against SUPublicEDKey, in-place install + relaunch).
 struct CheckForUpdatesView: View {
     private let releasesURL = URL(string: "https://github.com/justinwilliames/pulsar-by-orbit/releases/latest")!
@@ -35,7 +35,7 @@ struct CheckForUpdatesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("UPDATES")
+            Text("Updates")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
@@ -47,11 +47,11 @@ struct CheckForUpdatesView: View {
                 Spacer()
                 if AppDelegate.isPrivateDistribution {
                     Link(destination: releasesURL) {
-                        Label("Open Releases", systemImage: "arrow.up.right.square")
+                        Label("Open releases", systemImage: "arrow.up.right.square")
                     }
                     .controlSize(.small)
                 } else {
-                    Button("Check for Updates…") {
+                    Button("Check for updates…") {
                         updater.checkForUpdates()
                     }
                     .controlSize(.small)
@@ -60,7 +60,7 @@ struct CheckForUpdatesView: View {
             }
 
             if AppDelegate.isPrivateDistribution {
-                Text("This private build updates through authenticated GitHub Releases.")
+                Text("Updates come from GitHub.")
                     .font(.caption2)
                     .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -35,7 +35,10 @@ struct LiveMapView: View {
     }
     private var portraits: [String: Image] {
         Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in
-            SharedFaceImageCache.shared.image(named: drone.portraitAsset).map { (drone.category, Image(nsImage: $0)) }
+            let image = AgentPresentation.shared.personasEnabled
+                ? SharedFaceImageCache.shared.image(named: drone.portraitAsset)
+                : NSImage(systemSymbolName: drone.symbol, accessibilityDescription: drone.role)
+            return image.map { (drone.category, Image(nsImage: $0)) }
         })
     }
     var body: some View {

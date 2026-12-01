@@ -233,7 +233,7 @@ enum ClaudeAddOns {
        for now" is valid. Never invent their team, company or areas. Create only
        missing sections with their exact names; offer lead sessions optionally.
     6. Report the two seats, Remote Control outcome, and any fix needed. Ask the
-       user to return to Pulsar and choose Check again. Re-running repairs or
+       user to return to Pulsar; connection checks run automatically. Re-running repairs or
        adds only what is missing; never duplicate the seats.
     Drone speech prompt data (insert the matching full block in every drone seat or spawn prompt):
     \(DroneRegistry.drones.filter { $0.category != "pulsar" }.map { $0.name + "\n" + DroneRegistry.personalityPrompt(for: $0.category) }.joined(separator: "\n\n"))

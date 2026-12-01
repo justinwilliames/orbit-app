@@ -20,7 +20,7 @@ enum SetupGroup: String, CaseIterable, Codable, Sendable, Hashable {
         switch self {
         case .voice: return "Voice"
         case .drones: return "Drone agents"
-        case .persona: return "Pulsar persona"
+        case .persona: return "Session voice instructions"
         case .statusLine: return "Status line"
         case .commandCentre: return "Pulsar: Chief of Staff"
         case .workspace: return "Workspace starter"
@@ -31,7 +31,7 @@ enum SetupGroup: String, CaseIterable, Codable, Sendable, Hashable {
         switch self {
         case .voice: return "Hooks that speak a short line in Kokoro when a turn ends."
         case .drones: return "Hooks that show each sub-agent as a named Pulsar drone with its own voice."
-        case .persona: return "A start-of-session note that has Claude speak as Pulsar, the hype-man robot. Changes Claude's tone — off unless you want it."
+        case .persona: return "A session-start note that follows Agent names and personas in Settings. Turn personas off for plain role titles and factual speech."
         case .statusLine: return "Pulsar's status in Claude's status line. If you already have one, Pulsar adds itself after yours instead of replacing it."
         case .commandCentre: return "The Claude plugin that adds the Chief of Staff pane, /cos and the status line view."
         case .workspace: return "A one-time skill your Chief of Staff runs to create your sections and sessions."
@@ -49,7 +49,7 @@ struct SetupOptions: Sendable {
     static let everything = SetupOptions(groups: [.voice, .drones, .persona], statusLine: .add)
     /// Onboarding default: voice and drones on, persona off, status line only
     /// when there isn't one already.
-    static let recommended = SetupOptions(groups: [.voice, .drones], statusLine: .add)
+    static let recommended = SetupOptions(groups: [.voice, .drones, .persona], statusLine: .add)
 }
 
 struct SetupChange: Identifiable, Sendable {

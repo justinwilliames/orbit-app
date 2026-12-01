@@ -69,7 +69,7 @@ struct AnswerInboxView: View {
                 if inbox.unavailable {
                     Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption)
                 } else {
-                    Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                    Text("Running sessions · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 }
             }
             if let message = inbox.unavailableMessage {
@@ -137,7 +137,7 @@ struct AnswerInboxView: View {
                             DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)
                             DisclosureGroup("Parked · \(rows(.parked).count)", isExpanded: $showParked) { section(.parked) }.id(InboxGroup.parked)
             if compact && !sessions.snapshot.live.isEmpty {
-                Text("Running work").font(.caption.bold())
+                Text("Running sessions").font(.caption.bold())
                 ForEach(Array(sessions.snapshot.live.prefix(3))) { row in
                     Button { SessionLink.open(row.openSessionId) } label: {
                         HStack {
@@ -175,7 +175,7 @@ struct AnswerInboxView: View {
             }
             if !compact && !sessions.snapshot.live.isEmpty {
                 HStack {
-                    Text("Live now").font(.caption)
+                    Text("Running sessions").font(.caption)
                     ForEach(Array(sessions.snapshot.live.prefix(6))) { row in
                         DroneFace(category: row.castCategory, size: 24).help(row.displayTitle)
                     }

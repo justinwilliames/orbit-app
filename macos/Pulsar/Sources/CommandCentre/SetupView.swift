@@ -55,7 +55,7 @@ final class SetupModel: ObservableObject {
         pluginInstalled = status.plugin == .installed
         pluginSourceReachable = status.plugin != .unavailable
         if !pluginSourceReachable { includePlugin = false; preview = nil }
-        if status.requiredDone { UserDefaults.standard.set(true, forKey: "onboarding.complete") }
+
         return status
     }
 
@@ -88,7 +88,7 @@ final class SetupModel: ObservableObject {
             do {
                 let report = try installer.apply(options: effectiveOptions, dryRun: false)
                 var lines = [report.anyChange ? "Pulsar is wired into Claude." : "Already set up — nothing changed."]
-                if let b = report.backupPath { lines.append("Your previous settings are backed up at \(b).") }
+                if report.backupPath != nil { lines.append("Your previous Claude Code settings are backed up.") }
                 if includePlugin && pluginSourceReachable && !pluginInstalled {
                     let r = await ClaudeAddOns.installPlugin()
                     lines.append("Orchestrator plugin: \(r.message)")
@@ -204,9 +204,10 @@ struct SetupView: View {
                             .disabled(model.busy || SetupStatus.seatIDs(home: FileManager.default.homeDirectoryForCurrentUser)[seat.rawValue] == nil)
                     }
                 }
+                Text(model.busy ? "Wait for the current connection operation to finish." : "Replace is available after a workspace session has been created.").font(.caption).foregroundStyle(.secondary)
                 if let seat = model.replacementSeat {
-                    Text("Opens Claude once to create your \(seat.title) seat").pulsarText(.label)
-                    Button("Set up \(seat.title)") {
+                    Text("Opens Claude once to create your \(seat.title) seat").font(.system(size: 11))
+                    Button("Connect \(seat.title)") {
                         model.setUpWorkspace(sections: store.snapshot.sections.map(\.name), replacing: seat,
                             openOrchestrator: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } })
                     }.disabled(!model.status.claudeReady)
@@ -217,8 +218,8 @@ struct SetupView: View {
             }
             Section("About") {
                 LabeledContent("Pulsar", value: PulsarAppInfo.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")
-                Text("On-device voice and a shared view of your agents.")
-                    .pulsarText(.body).foregroundStyle(DesignTokens.textSecondary)
+                Text(AgentPresentation.tagline)
+                    .font(.system(size: 13)).foregroundStyle(DesignTokens.textSecondary)
             }
         }
         .buttonStyle(SecondaryButtonStyle())
@@ -274,7 +275,7 @@ struct SetupView: View {
     private var integrationStep: some View {
         let done = model.installed.contains(.voice)
         let groups = model.installed.map(\.title).sorted()
-        return StepCard(number: 3, title: "Install Pulsar into Claude", done: done,
+        return StepCard(number: 3, title: "Connect Pulsar to Claude Code", done: done,
                         status: done ? "Wired in: \(groups.joined(separator: ", "))\(model.pluginInstalled ? ", Pulsar: Chief of Staff" : "")."
                                      : "Choose what to add. You'll see every change before anything is written, and your settings are backed up first.") {
             if done {
@@ -295,14 +296,14 @@ struct SetupView: View {
                     .onChange(of: model.includePlugin) { model.preview = nil }
                 if !model.pluginSourceReachable {
                     Text("Orchestrator plugin unavailable. Setup can continue without it. Use a build with a bundled plugin or configure an accessible commandCentrePluginSource to add it later.")
-                        .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+                        .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Check again") { model.checkPluginSource() }
                         .buttonStyle(GhostButtonStyle()).disabled(model.checkingPluginSource)
                 }
                 HStack(spacing: DesignTokens.Space.sm) {
                     Button("Preview changes") { model.makePreview() }.buttonStyle(SecondaryButtonStyle()).disabled(!model.claudeCodeReady)
-                    Button(done ? "Update" : "Install") { model.install() }
+                    Button(done ? "Reconnect" : "Connect") { model.install() }
                         .buttonStyle(PrimaryButtonStyle()).disabled(model.busy || !model.claudeCodeReady)
                     if model.busy { ProgressView().controlSize(.small) }
                 }
@@ -327,8 +328,8 @@ struct SetupView: View {
 
     private func optionLabel(_ g: SetupGroup, extra: String?) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
-            Text(g.title).pulsarText(.body)
-            Text([g.detail, extra].compactMap { $0 }.joined(separator: " ")).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+            Text(g.title).font(.system(size: 13))
+            Text([g.detail, extra].compactMap { $0 }.joined(separator: " ")).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -336,15 +337,15 @@ struct SetupView: View {
     private func previewList(_ changes: [SetupChange]) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
             Text(changes.contains { $0.isChange } ? "These changes will be made:" : "Nothing to change — already set up.")
-                .pulsarText(.label)
+                .font(.system(size: 11))
             ForEach(SetupGroup.allCases, id: \.self) { g in
                 let items = changes.filter { $0.group == g }
                 if !items.isEmpty {
-                    Text(g.title).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).padding(.top, DesignTokens.Space.xxs)
+                    Text(g.title).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).padding(.top, DesignTokens.Space.xxs)
                     ForEach(items) { c in
                         HStack(alignment: .top, spacing: DesignTokens.Space.sm) {
                             Icon(c.isChange ? .circlePlus : .circleEqual).foregroundStyle(c.isChange ? DesignTokens.textPrimary : DesignTokens.textSecondary)
-                            Text(c.text).pulsarText(.mono).foregroundStyle(c.isChange ? DesignTokens.textPrimary : DesignTokens.textSecondary)
+                            Text(c.text.replacingOccurrences(of: #"(?:~|/)[^\s,;)]*"#, with: "Claude Code files", options: .regularExpression)).font(.system(size: 12)).foregroundStyle(c.isChange ? DesignTokens.textPrimary : DesignTokens.textSecondary)
                         }
                     }
                 }
@@ -357,7 +358,7 @@ struct SetupView: View {
     private func note(_ text: String, icon: Icon.Name, tint: Color) -> some View {
         HStack(alignment: .top, spacing: DesignTokens.Space.sm) {
             Icon(icon).foregroundStyle(tint)
-            Text(text).pulsarText(.label).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Text(text).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
     }
 }
@@ -382,11 +383,11 @@ private struct StepCard<Actions: View, Extra: View>: View {
                 ZStack {
                     Circle().fill(done ? DesignTokens.textPrimary : DesignTokens.raised).frame(width: DesignTokens.Layout.stepNumber, height: DesignTokens.Layout.stepNumber)
                     if done { Icon(.check).foregroundStyle(DesignTokens.surface) }
-                    else { Text("\(number)").pulsarText(.label) }
+                    else { Text("\(number)").font(.system(size: 11)) }
                 }
                 VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
-                    Text(title).pulsarText(.body)
-                    Text(status).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    Text(title).font(.system(size: 13))
+                    Text(status).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: DesignTokens.Space.sm)
                 HStack(spacing: DesignTokens.Space.sm) { actions }

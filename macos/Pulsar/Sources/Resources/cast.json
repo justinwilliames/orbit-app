@@ -26,7 +26,10 @@
       },
       "agentTypes": [],
       "routingPriority": 99,
-      "keywords": []
+      "keywords": [],
+      "symbol": "point.3.connected.trianglepath.dotted",
+      "tapPrefix": "Here’s where things stand: ",
+      "idleLine": "I’m here when the next mission needs a hand."
     },
     "voyager": {
       "name": "Voyager",
@@ -77,7 +80,10 @@
         "investigat",
         "locate",
         "research"
-      ]
+      ],
+      "symbol": "chart.bar.xaxis",
+      "tapPrefix": "Following the evidence: ",
+      "idleLine": "No fresh data. I’ll keep an eye on the instruments."
     },
     "sentinel": {
       "name": "Sentinel",
@@ -135,7 +141,10 @@
         "denominator",
         "sample size",
         "reconcile the number"
-      ]
+      ],
+      "symbol": "checkmark.shield",
+      "tapPrefix": "Under review: ",
+      "idleLine": "Nothing new to verify. The checklist can wait."
     },
     "nova": {
       "name": "Nova",
@@ -183,7 +192,10 @@
         "compile",
         "code",
         "fix"
-      ]
+      ],
+      "symbol": "chevron.left.forwardslash.chevron.right",
+      "tapPrefix": "On the bench: ",
+      "idleLine": "No fresh work. The compiler gets a moment of peace."
     },
     "nebula": {
       "name": "Nebula",
@@ -236,7 +248,10 @@
         "visual",
         "illustrat",
         "logo"
-      ]
+      ],
+      "symbol": "paintbrush.pointed",
+      "tapPrefix": "On the canvas: ",
+      "idleLine": "A quiet canvas. Ready for the next design."
     },
     "echo": {
       "name": "Echo",
@@ -283,7 +298,10 @@
         "prose",
         "blog",
         "content"
-      ]
+      ],
+      "symbol": "text.bubble",
+      "tapPrefix": "The latest draft: ",
+      "idleLine": "No fresh copy. I’ll save the words for the work."
     },
     "atlas": {
       "name": "Atlas",
@@ -329,7 +347,10 @@
         "task"
       ],
       "routingPriority": 99,
-      "keywords": []
+      "keywords": [],
+      "symbol": "server.rack",
+      "tapPrefix": "Current job: ",
+      "idleLine": "No fresh work. Everything can stay put for a moment."
     },
     "iris": {
       "name": "Iris",
@@ -391,7 +412,10 @@
         "attribution",
         "crm",
         "hubspot"
-      ]
+      ],
+      "symbol": "arrow.up.right",
+      "tapPrefix": "Latest signal: ",
+      "idleLine": "No fresh signals. Ready for the next experiment."
     },
     "meridian": {
       "name": "Meridian",
@@ -458,7 +482,10 @@
         "indemnif",
         "spam act",
         "consumer law"
-      ]
+      ],
+      "symbol": "scalemass",
+      "tapPrefix": "For the record: ",
+      "idleLine": "No new matters. An unusually peaceful docket."
     },
     "vector": {
       "name": "Vector",
@@ -505,7 +532,10 @@
         "prioritisation"
       ],
       "routingPriority": 99,
-      "keywords": []
+      "keywords": [],
+      "symbol": "list.bullet.clipboard",
+      "tapPrefix": "Current priority: ",
+      "idleLine": "No fresh priorities. A rare, tidy backlog."
     }
   }
 }

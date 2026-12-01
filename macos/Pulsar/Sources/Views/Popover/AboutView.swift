@@ -19,7 +19,7 @@ struct AboutView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(DesignTokens.textSecondary)
 
-                Text("Menu-bar voice narrator for macOS")
+                Text(AgentPresentation.tagline)
                     .font(.subheadline)
                     .foregroundStyle(DesignTokens.textSecondary)
 
@@ -29,13 +29,13 @@ struct AboutView: View {
             }
 
             VStack(spacing: 10) {
-                Text("Pulsar speaks completion updates from Claude Code and Codex using Kokoro, an on-device neural voice. Speech stays on this Mac; model downloads and update links use the network.")
+                Text("Spoken updates from Claude Code and Codex. Speech stays on this Mac after the voice download.")
                     .font(.callout)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(DesignTokens.textSecondary)
 
                 Link(destination: repositoryURL) {
-                    Label("GitHub Repository", systemImage: "link")
+                    Label("GitHub repository", systemImage: "link")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())

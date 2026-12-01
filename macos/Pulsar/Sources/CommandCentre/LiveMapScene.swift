@@ -177,6 +177,7 @@ struct LiveMapScene {
     static func signature(_ rows: [LiveSession], missions: MissionBoard) -> [String] {
         rows.map { [$0.id, $0.parentId ?? "", LiveMapGraph.title($0), $0.castCategory, $0.mission ?? ""].joined(separator: "\u{1f}") }
             + missions.missions.map { $0.id + $0.title }
+            + [AgentPresentation.shared.personasEnabled ? "personas" : "roles"]
     }
     init(rows: [LiveSession], missions: MissionBoard = MissionBoard()) {
         signature = Self.signature(rows, missions: missions)
@@ -192,7 +193,7 @@ struct LiveMapScene {
         var result: [Node] = []
         let coreFrame = CGRect(x: -88, y: -64, width: 176, height: 152)
         result.append(Node(id: LiveMapGraph.centreID, parent: nil, frame: coreFrame,
-            face: CGRect(x: -28, y: -28, width: 56, height: 56), title: "Pulsar Orchestrator", category: "pulsar"))
+            face: CGRect(x: -28, y: -28, width: 56, height: 56), title: AgentPresentation.shared.personasEnabled ? "Pulsar Orchestrator" : DroneRegistry.role(for: "pulsar"), category: "pulsar"))
         func textHeight(_ text: String, width: CGFloat, size: CGFloat) -> CGFloat {
             let rect = (text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)])

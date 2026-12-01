@@ -290,8 +290,13 @@ final class UISnapshotHarness: XCTestCase {
         PulsarAppInfo.snapshotMetadata = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: infoURL), format: nil) as? [String: Any])
         PulsarAppInfo.snapshotMetadata["NSHumanReadableCopyright"] = "© 2026 Pulsar contributors. Forked from speak (MIT)."
         _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previousAX = NSApplication.shared.accessibilityAttributeValue(enhanced)
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApplication.shared.accessibilitySetValue(previousAX, forAttribute: enhanced) }
         NSAnimationContext.current.duration = 0
         defaults.set(false, forKey: NativeChatSettings.fallbackKey)
+        defaults.set(true, forKey: "onboarding.voiceStepAdded")
         defaults.set(true, forKey: "agentBar.expanded")
         defaults.set(300.0, forKey: "agentBar.width")
         defaults.set(true, forKey: "onboarding.complete")
@@ -301,7 +306,7 @@ final class UISnapshotHarness: XCTestCase {
         let updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
         let vm = DashboardViewModel()
         vm.connectionStatus = .connected
-        ClaudeConnection.shared.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
         vm.settings = try JSONDecoder().decode(DaemonSettings.self, from: Data("{\"voices\":\"all\",\"muted\":false,\"expletives_enabled\":false}".utf8))
         let slack = SlackWebModel()
         let setup = SetupModel()
@@ -354,6 +359,39 @@ final class UISnapshotHarness: XCTestCase {
             try await captureVerticalSegments(agentWindow, surface: "agent-bar-speaking", size: agentSize,
                 fixture: "five live rows; two nested levels; six timed lines; speaking envelope without audio")
             dispose(agentWindow)
+            for personas in [true, false] {
+                AgentPresentation.shared.personasEnabled = personas
+                let mode = personas ? "personas" : "roles"
+                vm.playback.stage.playbackStarted(category: "nova", id: "proof-nova", at: Date())
+                vm.playback.audibleCategory = "nova"
+                let stage = try await mount(CastStageView(viewModel: vm), size: CGSize(width: 300, height: 300))
+                try await capture(stage, surface: "cast-stage-" + mode, size: CGSize(width: 300, height: 300), fixture: "entire cast; Software Engineer on stage; no audio")
+                if !personas {
+                    let labels = accessibilityLabels(stage.contentView!).joined(separator: "\n")
+                    for drone in DroneRegistry.drones { XCTAssertTrue(labels.contains(drone.role), drone.role) }
+                }
+                dispose(stage)
+                for (surface, content, size) in [
+                    ("transcript", AnyView(CastTranscriptModule(viewModel: vm)), CGSize(width: 360, height: 720)),
+                    ("popover-roster", AnyView(RosterView()), CGSize(width: 480, height: 900)),
+                    ("settings-general", AnyView(SettingsView(viewModel: vm, updater: updater, store: store)), CGSize(width: 700, height: 650)),
+                    ("missions", AnyView(AnswerInboxView()), CGSize(width: 700, height: 700)),
+                    ("map", AnyView(RoutingFlowView(store: store)), CGSize(width: 900, height: 700))
+                ] {
+                    let proof = try await mount(content, size: size)
+                    try await capture(proof, surface: surface + "-" + mode, size: size, fixture: "persona preference " + mode + "; fixture sessions only")
+                    if !personas && ["transcript", "popover-roster"].contains(surface) {
+                        let labels = accessibilityLabels(proof.contentView!).joined(separator: "\n")
+                        for drone in DroneRegistry.drones { XCTAssertTrue(labels.contains(drone.role), surface + ": " + drone.role) }
+                    }
+                    dispose(proof)
+                }
+            }
+            AgentPresentation.shared.personasEnabled = true
+            let reference = try await mount(NativeSidebarSpecimen(), size: CGSize(width: 300, height: 650))
+            try await capture(reference, surface: "native-source-list-reference", size: CGSize(width: 300, height: 650), fixture: "system sidebar specimen; actual Finder capture unavailable")
+            dispose(reference)
+
             let settings = try await mount(CommandCentreSettingsSheet(setup: setup, store: store, slack: slack,
                 done: {}, openPulsarTeam: {}, openSlack: {}, installationOptionsExpanded: true),
                 size: CGSize(width: 560, height: 680))
@@ -364,21 +402,24 @@ final class UISnapshotHarness: XCTestCase {
             for step in OnboardingStep.allCases {
                 defaults.set(step.rawValue, forKey: "onboarding.currentStep")
                 defaults.set(false, forKey: "onboarding.welcomed")
+                ClaudeConnection.shared.accept(ClaudeCLIStatus(loggedIn: false, verifiedAt: Date()))
                 SetupStatus.snapshotValue = try await FakeCLIRunner(connected: false).readStatus()
                 ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus(connected: false))
                 defaults.set(false, forKey: "onboarding.complete")
                 defaults.set(false, forKey: "onboarding.skipped")
-                let view = CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm, initialTab: .chief)
+                let view = OnboardingView(setup: setup, slack: slack, store: store, openPulsarTeam: {}, openSlack: {})
+                    .frame(width: 560).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 let size = CGSize(width: 1280, height: 800)
                 let window = try await mount(view, size: size, titled: true)
-                try await capture(window, surface: "onboarding-\(step.rawValue)-\(slug(step.title))", size: size,
-                    fixture: "step \(step.rawValue): \(step.title); fake CLI unavailable; all permissions unset")
+                try await capture(window, surface: "onboarding-\(step.rawValue + 1)-\(slug(step.title))", size: size,
+                    fixture: "step \(step.rawValue + 1): \(step.title); fake CLI unavailable; all permissions unset")
                 dispose(window)
                 if step == .claude {
+                    ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
                     SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
                     ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
                     let connected = try await mount(view, size: size, titled: true)
-                    try await capture(connected, surface: "onboarding-1-connect-to-claude-connected", size: size,
+                    try await capture(connected, surface: "onboarding-2-connect-claude-code-connected", size: size,
                         fixture: "Connect to Claude; fake CLI available, desktop found")
                     dispose(connected)
                 }
@@ -394,6 +435,19 @@ final class UISnapshotHarness: XCTestCase {
                 dispose(label)
             }
             AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: fixtureAsks()))
+            var ready = SetupStatus()
+            ready.claudeCLIFound = true; ready.claudeLoggedIn = true; ready.seatsReady = true
+            ready.hooksAndSkillsReady = true; ready.plugin = .installed; ready.voiceReady = true
+            ready.teamSignedIn = true; ready.slackSignedIn = true
+            SetupStatus.snapshotValue = ready
+            ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
+            defaults.set(OnboardingStep.slack.rawValue, forKey: "onboarding.currentStep")
+            defaults.set(true, forKey: "onboarding.welcomed")
+            let readyView = OnboardingView(setup: setup, slack: slack, store: store, openPulsarTeam: {}, openSlack: {})
+                .frame(width: 560).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            let readyWindow = try await mount(readyView, size: CGSize(width: 1280, height: 800), titled: true)
+            try await capture(readyWindow, surface: "onboarding-9-ready-open-live-work", size: CGSize(width: 1280, height: 800), fixture: "all required checks ready; explicit finish action")
+            dispose(readyWindow)
             defaults.set(true, forKey: "onboarding.complete")
             ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
             SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
@@ -494,7 +548,7 @@ final class UISnapshotHarness: XCTestCase {
         defaults.set(true, forKey: "onboarding.complete")
         defaults.set(true, forKey: "orchestrator.sidebarHintDismissed")
         SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
-        ClaudeConnection.shared.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
         let inboxHome = await AnswerInbox.shared.outbox.home
         guard inboxHome.resolvingSymlinksInPath() == UISnapshotMode.isolatedHome.resolvingSymlinksInPath() else {
             XCTFail("Snapshot inbox must use the isolated fixture home"); return
@@ -1072,6 +1126,8 @@ final class UISnapshotHarness: XCTestCase {
             PlaybackState.SpokenLine(id: "speech-\(i)", timestamp: Date().addingTimeInterval(Double(-i * 65)), category: categories[i], text: line)
         }
         vm.lipSync.start(voiceName: "Daniel", envelope: Array(repeating: 0.65, count: 12000))
+        vm.playback.stage.playbackStarted(category: "pulsar", id: "speech-0", at: Date())
+        vm.playback.audibleCategory = "pulsar"
         vm.playback.isPlaying = true
         vm.playback.currentId = "speech-0"
         vm.playback.currentAgentCategory = "pulsar"
@@ -1080,6 +1136,16 @@ final class UISnapshotHarness: XCTestCase {
         vm.playback.sessionRef = "fixture-0"
         vm.playback.currentType = "speak"
         vm.playback.queuedCount = 2
+    }
+
+    private func accessibilityLabels(_ object: AnyObject, depth: Int = 0) -> [String] {
+        guard depth < 40 else { return [] }
+        var labels: [String] = []
+        if let label = object.accessibilityLabel?() { labels.append(label) }
+        if let value = object as? NSObject, value.responds(to: NSSelectorFromString("accessibilityValue")),
+           let text = value.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String { labels.append(text) }
+        for child in object.accessibilityChildren?() ?? [] { labels += accessibilityLabels(child as AnyObject, depth: depth + 1) }
+        return labels
     }
 
     private func framedSize(content: CGSize) -> CGSize {
@@ -1536,7 +1602,7 @@ final class UISnapshotHarness: XCTestCase {
         Main-window sizes include the native unified toolbar. PNGs are at most 300,000 bytes;
         1280×800 captures stay exactly 1 pixel per point. RGB precision may be reduced to meet the cap.
         Settings and menu content scroll with 18% overlap, including the bottom segment.
-        This branch has eight onboarding steps (0–7), including Connect Claude Code.
+        This branch has nine onboarding steps (1–9), including Connect Claude Code and the required voice download.
         Both connection states are captured with a fake CLI runner.
         Wave B: Default, Mission control and Map focus at both main-window sizes; native collapse/expand;
         Settings General, Accounts, Voice/Push-to-talk, Models/Providers, Panels, Setup and Advanced;
@@ -1634,5 +1700,22 @@ final class UISnapshotHarnessValidationTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(UISnapshotHarness.pixelVariance(bitmap), 20)
+    }
+}
+
+
+/// System control specimen for sidebar metrics; explicitly not a Finder screenshot.
+private struct NativeSidebarSpecimen: View {
+    var body: some View {
+        List {
+            Section("Favourites") {
+                Label("Recents", systemImage: "clock")
+                Label("Applications", systemImage: "square.stack.3d.up")
+                Label("Desktop", systemImage: "desktopcomputer")
+                Label("Documents", systemImage: "doc")
+                Label("Downloads", systemImage: "arrow.down.circle")
+            }
+            Section("Locations") { Label("This Mac", systemImage: "laptopcomputer") }
+        }.listStyle(.sidebar).font(.system(size: 13)).background(SidebarMaterial())
     }
 }

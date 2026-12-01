@@ -9,17 +9,18 @@ enum OnboardingPanel: String, Identifiable {
 }
 
 enum OnboardingStep: Int, CaseIterable, Identifiable {
-    case welcome, claude, seats, integration, notifications, microphone, team, slack
+    case welcome, claude, seats, integration, voice, notifications, microphone, team, slack
     var id: Int { rawValue }
     var title: String {
         switch self {
         case .welcome: return "Welcome to Pulsar"
         case .claude: return "Connect Claude Code"
-        case .seats: return "Your two seats"
-        case .integration: return "Install into Claude"
+        case .seats: return "Create your workspace"
+        case .integration: return "Connect Pulsar to Claude Code"
+        case .voice: return "Download voice"
         case .notifications: return "Notifications (optional)"
         case .microphone: return "Microphone (optional)"
-        case .team: return "Sign in to claude.ai"
+        case .team: return "Connect the Claude app panel"
         case .slack: return "Slack (optional)"
         }
     }
@@ -43,13 +44,22 @@ final class OnboardingModel: ObservableObject {
     @Published var voiceInputEnabled: Bool {
         didSet { defaults.set(voiceInputEnabled, forKey: "onboarding.voiceInputEnabled") }
     }
+    private var refreshing = false
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = UISnapshotMode.defaults) {
         self.defaults = defaults
+        if !defaults.bool(forKey: "onboarding.voiceStepAdded") {
+            let old = defaults.integer(forKey: "onboarding.currentStep")
+            if old >= 4 { defaults.set(old + 1, forKey: "onboarding.currentStep") }
+            if let oldSkipped = defaults.array(forKey: "onboarding.skippedSteps") as? [Int] {
+                defaults.set(oldSkipped.map { $0 >= 4 ? $0 + 1 : $0 }, forKey: "onboarding.skippedSteps")
+            }
+            defaults.set(true, forKey: "onboarding.voiceStepAdded")
+        }
         current = OnboardingStep(rawValue: defaults.integer(forKey: "onboarding.currentStep")) ?? .welcome
         welcomed = defaults.bool(forKey: "onboarding.welcomed")
-        skipped = Set((defaults.array(forKey: "onboarding.skippedSteps") as? [Int] ?? defaults.array(forKey: "onboarding.skipped") as? [Int] ?? []).compactMap(OnboardingStep.init(rawValue:)))
+        skipped = Set((defaults.array(forKey: "onboarding.skippedSteps") as? [Int] ?? defaults.array(forKey: "onboarding.skipped") as? [Int] ?? []).compactMap(OnboardingStep.init(rawValue:)).filter(\.optional))
         notificationsEnabled = defaults.bool(forKey: "onboarding.notificationsEnabled")
         voiceInputEnabled = defaults.bool(forKey: "onboarding.voiceInputEnabled")
     }
@@ -84,6 +94,9 @@ final class OnboardingModel: ObservableObject {
     }
 
     func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
         status = await SetupStatus.read(slack: slack)
         hasRead = true
         for step in Array(failures.keys) {
@@ -91,7 +104,7 @@ final class OnboardingModel: ObservableObject {
                 failures[step] = nil
             }
         }
-        if status.requiredDone { defaults.set(true, forKey: "onboarding.complete") }
+
     }
 
     var slack: SlackWebModel?
@@ -106,7 +119,7 @@ final class OnboardingModel: ObservableObject {
                 _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             } catch {}
             await refresh()
-            if !status.notificationsGranted { failures[.notifications] = "Allow Pulsar in System Settings → Notifications, then Check again; or Skip." }
+            if !status.notificationsGranted { failures[.notifications] = "Allow Pulsar in System Settings → Notifications, or choose Skip." }
         }
     }
 
@@ -118,7 +131,7 @@ final class OnboardingModel: ObservableObject {
             defer { requesting.remove(.microphone) }
             _ = await AVCaptureDevice.requestAccess(for: .audio)
             await refresh()
-            if !status.microphoneGranted { failures[.microphone] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, then Check again; or Skip." }
+            if !status.microphoneGranted { failures[.microphone] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, or choose Skip." }
         }
     }
 }
@@ -131,6 +144,8 @@ struct OnboardingView: View {
     let openPulsarTeam: () -> Void
     let openSlack: () -> Void
     var settings = false
+    var finish: () -> Void = {}
+    private var kokoro: KokoroModelManager { .shared }
     @StateObject private var model = OnboardingModel()
 
     private func done(_ step: OnboardingStep) -> Bool {
@@ -139,6 +154,7 @@ struct OnboardingView: View {
         case .claude: return connection.connected
         case .seats: return model.status.seatsReady
         case .integration: return model.status.integrationReady
+        case .voice: return model.status.voiceReady
         case .notifications: return model.status.notificationsGranted
         case .microphone: return model.status.microphoneGranted
         case .team: return model.status.teamSignedIn
@@ -154,7 +170,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 14) {
             if !settings {
                 Text("Set up Pulsar").font(.system(size: DesignTokens.TypeSize.heading, weight: .semibold))
-                Text("Step \(model.current.rawValue) of 7").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                Text("Step \(model.current.rawValue + 1) of \(OnboardingStep.allCases.count)").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             ForEach(settings ? OnboardingStep.allCases : [model.current]) { step in
                 card(step)
@@ -164,14 +180,23 @@ struct OnboardingView: View {
                     Button("Back") { model.current = OnboardingStep(rawValue: model.current.rawValue - 1) ?? .welcome }
                         .disabled(model.current == .welcome)
                     Spacer()
-                    if model.current != .slack {
-                        Button("Continue") { if model.current == .welcome { model.acceptWelcome() }; model.current = OnboardingStep(rawValue: model.current.rawValue + 1) ?? .slack }
+                    if model.current == .welcome {
+                        EmptyView()
+                    } else if model.current != .slack {
+                        Button("Continue") { model.current = OnboardingStep(rawValue: model.current.rawValue + 1) ?? .slack }
+                            .disabled(!done(model.current) && !model.skipped.contains(model.current))
                             .buttonStyle(PrimaryButtonStyle())
-                            .disabled(model.current != .welcome && !done(model.current) && !model.skipped.contains(model.current))
                     } else {
-                        Text(complete ? "Done — setup complete. You can run every step again in Settings." : "Finish the required steps to complete setup.")
-                            .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                        Button("Open live work") {
+                            guard complete else { return }
+                            UISnapshotMode.defaults.set(true, forKey: "onboarding.complete")
+                            finish()
+                        }.buttonStyle(PrimaryButtonStyle()).disabled(!complete)
                     }
+                }
+                if model.current == .slack && !complete {
+                    Text("Required: " + OnboardingStep.allCases.filter { !$0.optional && !done($0) }.map(\.title).joined(separator: ", "))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -188,16 +213,16 @@ struct OnboardingView: View {
                 }
             }
         }
-        .onChange(of: complete) { if complete { UISnapshotMode.defaults.set(true, forKey: "onboarding.complete") } }
+
         .task(id: true) {
             model.slack = slack
+            if !UISnapshotMode.enabled { await connection.check(); kokoro.refresh() }
             await model.refresh()
-            if complete { UISnapshotMode.defaults.set(true, forKey: "onboarding.complete") }
         }
         .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
             Task {
+                if model.current == .claude && !UISnapshotMode.enabled { await connection.check() }
                 await model.refresh()
-                if complete { UISnapshotMode.defaults.set(true, forKey: "onboarding.complete") }
             }
         }
     }
@@ -205,13 +230,12 @@ struct OnboardingView: View {
     private func card(_ step: OnboardingStep) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("\(step.rawValue). \(step.title)").font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+                Text("\(step.rawValue + 1). \(step.title)").font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
                 Spacer()
-                Text(done(step) ? "Done" : model.skipped.contains(step) ? "Skipped" : failure(step) != nil ? "Failed — fix below" : "Not yet")
+                Text(done(step) ? "Done" : model.skipped.contains(step) ? "Skipped" : failure(step) != nil ? "Failed — fix below" : "To do")
                     .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 if settings {
-                    Button("Run again") {
-                        model.runAgain(step)
+                    Button("Redo") {
                         check(step)
                     }.buttonStyle(GhostButtonStyle())
                 }
@@ -222,6 +246,7 @@ struct OnboardingView: View {
                 Text(fix).font(.system(size: DesignTokens.TypeSize.caption)).textSelection(.enabled)
             }
             actions(step)
+            if !done(step) { Text(blockedReason(step)).font(.caption).foregroundStyle(.secondary) }
             if step.optional {
                 Button("Skip") { model.skip(step) }.buttonStyle(GhostButtonStyle())
                     .disabled(model.requesting.contains(step))
@@ -239,25 +264,27 @@ struct OnboardingView: View {
     private func detail(_ step: OnboardingStep) -> String {
         switch step {
         case .welcome:
-            return "Pulsar brings your agents’ questions into one inbox and speaks their progress, so you can keep working."
+            return AgentPresentation.tagline + " First, connect Claude Code and download the voice."
         case .claude:
             return "Required to activate Pulsar. Sign in through Claude Code in Terminal. Pulsar never reads, stores or types credentials."
         case .seats:
             switch SetupStatus.workspaceSetup(home: FileManager.default.homeDirectoryForCurrentUser) {
-            case .reuse: return "Set up or repair your workspace in your existing seat."
-            case .create: return "Opens Claude once to create your seats"
+            case .reuse: return "Create or repair your workspace in your existing session."
+            case .create: return "Opens the Claude app once to create two sessions: one to run things and one for your own work."
             case .missingSession: return "Restore your configured sessions or use Replace in Settings."
             }
         case .integration:
-            return "Install Pulsar's hooks, skills and Orchestrator plugin using the existing installer. Claude settings are merged and backed up. Reload plugins or start a new Claude session afterward."
+            return "Connect Pulsar’s hooks, skills and Chief of Staff plugin to Claude Code. Claude settings are merged and backed up. Reload plugins or start a new Claude Code session afterward."
+        case .voice:
+            return "Required for spoken updates. Download 315 MB once; speech then runs on this Mac."
         case .notifications:
             return "Turn notifications on to request alerts. Skip if you do not want notifications."
         case .microphone:
             return "Enable voice input features to request the microphone. Voice output does not need microphone access."
         case .team:
-            return "Open the Orchestrator tab and sign in to claude.ai. Done follows that panel's sign-in status."
+            return "Open the Orchestrator tab and sign in to claude.ai. The connection is detected automatically."
         case .slack:
-            return "Show the Slack panel and sign in to your own workspace. Done follows the panel's sign-in status. You can skip this. Slack and claude.ai appear as their normal web apps; for dark mode in Slack, turn on Slack → Preferences → Themes → Sync with OS setting."
+            return "Show the Slack panel and sign in to your own workspace. The connection is detected automatically. You can skip this. Slack and claude.ai appear as their normal web apps; for dark mode in Slack, turn on Slack → Preferences → Themes → Sync with OS setting."
         }
     }
 
@@ -268,20 +295,21 @@ struct OnboardingView: View {
                 Text("Move Pulsar to Applications and open it. Pulsar is unsigned. If macOS blocks it, choose Done, then open System Settings → Privacy & Security and use Open Anyway for Pulsar.")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
             }
+            Button("Continue") { model.acceptWelcome(); model.current = .claude }.buttonStyle(InkCapsuleButton())
         case .claude:
             ClaudeConnectionView(connection: connection)
             SessionLauncherSettings()
         case .seats:
             HStack {
-                Button("Set up my workspace") {
+                Button("Create your workspace") {
                     model.runAgain(step)
                     setup.setUpWorkspace(sections: store.snapshot.sections.map(\.name), openOrchestrator: openPulsarTeam)
                     Task { await model.refresh() }
                 }
                     .disabled(!done(.claude))
-                Button("Check again") { check(step) }
+
             }
-            Text("Existing seats are reused. Paste the setup prompt and send.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+            Text("Existing sessions are reused. Paste the setup prompt and send.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             if let message = setup.message { Text(message).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary) }
             if let error = setup.error { Text(error).font(.system(size: DesignTokens.TypeSize.caption)) }
         case .integration:
@@ -293,9 +321,9 @@ struct OnboardingView: View {
                 Text("Orchestrator plugin unavailable — setup can continue without it.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             HStack {
-                Button("Install") {
+                Button("Connect") {
                     model.runAgain(step)
-                    setup.options.groups.formUnion([.voice, .drones])
+                    setup.options.groups.formUnion([.voice, .drones, .persona])
                     setup.includePlugin = true
                     do { try ClaudeAddOns.installWorkspaceSkill(); setup.install() }
                     catch {
@@ -306,54 +334,76 @@ struct OnboardingView: View {
                         }
                     }
                 }.disabled(setup.busy || setup.checkingPluginSource || !done(.claude))
-                Button("Check again") { check(step) }.disabled(setup.busy)
                 if setup.busy { ProgressView().controlSize(.small) }
             }
             if let message = setup.message { Text(message).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary) }
+        case .voice:
+            switch kokoro.phase {
+            case .installed: Label("Ready for spoken updates", systemImage: "checkmark.seal")
+            case .downloading(let progress):
+                ProgressView(value: progress)
+                Button("Cancel download") { kokoro.cancel() }
+            case .notInstalled, .failed:
+                Button("Download voice (315 MB)") { kokoro.download() }.disabled(!KokoroVoiceClient.isSupported)
+                if !KokoroVoiceClient.isSupported { Text("Voice requires a Mac with Apple silicon.").font(.caption) }
+                if case .failed(let message) = kokoro.phase { Text(message).font(.caption).foregroundStyle(.red) }
+            }
         case .notifications:
-            Toggle("Turn notifications on", isOn: $model.notificationsEnabled)
-                .onChange(of: model.notificationsEnabled) { if model.notificationsEnabled { model.requestNotifications() } }
-                .disabled(model.requesting.contains(step))
             HStack {
-                Button("Request permission") { model.requestNotifications() }
-                    .disabled(!model.notificationsEnabled || model.requesting.contains(step))
-                Button("Check again") { check(step) }
+                Button("Allow notifications") { model.notificationsEnabled = true; model.requestNotifications() }
+                    .disabled(model.requesting.contains(step))
+
             }
         case .microphone:
-            Toggle("Enable voice input features", isOn: $model.voiceInputEnabled)
-                .onChange(of: model.voiceInputEnabled) { if model.voiceInputEnabled { model.requestMicrophone() } }
-                .disabled(model.requesting.contains(step))
             HStack {
-                Button("Request permission") { model.requestMicrophone() }
-                    .disabled(!model.voiceInputEnabled || model.requesting.contains(step))
-                Button("Check again") { check(step) }
+                Button("Allow microphone") { model.voiceInputEnabled = true; model.requestMicrophone() }
+                    .disabled(model.requesting.contains(step))
+
             }
         case .team:
             HStack {
                 Button("Open Orchestrator tab") { model.runAgain(step); openPulsarTeam() }
-                Button("Check again") { check(step) }
+
             }
         case .slack:
             HStack {
                 Button("Show Slack panel") { model.runAgain(step); openSlack() }
-                Button("Check again") { check(step) }
+
             }
+        }
+    }
+
+    private func blockedReason(_ step: OnboardingStep) -> String {
+        if step == .seats || step == .integration, !done(.claude) { return "Connect Claude Code to continue." }
+        if setup.busy { return "Connecting Pulsar. Wait for this operation to finish." }
+        if model.requesting.contains(step) { return "Respond to the macOS permission prompt to continue." }
+        switch step {
+        case .welcome: return "Continue to connect your first session."
+        case .claude: return "Connect Claude Code to continue. Connection checks run automatically."
+        case .seats: return "Create both workspace sessions to continue. Pulsar checks automatically."
+        case .integration: return "Connect the Pulsar integration to continue."
+        case .voice: return "Finish the voice download to continue."
+        case .notifications, .microphone: return "Allow access or choose Skip. Permissions are checked automatically."
+        case .team: return "Sign in to the Claude app panel to continue."
+        case .slack: return "Sign in to Slack or choose Skip."
         }
     }
 
     private func check(_ step: OnboardingStep) {
         model.runAgain(step)
         Task {
+            if step == .claude && !UISnapshotMode.enabled { await connection.check() }
             await model.refresh()
             if !done(step) {
                 switch step {
-                case .claude: model.failures[step] = "Install Claude desktop and Claude Code, sign in and start a Code session; then Check again."
-                case .seats: model.failures[step] = "Run /pulsar-workspace and finish both seats. Both distinct ids and their session files must exist; then Check again."
-                case .integration: model.failures[step] = "Retry Install to repair missing hooks, skills or an available plugin."
+                case .claude: model.failures[step] = "Connect Claude Code in Terminal. Pulsar checks the connection automatically."
+                case .seats: model.failures[step] = "Create both workspace sessions. Pulsar detects them automatically."
+                case .integration: model.failures[step] = "Connect again to repair missing hooks, skills or the Chief of Staff plugin."
                 case .notifications: model.failures[step] = "Allow Pulsar in System Settings → Notifications, or Skip."
                 case .microphone: model.failures[step] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, or Skip."
-                case .team: model.failures[step] = "Open the Orchestrator tab and finish signing in, then Check again."
-                case .slack: model.failures[step] = "Show the Slack panel and finish signing in, then Check again; or Skip."
+                case .team: model.failures[step] = "Open the Claude app panel and finish signing in. Pulsar checks automatically."
+                case .slack: model.failures[step] = "Show the Slack panel and finish signing in, or choose Skip."
+                case .voice: model.failures[step] = "Download voice to continue."
                 case .welcome: break
                 }
             }

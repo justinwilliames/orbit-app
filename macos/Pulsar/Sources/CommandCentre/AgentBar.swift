@@ -32,14 +32,14 @@ struct AgentBar: View {
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
     static func speakerCategory(isSpeaking: Bool, agent: String?, last: String = "pulsar") -> String {
-        guard isSpeaking else { return "pulsar" }
+        guard isSpeaking else { return resolvedCategory(last) }
         let raw = agent?.isEmpty == false ? agent! : "pulsar"
         if SeatMarkIdentity(category: raw) == .commandCentre { return "command-centre" }
         return resolvedCategory(raw)
     }
     static func clampedWidth(_ width: Double) -> Double { min(420, max(260, width)) }
     private var category: String {
-        Self.speakerCategory(isSpeaking: viewModel.playback.isPlaying, agent: viewModel.playback.currentAgentCategory)
+        Self.speakerCategory(isSpeaking: viewModel.playback.isPlaying, agent: viewModel.playback.currentAgentCategory, last: viewModel.playback.stage.category)
     }
     private var color: Color { droneColor(for: category) }
     private var speakerName: String { category == "command-centre" ? "Command Centre" : DroneRegistry.speaker(for: category).name }
@@ -71,7 +71,7 @@ struct AgentBar: View {
             }
             .frame(width: embedded ? nil : expanded ? Self.clampedWidth(width) : 44)
             .frame(maxWidth: embedded ? .infinity : nil)
-            .background(DesignTokens.raised)
+            .background(SidebarMaterial())
             if expanded && !embedded {
                 Rectangle().fill(DesignTokens.border).frame(width: 4)
                     .contentShape(Rectangle())
@@ -96,19 +96,11 @@ struct AgentBar: View {
 
     private var head: some View {
         VStack(spacing: 6) {
-            AgentBarPortrait(viewModel: viewModel, category: category, visible: windowVisible && moduleVisible)
-            Text(speakerName).font(.headline).foregroundStyle(color)
+            CastStageView(viewModel: viewModel, active: windowVisible && moduleVisible)
             if talk.isListening { Label("Listening", systemImage: "mic.fill").font(.caption) }
             if meeting.isMuted { Text("Muted · in a meeting").font(.caption) }
             if let notice = talk.notice { Text(notice).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled) }
-            Text(category == "command-centre" ? "Router" : DroneRegistry.role(for: category))
-                .font(.caption).foregroundStyle(color)
-            if embedded {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 32))]) {
-                    ForEach(DroneRegistry.drones, id: \.category) { drone in FaceView(category: drone.category, size: 32) }
-                }
-            }
-        }.padding(12)
+        }
     }
 
     private var transcript: some View {

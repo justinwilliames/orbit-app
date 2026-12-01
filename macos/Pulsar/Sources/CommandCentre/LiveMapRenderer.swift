@@ -60,7 +60,13 @@ struct LiveMapRenderer {
             local.fill(shape, with: .color(DesignTokens.raised))
             local.drawLayer { faceContext in
                 faceContext.clip(to: shape)
-                if let image = portraits[node.category] { faceContext.draw(image, in: face) }
+                if AgentPresentation.shared.personasEnabled {
+                    if let image = portraits[node.category] { faceContext.draw(image, in: face) }
+                } else {
+                    faceContext.fill(shape, with: .color(color.opacity(0.12)))
+                    faceContext.draw(Image(systemName: AgentPresentation.symbol(for: node.category)),
+                        in: face.insetBy(dx: face.width * 0.25, dy: face.height * 0.25))
+                }
             }
             local.stroke(shape, with: .color(color.opacity(0.7)), lineWidth: width(face.width))
             if speaking == node.category {

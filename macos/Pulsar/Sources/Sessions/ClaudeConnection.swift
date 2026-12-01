@@ -100,14 +100,14 @@ struct ClaudeConnectionView: View {
                 Text("Not connected · " + connection.status.account.label).font(.subheadline)
                 Text("Claude Code connects Pulsar to your live sessions and starts work with your approval.")
                     .font(.caption).foregroundStyle(DesignTokens.textSecondary)
-                Text(connection.status.reason ?? "Install the Claude desktop app or Claude Code, then Check again.")
+                Text(connection.status.reason ?? (connection.status.path == nil ? "Install Claude Code to continue. Pulsar checks automatically." : "Sign in to Claude Code in Terminal. Pulsar checks automatically."))
                     .font(.caption)
             }
-            if let path = connection.status.path {
-                Text(path.path).font(.caption.monospaced()).textSelection(.enabled)
+            if connection.status.path != nil {
+                Text("Claude Code found on this Mac").font(.caption)
                 if !connection.status.version.isEmpty { Text(connection.status.version).font(.caption) }
-                if !connection.connected, let command = connection.status.loginCommand {
-                    Text(command).font(.caption.monospaced()).textSelection(.enabled)
+                if !connection.connected, connection.status.loginCommand != nil {
+                    Text("Sign in to Claude Code in Terminal.").font(.caption)
                     HStack {
                         Button("Copy") { connection.copyLogin() }
                         Button("Open in Terminal") { connection.openLoginInTerminal() }
@@ -115,10 +115,10 @@ struct ClaudeConnectionView: View {
                 }
             } else if !connection.connected {
                 Link("Install Claude Code — official instructions", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
-                Link("Get Claude desktop", destination: URL(string: "https://claude.ai/download")!)
+                Link("Get the Claude app (optional)", destination: URL(string: "https://claude.ai/download")!)
             }
             if let error = connection.loginError { Text(error).font(.caption) }
-            Button(connection.checking ? "Checking…" : "Check again") { Task { await connection.check() } }.disabled(connection.checking)
+            Text(connection.checking ? "Checking connection…" : "Connection checks run automatically.").font(.caption).foregroundStyle(.secondary)
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
     }
 }

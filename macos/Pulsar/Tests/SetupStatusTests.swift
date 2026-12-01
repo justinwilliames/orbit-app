@@ -114,11 +114,13 @@ final class SetupStatusTests: XCTestCase {
         try write(".claude/skills/pulsar-team/SKILL.md", "name: pulsar-team")
         func read(_ authorization: UNAuthorizationStatus, installed: Bool = false,
                   available: Bool = false, signedIn: Bool = true) async -> SetupStatus {
-            await SetupStatus.read(home: home, claudeAppFound: true, claudeCLIFound: true, claudeLoggedIn: true,
+            var status = await SetupStatus.read(home: home, claudeAppFound: true, claudeCLIFound: true, claudeLoggedIn: true,
                 pluginInstalled: { await Task.yield(); return installed }, pluginAvailable: { available },
                 notifications: { await Task.yield(); return authorization }, microphone: { true },
                 team: { await Task.yield(); return signedIn },
                 slack: { await Task.yield(); return signedIn })
+            status.voiceReady = true
+            return status
         }
         let provisional = await read(.provisional)
         check(provisional.notificationsGranted, "Provisional notification permission counts")

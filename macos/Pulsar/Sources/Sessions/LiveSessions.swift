@@ -115,6 +115,7 @@ struct SessionActivityPresentation {
 
 struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     var sessions: [LiveSession] = []
+    var castWork: [CastWorkEvent]? = nil
     var readerError: String? = nil
     var eventObservedAt: Date? = nil
     var live: [LiveSession] { sessions.filter(\.live) }
@@ -225,6 +226,7 @@ actor LiveSessions {
     private let reader: RoutingFlowReader
     private let tailRetention: TimeInterval
     private var sessions: [String: LiveSession] = [:]
+    private var castWork: [CastWorkEvent] = []
     private var readerError: String?
     private var desktopGeneration: UInt64 = 0
     private var desktopCache: (generation: UInt64, records: [RoutingFlowReader.Record])?
@@ -516,6 +518,13 @@ actor LiveSessions {
     }
     private func removeListener(_ id: UUID) { listeners[id] = nil }
 
+    private func recordCastWork(_ row: LiveSession, at now: Date) {
+        guard !row.isExcluded, !row.isArchived, !row.status.isEmpty else { return }
+        let event = CastWorkEvent(category: row.castCategory, sessionID: row.id, sentence: row.status, timestamp: now)
+        if castWork.last(where: { $0.sessionID == row.id }) != event { castWork.append(event) }
+        castWork = Array(castWork.filter { now.timeIntervalSince($0.timestamp) < 7200 }.suffix(400))
+    }
+
     func snapshot(now: Date = Date()) -> LiveSessionsSnapshot {
         LiveSessionsSnapshot(sessions: sessions.values.map { value in
             var row = value
@@ -533,7 +542,7 @@ actor LiveSessions {
             row.title = row.displayTitle
             row.elapsed = max(0, now.timeIntervalSince(row.startedAt))
             return row
-        }.filter { !$0.title.isEmpty }.sorted { $0.id < $1.id }, readerError: readerError, eventObservedAt: eventObservedAt)
+        }.filter { !$0.title.isEmpty }.sorted { $0.id < $1.id }, castWork: castWork.filter { now.timeIntervalSince($0.timestamp) < 7200 }, readerError: readerError, eventObservedAt: eventObservedAt)
     }
 
     /// Await an in-progress coalesced read as well as a newly requested one.
@@ -656,6 +665,7 @@ actor LiveSessions {
                     row.state = record.needsUser ? .waiting_on_user : .idle
                     row.status = record.status == "Running" && !record.needsUser ? "Idle" : record.status ?? "Idle"
                 }
+                recordCastWork(row, at: row.lastActivityAt)
                 sessions[row.id] = row
             }
             // Process identity is independent of OS ancestry. A named running CLI
@@ -1066,6 +1076,10 @@ actor LiveSessions {
             }
         } else {
             row.state = .thinking; row.tool = nil; row.pendingToolCall = nil; row.status = "Thinking"
+            if let outcome = blocks.last(where: { $0["type"] as? String == "tool_result" }) {
+                let text = outcome["content"] as? String ?? ""
+                row.status = outcome["is_error"] as? Bool == true ? "Tool reported an error" : SessionStatusSentence.make(tool: nil, assistant: text)
+            }
         }
         let description = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
         var evidence = castEvidence[id] ?? CastEvidence()
@@ -1075,6 +1089,7 @@ actor LiveSessions {
         if let tool = row.tool { evidence.tools.insert(String(tool.prefix(120))); if evidence.tools.count > 32 { evidence.tools = Set(evidence.tools.sorted().prefix(32)) } }
         castEvidence[id] = evidence
         row.droneCategory = category(for: row)
+        recordCastWork(row, at: row.lastActivityAt)
         sessions[id] = row
         if let parent = row.parentId, var owner = sessions[parent], !owner.isArchived, owner.state != .ended {
             owner.lastActivityAt = max(owner.lastActivityAt, row.lastActivityAt)
@@ -1156,6 +1171,7 @@ actor LiveSessions {
         var recovery = row.recoveryEvidence ?? SessionRecoveryEvidence()
         recovery.hook(event, body: body, at: now)
         row.recoveryEvidence = recovery
+        recordCastWork(row, at: now)
         sessions[id] = row
         if event == "PreToolUse", row.tool == "Agent" || row.tool == "Task" {
             let input = body["tool_input"] as? [String: Any] ?? [:]
@@ -1278,7 +1294,7 @@ final class LiveSessionStore: ObservableObject {
     /// Transport latency stamps are diagnostic, not presentation state. A duplicate
     /// snapshot must not invalidate every session/map/inbox subscriber.
     func apply(_ value: LiveSessionsSnapshot, now: Date = Date()) {
-        if snapshot.sessions != value.sessions || snapshot.readerError != value.readerError { snapshot = value }
+        if snapshot.sessions != value.sessions || snapshot.castWork != value.castWork || snapshot.readerError != value.readerError { snapshot = value }
         if readerError != value.readerError { readerError = value.readerError }
         if value.readerError == nil && updatedAt.map({ Int($0.timeIntervalSince1970 / 60) }) != Int(now.timeIntervalSince1970 / 60) { updatedAt = now }
     }

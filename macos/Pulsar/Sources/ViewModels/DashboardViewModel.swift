@@ -6,6 +6,16 @@ import SwiftUI
 @MainActor
 final class DashboardViewModel {
     var playback = PlaybackState()
+    var tapToTalk = TapToTalkController()
+    var castPresence: CastPresence { castPresence(at: Date()) }
+    func castPresence(at now: Date) -> CastPresence {
+        CastPresence(inFlight: inFlightDrones, playing: playback.isPlaying,
+            currentVoice: playback.stage.idleSince.map { now.timeIntervalSince($0) >= 6 } == true ? nil : playback.currentVoice,
+            category: playback.currentAgentCategory, queue: queueItems)
+    }
+    func talk(to category: String) {
+        Task { await tapToTalk.tap(category: category, snapshot: LiveSessionStore.shared.snapshot, previous: playback.recentLines) }
+    }
     var lipSync = LipSyncEngine()
     var portraitManager = PortraitManager()
     var connectionStatus: ConnectionStatus = .disconnected
@@ -76,7 +86,14 @@ final class DashboardViewModel {
             case .pause(let pause): handlePauseStateEvent(pause)
             case .history(let entry, let meeting):
                 handleHistoryUpdateEvent(entry, meeting: meeting); historyChanged = true
-            case .settings(let updated): if settings != updated { settings = updated }
+            case .settings(let updated):
+                if settings != updated { settings = updated }
+                if AgentPresentation.shared.personasEnabled != (updated.personasEnabled ?? true) {
+                    AgentPresentation.shared.personasEnabled = updated.personasEnabled ?? true
+                }
+                if AgentPresentation.shared.generateLines != (updated.generateLines ?? false) {
+                    AgentPresentation.shared.generateLines = updated.generateLines ?? false
+                }
             case .drones(let drones):
                 if inFlightDrones != drones { inFlightDrones = drones; onDronesChanged?() }
             }
@@ -263,12 +280,14 @@ final class DashboardViewModel {
         // than blanking the UI — a transient daemon hiccup shouldn't wipe state.
         if let fresh = try? await api.fetchSettings() {
             settings = fresh
+            AgentPresentation.shared.personasEnabled = fresh.personasEnabled ?? true
+            AgentPresentation.shared.generateLines = fresh.generateLines ?? false
         }
     }
 
-    func saveSettings(voices: String? = nil, muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async -> SaveResult {
+    func saveSettings(personasEnabled: Bool? = nil, generateLines: Bool? = nil, voices: String? = nil, muted: Bool? = nil, expletivesEnabled: Bool? = nil, canonEnabled: Bool? = nil, nativeVoice: String? = nil) async -> SaveResult {
         do {
-            let response = try await api.saveSettings(voices: voices, muted: muted, expletivesEnabled: expletivesEnabled, canonEnabled: canonEnabled, nativeVoice: nativeVoice)
+            let response = try await api.saveSettings(personasEnabled: personasEnabled, generateLines: generateLines, voices: voices, muted: muted, expletivesEnabled: expletivesEnabled, canonEnabled: canonEnabled, nativeVoice: nativeVoice)
             if let error = response.error {
                 return .failure(error)
             }

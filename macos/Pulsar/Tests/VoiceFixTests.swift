@@ -182,7 +182,7 @@ final class VoiceFixTests: XCTestCase {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["python3", script.path, "--all"]
-        process.environment = ["PATH": "/usr/bin:/bin"]
+        process.environment = ["PATH": "/usr/bin:/bin", "PULSAR_SETTINGS_JSON": "{}"]
         let pipe = Pipe(); process.standardOutput = pipe
         try process.run(); process.waitUntilExit()
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)

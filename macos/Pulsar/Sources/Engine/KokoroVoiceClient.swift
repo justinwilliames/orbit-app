@@ -30,9 +30,10 @@ enum KokoroVoiceClient {
     static func voice(forAgent category: String?) -> String {
         let speaker = DroneRegistry.speaker(for: category)
         let override = PulsarConfig.shared.voiceOverride(for: speaker.category)
-        return resolvedVoice(forAgent: category, override: override)
+        return resolvedVoice(forAgent: category, override: override, personasEnabled: PulsarConfig.shared.personasEnabled)
     }
-    static func resolvedVoice(forAgent category: String?, override: String?) -> String {
+    static func resolvedVoice(forAgent category: String?, override: String?, personasEnabled: Bool = true) -> String {
+        if !personasEnabled { return pulsarVoice }
         let speaker = DroneRegistry.speaker(for: category)
         guard let override, englishVoices.contains(override) else { return speaker.kokoroVoice }
         return override
