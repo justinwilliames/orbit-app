@@ -31,6 +31,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var navigationReasons: [ObjectIdentifier: String] = [:]
     private var signInSheets: [ObjectIdentifier: (window: NSWindow, webView: WKWebView)] = [:]
     private var blankPopupBootstraps: Set<ObjectIdentifier> = []
+    /// Frame sources from the CSP of each document this web view loaded (see FrameSourcePolicy).
+    private var frameSources: [ObjectIdentifier: FrameSourcePolicy] = [:]
     private var urlObservation: NSKeyValueObservation?
     private var signInGeneration = 0
     private var seatGeneration = 0
@@ -482,12 +484,26 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         let isSubframe = action.targetFrame?.isMainFrame == false
         let allowed = isSubframe
             ? Self.isClaude(url) || Self.isArtifactOrPreviewHost(url) || Self.isClaudeFrameSource(url)
+                || frameSources[childID]?.allows(url) == true
             : Self.isAllowedDestination(url)
         guard allowed else {
             NSLog("[Pulsar] Orchestrator panel cancelled %@ %@%@", isSubframe ? "subframe" : "page",
                   url.host ?? url.scheme ?? "?", "/" + url.pathComponents.dropFirst().prefix(2).joined(separator: "/"))
             if url.scheme == "https", action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
             return decisionHandler(.cancel)
+        }
+        decisionHandler(.allow)
+    }
+
+    /// Collects each allowed document's frame-src, so the artifact frames claude.ai names for
+    /// that page (one subdomain per artifact) can load. A new main-frame page resets the set.
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        let id = ObjectIdentifier(webView)
+        if response.isForMainFrame { frameSources[id] = FrameSourcePolicy() }
+        if let http = response.response as? HTTPURLResponse, let url = http.url,
+           let csp = http.value(forHTTPHeaderField: "Content-Security-Policy") {
+            frameSources[id, default: FrameSourcePolicy()].add(cspHeader: csp, documentURL: url)
         }
         decisionHandler(.allow)
     }
