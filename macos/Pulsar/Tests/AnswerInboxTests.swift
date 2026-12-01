@@ -76,7 +76,7 @@ final class AnswerInboxTests: XCTestCase {
         try FileManager.default.createDirectory(at: acks, withIntermediateDirectories: true)
         try JSONEncoder().encode(ack).write(to: acks.appendingPathComponent(approved.id + ".json"))
         let snapshot = await outbox.load()
-        XCTAssertEqual(snapshot.status(for: updated, now: now), "Refused: Preview hash mismatch")
+        XCTAssertEqual(snapshot.status(for: updated, now: now), "Refused · the ask changed, review the new version")
     }
     func testTamperedPreviewLocallyRefused() async throws {
         let home = try home(); var row = outward(); row.preview?.text = "Changed without a new hash"
@@ -120,17 +120,76 @@ final class AnswerInboxTests: XCTestCase {
         row.target.session_local_id = live.id; row.target.cli_session_id = "different"
         XCTAssertNotNil(InboxSnapshot(asks: [row]).disabledReason(row, sessions: [live]))
     }
-    func testAcknowledgementsAndTenMinutePickupStatus() async throws {
+    func testAcknowledgementOutcomeCopyRemainsAccurateAfterTenMinutes() async throws {
         let home = try home(), row = ask(); try save([row], at: home)
         let outbox = InboxOutbox(home: home)
         let answer = try await outbox.enqueueAnswer(row, kind: .answer, answer: row.options[0], now: now)
         var snapshot = await outbox.load()
-        XCTAssertEqual(snapshot.status(for: row, now: now), "Sent")
-        XCTAssertEqual(snapshot.status(for: row, now: now.addingTimeInterval(600)), "Not picked up")
+        XCTAssertEqual(snapshot.status(for: row, now: now), "Sent · waiting for the session")
+        XCTAssertEqual(snapshot.status(for: row, now: now.addingTimeInterval(600)), "Sent · waiting for the session")
         for status in [InboxAck.Status.delivered, .done, .refused, .stale] {
             snapshot.acks[answer.id] = InboxAck(id: answer.id, status: status, at: "2027-01-15T08:01:00Z")
-            XCTAssertEqual(snapshot.status(for: row, now: now), status == .stale ? "Refused (stale)" : status.rawValue.capitalized)
+            let expected = status == .delivered ? "Delivered · the session has it" : status == .done ? "Done" : "Refused · the ask changed, review the new version"
+            XCTAssertEqual(snapshot.status(for: row, now: now), expected)
         }
+    }
+    func testEveryAnswerOutcomeMapsToItsGroupAndActionability() {
+        let row = ask()
+        let answer = InboxAnswer(id: "answer", ask_id: row.id, ask_version: row.version, kind: .answer,
+            answer: row.options[0], idempotency_key: "sample", created_at: "2027-01-15T08:00:00Z")
+        let cases: [(InboxAck.Status?, InboxGroup, Bool)] = [
+            (nil, .others, false), (.delivered, .others, false), (.done, .done, false),
+            (.refused, .needs, true), (.stale, .needs, true)
+        ]
+        for (status, group, actionable) in cases {
+            var snapshot = InboxSnapshot(asks: [row], answers: [answer])
+            if let status { snapshot.acks[answer.id] = InboxAck(id: answer.id, status: status, at: row.updatedAt) }
+            XCTAssertEqual(snapshot.group(for: row), group)
+            XCTAssertEqual(snapshot.requiresReview(row), actionable)
+            XCTAssertEqual(snapshot.needsYou.count, actionable ? 1 : 0)
+            XCTAssertEqual(snapshot.waiting(local: nil, cli: row.target.cli_session_id), actionable)
+            XCTAssertEqual(snapshot.disabledReason(row) == nil, actionable)
+            // Refusals cannot disappear behind a previously snoozed row.
+            if actionable { XCTAssertEqual(snapshot.group(for: row, snoozed: true), .needs) }
+        }
+        for state in [InboxAsk.State.answered, .done] {
+            var changed = row; changed.state = state
+            XCTAssertNotEqual(InboxSnapshot(asks: [changed]).group(for: changed), .done, "Ask state alone is not a done acknowledgement")
+        }
+    }
+    func testRefusalShowsCurrentQuestionAndPreviewAfterVersionChange() {
+        let old = outward()
+        let answer = InboxAnswer(id: "answer", ask_id: old.id, ask_version: old.version, kind: .approve,
+            answer: "Post", preview_sha256: old.preview?.sha256, idempotency_key: "sample", created_at: old.updatedAt)
+        var current = old; current.version += 1; current.question = "Post the revised update?"
+        current.preview = .init(text: "The revised draft.", sha256: InboxOutbox.hash("The revised draft."))
+        for status in [InboxAck.Status.stale, .refused] {
+            let snapshot = InboxSnapshot(asks: [current], answers: [answer],
+                acks: [answer.id: InboxAck(id: answer.id, status: status, reason: "Preview hash mismatch", at: old.updatedAt)])
+            XCTAssertEqual(snapshot.group(for: current), .needs)
+            XCTAssertEqual(snapshot.outcome(for: current), .refused)
+            XCTAssertEqual(snapshot.needsYou.first?.question, current.question)
+            XCTAssertEqual(snapshot.needsYou.first?.preview, current.preview)
+            XCTAssertNil(snapshot.disabledReason(current))
+        }
+    }
+    func testReviewedRefusalCanRetryOnceAndKeepsDuplicateClickIdempotent() async throws {
+        let home = try home(), row = outward(), outbox = InboxOutbox(home: home)
+        try save([row], at: home)
+        let first = try await outbox.enqueueAnswer(row, kind: .approve, answer: "Post", shownHash: row.preview?.sha256, now: now)
+        let ack = InboxAck(id: first.id, status: .refused, reason: "Preview hash mismatch", at: row.updatedAt)
+        let acks = home.appendingPathComponent(".claude/pulsar/outbox/acks")
+        try FileManager.default.createDirectory(at: acks, withIntermediateDirectories: true)
+        try JSONEncoder().encode(ack).write(to: acks.appendingPathComponent(first.id + ".json"))
+        let retried = try await outbox.enqueueAnswer(row, kind: .approve, answer: "Post", shownHash: row.preview?.sha256, now: now)
+        XCTAssertNotEqual(retried.id, first.id)
+        XCTAssertNotEqual(retried.idempotency_key, first.idempotency_key)
+        let duplicate = try await outbox.enqueueAnswer(row, kind: .approve, answer: "Post", shownHash: row.preview?.sha256, now: now)
+        XCTAssertEqual(duplicate.id, retried.id)
+        let snapshot = await outbox.load()
+        XCTAssertEqual(snapshot.outcome(for: row), .sent)
+        XCTAssertEqual(snapshot.group(for: row), .others)
+        XCTAssertNotNil(snapshot.disabledReason(row))
     }
     func testResumeOnlyForProvenIdleOrPulsarLaunchedAndNeverLiveDesktop() {
         var row = ask()

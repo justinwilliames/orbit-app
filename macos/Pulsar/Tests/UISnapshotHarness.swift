@@ -173,6 +173,27 @@ final class UISnapshotHarness: XCTestCase {
                     fixture: "expanded full question and controls; " + ask.id)
                 dispose(window)
             }
+            for state in ["sent", "delivered", "refused-stale"] {
+                var asks = fixtureAsks()
+                let first = asks[0]
+                let answer = InboxAnswer(id: "sample-answer", ask_id: first.id, ask_version: first.version,
+                    kind: .answer, answer: "Ocean", idempotency_key: "sample", created_at: first.updatedAt)
+                var snapshot = InboxSnapshot(asks: asks, answers: [answer])
+                if state != "sent" {
+                    snapshot.acks[answer.id] = InboxAck(id: answer.id, status: state == "delivered" ? .delivered : .stale, at: first.updatedAt)
+                }
+                if state == "refused-stale" {
+                    asks[0].version += 1; asks[0].question = "Which sample palette should the revised cards use?"
+                    snapshot.asks = asks
+                }
+                AnswerInbox.shared.installUISnapshot(snapshot)
+                let size = CGSize(width: 360, height: 600)
+                let window = try await mount(PopoverRootView(viewModel: vm, updater: updater, initialAskID: first.id), size: size)
+                try await captureVerticalSegments(window, surface: "menubar-answer-" + state, size: size,
+                    fixture: "answer outcome: " + state + "; current question review")
+                dispose(window)
+            }
+            AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: fixtureAsks()))
             let aboutSize = framedSize(content: CGSize(width: 360, height: 420))
             let about = try await mount(AboutView(), size: aboutSize, titled: true)
             about.title = "About Pulsar"
@@ -302,7 +323,15 @@ final class UISnapshotHarness: XCTestCase {
             var snapshot = InboxSnapshot(asks: state == "disconnected-empty" ? [] : asks)
             if ["sent", "delivered", "refused-stale"].contains(state) { snapshot.answers = [answer] }
             if state == "delivered" { snapshot.acks[answer.id] = InboxAck(id: answer.id, status: .delivered, at: time) }
-            if state == "refused-stale" { snapshot.acks[answer.id] = InboxAck(id: answer.id, status: .stale, reason: "Ask changed; review the new version", at: time) }
+            if state == "refused-stale" {
+                snapshot.acks[answer.id] = InboxAck(id: answer.id, status: .stale, reason: "Ask changed; review the new version", at: time)
+                snapshot.asks[0].version += 1
+                snapshot.asks[0].question = "Post the revised sample update to the project thread?"
+                snapshot.asks[0].kind = .approve_outward
+                snapshot.asks[0].action = .init(verb: .post, target: "#sample-project / thread-42")
+                let preview = "The revised sample layout is ready. Please review the updated spacing."
+                snapshot.asks[0].preview = .init(text: preview, sha256: InboxOutbox.hash(preview))
+            }
             if state == "stale-data" { snapshot.error = "Inbox source unavailable. Showing last readable asks." }
             inbox.installUISnapshot(snapshot)
             ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus(connected: !state.hasPrefix("disconnected")))
@@ -316,7 +345,10 @@ final class UISnapshotHarness: XCTestCase {
         ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
         let live = LiveSessionStore.shared.snapshot
         for state in ["stale", "failed"] {
-            LiveSessionStore.shared.installUISnapshot(LiveSessionsSnapshot(sessions: live.sessions,
+            let retained = live.sessions.map { row in
+                var row = row; row.lastActivityAt = Date().addingTimeInterval(-14 * 60); return row
+            }
+            LiveSessionStore.shared.installUISnapshot(LiveSessionsSnapshot(sessions: retained,
                 readerError: state == "stale" ? "Session source unavailable. Showing last known work." : "Session reader failed. Check access and Retry."))
             let map = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
                 initialTab: .commandCentre), size: size, titled: true)
@@ -536,19 +568,24 @@ final class UISnapshotHarness: XCTestCase {
     static func validateExpectedContent(_ text: String, surface: String) throws {
         var expected: [String] = []
         if surface.hasPrefix("command-centre") { expected = ["session map", "session", "agent", "orchestrator"]
-            if surface.contains("stale") || surface.contains("failed") { expected += ["stale", "retry"] } }
+            if surface.contains("stale") || surface.contains("failed") { expected += ["stale", "retry", "last seen 14m ago"] } }
         else if surface == "mission-detail" { expected = ["full answer panel", "which sample palette", "ocean", "forest"] }
         else if surface.hasPrefix("missions") {
             expected = ["missions"]
             if surface == "missions" || surface == "missions-columns-end" { expected += ["which sample palette", "waiting on you", "ocean"] }
             if surface == "missions-empty" { expected += ["nothing needs you"] }
-            if surface == "missions-sent" { expected += ["sent", "which sample palette"] }
-            if surface == "missions-delivered" { expected += ["delivered", "which sample palette"] }
-            if surface == "missions-refused-stale" { expected += ["stale", "ask changed"] }
+            if surface == "missions-sent" { expected += ["sent · waiting for the session", "which sample palette", "waiting on others · 1", "done today · 0"] }
+            if surface == "missions-delivered" { expected += ["delivered · the session has it", "which sample palette", "waiting on others · 1", "done today · 0"] }
+            if surface == "missions-refused-stale" { expected += ["refused · the ask changed, review the new version", "needs you · 1", "review", "post the revised sample update", "done today · 0", "please review the updated spacing"] }
             if surface == "missions-stale-data" { expected += ["stale data", "last updated", "which sample palette"] }
             if surface.hasPrefix("missions-disconnected") { expected += ["not connected", "disconnected", "check again"] }
             if surface == "missions-disconnected" { expected += ["which sample palette", "reconnect claude code to answer"] }
-            if surface == "missions-disconnected-empty" { expected += ["unavailable"] }
+            if surface == "missions-disconnected-empty" {
+                expected += ["unavailable", "can't check what needs you while claude code is disconnected"]
+                for forbidden in ["nothing needs you", "remain available", "last updated"] where text.contains(forbidden) {
+                    throw ContentError(message: "Misleading empty disconnected inbox: " + forbidden)
+                }
+            }
             if surface == "missions-daemon-down" { expected += ["daemon down", "retry", "which sample palette"] }
         }
         else if surface.hasPrefix("orchestrator") {
@@ -560,6 +597,13 @@ final class UISnapshotHarness: XCTestCase {
         }
         else if surface == "menubar-badge-count" { expected = ["8"] }
         else if surface == "menubar-badge-unavailable" { expected = ["unavailable"] }
+        else if surface.hasPrefix("menubar-answer-") {
+            expected = ["needs you", "team", "settings", "missions"]
+            if surface.hasSuffix("-01") {
+                if surface.contains("refused") { expected += ["refused · the ask changed, review the new version", "review", "revised cards", "needs you · 1"] }
+                else { expected += [surface.contains("delivered") ? "delivered · the session has it" : "sent · waiting for the session", "waiting on others · 1"] }
+            }
+        }
         else if surface.hasPrefix("menubar-review-") {
             expected = ["needs you", "team", "settings", "missions"]
             if surface.hasSuffix("-01") {

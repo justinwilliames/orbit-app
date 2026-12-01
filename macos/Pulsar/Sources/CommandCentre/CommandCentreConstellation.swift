@@ -347,8 +347,8 @@ struct CommandCentreConstellation: View {
             .overlay(alignment: .top) { Text(title).pulsarText(.label).foregroundStyle(droneColor(for: drone)).fixedSize().offset(y: -22) }
     }
     private func sessionActivity(_ source: SessionSource) -> LiveSession.Activity {
-        source.activity.resolving(waitingOnYou: inbox.snapshot.waiting(local: source.id,
-            cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id))
+        inboxSessions.presentation(for: source, now: Date(), waitingOnYou: inbox.snapshot.waiting(local: source.id,
+            cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id)).activity
     }
     private func accessibilityLabel(_ source: SessionSource) -> String {
         "Open details for \(source.label). \(sessionActivity(source).rawValue). \(droneNames(sessionID: source.id))"
@@ -367,7 +367,10 @@ struct CommandCentreConstellation: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(source.label).pulsarText(.title).lineLimit(2)
                             if sessionActivity(source) == .waiting { WaitingOnYou() }
-                            else { Text(source.status ?? status(details[source.id])).pulsarText(.body) }
+                            else { Text(sessionActivity(source) == .stale ? "Stale" : source.status ?? status(details[source.id])).pulsarText(.body) }
+                            if sessionActivity(source) == .stale {
+                                Text(inboxSessions.presentation(for: source, now: Date()).timeLabel(now: Date())).pulsarText(.label)
+                            }
                             Text(droneNames(sessionID: source.id)).pulsarText(.label)
                             if let hop = snapshot.hops.first(where: { $0.partyID == source.id }) {
                                 Text(hopLabel(hop)).pulsarText(.label)
@@ -404,8 +407,8 @@ struct CommandCentreSessionCard: View {
     var displayTitle: String? = nil
 
     private var activity: LiveSession.Activity {
-        source.activity.resolving(waitingOnYou: inbox.snapshot.waiting(local: source.id,
-            cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id))
+        inboxSessions.presentation(for: source, now: Date(), waitingOnYou: inbox.snapshot.waiting(local: source.id,
+            cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id)).activity
     }
     private var needsYou: Bool { activity == .waiting }
 
@@ -435,14 +438,12 @@ struct CommandCentreSessionCard: View {
                 if source.isHeadless { HeadlessSessionTag() }
                 if needsYou { WaitingOnYou() } else {
                     Label(activity.rawValue, systemImage: activity.symbol)
-                        .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                        .pulsarText(.label).foregroundStyle(activity == .stale ? DesignTokens.warning : DesignTokens.textSecondary).lineLimit(1)
                         .accessibilityLabel(activity.rawValue)
                         .help(status)
                 }
-                if let date = source.lastActivityAt {
-                    Text("\(max(0, Int(Date().timeIntervalSince(date) / 60)))m ago")
-                        .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
-                }
+                Text(inboxSessions.presentation(for: source, now: Date()).timeLabel(now: Date()))
+                    .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10).frame(width: size.width, height: size.height)

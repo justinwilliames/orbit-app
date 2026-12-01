@@ -186,13 +186,13 @@ struct AgentBar: View {
                                                         .accessibilityLabel(state.rawValue)
                                                 }
                                             }
-                                            if state != .waiting {
+                                            if state != .waiting && state != .stale {
                                                 Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                             }
                                             if let label = recovery.labels[row.cliSessionId ?? row.id] {
                                                 Text(label).font(.caption2).foregroundStyle(DesignTokens.warning)
                                             }
-                                            Text(row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.secondary)
+                                            Text(state == .stale ? sessions.presentation(for: row, now: clock.date).timeLabel(now: clock.date) : row.updatedLabel(now: clock.date)).font(.caption2).foregroundStyle(.secondary)
                                         }
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain).help("Open session in Pulsar")
@@ -254,8 +254,8 @@ struct AgentBar: View {
         }.padding(.top, 8)
     }
     private func activity(_ row: LiveSession, now: Date) -> LiveSession.Activity {
-        row.activity(now: now, stale: sessions.readerError != nil)
-            .resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId))
+        sessions.presentation(for: row, now: now,
+            waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId)).activity
     }
     private func stateColor(_ activity: LiveSession.Activity) -> Color {
         switch activity {

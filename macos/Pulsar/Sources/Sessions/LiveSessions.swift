@@ -53,7 +53,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     enum Activity: String {
         case working = "Working", waiting = "Waiting on you", idle = "Idle", done = "Done", stale = "Stale"
         /// Inbox answers and hook waiting signals share one presentation state.
-        func resolving(waitingOnYou: Bool) -> Activity { waitingOnYou ? .waiting : self }
+        func resolving(waitingOnYou: Bool) -> Activity { self == .stale ? .stale : waitingOnYou ? .waiting : self }
         var symbol: String {
             switch self {
             case .working: return "circle.fill"
@@ -75,6 +75,17 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
 
     func isLive(at now: Date) -> Bool {
         !isExcluded && !isArchived && (state != .ended || isRunning) && ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now)
+    }
+}
+
+/// Shared last-known state for the sidebar, map cards and map list.
+struct SessionActivityPresentation {
+    var activity: LiveSession.Activity
+    var lastActivityAt: Date?
+    func timeLabel(now: Date) -> String {
+        guard let lastActivityAt else { return "last seen time unknown" }
+        let minutes = max(0, Int(now.timeIntervalSince(lastActivityAt) / 60))
+        return (activity == .stale ? "last seen " : "updated ") + "\(minutes)m ago"
     }
 }
 
@@ -1083,12 +1094,23 @@ final class LiveSessionStore: ObservableObject {
     @Published private(set) var snapshot = LiveSessionsSnapshot()
     @Published private(set) var updatedAt: Date?
     @Published private(set) var readerError: String?
+    func presentation(for row: LiveSession, now: Date, waitingOnYou: Bool = false) -> SessionActivityPresentation {
+        SessionActivityPresentation(activity: row.activity(now: now, stale: readerError != nil)
+            .resolving(waitingOnYou: waitingOnYou), lastActivityAt: row.lastActivityAt)
+    }
+    func presentation(for source: SessionSource, now: Date, waitingOnYou: Bool = false) -> SessionActivityPresentation {
+        if let row = snapshot.sessions.first(where: { $0.id == source.id }) {
+            return presentation(for: row, now: now, waitingOnYou: waitingOnYou)
+        }
+        return SessionActivityPresentation(activity: (readerError == nil ? source.activity : .stale)
+            .resolving(waitingOnYou: waitingOnYou), lastActivityAt: source.lastActivityAt)
+    }
     func retry() { Task { await engine.refresh(); stop(); start() } }
     var freshnessLabel: String { LiveFreshness.label(updatedAt) }
     private var task: Task<Void, Never>?
     private let engine: LiveSessions
     private var startup: Task<Void, Never>?
-    init(snapshot: LiveSessionsSnapshot = LiveSessionsSnapshot(), engine: LiveSessions = .shared) { self.snapshot = snapshot; self.engine = engine }
+    init(snapshot: LiveSessionsSnapshot = LiveSessionsSnapshot(), engine: LiveSessions = .shared) { self.snapshot = snapshot; self.readerError = snapshot.readerError; self.engine = engine }
     func stop() { task?.cancel(); task = nil; startup?.cancel(); startup = nil }
     func title(sessionRef: String?, fallback: String?) -> String? {
         if let sessionRef, let row = snapshot.sessions.first(where: { $0.id == sessionRef || $0.id == "local_" + sessionRef || $0.cliSessionId == sessionRef }) { return row.displayTitle }

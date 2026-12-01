@@ -111,18 +111,57 @@ struct InboxSnapshot: Equatable, Sendable {
     var error: String?
     var updatedAt: Date?
     func answer(for ask: InboxAsk) -> InboxAnswer? {
-        answers.filter { $0.ask_id == ask.id && $0.ask_version == ask.version }.sorted { $0.created_at > $1.created_at }.first
+        answers.filter { $0.ask_id == ask.id && $0.ask_version == ask.version }.sorted {
+            if $0.created_at != $1.created_at { return $0.created_at > $1.created_at }
+            if isRefused($0) != isRefused($1) { return !isRefused($0) }
+            return $0.id > $1.id
+        }.first
     }
-    func status(for ask: InboxAsk, now: Date) -> String? {
-        guard let answer = answer(for: ask) else { return nil }
-        if let ack = acks[answer.id] {
-            let label = ack.status == .stale ? "Refused (stale)" : ack.status.rawValue.capitalized
-            return label + (ack.reason.map { ": " + $0 } ?? "")
+    enum Outcome: Equatable {
+        case sent, delivered, done, refused
+        var label: String {
+            switch self {
+            case .sent: return "Sent · waiting for the session"
+            case .delivered: return "Delivered · the session has it"
+            case .done: return "Done"
+            case .refused: return "Refused · the ask changed, review the new version"
+            }
         }
-        if let date = MissionParser.date(answer.created_at), now.timeIntervalSince(date) >= 600 { return "Not picked up" }
-        return "Sent"
     }
-    var needsYou: [InboxAsk] { asks.filter { $0.needsYou && answer(for: $0) == nil } }
+    func isRefused(_ answer: InboxAnswer) -> Bool {
+        acks[answer.id].map { $0.status == .refused || $0.status == .stale } == true
+    }
+    func outcome(for ask: InboxAsk) -> Outcome? {
+        guard let answer = answer(for: ask) else {
+            // A refusal belongs beside the current question, even after its version changes.
+            return answers.contains { $0.ask_id == ask.id && $0.ask_version < ask.version && isRefused($0) } ? .refused : nil
+        }
+        switch acks[answer.id]?.status {
+        case .delivered: return .delivered
+        case .done: return .done
+        case .refused, .stale: return .refused
+        case nil: return .sent
+        }
+    }
+    func status(for ask: InboxAsk, now: Date) -> String? { outcome(for: ask)?.label }
+    func requiresReview(_ ask: InboxAsk) -> Bool {
+        AskOwner.isUser(ask.waiting_on) && ask.kind != .info
+            && (outcome(for: ask) == .refused || (ask.needsYou && outcome(for: ask) == nil))
+    }
+    func group(for ask: InboxAsk, snoozed: Bool = false) -> InboxGroup? {
+        switch outcome(for: ask) {
+        case .refused: return .needs
+        case .sent, .delivered: return .others
+        case .done: return .done
+        case nil: break
+        }
+        if snoozed { return .parked }
+        if requiresReview(ask) { return .needs }
+        if ask.state == .open && ask.kind != .info && !AskOwner.isUser(ask.waiting_on) { return .others }
+        if ask.state == .stale || (ask.kind == .info && ask.state == .open) { return .parked }
+        return nil
+    }
+    var needsYou: [InboxAsk] { asks.filter { requiresReview($0) } }
     func waiting(local: String?, cli: String?) -> Bool {
         needsYou.contains { ask in
             (local != nil && ask.target.session_local_id == local) || (cli != nil && ask.target.cli_session_id == cli)
@@ -145,8 +184,8 @@ struct InboxSnapshot: Equatable, Sendable {
         if let error { return "Inbox unavailable: " + error }
         if asks.filter({ $0.id == ask.id }).count != 1 || ask.id.isEmpty { return "Missing or duplicate ask ID" }
         if ask.version < 1 || ask.question.isEmpty || ask.question.count > 140 { return "Invalid ask version or question" }
-        if !ask.needsYou { return "This ask is not waiting on you" }
-        if answer(for: ask) != nil { return "Answer sent; waiting for acknowledgement or a new ask version" }
+        if let outcome = outcome(for: ask), outcome != .refused { return outcome.label }
+        if !requiresReview(ask) { return "This ask is not waiting on you" }
         if let reason = routeDisabledReason(ask, sessions: sessions) { return reason }
         if ask.kind == .decision && (ask.options.isEmpty || ask.options.contains(where: { $0.isEmpty }) || Set(ask.options).count != ask.options.count) { return "Decision options are missing or duplicated" }
         if ask.kind == .approve_outward {
@@ -234,7 +273,11 @@ actor InboxOutbox {
             guard snapshot.error == nil else { throw Failure(snapshot.error!) }
             guard let current = snapshot.asks.first(where: { $0.id == rendered.id }), current == rendered else { throw Failure("Ask changed; refreshed before answering. Review the new version.") }
             let payload = kind == .edit ? editedText ?? "" : answer
+            let refused = snapshot.answers.filter {
+                $0.ask_id == rendered.id && $0.ask_version == rendered.version && snapshot.isRefused($0)
+            }.sorted { $0.created_at > $1.created_at }.first
             let key = "\(rendered.id):\(rendered.version):\(kind.rawValue):\(kind == .approve ? shownHash ?? "" : Self.hash(payload))"
+                + (refused.map { ":retry-after:" + $0.id } ?? "")
             if let existing = snapshot.answers.first(where: { $0.idempotency_key == key }) {
                 try log("result", id: id, ask: rendered, result: "already sent: " + existing.id, now: now)
                 return existing
@@ -313,6 +356,9 @@ final class AnswerInbox: ObservableObject {
     let connection: ClaudeConnection
     var hasReadableCache: Bool { !snapshot.asks.isEmpty || !snapshot.history.isEmpty }
     var unavailable: Bool { !connection.connected && !hasReadableCache }
+    var unavailableMessage: String? {
+        unavailable ? "Can't check what needs you while Claude Code is disconnected" : nil
+    }
     var freshness: String? {
         guard !connection.connected || snapshot.error != nil else { return nil }
         let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"

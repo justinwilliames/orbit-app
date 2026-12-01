@@ -20,7 +20,9 @@ struct AnswerInboxView: View {
         self.inbox = inbox; self.connection = inbox.connection
         self.compact = compact; self.waitingRequest = waitingRequest; self.initialAskID = initialAskID
         _showDone = State(initialValue: showCompleted)
-        _previewExpanded = State(initialValue: previewInitiallyExpanded)
+        _previewExpanded = State(initialValue: previewInitiallyExpanded || initialAskID.flatMap { id in
+            inbox.snapshot.asks.first { $0.id == id }.map { inbox.snapshot.outcome(for: $0) == .refused }
+        } == true)
     }
     @ObservedObject private var sessions = LiveSessionStore.shared
     @ObservedObject private var recovery = StallRecoveryService.shared
@@ -42,17 +44,9 @@ struct AnswerInboxView: View {
     private var snapshot: InboxSnapshot { inbox.snapshot }
     private func rows(_ group: InboxGroup) -> [InboxAsk] {
         snapshot.asks.filter { ask in
-            let snoozed = (inbox.snoozed[ask.id] ?? .distantPast) > now
-            if snapshot.answer(for: ask) != nil { return group == .done }
-            switch group {
-            case .needs: return ask.needsYou && snapshot.answer(for: ask) == nil && !snoozed
-            case .others: return ask.state == .open && ask.kind != .info && !AskOwner.isUser(ask.waiting_on) && !snoozed
-            case .done:
-                if snapshot.answer(for: ask) != nil { return true }
-                return (ask.state == .done || ask.state == .answered) && MissionParser.date(ask.updatedAt).map { Calendar.current.isDateInToday($0) } == true
-            case .parked: return snoozed || ask.state == .stale || (ask.kind == .info && ask.state == .open)
-            }
-        }.filter { initialAskID == nil || $0.id == initialAskID }
+            snapshot.group(for: ask, snoozed: (inbox.snoozed[ask.id] ?? .distantPast) > now) == group
+                && (initialAskID == nil || ask.id == initialAskID)
+        }
     }
     private var current: InboxAsk? { snapshot.asks.first { $0.id == selected } }
     var body: some View {
@@ -62,7 +56,9 @@ struct AnswerInboxView: View {
                 Spacer()
                 Text("Running · \(sessions.snapshot.live.count)").font(.caption).foregroundStyle(.secondary)
             }
-            if let freshness = inbox.freshness {
+            if let message = inbox.unavailableMessage {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+            } else if let freshness = inbox.freshness {
                 Label(freshness, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(DesignTokens.warning)
                 Text(connection.connected ? "Answers are disabled until the inbox refreshes." : "Reconnect Claude Code to answer; your last readable asks remain available.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -73,49 +69,53 @@ struct AnswerInboxView: View {
             }
             if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Answer refused: " + error) }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if !recovery.cards.isEmpty {
-                            Text("Needs you · session recovery").font(.subheadline.bold())
-                            ForEach(recovery.cards) { card in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack {
-                                        Text(card.title).font(.headline)
-                                        Spacer()
-                                        if card.stuck { Label("Stuck", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.warning) }
-                                    }
-                                    Text(card.detail).font(.caption).foregroundStyle(DesignTokens.warning)
-                                    HStack {
-                                        if card.cause != .permission {
-                                            Button("Resume") { Task { await recovery.refresh(manualID: card.id) } }.disabled(!card.canResume)
+            if !inbox.unavailable {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if !recovery.cards.isEmpty {
+                                Text("Needs you · session recovery").font(.subheadline.bold())
+                                ForEach(recovery.cards) { card in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text(card.title).font(.headline)
+                                            Spacer()
+                                            if card.stuck { Label("Stuck", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.warning) }
                                         }
-                                        Button("Open session") { SessionLink.open(card.id) }
-                                    }
-                                }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
+                                        Text(card.detail).font(.caption).foregroundStyle(DesignTokens.warning)
+                                        HStack {
+                                            if card.cause != .permission {
+                                                Button("Resume") { Task { await recovery.refresh(manualID: card.id) } }.disabled(!card.canResume)
+                                            }
+                                            Button("Open session") { SessionLink.open(card.id) }
+                                        }
+                                    }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
+                                }
                             }
-                        }
-                        if let error = recovery.error { Text(error).font(.caption).foregroundStyle(.red) }
-                        if rows(.needs).isEmpty && recovery.cards.isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(.vertical, 8) }
-                        section(.needs)
-                        section(.others)
-                        DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)
-                        DisclosureGroup("Parked · \(rows(.parked).count)", isExpanded: $showParked) { section(.parked) }.id(InboxGroup.parked)
-                        if !snapshot.history.isEmpty {
-                            DisclosureGroup("History · read only") {
-                                ForEach(snapshot.history) { row in
-                                    VStack(alignment: .leading) {
-                                        Text(row.title)
-                                        Text(row.statusLine).font(.caption).foregroundStyle(.secondary)
-                                        Text("time unknown · Read-only history").font(.caption2)
-                                    }.padding(.vertical, 4)
+                            if let error = recovery.error { Text(error).font(.caption).foregroundStyle(.red) }
+                            if rows(.needs).isEmpty && recovery.cards.isEmpty { Text("Nothing needs you").foregroundStyle(.secondary).padding(.vertical, 8) }
+                            section(.needs)
+                            section(.others)
+                            DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)
+                            DisclosureGroup("Parked · \(rows(.parked).count)", isExpanded: $showParked) { section(.parked) }.id(InboxGroup.parked)
+                            if !snapshot.history.isEmpty {
+                                DisclosureGroup("History · read only") {
+                                    ForEach(snapshot.history) { row in
+                                        VStack(alignment: .leading) {
+                                            Text(row.title)
+                                            Text(row.statusLine).font(.caption).foregroundStyle(.secondary)
+                                            Text("time unknown · Read-only history").font(.caption2)
+                                        }.padding(.vertical, 4)
+                                    }
                                 }
                             }
                         }
                     }
+                    .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
+                    .onChange(of: group) { _, value in proxy.scrollTo(value, anchor: .top) }
                 }
-                .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
-                .onChange(of: group) { _, value in proxy.scrollTo(value, anchor: .top) }
+            } else {
+                Spacer(minLength: 0)
             }
             if compact && !sessions.snapshot.live.isEmpty {
                 Text("Running work").font(.caption.bold())
@@ -150,7 +150,7 @@ struct AnswerInboxView: View {
         .onChange(of: waitingRequest) { _, _ in group = .needs; selectFirst(); keyboardFocused = true }
         .onChange(of: snapshot.asks) { previous, updated in
             if previous.first(where: { $0.id == selected }) != updated.first(where: { $0.id == selected }) {
-                mode = .read; draft = ""; editorFocused = false
+                mode = .read; draft = ""; previewExpanded = true; editorFocused = false
             }
             if current == nil { selectFirst() }
         }
@@ -201,7 +201,7 @@ struct AnswerInboxView: View {
             Button { select(ask) } label: {
                 Text(ask.question).font(.headline).lineLimit(expanded == ask.id ? nil : 2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if ask.needsYou && snapshot.answer(for: ask) == nil {
+            if snapshot.requiresReview(ask) {
                 HStack {
                     WaitingOnYou()
                     Spacer()
@@ -258,7 +258,7 @@ struct AnswerInboxView: View {
                     Button("Cancel") { mode = .read }
                 }
             }
-            if let reason, ask.needsYou { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if let reason, snapshot.requiresReview(ask) { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -277,7 +277,7 @@ struct AnswerInboxView: View {
     @ViewBuilder private func openAndSnooze(_ ask: InboxAsk) -> some View {
         Button("Open session") { inbox.open(ask) }
             .disabled(!connection.connected || !canOpen(ask)).help(snapshot.routeDisabledReason(ask, sessions: sessions.snapshot.sessions) ?? "Open owning session")
-        if ask.needsYou && snapshot.answer(for: ask) == nil { Button("Snooze") { select(ask); snooze() }.disabled(!connection.connected) }
+        if snapshot.requiresReview(ask) { Button("Snooze") { select(ask); snooze() }.disabled(!connection.connected) }
     }
     @ViewBuilder private func optionButtons(_ ask: InboxAsk, locked: Bool) -> some View {
         ForEach(Array(ask.options.enumerated()), id: \.offset) { _, option in
@@ -287,7 +287,10 @@ struct AnswerInboxView: View {
     private func canOpen(_ ask: InboxAsk) -> Bool {
         snapshot.routeDisabledReason(ask, sessions: sessions.snapshot.sessions) == nil
     }
-    private func select(_ ask: InboxAsk) { selected = ask.id; expanded = ask.id; mode = .read; editorFocused = false }
+    private func select(_ ask: InboxAsk) {
+        selected = ask.id; expanded = ask.id; mode = .read; editorFocused = false
+        if snapshot.outcome(for: ask) == .refused { previewExpanded = true }
+    }
     private func selectFirst() { if let ask = rows(group).first { select(ask) } else { selected = nil } }
     private func move(_ delta: Int) {
         let asks = rows(group)
