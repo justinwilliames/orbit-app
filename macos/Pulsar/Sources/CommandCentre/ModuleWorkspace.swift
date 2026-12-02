@@ -190,6 +190,14 @@ final class ModuleWorkspaceView: NSView {
         preview.isHidden = true; addSubview(preview)
         registerForDraggedTypes([Self.dragType])
         store.changed = { [weak self] in self?.refresh() }
+        store.revealPresentation = { [weak self] id in
+            guard let self, let window = self.window, window.isVisible, !window.isMiniaturized,
+                  let module = self.modules[id] else { return false }
+            self.layoutSubtreeIfNeeded()
+            guard !module.isHidden, module.frame.width >= 120, module.frame.height >= 90 else { return false }
+            self.scrollToVisible(module.frame)
+            return true
+        }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
             if event.type == .keyDown, event.keyCode == 53, window.firstResponder is LiveMapInput.InputView { return event }

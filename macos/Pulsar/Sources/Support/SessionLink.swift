@@ -32,54 +32,49 @@ enum SessionLink {
         return URL(string: "https://claude.ai/code/\(bridge ?? id)")
     }
 
-    @MainActor static func chat(_ context: SessionContext) {
+    static let developerActionsKey = "advanced.showDeveloperActions"
+    static func developerActions(in defaults: UserDefaults = UISnapshotMode.defaults) -> Bool {
+        defaults.bool(forKey: developerActionsKey)
+    }
+
+    static func contextLine(title: String, status: String) -> String {
+        func oneLine(_ value: String, limit: Int) -> String {
+            String(value.split(whereSeparator: { $0.isNewline }).joined(separator: " ").prefix(limit))
+        }
+        let name = oneLine(title, limit: 120)
+        let detail = oneLine(status, limit: 240)
+        return "About \(name.isEmpty ? "this work" : name): \(detail.isEmpty ? "Please review its current status." : detail)"
+    }
+
+    @MainActor static func ask(title: String, status: String, sessionID: String = "") {
         present()
-        ChiefOfStaffWebModel.shared.accept(context.block(), sessionId: context.id, title: context.title)
+        ChiefOfStaffWebModel.shared.accept(contextLine(title: title, status: status), sessionId: sessionID, title: title)
+    }
+
+    @MainActor static func chat(_ context: SessionContext) {
+        ask(title: context.title, status: context.ask, sessionID: context.id)
     }
 
     @MainActor private static func present() {
-        AppDelegate.shared?.openCommandCentre()
+        if !UISnapshotMode.enabled { AppDelegate.shared?.openCommandCentre() }
         NotificationCenter.default.post(name: showOrchestrator, object: nil)
     }
 
+    // All default card, map and row links lead back to the user's Orchestrator.
     @MainActor static func open(_ ref: String?) {
         guard let ref, canOpen(ref) else { return }
-        if let row = LiveSessionStore.shared.snapshot.sessions.first(where: {
-            $0.id == ref && $0.cliSessionId == $0.id && ($0.parentId == nil || $0.modelRoute != nil)
-        }) {
-            present()
-            HeadlessSessionLogs.shared.open(row)
-            return
-        }
-        Task {
-            let node = await Task.detached(priority: .utility) {
-                let snapshot = AgentMapReader().build()
-                return (snapshot.seatNodes + snapshot.workloadNodes + snapshot.allNodes).first { $0.matches(sessionRef: ref) }
-            }.value
-            if let node { open(node) }
-            else {
-                present()
-                ChiefOfStaffWebModel.shared.accept(SessionContext(id: ref, title: "source unknown", ask: "")
-                    .block(remoteControlRequest: true), sessionId: ref)
-            }
+        if let row = LiveSessionStore.shared.snapshot.sessions.first(where: { $0.id == ref || $0.cliSessionId == ref }) {
+            ask(title: row.displayTitle, status: row.status, sessionID: ref)
+        } else {
+            ask(title: "work \(ref)", status: "Please review its current status.", sessionID: ref)
         }
     }
 
     @MainActor static func openHostSession(_ id: String) { open(id) }
-
-    @MainActor static func open(_ node: AgentNode) {
-        present()
-        if NativeChatSettings.enabled() {
-            ChiefOfStaffWebModel.shared.accept(node.context.block(), sessionId: node.id, title: node.title)
-        } else if let url = panelURL(remoteControl: node.remoteControl, bridge: node.bridgeSessionId, id: node.id) {
-            ChiefOfStaffWebModel.shared.openSession(url)
-        } else {
-            ChiefOfStaffWebModel.shared.accept(node.context.block(remoteControlRequest: true), sessionId: node.id)
-        }
-    }
+    @MainActor static func open(_ node: AgentNode) { chat(node.context) }
 
     @MainActor static func openInClaudeApp(_ id: String) {
-        guard canOpen(id), let url = URL(string: "claude://claude.ai/epitaxy/\(id)") else { return }
+        guard developerActions(), canOpen(id), let url = URL(string: "claude://claude.ai/epitaxy/\(id)") else { return }
         AppLedger.noteHandoff(app: "claude", cause: "pulsar-explicit")
         NSWorkspace.shared.open(url)
     }

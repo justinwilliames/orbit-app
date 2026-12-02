@@ -273,7 +273,7 @@ final class VoiceHotfixTests: XCTestCase {
         vm.applySSEUpdate([.voiceActive(try speechEvent("clock", started: true))])
         XCTAssertTrue(vm.playback.speechAnimationActive); XCTAssertTrue(vm.lipSync.isActive)
         let now = Date()
-        XCTAssertGreaterThan(LiveMapActivity.deadline(rows: [], waiting: [], stale: false, speaking: vm.playback.speechAnimationActive, replay: false, now: now), now)
+        XCTAssertGreaterThan(LiveMapActivity.deadline(rows: [], waiting: [], stale: false, speaking: vm.playback.speechAnimationActive, now: now), now)
         vm.playback.elapsed = 0.1
         XCTAssertFalse(vm.playback.revealedText.isEmpty)
         let before = ContinuousClock.now
@@ -282,7 +282,7 @@ final class VoiceHotfixTests: XCTestCase {
         XCTAssertFalse(vm.playback.speechAnimationActive); XCTAssertFalse(vm.lipSync.isActive)
         XCTAssertEqual(vm.lipSync.amplitude, 0)
         XCTAssertEqual(vm.playback.stage.category, "pulsar")
-        XCTAssertEqual(LiveMapActivity.deadline(rows: [], waiting: [], stale: false, speaking: vm.playback.speechAnimationActive, replay: false, now: now), now)
+        XCTAssertEqual(LiveMapActivity.deadline(rows: [], waiting: [], stale: false, speaking: vm.playback.speechAnimationActive, now: now), now)
     }
 
     func testPlaybackDeadlineStopsWithoutEndEventAndIgnoresStaleEnds() async throws {

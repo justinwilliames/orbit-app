@@ -42,7 +42,7 @@ cp "$SETTINGS" "$SETTINGS.pulsar-uninstall-bak.$(date +%s 2>/dev/null || echo ba
 
 SUBSTART_HOOK="$SUBSTART_HOOK" SUBSTOP_HOOK="$SUBSTOP_HOOK" \
 SETTINGS="$SETTINGS" python3 <<'PY'
-import json, os
+import json, os, shlex
 
 settings_path = os.environ["SETTINGS"]
 substart_cmd = os.environ["SUBSTART_HOOK"]
@@ -56,17 +56,30 @@ with open(settings_path) as f:
 
 hooks = data.get("hooks", {})
 
-# Also match by trailing script name so a differently-rooted install (a second
-# user, a moved repo) is still cleanable — the command path may not equal ours.
-def matches(cmd, target_abs):
-    if not isinstance(cmd, str):
-        return False
-    if cmd == target_abs:
+# Match only Pulsar-owned paths, never a third-party basename collision.
+def script_path(command):
+    if not isinstance(command, str):
+        return None
+    try:
+        words = shlex.split(command)
+        if words and os.path.basename(words[0]) in ("bash", "sh"):
+            words = words[1:]
+        return words[0] if len(words) == 1 else None
+    except ValueError:
+        return None
+
+def exact_script(command, target_abs):
+    if command == target_abs:
         return True
-    name = os.path.basename(target_abs)
-    if name == "live-hook.sh":
-        return cmd.endswith("/skills/pulsar/scripts/live-hook.sh")
-    return cmd.rstrip("/").endswith("/" + name) or cmd == name
+    script = script_path(command)
+    return script is not None and os.path.realpath(os.path.expanduser(script)) == os.path.realpath(target_abs)
+
+def matches(cmd, target_abs):
+    if exact_script(cmd, target_abs):
+        return True
+    script = script_path(cmd)
+    # The installed suffix also recognizes a moved/older Pulsar installation.
+    return script is not None and script.endswith("/skills/pulsar/scripts/" + os.path.basename(target_abs))
 
 def strip_event(event, target_abs):
     removed = 0
@@ -99,6 +112,7 @@ def strip_event(event, target_abs):
 script_dir = os.path.dirname(substart_cmd)
 MANAGED = [
     ("PreToolUse",      "spawn-routing-hint.sh"),
+    ("PreToolUse",      "spawn-guard.sh"),
     ("SubagentStart",    "subagent-start.sh"),
     ("SubagentStop",     "subagent-stop.sh"),
     ("Stop",             "stop-hook.sh"),
@@ -123,7 +137,7 @@ status_result = "not present"
 status_line = data.get("statusLine")
 if isinstance(status_line, dict):
     command = status_line.get("command")
-    if matches(command, os.path.join(script_dir, "statusline.sh")):
+    if exact_script(command, os.path.join(script_dir, "statusline.sh")):
         data.pop("statusLine", None)
         status_result = "removed"
     else:

@@ -218,7 +218,7 @@ struct InboxSnapshot: Equatable, Sendable {
                     return "A text preview or valid preview URL is required"
                 }
             }
-            if let text = preview.text, InboxOutbox.hash(text) != preview.sha256.lowercased() { return "Preview hash mismatch; wait for a fresh draft" }
+            if let text = preview.text, InboxOutbox.hash(text) != preview.sha256.lowercased() { return "Preview hash mismatch; ask Orchestrator for a fresh draft" }
         }
         return nil
     }
@@ -564,13 +564,8 @@ final class AnswerInbox: ObservableObject {
         } catch { actionError = error.localizedDescription; await refresh(); return false }
     }
     func open(_ ask: InboxAsk) {
-        guard !UISnapshotMode.enabled else { return }
-        guard connection.connected else { return }
-        guard snapshot.routeDisabledReason(ask, sessions: LiveSessionStore.shared.snapshot.sessions) == nil else { return }
-        if let local = ask.target.session_local_id, SessionLink.canOpen(local) { SessionLink.openInClaudeApp(local) }
-        else if let id = ask.target.cli_session_id, SessionLink.canOpen(id), let executable = ClaudeCLIResolver().resolve() {
-            Task { _ = await ClaudeProcessRunner().run(executable: executable, arguments: ["--desktop", "--resume", id], cwd: nil, timeout: 15) }
-        }
+        SessionLink.ask(title: ask.mission, status: ask.question,
+                        sessionID: ask.target.session_local_id ?? ask.target.cli_session_id ?? ask.id)
     }
 }
 

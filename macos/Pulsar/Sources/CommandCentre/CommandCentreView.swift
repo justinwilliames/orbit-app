@@ -135,13 +135,7 @@ struct CommandCentreView: View {
         case .missions: AnswerInboxView(initialAskID: inboxAskID, showCompleted: inboxShowCompleted)
         case .chat: OrchestratorChatSlot()
         case .slack: SlackPanel(model: slack)
-        case .map: RoutingFlowView(store: store, viewModel: viewModel, open: { node in
-            let waiting = LiveSessionStore.shared.snapshot.sessions.contains { row in
-                (row.id == node.id || node.cliIds.contains(row.cliSessionId ?? row.id)) && row.state == .waiting_on_user
-            }
-            if waiting || AnswerInbox.shared.snapshot.waiting(local: node.id, cli: node.cliIds.first) { revealWaiting() }
-            else { SessionLink.open(node) }
-        })
+        case .map: RoutingFlowView(store: store, viewModel: viewModel, open: { node in SessionLink.open(node) })
         case .cast: CastTranscriptModule(viewModel: viewModel, meeting: meeting)
         case .systemHealth: SystemHealthView(embedded: true)
         }

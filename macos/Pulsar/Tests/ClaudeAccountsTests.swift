@@ -128,10 +128,13 @@ final class ClaudeAccountsTests: XCTestCase {
         try store.select(work); try request(home)
         let launcher = SessionLauncher(home: home, cli: client)
         await launcher.processPending(enabled: false)
+        let preflight = await runner.calls
+        XCTAssertTrue(preflight.allSatisfy { $0.arguments == ["auth", "status"] || $0.arguments == ["--version"] }, "Approval waits may inspect health but must not start work")
         try store.select(other)
         await launcher.processPending(enabled: true)
         let calls = await runner.calls
-        XCTAssertEqual(calls.count, 4)
+        XCTAssertEqual(calls.filter { $0.arguments.contains("--session-id") }.count, 1)
+        XCTAssertEqual(calls.filter { $0.arguments.contains("--resume") }.count, 1)
         for call in calls {
             XCTAssertEqual(call.environment.filter { $0.key.hasPrefix("CLAUDE") }, ["CLAUDE_CONFIG_DIR": work.configDirectory(home: home)!.path])
         }
@@ -160,8 +163,9 @@ final class ClaudeAccountsTests: XCTestCase {
 
     @MainActor
     func testNativeLimitKeepsAccountAndWaitsForResetWithoutQueueOrReconnect() throws {
-        let transport = AccountChatTransport()
-        let model = NativeChatModel(transport: transport, accounts: ClaudeAccounts(home: try home()), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        let transport = AccountChatTransport(), home = try home()
+        let model = NativeChatModel(transport: transport, cwd: home, accounts: ClaudeAccounts(home: home),
+            permissions: PermissionCenter(home: home), resolve: { URL(fileURLWithPath: "/fixture/claude") })
         let work = ClaudeAccount("work")!
         model.changeAccount(work)
         model.draft = "Check routing"; model.sendDraft()

@@ -26,11 +26,12 @@ CHIME_HOOK="$SCRIPT_DIR/chime.sh"
 TURNSTART_HOOK="$SCRIPT_DIR/turn-start.sh"
 SUBSTART_HOOK="$SCRIPT_DIR/subagent-start.sh"
 SUBSTOP_HOOK="$SCRIPT_DIR/subagent-stop.sh"
+SPAWN_GUARD="$SCRIPT_DIR/spawn-guard.sh"
 STATUSLINE="$SCRIPT_DIR/statusline.sh"
 SETTINGS="${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
 
 for f in "$STOP_HOOK" "$SESSION_HOOK" "$CHIME_HOOK" "$TURNSTART_HOOK" \
-         "$SUBSTART_HOOK" "$SUBSTOP_HOOK" "$STATUSLINE"; do
+         "$SUBSTART_HOOK" "$SUBSTOP_HOOK" "$STATUSLINE" "$SPAWN_GUARD"; do
   [ -f "$f" ] || { echo "Error: missing hook script $f" >&2; exit 1; }
   chmod +x "$f"
 done
@@ -92,7 +93,7 @@ def _canon(cmd):
     except Exception:
         return str(cmd).strip()
 
-def ensure(event, command, timeout):
+def ensure(event, command, timeout, matcher=""):
     arr = hooks.setdefault(event, [])
     target = _canon(command)
     # Already present anywhere in this event's groups (symlink-aware)?
@@ -100,12 +101,13 @@ def ensure(event, command, timeout):
         for h in group.get("hooks", []):
             if h.get("command") == command or _canon(h.get("command", "")) == target:
                 return False
-    arr.append({"matcher": "", "hooks": [
+    arr.append({"matcher": matcher, "hooks": [
         {"type": "command", "command": command, "timeout": timeout}
     ]})
     return True
 
 live_cmd = os.path.join(os.path.dirname(stop_cmd), "live-hook.sh")
+ensure("PreToolUse", os.path.join(os.path.dirname(stop_cmd), "spawn-guard.sh"), 5, "Bash")
 ensure("PreToolUse", live_cmd, 2)
 ensure("PostToolUse", live_cmd, 2)
 ensure("PostToolUseFailure", live_cmd, 2)
@@ -135,11 +137,7 @@ def pulsar_statusline(sl):
             return False
         script = os.path.realpath(os.path.expanduser(words[0]))
         target = os.path.realpath(statusline_cmd)
-        install_dir = os.path.realpath(os.path.dirname(statusline_cmd))
-        return script == target or (
-            script != install_dir
-            and os.path.commonpath([script, install_dir]) == install_dir
-        )
+        return script == target
     except ValueError:
         return False
 

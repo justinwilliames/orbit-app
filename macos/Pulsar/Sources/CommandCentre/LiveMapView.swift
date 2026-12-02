@@ -223,7 +223,7 @@ struct LiveMapView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button("Open session") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
+            Button("Ask Orchestrator") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
         }.padding(16).frame(width: frame.width, height: frame.height, alignment: .topLeading)
             .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DesignTokens.border))
@@ -233,7 +233,9 @@ struct LiveMapView: View {
     }
     private func openSession(_ row: LiveSession?) {
         guard let ref = row?.openSessionId ?? flow.team?.id else { return }
-        if let node = metadata.requestNodes.first(where: { $0.id == ref }) { open(node) } else { SessionLink.open(ref) }
+        if let row { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: ref) }
+        else if let node = metadata.requestNodes.first(where: { $0.id == ref }) { SessionLink.chat(node.context) }
+        else { SessionLink.open(ref) }
     }
     private func list(_ rows: [LiveSession]) -> some View {
         LiveMapListViewport {

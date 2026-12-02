@@ -83,7 +83,7 @@ final class ClaudeIntegrationInstaller {
     // Files that make up the payload. Kept in lockstep with
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
-        "pulsar-spawn", "pulsar-permissions", "pulsar-permissions.py",
+        "pulsar-spawn", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py",
         "pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh",
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
@@ -123,6 +123,7 @@ final class ClaudeIntegrationInstaller {
 
         // (b) + (c) Copy the skill + supporting files + scripts into place.
         try copyPayload(from: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
+        try installSpawnLink()
 
         // (d) Wire the hooks into settings.json — backed up, idempotent, atomic.
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
@@ -162,6 +163,9 @@ final class ClaudeIntegrationInstaller {
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
         let wiring = try unwireHooks(settingsPath: settingsPath)
 
+        if (try? fm.destinationOfSymbolicLink(atPath: spawnLink.path)) == spawnExecutable.path {
+            try? fm.removeItem(at: spawnLink)
+        }
         // Remove the installed payload dir (best-effort, non-fatal).
         var skillRemoved = false
         if fm.fileExists(atPath: skillDir.path) {
@@ -214,6 +218,7 @@ final class ClaudeIntegrationInstaller {
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
+            try refreshManagedDelegationRules(from: payloadDir)
 
             // Skill + CANON.md + voices.json sit at the skill root. say.sh resolves
             // REPO_ROOT as scripts/.., i.e. the skill root, where it looks for an
@@ -279,6 +284,31 @@ final class ClaudeIntegrationInstaller {
         }
     }
 
+    /// Preserve approved routing tables while upgrading the mandatory interaction rule.
+    private func refreshManagedDelegationRules(from payloadDir: URL) throws {
+        let approved = claudeDir.appendingPathComponent("pulsar/delegation")
+        let policy = approved.appendingPathComponent("policy.json")
+        guard FileManager.default.fileExists(atPath: policy.path),
+              var existing = try JSONSerialization.jsonObject(with: Data(contentsOf: policy)) as? [String: Any],
+              let bundled = try JSONSerialization.jsonObject(with: Data(contentsOf: payloadDir.appendingPathComponent("skills/pulsar-delegation/policy.json"))) as? [String: Any]
+        else { return }
+        if !NSDictionary(dictionary: existing["delegation"] as? [String: Any] ?? [:])
+            .isEqual(to: bundled["delegation"] as? [String: Any] ?? [:]) {
+            existing["delegation"] = bundled["delegation"]
+            try JSONSerialization.data(withJSONObject: existing, options: [.prettyPrinted, .sortedKeys])
+                .write(to: policy, options: .atomic)
+        }
+        let skill = approved.appendingPathComponent("SKILL.md")
+        if var body = try? String(contentsOf: skill, encoding: .utf8), !body.lowercased().contains("sub-agent-first") {
+            let bundledSkill = try String(contentsOf: payloadDir.appendingPathComponent("skills/pulsar-delegation/SKILL.md"), encoding: .utf8)
+            if let start = bundledSkill.range(of: "Sub-agent-first:"),
+               let end = bundledSkill.range(of: "\n\nThis is the public policy", range: start.lowerBound..<bundledSkill.endIndex) {
+                body += "\n\n" + String(bundledSkill[start.lowerBound..<end.lowerBound]) + "\n"
+                try body.write(to: skill, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
     private func copyReplacing(_ src: URL, to dest: URL) throws {
         let fm = FileManager.default
         guard fm.fileExists(atPath: src.path) else {
@@ -291,6 +321,42 @@ final class ClaudeIntegrationInstaller {
         }
         try fm.copyItem(at: src, to: dest)
         copiedFiles.append(dest.path)
+    }
+
+    /// The only convenience link we own. Never replace a file or another tool's link.
+    var spawnLink: URL { claudeDir.deletingLastPathComponent().appendingPathComponent(".local/bin/pulsar-spawn") }
+    var spawnExecutable: URL { claudeDir.appendingPathComponent("skills/pulsar/scripts/pulsar-spawn") }
+
+    func spawnInstallationReady() -> Bool {
+        guard let settings = try? loadSettings(claudeDir.appendingPathComponent("settings.json")),
+              let hooks = settings["hooks"] as? [String: Any],
+              let groups = hooks["PreToolUse"] as? [[String: Any]],
+              groups.contains(where: { group in
+                  (group["matcher"] as? String) == "Bash" &&
+                  (group["hooks"] as? [[String: Any]] ?? []).contains(where: {
+                      ($0["command"] as? String) == claudeDir.appendingPathComponent("skills/pulsar/scripts/spawn-guard.sh").path
+                  })
+              }) else { return false }
+        return FileManager.default.isExecutableFile(atPath: spawnExecutable.path)
+            && (try? FileManager.default.destinationOfSymbolicLink(atPath: spawnLink.path)) == spawnExecutable.path
+            && FileManager.default.isExecutableFile(atPath: claudeDir.appendingPathComponent("skills/pulsar/scripts/spawn-guard.sh").path)
+    }
+
+    private func installSpawnLink() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: spawnLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let existing = try? fm.destinationOfSymbolicLink(atPath: spawnLink.path) {
+            if existing == spawnExecutable.path { return }
+            // Older Pulsar links may be repaired; foreign links are never touched.
+            guard existing.hasSuffix("/skills/pulsar/scripts/pulsar-spawn") else {
+                throw InstallError.fileCopyFailed("Leave your existing \(spawnLink.path) in place; it is not Pulsar-owned. The canonical launcher is \(spawnExecutable.path).")
+            }
+            try fm.removeItem(at: spawnLink)
+        } else if fm.fileExists(atPath: spawnLink.path) {
+            throw InstallError.fileCopyFailed("Cannot install Pulsar's convenience link: \(spawnLink.path) belongs to another tool. The canonical launcher is \(spawnExecutable.path).")
+        }
+        try fm.createSymbolicLink(atPath: spawnLink.path, withDestinationPath: spawnExecutable.path)
+        copiedFiles.append(spawnLink.path)
     }
 
     // MARK: - Hook wiring
@@ -309,9 +375,11 @@ final class ClaudeIntegrationInstaller {
         let label: String          // for the outcome string
         let timeout: Int
         let group: SetupGroup
+        var matcher: String = ""
     }
 
     private let managedHooks: [ManagedHook] = [
+        .init(event: "PreToolUse", scriptName: "spawn-guard.sh", label: "PreToolUse (managed spawning)", timeout: 5, group: .voice, matcher: "Bash"),
         .init(event: "PreToolUse", scriptName: "live-hook.sh", label: "PreToolUse (activity)", timeout: 2, group: .voice),
         .init(event: "PostToolUse", scriptName: "live-hook.sh", label: "PostToolUse (activity)", timeout: 2, group: .voice),
         .init(event: "PostToolUseFailure", scriptName: "live-hook.sh", label: "PostToolUseFailure (activity)", timeout: 2, group: .voice),
@@ -353,7 +421,7 @@ final class ClaudeIntegrationInstaller {
 
     /// Merge the selected groups into settings.json. Never removes or rewrites a
     /// hook Pulsar doesn't own; never replaces a status line it didn't write
-    /// (`.chain` wraps it and remembers the original for uninstall). With
+    /// (legacy chain wrappers can still be removed on uninstall). With
     /// `dryRun`, or when the merge changes nothing, nothing is written and no
     /// backup is made — so a second run is a true no-op.
     private func wireHooks(settingsPath: URL, scriptsDir: URL, options: SetupOptions, dryRun: Bool) throws -> WiringResult {
@@ -362,13 +430,13 @@ final class ClaudeIntegrationInstaller {
         var root = original ?? [:]
         var hooks = (root["hooks"] as? [String: Any]) ?? [:]
         var outcomes: [String] = []
-        var previousStatusLine: [String: Any]? = nil
+        let previousStatusLine: [String: Any]? = nil
 
         _ = removeHook(from: &hooks, event: "PreToolUse", scriptName: "spawn-routing-hint.sh")
-        for managed in managedHooks where options.groups.contains(managed.group) {
+        for managed in managedHooks where options.groups.contains(managed.group) || managed.scriptName == "spawn-guard.sh" {
             let command = scriptsDir.appendingPathComponent(managed.scriptName).path
             let outcome = upsertHook(into: &hooks, event: managed.event, command: command,
-                                     scriptName: managed.scriptName, timeout: managed.timeout)
+                                     scriptName: managed.scriptName, timeout: managed.timeout, matcher: managed.matcher)
             outcomes.append("\(managed.label): \(outcome)")
         }
         if !hooks.isEmpty || root["hooks"] != nil { root["hooks"] = hooks }
@@ -391,12 +459,6 @@ final class ClaudeIntegrationInstaller {
                 outcomes.append("statusLine: added")
             } else if isOurs {
                 outcomes.append("statusLine: already present")
-            } else if options.statusLine == .chain, let sl = root["statusLine"] as? [String: Any], existing != nil {
-                previousStatusLine = sl
-                var wrapped = sl
-                wrapped["command"] = chain
-                root["statusLine"] = wrapped
-                outcomes.append("statusLine: chained after your existing one (restored on uninstall)")
             } else {
                 outcomes.append("statusLine: left as-is (yours)")
             }
@@ -668,7 +730,7 @@ final class ClaudeIntegrationInstaller {
                             event: String,
                             command: String,
                             scriptName: String,
-                            timeout: Int) -> String {
+                            timeout: Int, matcher: String = "") -> String {
         // The installed-path suffix is what identifies a Pulsar-owned hook even
         // if an older install used a slightly different absolute prefix.
         let suffix = "skills/pulsar/scripts/\(scriptName)"
@@ -680,13 +742,26 @@ final class ClaudeIntegrationInstaller {
             for hi in inner.indices {
                 guard let cmd = inner[hi]["command"] as? String else { continue }
                 if cmd.hasSuffix(suffix) {
+                    // A managed Bash guard cannot inherit an old shared matcher.
+                    // Remove only our entry, preserving foreign hooks and their order.
+                    if scriptName == "spawn-guard.sh", inner.count > 1,
+                       (groups[gi]["matcher"] as? String ?? "") != matcher {
+                        inner.remove(at: hi)
+                        groups[gi]["hooks"] = inner
+                        groups.append(["matcher": matcher, "hooks": [[
+                            "type": "command", "command": command, "timeout": timeout]]])
+                        hooks[event] = groups
+                        return "updated"
+                    }
                     // Found a Pulsar hook for this script. Update in place.
-                    if cmd == command && (inner[hi]["timeout"] as? Int) == timeout {
+                    if cmd == command && (inner[hi]["timeout"] as? Int) == timeout && (groups[gi]["matcher"] as? String ?? "") == matcher {
                         return "already present"
                     }
                     inner[hi]["command"] = command
                     inner[hi]["timeout"] = timeout
                     inner[hi]["type"] = "command"
+                    // Keep foreign entries and their matcher untouched if a group is shared.
+                    if inner.count == 1 { groups[gi]["matcher"] = matcher }
                     groups[gi]["hooks"] = inner
                     hooks[event] = groups
                     return "updated"
@@ -696,7 +771,7 @@ final class ClaudeIntegrationInstaller {
 
         // Not present anywhere — append a fresh group, leaving others intact.
         let newGroup: [String: Any] = [
-            "matcher": "",
+            "matcher": matcher,
             "hooks": [[
                 "type": "command",
                 "command": command,
@@ -810,11 +885,11 @@ extension ClaudeIntegrationInstaller {
         let scriptsDir = skillDir.appendingPathComponent("scripts", isDirectory: true)
         var report = SetupReport()
 
-        // Files: the voice skill and its scripts are needed by every hook group.
-        if !options.groups.isEmpty || options.statusLine != .skip {
+        // The launcher and spawn guard are core setup, independent of optional voice groups.
+        do {
             let missing = !fm.fileExists(atPath: skillDir.path)
             if dryRun {
-                let differing = payloadDifferences(payloadDir: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
+                let differing = payloadDifferences(payloadDir: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir) + (spawnInstallationReady() ? 0 : 1)
                 report.changes.append(SetupChange(group: .voice, text: missing
                     ? "Add the Pulsar skill and its scripts in \(skillDir.path)"
                     : differing == 0 ? "Pulsar skill files: already up to date"
@@ -822,6 +897,7 @@ extension ClaudeIntegrationInstaller {
             } else {
                 copiedFiles = []
                 try copyPayload(from: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
+                try installSpawnLink()
                 report.changes.append(SetupChange(group: .voice, text: copiedFiles.isEmpty
                     ? "Pulsar skill files: already up to date"
                     : "Pulsar skill files: \(copiedFiles.count) written", isChange: !copiedFiles.isEmpty))

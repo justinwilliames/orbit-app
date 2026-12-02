@@ -36,6 +36,47 @@ final class ModelWatchTests: XCTestCase {
         try write("# Pulsar delegation\n\n## Changelog\n", review.managed.appendingPathComponent("SKILL.md"))
         return policy
     }
+    func testModelWatchPreservesDelegationRulesThroughProposalAndApply() throws {
+        let review = RoutingReview(home: try home())
+        let policy = try seed(review)
+        let rules = try XCTUnwrap(policy.delegation)
+        let skill = "---\nname: pulsar-delegation\n---\n\nSub-agent-first: use the Agent tool with worktree isolation.\n"
+        let installed = review.home.appendingPathComponent(".claude/skills/pulsar-delegation")
+        try write(skill, installed.appendingPathComponent("SKILL.md"))
+        let proposal = try XCTUnwrap(review.makeProposal(policy: policy, skill: skill,
+            catalogs: [.init(provider: .claude, models: ["claude-sonnet-99-1"], source: "generic model catalog")],
+            outcomes: [], monthly: false))
+        let policyChanges = proposal.changes.filter { $0.path.hasSuffix("policy.json") }
+        XCTAssertEqual(policyChanges.count, 2)
+        for change in policyChanges {
+            let proposed = try JSONDecoder().decode(RoutingPolicy.self, from: Data(change.after.utf8))
+            XCTAssertEqual(proposed.delegation, rules)
+        }
+        try review.apply(proposal)
+        for directory in [review.managed, installed] {
+            let applied = try JSONDecoder().decode(RoutingPolicy.self,
+                from: Data(contentsOf: directory.appendingPathComponent("policy.json")))
+            XCTAssertEqual(applied.delegation, rules)
+            XCTAssertTrue(try String(contentsOf: directory.appendingPathComponent("SKILL.md")).contains("Sub-agent-first"))
+        }
+    }
+
+    func testLegacyRoutingPolicyWithoutDelegationStillDecodesAndReviews() throws {
+        let review = RoutingReview(home: try home())
+        let policy = try seed(review)
+        var legacyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(policy)) as? [String: Any])
+        legacyJSON.removeValue(forKey: "delegation")
+        let legacy = try JSONDecoder().decode(RoutingPolicy.self,
+            from: JSONSerialization.data(withJSONObject: legacyJSON))
+        XCTAssertNil(legacy.delegation)
+        let proposal = try XCTUnwrap(review.makeProposal(policy: legacy, skill: "# Generic legacy skill\n",
+            catalogs: [.init(provider: .claude, models: ["claude-sonnet-99-1"], source: "generic model catalog")],
+            outcomes: [], monthly: false))
+        let proposed = try JSONDecoder().decode(RoutingPolicy.self, from: Data(proposal.changes[0].after.utf8))
+        XCTAssertNil(proposed.delegation)
+        XCTAssertEqual(proposed.tasks.count, legacy.tasks.count)
+    }
+
     func testFakeNewModelProposalIsReadOnlyUntilApplyUpdatesBothSkillsAndBacksUp() throws {
         let review = RoutingReview(home: try home())
         let policy = try seed(review)

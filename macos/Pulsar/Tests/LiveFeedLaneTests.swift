@@ -301,18 +301,23 @@ final class LiveFeedLaneTests: XCTestCase {
         // interrupt it and report the test stack, not its own background stack.
         let folder = root.appendingPathComponent(".claude/pulsar/crashes")
         let deadline = Date().addingTimeInterval(12)
-        // Keep the main thread stalled until the utility timer has actually captured
-        // it. A fixed delay can finish before the sampler runs on a busy build host.
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        func reportFiles() -> [URL] {
+            ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.range(of: #"^[0-9]+-hang\.json$"#, options: .regularExpression) != nil }
+        }
+        // Keep the main thread stalled until the sampler has completed its report.
+        // File existence can race an atomic write's staging/rename; a timestamped,
+        // decodable report is the completion signal, with the same hard deadline.
         while Date() < deadline {
-            if let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil),
-               files.contains(where: { $0.lastPathComponent.hasSuffix("-hang.json") }) { break }
+            if reportFiles().contains(where: { file in
+                guard let data = try? Data(contentsOf: file) else { return false }
+                return (try? decoder.decode(CapturedHang.self, from: data)) != nil
+            }) { break }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        // Atomic writes briefly expose a staging file; count completed hang reports only.
-        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasSuffix("-hang.json") }
+        let files = reportFiles()
         XCTAssertEqual(files.count, 1)
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let report = try decoder.decode(CapturedHang.self, from: Data(contentsOf: XCTUnwrap(files.first)))
         XCTAssertGreaterThanOrEqual(report.stallSeconds, 5)
         XCTAssertEqual(report.buildCommit, "watchdog-test")

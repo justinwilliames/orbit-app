@@ -789,7 +789,7 @@ final class UISnapshotHarness: XCTestCase {
                     detail: "Repeated read of the same sample file without progress. Detection only; no automatic nudge.",
                     stuck: false, canResume: false, canStop: false),
                 RecoveryCard(id: "sample-stuck", title: "Sample archive export", cause: .hungTool,
-                    detail: "Stuck · hung tool · Three recovery attempts failed. Open the session to review.",
+                    detail: "Stuck · hung tool · Three recovery attempts failed. Ask Orchestrator to review.",
                     stuck: true, canResume: false)
             ])
             let needs = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
@@ -1615,19 +1615,19 @@ final class UISnapshotHarness: XCTestCase {
             if surface == "meeting-muted-cast" { expected += ["cast + transcript", "orchestrator", "ready in text"] }
         }
         else if surface == "permission-expired" {
-            expected = ["permission expired", "no access was granted", "request permission again", "session:", "account: work", "operation: read", "exact scope:", "open session"]
+            expected = ["permission expired", "no access was granted", "request permission again", "session:", "account: work", "operation: read", "exact scope:", "ask orchestrator"]
             for forbidden in ["waiting on you", "allow once", "always allow", "deny"] where text.contains(forbidden) {
                 throw ContentError(message: "Expired permission still offers an active decision: " + forbidden)
             }
         }
-        else if surface == "recovery-failed" { expected = ["needs you · 1", "stuck", "resume failed (exit 1)", "open session"] }
+        else if surface == "recovery-failed" { expected = ["needs you · 1", "stuck", "resume failed (exit 1)", "ask orchestrator"] }
         else if surface.hasPrefix("command-centre") { expected = ["last successful update", "session", "agent", "orchestrator"]
             if surface.contains("stale") || surface.contains("failed") { expected += ["stale", "retry", "last seen 14m ago"] } }
         else if surface == "mission-detail" { expected = ["full answer panel", "which sample palette", "ocean", "forest"] }
         else if surface.hasPrefix("missions") {
             expected = ["needs you"]
             if surface == "missions" || surface == "missions-columns-end" { expected += ["which sample palette", "waiting on you", "ocean"] }
-            if surface == "missions-recovery" { expected += ["needs you · 2", "needs you · session recovery", "spinning", "stuck", "let it continue", "stop it", "open session", "three recovery attempts failed"] }
+            if surface == "missions-recovery" { expected += ["needs you · 2", "needs you · session recovery", "spinning", "stuck", "let it continue", "stop it", "ask orchestrator", "three recovery attempts failed"] }
             if surface == "missions-model-watch-apply" { expected += ["needs you · 1", "review model routing update", "evidence and unified diff", "routing checks passed", "apply", "dismiss"] }
             if surface == "missions-permission-waiting" { expected += ["permission", "session:", "account:", "operation: read", "exact scope:", "lasting permission", "always allow in /sample: read(//sample/workspace)", "allow once", "deny", "/sample/workspace"] }
             if ["missions-recovery", "missions-model-watch-apply", "missions-permission-waiting"].contains(surface), text.contains("nothing needs you") || text.contains("needs you · 0") {

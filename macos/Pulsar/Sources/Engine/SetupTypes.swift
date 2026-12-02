@@ -9,7 +9,7 @@ enum SetupGroup: String, CaseIterable, Codable, Sendable, Hashable {
     /// SessionStart hook: the voice directive and the Pulsar persona, injected
     /// into every session. Changes how Claude talks, so it is opt-in.
     case persona
-    /// Pulsar's status line (added, or chained after the user's own).
+    /// Pulsar's status line (added only when absent).
     case statusLine
     /// The "Pulsar: Chief of Staff" plugin for Claude.
     case commandCentre
@@ -32,7 +32,7 @@ enum SetupGroup: String, CaseIterable, Codable, Sendable, Hashable {
         case .voice: return "Hooks that speak a short line in Kokoro when a turn ends."
         case .drones: return "Hooks that show each sub-agent as a named Pulsar drone with its own voice."
         case .persona: return "A session-start note that follows Agent names and personas in Settings. Turn personas off for plain role titles and factual speech."
-        case .statusLine: return "Pulsar's status in Claude's status line. If you already have one, Pulsar adds itself after yours instead of replacing it."
+        case .statusLine: return "Pulsar's status in Claude's status line. Your existing status line stays unchanged."
         case .commandCentre: return "The Claude plugin that adds the Chief of Staff pane, /cos and the status line view."
         case .workspace: return "A one-time skill your Chief of Staff runs to create your sections and sessions."
         }

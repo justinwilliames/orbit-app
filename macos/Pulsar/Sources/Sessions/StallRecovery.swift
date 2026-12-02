@@ -21,7 +21,7 @@ struct RecoveryProcess: Equatable, Sendable {
 enum RecoveryCause: String, Codable, Sendable {
     case limit = "usage limit", crash = "CLI exited mid-task", hungTool = "hung tool"
     case spinning = "Spinning"
-    case endedSession = "Session ended; Resume?"
+    case endedSession = "Session ended; ask Orchestrator"
     case permission = "permission prompt", backgroundJob = "background job pending", unfinishedPlan = "unfinished plan"
 }
 
@@ -260,7 +260,7 @@ actor StallRecovery {
         if !manual, !(await enabled()) { return }
         guard let directoryPath = row.recoveryEvidence?.cwd ?? row.cwd, directoryPath.hasPrefix("/"),
               FileManager.default.fileExists(atPath: directoryPath) else {
-            throw InboxOutbox.Failure("Open session to confirm its working directory")
+            throw InboxOutbox.Failure("Ask Orchestrator to confirm its working directory")
         }
         guard let executable = cli.resolver.resolveBundled() ?? cli.resolver.resolve() else {
             throw InboxOutbox.Failure("Connect Claude Code to resume this session")
@@ -441,7 +441,9 @@ final class StallRecoveryService: ObservableObject {
     @Published private(set) var cards: [RecoveryCard] = []
     @Published private(set) var labels: [String: String] = [:]
     @Published private(set) var error: String?
-    private let engine = StallRecovery(latestSessions: { await LiveSessions.shared.snapshot().sessions })
+    @Published private(set) var actionStatus: [String: String] = [:]
+    private let engine = StallRecovery(home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser,
+        latestSessions: { await LiveSessions.shared.snapshot().sessions })
     private var task: Task<Void, Never>?
     func start() {
         guard task == nil, !UISnapshotMode.enabled else { return }
@@ -455,27 +457,46 @@ final class StallRecoveryService: ObservableObject {
     }
     func installUISnapshot(_ cards: [RecoveryCard]) {
         precondition(UISnapshotMode.enabled)
-        self.cards = cards; labels = [:]; error = nil
+        self.cards = cards; labels = [:]; error = nil; actionStatus = [:]
+    }
+    func continueFromCard(_ id: String) {
+        actionStatus[id] = "Letting it continue…"
+        Task { await letContinue(id) }
+    }
+    func stopFromCard(_ id: String) {
+        actionStatus[id] = "Stopping…"
+        Task { await stopSpinning(id) }
+    }
+    func resumeFromCard(_ id: String) {
+        actionStatus[id] = "Reviewing recovery…"
+        Task {
+            if UISnapshotMode.enabled { actionStatus[id] = "Recovery actions are disabled in previews."; return }
+            await refresh(manualID: id)
+            actionStatus[id] = error ?? "Recovery checked. Waiting for the next session update."
+        }
     }
     func letContinue(_ id: String) async {
+        if UISnapshotMode.enabled { actionStatus[id] = "Recovery actions are disabled in previews."; return }
         do { try await engine.letContinue(id); await refresh() } catch { self.error = error.localizedDescription }
     }
     func stopSpinning(_ id: String) async {
+        if UISnapshotMode.enabled { actionStatus[id] = "Recovery actions are disabled in previews."; return }
         do {
             let records = launchRecords()
             let stopped = try await engine.stopSpinning(id, sessions: LiveSessions.shared.snapshot().sessions,
                 launched: Set(records.filter { $0.confirmed && !$0.ended }.map(\.sessionId)))
             if stopped { await LiveSessions.shared.markStopped(id) }
-            else { error = "Session changed or is owned by Desktop; open it to stop."; return }
+            else { error = "Session changed or is owned by Desktop; ask Orchestrator to review it."; return }
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
     private func launchRecords() -> [LaunchedSession] {
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/pulsar/session-requests/launches.json")
+        let url = (UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser).appendingPathComponent(".claude/pulsar/session-requests/launches.json")
         return (try? decoder.decode([LaunchedSession].self, from: Data(contentsOf: url))) ?? []
     }
     func refresh(manualID: String? = nil) async {
+        guard !UISnapshotMode.enabled else { return }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let records = (try? decoder.decode([LaunchedSession].self, from: Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json")))) ?? []

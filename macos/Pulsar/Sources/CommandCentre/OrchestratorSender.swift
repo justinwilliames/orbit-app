@@ -37,13 +37,13 @@ enum OrchestratorComposer {
 
     static let messages = "document.querySelectorAll('[data-testid=\"user-message\"], [data-message-author-role=\"user\"], [data-is-user-message=\"true\"]')"
 
-    static func insertion(_ text: String, requiresEmpty: Bool = false, retry: Bool = false) -> String {
+    static func insertion(_ text: String, requiresEmpty: Bool = false, retry: Bool = false, separateDraft: Bool = false) -> String {
         """
         (() => {
             \(findEditor)
             if (!editor) return 'missing';
             const before = content(editor);
-            const text = \(encoded(text));
+            const text = (\(separateDraft ? "true" : "false") && before.trim() ? '\\n\\n' : '') + \(encoded(text));
             if (\(requiresEmpty ? "true" : "false") && before.trim() && before !== text) return 'occupied';
             if (!\(retry ? "true" : "false")) window.__pulsarMessages = new Set(\(messages));
             window.__pulsarEditor = editor;
@@ -57,6 +57,27 @@ enum OrchestratorComposer {
             editor.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
             const after = content(editor);
             return after.includes(text) ? 'inserted' : after === before ? 'unchanged' : 'partial';
+        })()
+        """
+    }
+
+    // This adapter version identifies a known composer shape. An unfamiliar page
+    // receives no input; the caller retains the line on the clipboard instead.
+    static let draftAdapterVersion = 1
+    static func draftInsertion(_ text: String) -> String {
+        """
+        (() => {
+            \(findEditor)
+            const declared = document.querySelector('meta[name="pulsar-composer-version"]')?.content;
+            if (declared && declared !== '\(draftAdapterVersion)') return 'unsupported-version';
+            if (!editor) return 'missing';
+            const richV1 = editor.matches('.ProseMirror[contenteditable="true"][role="textbox"]');
+            const textareaV1 = editor.tagName === 'TEXTAREA' && (
+                /message|reply|ask|prompt/i.test(editor.getAttribute('placeholder') || editor.getAttribute('aria-label') || '')
+                || editor.getAttribute('data-testid') === 'chat-input');
+            if (!richV1 && !textareaV1) return 'unsupported-version';
+            window.__pulsarDraftAdapterVersion = \(draftAdapterVersion);
+            return \(insertion(text, separateDraft: true));
         })()
         """
     }

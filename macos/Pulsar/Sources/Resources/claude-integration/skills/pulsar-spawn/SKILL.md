@@ -1,9 +1,16 @@
 ---
 name: pulsar-spawn
-description: Start session-worthy work as a named model session through Pulsar's approved request queue, linked to its Mission and spawning session.
+description: Exception path for a user-approved long-lived owner, using Pulsar's managed queue and Mission/parent links.
 ---
 
-Use this for work with its own PR or branch, or work the user will steer.
+Sub-agent-first: the Orchestrator delegates by default as its own sub-agents with
+the Agent tool. Use worktree isolation when work ends in a branch or PR.
+Use pulsar-spawn only for a long-lived owner the user approves once, such as a
+build session or an all-day campaign. The Orchestrator remains the user's only
+chat: bring previews, questions and results back here. Never tell the user to go
+to another session to type, approve or check anything. Live outward steps
+(sends, CRM writes) happen in the Orchestrator's own session on the user's direct
+ask there.
 Prepare every brief with the subagent-brief skill. Include files, success criteria,
 verification, and "report back to the from= address on this message".
 
@@ -31,8 +38,9 @@ The file must be a regular file owned by the current user, at most 64 KB, mode
 0644 or stricter, with an `allowedTools` array of nonempty strings. No file means
 no extra rules. Never invent broad allow rules or create/change this file to
 avoid a prompt. `acceptEdits` can still require approval for Bash. A permission
-wait appears as Waiting on you in Pulsar with the tool and command; use Open
-session to review it in Claude. Pulsar never approves a tool call for the user.
+wait appears as Waiting on you in Pulsar with the tool and command; keep the
+question and result in the Orchestrator chat. Pulsar never approves a tool call
+for the user.
 
 `--model` is optional. Use a plain title of at most 80 characters, a UTF-8 brief
 of at most 20 KB and a working directory inside the user's home. Parent is the
@@ -50,7 +58,11 @@ The script atomically submits to Pulsar's existing session-requests queue. When
 Pulsar is running, its launcher checks provider health and resolves the route.
 Claude routes use the bundled CLI. Both consumers first run
 `claude -p "Reply with exactly: READY" --name <title> --output-format json`,
-then deliver the brief using `claude -p --resume <session_id> -- <brief>`.
+then deliver the brief inline using `claude -p --resume <session_id> -- <brief>`.
+`--brief-file` is read by the launcher and embedded as text in the request and
+first work prompt. The model never has to Read the original brief path, including
+when that path is outside its sandbox. Provider wrappers read their transport
+file before invoking the model; they pass the content inline too.
 The route is currently `headless` to preserve focus: Claude's installed
 `claude://resume?session=<id>` handler activates its window even with `open -g`.
 No automatic Desktop/PTY handoff or focus restoration is performed. This route
@@ -64,11 +76,24 @@ until its allocated session has been checked.
 Read the single JSON response: `session_id`, `route`, `name`, `mission`, `transcript`, `reason`, and `modelRoute`. Always tell the user the route, session name,
 and `modelRoute.label: modelRoute.why`.
 `route: queued`
-means Missions has the request for one-click approval (or the rolling-hour cap);
-do not bypass it or change the automatic-start toggle. A started response means
+means a guard has queued the request with the returned reason. Requests start
+immediately by default and Needs you shows a dismissible “Started: <name>” FYI.
+Settings → Advanced → “Ask before starting new sessions” is off by default;
+when the user enables it, the existing approval card waits for their answer.
+Never bypass provider health, routing, permission limits, brief size, account
+mapping or the rolling-hour cap. A started response means
 a Claude transcript or worker log exists. A nonzero exit explains the failure on stderr.
 
-Use `start_session` only if pulsar-spawn reports that the app cannot launch.
-Background subagents are only for quick reads reporting back in the same turn.
+To start a session, always use pulsar-spawn
+(`~/.claude/skills/pulsar/scripts/pulsar-spawn`). Never start_session over Remote
+Control, never a raw claude -p. A start_session refusal is a direction to this
+managed command, never to another raw CLI launch. If a guard blocks, report its
+queue reason in the Orchestrator chat.
+
+Setup installs that canonical path and the convenience symlink
+`~/.local/bin/pulsar-spawn`. The Bash PreToolUse hook denies unmanaged named print,
+background and resume launches. The script sets `PULSAR_SPAWN_INTERNAL=1` for its
+own internal calls. This is a guardrail against mistakes, not a security boundary;
+it never bypasses a permission prompt. Read-only CLI checks remain allowed.
 The script and launcher own result files, launches.json and audit logs; do not
 edit them manually.

@@ -100,7 +100,7 @@ final class SessionLauncherTests: XCTestCase {
             value.permissionMode = mode
             try JSONEncoder().encode(value).write(to: file)
             await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
-            XCTAssertEqual(try result(home).status, .rejected)
+            XCTAssertEqual(try result(home).status, .queued_guard)
             let calls = await fake.launches()
             XCTAssertTrue(calls.isEmpty)
         }
@@ -109,7 +109,7 @@ final class SessionLauncherTests: XCTestCase {
         _ = try request(home)
         try Data("{}".utf8).write(to: home.appendingPathComponent(".claude/pulsar-allow.json"))
         await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
-        XCTAssertEqual(try result(home).status, .rejected)
+        XCTAssertEqual(try result(home).status, .queued_guard)
         let calls = await fake.launches()
         XCTAssertTrue(calls.isEmpty)
     }
@@ -126,6 +126,7 @@ final class SessionLauncherTests: XCTestCase {
         let call = try XCTUnwrap(calls.first)
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(call.cwd?.path, home.path)
+        XCTAssertEqual(call.environment["PULSAR_SPAWN_INTERNAL"], "1")
         let args = call.arguments
         XCTAssertEqual(Array(args.prefix(9)), ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", "Repair launcher", "--permission-mode", "acceptEdits", "--session-id"])
         XCTAssertNotNil(UUID(uuidString: args[9]))
@@ -204,16 +205,85 @@ final class SessionLauncherTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: home.appendingPathComponent("resume.log"), encoding: .utf8).contains("READY"))
     }
 
-    func testDisabledStandingApprovalDoesNotRunCLI() async throws {
+    @MainActor
+    func testAskBeforeStartingWaitsForTapAndDefaultStartsWithoutAction() async throws {
         let home = try home(), fake = FakeClaudeRunner()
         let cli = try client(home, runner: fake)
         let launcher = SessionLauncher(home: home, cli: cli)
         _ = try request(home)
         await launcher.processPending(enabled: false)
         XCTAssertEqual(try result(home).status, .queued)
-        let calls = await fake.calls; XCTAssertTrue(calls.isEmpty)
+        let calls = await fake.launches(); XCTAssertTrue(calls.isEmpty)
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
-        XCTAssertFalse(defaults.bool(forKey: "sessionLauncher.enabled"))
+        XCTAssertTrue(SessionLauncherService.automaticStarts(defaults: defaults))
+        defaults.set(true, forKey: SessionLauncherService.approvalSetting)
+        XCTAssertFalse(SessionLauncherService.automaticStarts(defaults: defaults))
+        await launcher.processPending(enabled: false, approvedRequestID: "request-one")
+        XCTAssertEqual(try result(home).status, .started)
+        let secondHome = try self.home(), secondFake = FakeClaudeRunner()
+        let secondCLI = try client(secondHome, runner: secondFake)
+        _ = try request(secondHome)
+        await SessionLauncher(home: secondHome, cli: secondCLI).processPending()
+        XCTAssertEqual(try result(secondHome).status, .started)
+    }
+
+    @MainActor
+    func testSnapshotServiceCannotConsumeOrApproveAnyRequests() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-isolated-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let service = SessionLauncherService(snapshotMode: true, snapshotHome: home)
+        let directory = await service.launcher.directory
+        XCTAssertEqual(directory, home.appendingPathComponent(".claude/pulsar/session-requests"))
+        service.start()
+        await service.approve("snapshot-request")
+        await service.refreshRows()
+        try await SafeSleep.sleep(.milliseconds(20))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.path), "Snapshots must not create a queue, launch process, or read a live request directory")
+        XCTAssertTrue(service.entries.isEmpty)
+        XCTAssertTrue(service.notices.isEmpty)
+    }
+
+    func testPendingApprovalFromEarlierBuildStartsOnNextLaunchWhenAskSettingIsOff() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        _ = try request(home)
+        await SessionLauncher(home: home, cli: cli).processPending(enabled: false)
+        XCTAssertEqual(try result(home).status, .queued)
+        let nextLaunch = SessionLauncher(home: home, cli: cli)
+        await nextLaunch.processPending()
+        XCTAssertEqual(try result(home).status, .started)
+        let notices = await nextLaunch.startedNotices()
+        XCTAssertEqual(notices.map(\.title), ["Repair launcher"])
+        let calls = await fake.launches()
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    func testCapAndProviderGuardsQueueWithReasonAndNoApprovalAction() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        _ = try request(home)
+        let launcher = SessionLauncher(home: home, cli: cli)
+        await launcher.processPending(hourlyCap: 1)
+        _ = try request(home, id: "capped")
+        await launcher.processPending(enabled: false, hourlyCap: 1)
+        let capRows = await launcher.queueEntries()
+        let cap = try XCTUnwrap(capRows.first)
+        XCTAssertEqual(cap.result.status, .queued_cap)
+        XCTAssertFalse(cap.needsApproval)
+        XCTAssertTrue(cap.result.reason?.contains("cap") == true)
+        let other = try self.home(), providerFake = FakeClaudeRunner()
+        let providerCLI = try client(other, runner: providerFake)
+        _ = try request(other)
+        let blocked = SessionLauncher(home: other, cli: providerCLI,
+            providers: RoutingFixtureProviders(values: [.init(id: .claude, available: false, status: "Unavailable")]))
+        await blocked.processPending(enabled: false)
+        let guardRows = await blocked.queueEntries()
+        let guardRow = try XCTUnwrap(guardRows.first)
+        XCTAssertEqual(guardRow.result.status, .queued_guard)
+        XCTAssertFalse(guardRow.needsApproval)
+        XCTAssertFalse(guardRow.result.reason?.isEmpty ?? true)
+        let launches = await providerFake.launches()
+        XCTAssertTrue(launches.isEmpty)
     }
 
     func testRollingCapQueuesPersistsAndAutomaticallyRetriesAtExpiry() async throws {
@@ -270,7 +340,7 @@ final class SessionLauncherTests: XCTestCase {
         _ = try request(home, id: "boundary", cwd: home.path + "-sibling")
         await launcher.processPending(enabled: true)
         for id in ["outside", "missing", "oversize", "bytes", "long-title", "model", "permissions", "executable", "link", "symlink-cwd", "boundary"] {
-            XCTAssertEqual(try result(home, id: id).status, .rejected, id)
+            XCTAssertEqual(try result(home, id: id).status, .queued_guard, id)
         }
         // Fake the expected owner instead of chown-ing any real file.
         let wrongOwnerHome = try self.home()
@@ -278,9 +348,9 @@ final class SessionLauncherTests: XCTestCase {
         _ = try request(wrongOwnerHome)
         let wrongOwner = SessionLauncher(home: wrongOwnerHome, cli: wrongOwnerCLI, fileUID: getuid() + 1)
         await wrongOwner.processPending(enabled: true)
-        XCTAssertEqual(try result(wrongOwnerHome).status, .rejected)
+        XCTAssertEqual(try result(wrongOwnerHome).status, .queued_guard)
         XCTAssertTrue(try result(wrongOwnerHome).reason!.contains("owned"))
-        let calls = await fake.calls; XCTAssertTrue(calls.isEmpty)
+        let calls = await fake.launches(); XCTAssertTrue(calls.isEmpty)
     }
 
     func testBriefFileAndDefaultModelAndFailureAndStop() async throws {
@@ -346,11 +416,11 @@ final class SessionLauncherTests: XCTestCase {
             try? FileManager.default.createSymbolicLink(at: cwd, withDestinationURL: URL(fileURLWithPath: "/usr"))
         })
         await launcher.processPending(enabled: true)
-        XCTAssertEqual(try result(home).status, .rejected)
+        XCTAssertEqual(try result(home).status, .queued_guard)
         let launches = await fake.launches(); XCTAssertTrue(launches.isEmpty)
         _ = try request(home, id: "bad name")
         await launcher.processPending(enabled: true)
-        XCTAssertEqual(try result(home, id: "bad name").status, .rejected)
+        XCTAssertEqual(try result(home, id: "bad name").status, .queued_guard)
     }
 
     func testRevokedApprovalAndCorruptHistoryFailClosed() async throws {
@@ -360,7 +430,7 @@ final class SessionLauncherTests: XCTestCase {
         let launcher = SessionLauncher(home: home, cli: cli, standingApproval: { false })
         await launcher.processPending(enabled: true)
         XCTAssertEqual(try result(home).status, .queued)
-        let calls = await fake.calls; XCTAssertTrue(calls.isEmpty)
+        let calls = await fake.launches(); XCTAssertTrue(calls.isEmpty)
         _ = try request(home, id: "next")
         try Data("corrupt".utf8).write(to: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json"))
         let fresh = SessionLauncher(home: home, cli: cli)

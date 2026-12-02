@@ -187,7 +187,7 @@ struct AgentBar: View {
                                 }.buttonStyle(GhostButtonStyle())
                                     .accessibilityLabel((collapsedSessions.contains(row.id) ? "Expand " : "Collapse ") + row.displayTitle)
                             }
-                            Button { SessionLink.open(row.openSessionId) } label: {
+                            Button { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                                 HStack(alignment: .top, spacing: 8) {
                                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                                     VStack(alignment: .leading, spacing: 3) {
@@ -214,7 +214,7 @@ struct AgentBar: View {
                                         }.font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                     }
                                 }.contentShape(Rectangle())
-                            }.buttonStyle(GhostButtonStyle()).help("Open session in Pulsar")
+                            }.buttonStyle(GhostButtonStyle()).help("Ask Orchestrator")
                             if row.parentId == nil, UUID(uuidString: row.cliSessionId ?? row.id) != nil {
                                 VStack(alignment: .trailing, spacing: 4) {
                                     if stoppingID == row.id {
@@ -264,7 +264,7 @@ struct AgentBar: View {
             AgentBarPortrait(viewModel: viewModel, category: category, visible: windowVisible && moduleVisible, size: 32)
                 .modifier(AgentBarPulse(active: windowVisible && moduleVisible && viewModel.playback.speechAnimationActive, reduceMotion: reduceMotion))
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
-                Button { SessionLink.open(row.openSessionId) } label: {
+                Button { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                         .modifier(AgentBarPulse(active: windowVisible && moduleVisible && activity(row, now: Date()) == .waiting, reduceMotion: reduceMotion))
                 }.buttonStyle(GhostButtonStyle()).help(row.displayTitle + ": " + row.status)

@@ -169,7 +169,7 @@ final class SetupModel: ObservableObject {
         Task { await recheck() }
     }
 
-    /// Status line: add when there's none; chain only when the user opted in.
+    /// Status line: add only when there is no third-party status line.
     private var effectiveOptions: SetupOptions { options }
 }
 
@@ -287,10 +287,10 @@ struct SetupView: View {
                 groupToggle(.drones)
                 groupToggle(.persona)
                 Toggle(isOn: Binding(
-                    get: { model.options.statusLine != .skip && (model.options.statusLine == .chain || !model.foreignStatusLine) },
-                    set: { model.options.statusLine = $0 ? (model.foreignStatusLine ? .chain : .add) : .skip; model.preview = nil })) {
-                    optionLabel(.statusLine, extra: model.foreignStatusLine ? "You have your own status line; Pulsar will add itself after it." : nil)
-                }
+                    get: { model.options.statusLine != .skip && !model.foreignStatusLine },
+                    set: { model.options.statusLine = $0 ? .add : .skip; model.preview = nil })) {
+                    optionLabel(.statusLine, extra: model.foreignStatusLine ? "Your existing status line stays unchanged." : nil)
+                }.disabled(model.foreignStatusLine)
                 Toggle(isOn: $model.includePlugin) { optionLabel(.commandCentre, extra: model.pluginInstalled ? "Installed." : nil) }
                     .disabled(!model.pluginSourceReachable)
                     .onChange(of: model.includePlugin) { model.preview = nil }

@@ -158,4 +158,56 @@ final class SystemHealthTests: XCTestCase {
         store.restore(.systemHealth); store.savePreset("Health")
         XCTAssertNotNil(store.savedPresets["Health"])
     }
+
+    @MainActor
+    func testReviewRevealsHiddenCollapsedHealthWithoutRearrangingAndHighlightsEachSection() async throws {
+        _ = NSApplication.shared
+        let name = "PulsarTests.health-review." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = ModuleLayoutStore(defaults: defaults), model = SystemHealthModel()
+        store.drop(.systemHealth, at: .insert(column: 0, before: .missions))
+        store.hide(.systemHealth); store.toggleCollapse(.systemHealth)
+        store.hide(.slack); store.resizeRows(.missions, .cast, firstHeight: 500, secondHeight: 100)
+        let before = store.layout
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+        let workspace = ModuleWorkspaceView(store: store) { id, _ in
+            if id == .systemHealth { return NSHostingView(rootView: SystemHealthView(model: model, fixture: true)) }
+            return NSTextField(labelWithString: id.title)
+        }
+        window.contentView = workspace; window.orderBack(nil); workspace.frame.size = CGSize(width: 1280, height: 900)
+        workspace.layoutSubtreeIfNeeded()
+        defer { window.orderOut(nil); window.contentView = nil }
+        for section in HealthReviewSection.allCases {
+            store.hide(.systemHealth)
+            if !store.layout.collapsed.contains(.systemHealth) { store.toggleCollapse(.systemHealth) }
+            let start = Date()
+            model.review("Pulsar \(section.rawValue) needs review", store: store)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 0.1, "Review must acknowledge synchronously")
+            XCTAssertEqual(model.reviewSection, section)
+            XCTAssertEqual(store.focused, .systemHealth)
+            XCTAssertFalse(model.reviewSheet)
+            XCTAssertFalse(store.layout.hidden.contains(.systemHealth))
+            XCTAssertFalse(store.layout.collapsed.contains(.systemHealth))
+            XCTAssertFalse(try XCTUnwrap(workspace.modules[.systemHealth]).isHidden)
+            XCTAssertEqual(store.layout.columns, before.columns)
+            XCTAssertEqual(store.layout.widths, before.widths)
+            XCTAssertEqual(store.layout.weights, before.weights)
+            XCTAssertTrue(store.layout.hidden.contains(.slack))
+            XCTAssertFalse(window.isOnAnyScreen)
+        }
+        try await SafeSleep.sleep(nanoseconds: 2_100_000_000)
+        XCTAssertNil(model.reviewSection)
+    }
+
+    @MainActor
+    func testReviewFallsBackToSheetWhenHealthHasNoUsableWorkspace() {
+        let name = "PulsarTests.health-sheet." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = ModuleLayoutStore(defaults: defaults), model = SystemHealthModel()
+        model.review("Pulsar footprint", store: store)
+        XCTAssertTrue(model.reviewSheet)
+        XCTAssertEqual(model.reviewSection, .memory)
+    }
 }

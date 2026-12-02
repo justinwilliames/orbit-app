@@ -6,6 +6,7 @@ struct SettingsView: View {
     let viewModel: DashboardViewModel
     let updater: SPUUpdater
     let store: AgentMapStore
+    @AppStorage(SessionLink.developerActionsKey) private var developerActions = false
     @StateObject private var workspaceSetup = SetupModel()
 
     @ObservedObject private var windowAction = SettingsWindowAction.shared
@@ -47,7 +48,6 @@ struct SettingsView: View {
                 ThemePicker()
                 UserPhotoSection()
                 ClaudeConnectionView()
-                SessionLauncherSettings()
                 CheckForUpdatesView(updater: updater)
             }.formStyle(.grouped)
         case .accounts:
@@ -109,7 +109,9 @@ struct SettingsView: View {
             }
         case .advanced:
             Form {
+                SessionLauncherSettings()
                 NativeChatSettingsView()
+                Section("Developer tools") { Toggle("Show developer actions", isOn: $developerActions) }
             }.formStyle(.grouped)
         }
     }

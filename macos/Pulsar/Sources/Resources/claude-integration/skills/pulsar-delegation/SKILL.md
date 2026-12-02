@@ -5,6 +5,16 @@ description: Triage task scope and select available models through Pulsar's fit-
 
 # Pulsar delegation
 
+Sub-agent-first: the Orchestrator delegates by default as its own sub-agents
+with the Agent tool; use worktree isolation when work ends in a branch or PR.
+Pulsar-spawn (`~/.claude/skills/pulsar/scripts/pulsar-spawn`) is the exception,
+only for a long-lived owner the user approves once (a build or all-day campaign).
+Never start_session over Remote Control, never a raw claude -p. Never tell the
+user to go to another session to type, approve or check anything. Bring previews,
+questions and results back into the Orchestrator chat. Live outward steps (sends,
+CRM writes) happen in the Orchestrator's own session on the user's direct ask there.
+
+
 This is the public policy port of intelligent-delegation: its six triage questions,
 quality-first tier table, fresh-window/1M rules, account preflight and Claude bridge.
 Pulsar's explicit requirements take precedence over older routing notes. The app
@@ -23,7 +33,7 @@ Before a non-trivial task, ask:
 
 Any of 1–4 warrants delegation; even one deep task can use a fresh worker. Split
 independent work before using brute-force context. An irreducible large surface
-uses a fresh Opus 1M subprocess, never an enlarged orchestrator seat. Keep design,
+uses a fresh Opus 1M sub-agent, never an enlarged orchestrator seat. Keep design,
 reconciliation and user communication on Claude. Re-triage on added scope, topic
 pivots, unexpected work, a failed approach or a session handoff. Skip only casual
 conversation, status checks, single-symbol edits and one-file one-read lookups.
@@ -66,7 +76,9 @@ If a tool exports a quota snapshot, it may write the non-secret
 `remaining` and optional `modelRemaining` values are fractions left; snapshots
 expire after five minutes. Quotas not published this way remain unknown.
 
-Launch through the managed queue, retaining its approval, cap and audit rules:
+Only for an approved long-lived owner, launch through the managed queue. Starts
+are immediate by default; the optional Advanced approval setting, cap and audit
+rules still apply:
 
 ```bash
 ~/.claude/skills/pulsar/scripts/pulsar-spawn \

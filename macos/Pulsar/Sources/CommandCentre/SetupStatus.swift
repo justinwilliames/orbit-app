@@ -151,6 +151,7 @@ struct SetupStatus {
         status.staleSkillFiles = installer.staleSkillFileCount()
         status.hooksAndSkillsReady = installer.installedGroups().isSuperset(of: [.voice, .drones])
             && status.staleSkillFiles == 0
+            && installer.spawnInstallationReady()
             && ClaudeAddOns.isWorkspaceSkillInstalled(claudeDir: claudeDir)
             && ["skills/pulsar/SKILL.md", "skills/pulsar-team/SKILL.md"].allSatisfy {
                 fm.fileExists(atPath: claudeDir.appendingPathComponent($0).path)
