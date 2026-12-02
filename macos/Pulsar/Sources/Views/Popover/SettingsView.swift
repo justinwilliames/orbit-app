@@ -84,7 +84,8 @@ struct SettingsView: View {
             Form {
                 Section("Workspace") {
                     Text("Move or swap modules by dragging their headers. Restore hidden modules from View or + Modules.")
-                    Button("Reset layout") { ModuleLayoutStore.shared.apply(.default) }
+                    Toggle("Show waiting on others in Missions", isOn: Binding(get: { UISnapshotMode.defaults.bool(forKey: "missions.showWaitingOnOthers") }, set: { UISnapshotMode.defaults.set($0, forKey: "missions.showWaitingOnOthers") }))
+                    Button("Reset layout") { ModuleLayoutStore.shared.reset() }
                 }
                 Section("Web panels") { ModulePanelSettings(slack: .shared) }
                 MissionSettingsView()

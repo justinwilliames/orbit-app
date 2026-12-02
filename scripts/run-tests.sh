@@ -55,3 +55,5 @@ trap 'rm -rf "$STORAGE"' EXIT
 
 echo "Running..."
 PULSAR_STORAGE="$STORAGE" "$BIN"
+
+python3 "$SCRIPT_DIR/test-needs.py"

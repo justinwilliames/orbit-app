@@ -14,6 +14,7 @@ struct AgentBar: View {
     var embedded = false
     @Environment(\.webPanelVisible) private var moduleVisible
     @ObservedObject private var inbox = AnswerInbox.shared
+    @AppStorage(StallRecovery.setting) private var recoveryEnabled = false
     @ObservedObject private var recovery = StallRecoveryService.shared
     @ObservedObject private var talk = VoiceChatService.shared.talk
     @ObservedObject var meeting = MeetingAutoMute.shared
@@ -62,6 +63,7 @@ struct AgentBar: View {
                         .frame(idealHeight: CastStageGeometry.height + 36, maxHeight: CastStageGeometry.height + 36)
                         .accessibilityLabel("Cast role picker")
                     Divider()
+                    LaunchFYINotices()
                     transcript
                     Divider()
                     if connection.connected { liveRows }
@@ -132,7 +134,7 @@ struct AgentBar: View {
                                     MinuteTimelineText(active: windowVisible && moduleVisible) { SpokenHistory.timeLabel(line.timestamp, now: $0) }
                                         .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                 }
-                                if let status = line.status { Text(status).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
+                                if let status = line.status { Text(UserFacingText.line(status)).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
                                 Text(viewModel.playback.speechAnimationActive && line.id == viewModel.playback.currentId
                                      ? viewModel.playback.revealedText : line.text)
                                     .font(.system(size: 13)).textSelection(.enabled)
@@ -196,7 +198,7 @@ struct AgentBar: View {
                                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
-                                            Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
+                                            Text(UserFacingText.line(row.displayTitle)).font(.caption.bold()).lineLimit(1)
                                             AccountNameTag(name: row.account)
                                             if row.isHeadless { HeadlessSessionTag() }
                                             Spacer(minLength: 0)
@@ -207,11 +209,11 @@ struct AgentBar: View {
                                             }
                                         }
                                         if state != .waiting && state != .stale {
-                                            Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                                            Text(UserFacingText.line(row.isRetired ? "retired seat · " + row.status : row.status)).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                                         }
-                                        Text(row.routeLine).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(row.routeLine)
-                                        if let label = recovery.labels[row.cliSessionId ?? row.id] {
-                                            Text(label).font(.caption2).foregroundStyle(DesignTokens.warning)
+                                        Text(UserFacingText.line(row.routeLine)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(row.routeLine))
+                                        if recoveryEnabled, let label = recovery.labels[row.cliSessionId ?? row.id] {
+                                            Text(UserFacingText.recovery(label)).font(.caption2).foregroundStyle(DesignTokens.warning)
                                         }
                                         MinuteTimelineText(active: windowVisible && moduleVisible) { now in
                                             state == .stale ? sessions.presentation(for: row, now: now).timeLabel(now: now) : row.updatedLabel(now: now)
@@ -272,7 +274,7 @@ struct AgentBar: View {
                 Button { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                         .modifier(AgentBarPulse(active: windowVisible && moduleVisible && activity(row, now: Date()) == .waiting, reduceMotion: reduceMotion))
-                }.buttonStyle(GhostButtonStyle()).help(row.displayTitle + ": " + row.status)
+                }.buttonStyle(GhostButtonStyle()).help(UserFacingText.line(row.displayTitle + ": " + row.status))
                     .accessibilityLabel(SessionTitle.plain(row.displayTitle) + ". " + activity(row, now: Date()).rawValue)
             }
             Spacer(minLength: 0)

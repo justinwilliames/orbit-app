@@ -241,13 +241,13 @@ struct OnboardingView: View {
                     }.buttonStyle(GhostButtonStyle())
                 }
             }
-            Text(detail(step)).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+            Text(UserFacingText.line(detail(step))).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !done(step), !model.skipped.contains(step), let fix = failure(step) {
                 Text(fix).font(.system(size: DesignTokens.TypeSize.caption)).textSelection(.enabled)
             }
             actions(step)
-            if !done(step) { Text(blockedReason(step)).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if !done(step) { Text(UserFacingText.line(blockedReason(step))).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
             if step.optional && step != .slack && !done(step) {
                 Button("Skip") { model.skip(step) }.buttonStyle(GhostButtonStyle())
                     .disabled(model.requesting.contains(step))
@@ -312,7 +312,7 @@ struct OnboardingView: View {
             }
             Text("Existing sessions are reused. Paste the setup prompt and send.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             if let message = setup.message { Text(message).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary) }
-            if let error = setup.error { Text(error).font(.system(size: DesignTokens.TypeSize.caption)) }
+            if let error = setup.error { Text(UserFacingText.line(error)).font(.system(size: DesignTokens.TypeSize.caption)) }
         case .integration:
             if model.hasRead && model.status.staleSkillFiles > 0 {
                 let n = model.status.staleSkillFiles

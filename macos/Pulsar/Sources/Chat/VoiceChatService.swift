@@ -110,7 +110,7 @@ struct VoiceChatSettingsView: View {
                 Text("Control + Option").tag(Int(controlKey | optionKey))
                 Text("Command + Option").tag(Int(cmdKey | optionKey))
             }
-            if let error = VoiceChatService.shared.shortcutError { Text(error).font(.caption) }
+            if let error = VoiceChatService.shared.shortcutError { Text(UserFacingText.line(error)).font(.caption) }
             if let notice = talk.notice { Text(notice).font(.caption).textSelection(.enabled) }
             Toggle("Auto-mute during meetings", isOn: $meeting.enabled)
             Toggle("Microphone used by another app", isOn: $meeting.microphoneEnabled)

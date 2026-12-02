@@ -33,8 +33,8 @@ struct UserPhotoSection: View {
                 .buttonStyle(SecondaryButtonStyle())
             }
             if let error {
-                Text(error).pulsarText(.label).foregroundStyle(DesignTokens.danger)
-                    .accessibilityLabel("Photo error: \(error)")
+                Text(UserFacingText.line(error)).pulsarText(.label).foregroundStyle(DesignTokens.danger)
+                    .accessibilityLabel("Photo error: " + UserFacingText.line(error))
             }
         }
         .padding(DesignTokens.Space.md)

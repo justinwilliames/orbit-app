@@ -218,16 +218,16 @@ struct CommandCentreSessionCard: View {
         HStack(spacing: 6) {
             FaceView(category: source.droneCategory ?? DroneRegistry.assignedCategory(id: source.id, title: source.label), size: source.id.contains("/agent-") ? 24 : 32)
             VStack(alignment: .leading, spacing: 2) {
-                Text(displayTitle ?? source.label).pulsarText(.title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Text(UserFacingText.line(displayTitle ?? source.label)).pulsarText(.title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 AccountNameTag(name: source.account)
                 let route = inboxSessions.snapshot.sessions.first { $0.id == source.id || $0.cliSessionId == source.id }?.routeLine ?? "Model unknown: route not recorded"
-                Text(route).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(route)
+                Text(UserFacingText.line(route)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(route))
                 if source.isHeadless { HeadlessSessionTag() }
                 if needsYou { WaitingOnYou() } else {
                     Label(activity.rawValue, systemImage: activity.symbol)
                         .pulsarText(.label).foregroundStyle(activity == .stale ? DesignTokens.warning : DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel(activity.rawValue)
-                        .help(status)
+                        .help(UserFacingText.line(status))
                 }
 
             }.frame(maxWidth: .infinity, alignment: .leading)

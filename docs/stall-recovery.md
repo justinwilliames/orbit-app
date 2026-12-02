@@ -4,8 +4,9 @@ Pulsar detects stalled work in its existing LiveSessions feed. There is no
 scheduled skill, new-session launcher, or special exemption for the Orchestrator.
 Settings and onboarding expose **Recover stalled sessions automatically**, off
 by default because continuation prompts use the user's account. Detection remains
-on; Needs you shows the cause and its available actions. Permission requests show an
-Open session action and are never answered by recovery.
+on; evidence goes to the Orchestrator feeds and event log. Recovery and health
+signals never create Needs you rows. Explicitly enabled recovery may show one
+plain FYI line in Agents. Permission requests are never answered by recovery.
 
 Transcript freshness comes only from the last timestamped `user` or `assistant`
 conversation entry. A pending tool must be a `tool_use` with an ID in that entry,

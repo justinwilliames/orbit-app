@@ -90,7 +90,7 @@ struct CastStageView: View {
             if let next = presence.queued.first {
                 Text("Next: " + DroneRegistry.speaker(for: next).name).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
             }
-            if let error = viewModel.tapToTalk.error { Text(error).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if let error = viewModel.tapToTalk.error { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4)
         .background(SidebarMaterial())

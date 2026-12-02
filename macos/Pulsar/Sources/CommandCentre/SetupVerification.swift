@@ -79,7 +79,7 @@ struct SetupVerificationView: View {
                         }
                     }
                     if !done || details.contains(row.id) {
-                        Text(row.result?.detail ?? "Checking this Mac…").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                        Text(UserFacingText.line(row.result?.detail ?? "Checking this Mac…")).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                         actions(row.id)
                     }
                 }.padding(8).opacity(done ? 0.72 : 1)

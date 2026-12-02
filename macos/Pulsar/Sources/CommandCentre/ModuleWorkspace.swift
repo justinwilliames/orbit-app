@@ -430,7 +430,7 @@ final class ModuleEmptyColumnView: NSView {
     @objc private func restoreModule(_ sender: NSButton) {
         if let id = sender.identifier.flatMap({ ModuleID(rawValue: $0.rawValue) }) { store.reveal(id) }
     }
-    @objc private func restoreDefault() { store.apply(.default) }
+    @objc private func restoreDefault() { store.reset() }
 }
 
 final class ModuleDropPreview: NSView {

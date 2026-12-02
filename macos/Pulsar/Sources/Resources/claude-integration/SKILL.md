@@ -213,3 +213,31 @@ This applies to **ordinary main-session work**, not only to a full `pulsar-team`
 ## Sync home
 
 Sync home: ~/code/pulsar (repo root, canonical — installed skill copies must be re-synced from it; the Sources/Resources copies are build artifacts re-synced by build-pulsar-app.sh).
+
+## User actions and workspace layouts
+
+`pulsar-needs` is the only way to put an action in front of the user in
+Missions / Needs you. Setup installs it beside `pulsar-spawn` and links both
+commands into the local bin. Use:
+
+```sh
+pulsar-needs add --id <id> --title <title> --question <question> --option <choice> --session <session-id>
+pulsar-needs resolve --id <id> --note "Handled"
+pulsar-needs list
+```
+
+Optional kinds: decision, approve_outward, permission, signin, tap. Outward
+approval needs --preview-url and --preview-sha256. Add validates schema 2,
+increments the integer version and atomically writes asks with waiting_on user.
+Only user or the configured owner's first name is shown. Never push waiting on
+another person, a finished/idle session, recovery or health evidence. Read
+permission-feed.jsonl, health-alerts.jsonl and pulsar-events.jsonl to decide
+whether a real user action is needed. Keep raw evidence in those feeds, never
+in UI copy (including details). Use one plain-English line under 140 characters.
+
+The three owner layouts are ⌘1 Default (Agents then Missions left; Orchestrator
+widest centre; Live map then System Health right; Slack hidden), ⌘2 Comms
+(Agents, Orchestrator, Slack only), and ⌘3 Map focus. Nothing in Default or Comms
+is collapsed. Reset layout restores Default. Custom saved layouts are retained;
+each built-in preset remembers its own column widths. Usage will go below
+System Health, collapsed, when shipped.

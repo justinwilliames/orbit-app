@@ -83,7 +83,7 @@ final class ClaudeIntegrationInstaller {
     // Files that make up the payload. Kept in lockstep with
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
-        "pulsar-spawn", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py",
+        "pulsar-spawn", "pulsar-needs", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py",
         "pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh",
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
@@ -124,6 +124,7 @@ final class ClaudeIntegrationInstaller {
         // (b) + (c) Copy the skill + supporting files + scripts into place.
         try copyPayload(from: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
         try installSpawnLink()
+        try installNeedsLink()
 
         // (d) Wire the hooks into settings.json — backed up, idempotent, atomic.
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
@@ -163,6 +164,9 @@ final class ClaudeIntegrationInstaller {
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
         let wiring = try unwireHooks(settingsPath: settingsPath)
 
+        if (try? fm.destinationOfSymbolicLink(atPath: needsLink.path)) == needsExecutable.path {
+            try? fm.removeItem(at: needsLink)
+        }
         if (try? fm.destinationOfSymbolicLink(atPath: spawnLink.path)) == spawnExecutable.path {
             try? fm.removeItem(at: spawnLink)
         }
@@ -340,6 +344,26 @@ final class ClaudeIntegrationInstaller {
         return FileManager.default.isExecutableFile(atPath: spawnExecutable.path)
             && (try? FileManager.default.destinationOfSymbolicLink(atPath: spawnLink.path)) == spawnExecutable.path
             && FileManager.default.isExecutableFile(atPath: claudeDir.appendingPathComponent("skills/pulsar/scripts/spawn-guard.sh").path)
+            && FileManager.default.isExecutableFile(atPath: needsExecutable.path)
+            && (try? FileManager.default.destinationOfSymbolicLink(atPath: needsLink.path)) == needsExecutable.path
+    }
+
+    var needsLink: URL { claudeDir.deletingLastPathComponent().appendingPathComponent(".local/bin/pulsar-needs") }
+    var needsExecutable: URL { claudeDir.appendingPathComponent("skills/pulsar/scripts/pulsar-needs") }
+    private func installNeedsLink() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: needsLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let existing = try? fm.destinationOfSymbolicLink(atPath: needsLink.path) {
+            if existing == needsExecutable.path { return }
+            guard existing.hasSuffix("/skills/pulsar/scripts/pulsar-needs") else {
+                throw InstallError.fileCopyFailed("The pulsar-needs command belongs to another tool.")
+            }
+            try fm.removeItem(at: needsLink)
+        } else if fm.fileExists(atPath: needsLink.path) {
+            throw InstallError.fileCopyFailed("The pulsar-needs command belongs to another tool.")
+        }
+        try fm.createSymbolicLink(atPath: needsLink.path, withDestinationPath: needsExecutable.path)
+        copiedFiles.append(needsLink.path)
     }
 
     private func installSpawnLink() throws {
@@ -898,6 +922,7 @@ extension ClaudeIntegrationInstaller {
                 copiedFiles = []
                 try copyPayload(from: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
                 try installSpawnLink()
+                try installNeedsLink()
                 report.changes.append(SetupChange(group: .voice, text: copiedFiles.isEmpty
                     ? "Pulsar skill files: already up to date"
                     : "Pulsar skill files: \(copiedFiles.count) written", isChange: !copiedFiles.isEmpty))

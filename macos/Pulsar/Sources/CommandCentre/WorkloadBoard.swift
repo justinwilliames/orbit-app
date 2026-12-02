@@ -95,7 +95,7 @@ struct WorkloadCard<Actions: View>: View {
                         }
                     }
                     HStack {
-                        Text(SessionTitle.plain(item.requests.isEmpty ? (item.proposal?.title ?? item.node.title) : item.node.title)).pulsarText(.title).lineLimit(2)
+                        Text(UserFacingText.line(SessionTitle.plain(item.requests.isEmpty ? (item.proposal?.title ?? item.node.title) : item.node.title))).pulsarText(.title).lineLimit(2)
                         if item.node.runCount > 1 { Text(WorkloadCardItem.runLabel(item.node.runCount)).pulsarText(.mono) }
                         if item.need == nil {
                             Spacer()
@@ -112,20 +112,20 @@ struct WorkloadCard<Actions: View>: View {
                     let route = item.mission?.liveSessions.compactMap(\.modelRoute).first?.line
                         ?? sessions.snapshot.sessions.first { $0.id == item.node.id || item.node.cliIds.contains($0.cliSessionId ?? $0.id) }?.routeLine
                         ?? "Model unknown: route not recorded"
-                    Text(route).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(route)
+                    Text(UserFacingText.line(route)).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(route))
                     if !item.summary.isEmpty {
-                        Text(item.summary).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                        Text(UserFacingText.line(item.summary)).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }
                     if item.allRequests.count > 1 {
                         Text(plural(item.allRequests.count, "request")).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                     }
                     if let section = item.namedSection {
-                        Text(section).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
+                        Text(UserFacingText.line(section)).pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(GhostButtonStyle()).help("Show mission details")
                 .modifier(CardFocus(binding: focus, id: item.id))
-                .accessibilityLabel("Details for " + item.node.title)
+                .accessibilityLabel("Details for " + UserFacingText.line(item.node.title))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             actions
         }
@@ -153,7 +153,7 @@ struct WorkloadActionRow: View {
     var body: some View {
         HStack(spacing: DesignTokens.Space.sm) {
             if let pending {
-                Text(pending.prompt).pulsarText(.label)
+                Text(UserFacingText.line(pending.prompt)).pulsarText(.label)
                 Button("Confirm") { confirmation.confirm(store: store, sender: sender) }
                     .focused($confirmFocused)
                     .accessibilityLabel("Confirm " + pending.prompt.dropLast() + " " + item.node.title)
@@ -206,7 +206,7 @@ struct WorkloadInspector: View {
     private var legacyBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
             HStack(alignment: .top) {
-                Text(SessionTitle.plain(item.node.title)).pulsarText(.title).textSelection(.enabled)
+                Text(UserFacingText.line(SessionTitle.plain(item.node.title))).pulsarText(.title).textSelection(.enabled)
                 Spacer(minLength: DesignTokens.Space.sm)
                 Button("Back") { presentation.close() }.buttonStyle(GhostButtonStyle())
                     .focused($focused)
@@ -218,7 +218,7 @@ struct WorkloadInspector: View {
             }.buttonStyle(SecondaryButtonStyle())
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
-                    if let section = item.namedSection { Text(section).pulsarText(.label) }
+                    if let section = item.namedSection { Text(UserFacingText.line(section)).pulsarText(.label) }
                     if item.allRequests.isEmpty { detail("Now", item.summary) }
                     ForEach(item.requestItems) { request in
                         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
@@ -259,7 +259,7 @@ struct WorkloadInspector: View {
     private func detail(_ label: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
             Text(label).pulsarText(.eyebrow).foregroundStyle(DesignTokens.textTertiary)
-            Text(text).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).textSelection(.enabled)
+            Text(UserFacingText.line(text)).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).textSelection(.enabled)
         }
     }
 }

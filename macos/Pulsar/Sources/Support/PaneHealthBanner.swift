@@ -40,8 +40,8 @@ struct LiveReaderBanner: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading) {
-                Label("Stale · " + error, systemImage: "exclamationmark.triangle")
-                Text(freshness)
+                Label(UserFacingText.line(error, fallback: "Updates are temporarily unavailable"), systemImage: "exclamationmark.triangle")
+                Text(UserFacingText.line(freshness))
             }
             Spacer()
             Button("Retry", action: retry)

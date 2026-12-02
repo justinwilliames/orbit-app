@@ -329,7 +329,7 @@ struct SetupView: View {
     private func optionLabel(_ g: SetupGroup, extra: String?) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
             Text(g.title).font(.system(size: 13))
-            Text([g.detail, extra].compactMap { $0 }.joined(separator: " ")).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+            Text(UserFacingText.line([g.detail, extra].compactMap { $0 }.joined(separator: " "))).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -387,7 +387,7 @@ private struct StepCard<Actions: View, Extra: View>: View {
                 }
                 VStack(alignment: .leading, spacing: DesignTokens.Space.xxs) {
                     Text(title).font(.system(size: 13))
-                    Text(status).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    Text(UserFacingText.line(status)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: DesignTokens.Space.sm)
                 HStack(spacing: DesignTokens.Space.sm) { actions }

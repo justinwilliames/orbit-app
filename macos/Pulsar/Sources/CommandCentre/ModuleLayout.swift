@@ -10,7 +10,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable {
         case .missions: return "Missions"
         case .chat: return "Orchestrator"
         case .map: return "Live map"
-        case .cast: return "Cast + transcript"
+        case .cast: return "Agents"
         case .slack: return "Slack"
         case .systemHealth: return "System Health"
         }
@@ -18,7 +18,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable {
 }
 
 enum ModulePreset: String, CaseIterable, Codable {
-    case `default` = "Default", missionControl = "Mission control", mapFocus = "Map focus"
+    case `default` = "Default", comms = "Comms", mapFocus = "Map focus"
 }
 
 struct ModuleLayout: Codable, Equatable {
@@ -32,9 +32,10 @@ struct ModuleLayout: Codable, Equatable {
     static func preset(_ preset: ModulePreset) -> Self {
         switch preset {
         case .default:
-            return Self(columns: [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]], widths: [0.23, 0.49, 0.28], collapsed: [.cast], hidden: [.systemHealth])
-        case .missionControl:
-            return Self(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24], collapsed: [.cast], hidden: [.systemHealth])
+            // When Usage ships, append it below System Health on the right, collapsed.
+            return Self(columns: [[.cast, .missions], [.chat], [.map, .systemHealth, .slack]], widths: [0.24, 0.48, 0.28], hidden: [.slack])
+        case .comms:
+            return Self(columns: [[.cast, .missions], [.chat], [.slack, .map, .systemHealth]], widths: [0.24, 0.48, 0.28], hidden: [.missions, .map, .systemHealth])
         case .mapFocus:
             return Self(columns: [[.missions, .cast], [.map], [.chat, .slack, .systemHealth]], widths: [0.22, 0.54, 0.24], collapsed: [.cast], hidden: [.systemHealth])
         }
@@ -79,18 +80,32 @@ final class ModuleLayoutStore: ObservableObject {
     @Published private(set) var expanded: ModuleID?
     @Published var focused: ModuleID = .missions
     private let defaults: UserDefaults
+    private(set) var selectedPreset: ModulePreset?
+    private var presetWidths: [String: [Double]] = [:]
     var changed: (() -> Void)?
     /// The retained native workspace acknowledges that the revealed module has usable pixels.
     var revealPresentation: ((ModuleID) -> Bool)?
 
     init(defaults: UserDefaults = UISnapshotMode.defaults) {
         self.defaults = defaults
+        selectedPreset = defaults.string(forKey: Self.storageKey + ".selected").flatMap(ModulePreset.init(rawValue:))
+        presetWidths = defaults.dictionary(forKey: Self.storageKey + ".widths") as? [String: [Double]] ?? [:]
         let restored = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode(ModuleLayout.self, from: $0).addingHealthIfNeeded }
-        layout = restored?.isValid == true ? restored! : .preset(.default)
         let presets = defaults.data(forKey: Self.storageKey + ".presets").flatMap { try? JSONDecoder().decode([String: ModuleLayout].self, from: $0) } ?? [:]
+        let selection = defaults.string(forKey: Self.storageKey + ".selected")
+        let retired = ModuleLayout(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24], collapsed: [.cast], hidden: [.systemHealth])
+        let removed = (selection != nil && selectedPreset == nil) || (selection == nil && restored == retired && !presets.values.contains(where: { $0.addingHealthIfNeeded == retired }))
+        layout = !removed && restored?.isValid == true ? restored! : .preset(.default)
+        if removed { selectedPreset = .default }
+        if restored == nil { selectedPreset = .default }
         savedPresets = presets.mapValues(\.addingHealthIfNeeded).filter { $0.value.isValid }
     }
     func persist() {
+        if let selectedPreset {
+            presetWidths[selectedPreset.rawValue] = layout.widths
+            defaults.set(selectedPreset.rawValue, forKey: Self.storageKey + ".selected")
+        } else { defaults.removeObject(forKey: Self.storageKey + ".selected") }
+        defaults.set(presetWidths, forKey: Self.storageKey + ".widths")
         if let data = try? JSONEncoder().encode(layout) { defaults.set(data, forKey: Self.storageKey) }
     }
     private func update(_ body: (inout ModuleLayout) -> Void, persist: Bool = true) {
@@ -100,10 +115,25 @@ final class ModuleLayoutStore: ObservableObject {
     }
     func apply(_ preset: ModulePreset) {
         expanded = nil
-        update { $0 = .preset(preset) }
+        persist()
+        selectedPreset = preset
+        update {
+            $0 = .preset(preset)
+            if let widths = presetWidths[preset.rawValue] {
+                var candidate = $0; candidate.widths = widths
+                if candidate.isValid { $0 = candidate }
+            }
+        }
+    }
+    func reset() {
+        selectedPreset = .default
+        presetWidths[ModulePreset.default.rawValue] = ModuleLayout.preset(.default).widths
+        expanded = nil
+        update { $0 = .preset(.default) }
     }
     func applySaved(_ name: String) {
         guard let saved = savedPresets[name] else { return }
+        persist(); selectedPreset = nil
         expanded = nil; update { $0 = saved }
     }
     func savePreset(_ name: String) {

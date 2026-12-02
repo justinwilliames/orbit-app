@@ -189,7 +189,9 @@ final class AnswerInboxTests: XCTestCase {
         }
         for state in [InboxAsk.State.answered, .done] {
             var changed = row; changed.state = state
-            XCTAssertNotEqual(InboxSnapshot(asks: [changed]).group(for: changed), .done, "Ask state alone is not a done acknowledgement")
+            let resolved = InboxSnapshot(asks: [changed])
+            XCTAssertTrue(resolved.needsYou.isEmpty)
+            XCTAssertEqual(resolved.group(for: changed) == .done, state == .done, "Orchestrator resolve closes the ask")
         }
     }
     func testRefusalShowsCurrentQuestionAndPreviewAfterVersionChange() {
@@ -370,19 +372,19 @@ final class AnswerInboxTests: XCTestCase {
         }
     }
 
-    func testAttentionIncludesEveryActionableCardAndDeduplicatesPermissionWait() {
+    func testAttentionIncludesOnlyOrchestratorAsks() {
         let snapshot = InboxSnapshot(asks: [ask()])
         let live = LiveSessionsSnapshot()
         let prompt = PermissionPrompt(id: "permission", session: "permission-session", name: "Sample read",
             tool: "Read", command: "/sample/file", project: "/sample", input: Data(), hosted: true)
         XCTAssertEqual(snapshot.attentionCount(live), 1)
-        XCTAssertEqual(snapshot.attentionCount(live, permissions: [prompt]), 2)
-        XCTAssertEqual(snapshot.attentionCount(live, recoveryCount: 2), 3, "Spinning and failed recovery both need a decision")
-        XCTAssertEqual(snapshot.attentionCount(live, hasProposal: true), 2)
-        XCTAssertEqual(snapshot.attentionCount(live, healthCount: 1), 2)
-        XCTAssertEqual(snapshot.attentionCount(live, permissions: [prompt], recoveryCount: 2, hasProposal: true, healthCount: 1), 6)
+        XCTAssertEqual(snapshot.attentionCount(live, permissions: [prompt]), 1)
+        XCTAssertEqual(snapshot.attentionCount(live, recoveryCount: 2), 1, "Recovery is Orchestrator evidence")
+        XCTAssertEqual(snapshot.attentionCount(live, hasProposal: true), 1)
+        XCTAssertEqual(snapshot.attentionCount(live, healthCount: 1), 1)
+        XCTAssertEqual(snapshot.attentionCount(live, permissions: [prompt], recoveryCount: 2, hasProposal: true, healthCount: 1), 1)
         let waiting = LiveSession(id: "permission-session", title: "Sample read", state: .waiting_on_user, startedAt: now, lastActivityAt: now)
-        XCTAssertEqual(InboxSnapshot().attentionCount(LiveSessionsSnapshot(sessions: [waiting]), permissions: [prompt]), 1)
+        XCTAssertEqual(InboxSnapshot().attentionCount(LiveSessionsSnapshot(sessions: [waiting]), permissions: [prompt]), 0)
     }
 
     @MainActor
@@ -460,7 +462,7 @@ final class AnswerInboxTests: XCTestCase {
                 try await SafeSleep.sleep(.milliseconds(60))
                 XCTAssertEqual(inbox.snapshot.answers.count, index, "Choosing an answer must not send it")
                 press("\r", command: true)
-            case .reply:
+            case .reply, .permission, .signin, .tap:
                 press("r")
                 for _ in 0..<50 {
                     if window.firstResponder is NSTextView { break }
@@ -622,7 +624,7 @@ final class AnswerInboxTests: XCTestCase {
                 XCTAssertEqual(message?["role"] as? String, "user")
                 XCTAssertTrue((message?["content"] as? String)?.hasPrefix("Sam (via Pulsar Missions): " + choice) == true)
                 try await SafeSleep.sleep(.milliseconds(100)); host.layoutSubtreeIfNeeded()
-                XCTAssertTrue(accessible(host).contains { $0.accessibilityIdentifier?() == "mission-sent-to" }, UISnapshotHarness.visibleText(in: window))
+                XCTAssertFalse(accessible(host).contains { $0.accessibilityIdentifier?() == "mission-sent-to" }, "Delivered asks leave the user action inbox")
                 try capture("sent")
             }
         }

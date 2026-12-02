@@ -102,7 +102,7 @@ struct LiveMapRenderer {
         for item in visible { labels(item, context: &context) }
         for count in display.counts where count.frame.intersects(world) {
             context.fill(Path(roundedRect: count.frame, cornerRadius: count.frame.height / 2), with: .color(DesignTokens.raised))
-            text("+\(count.hidden) agents", in: count.frame, font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, context: &context)
+            text("+" + plural(count.hidden, "agent"), in: count.frame, font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, context: &context)
         }
     }
     private func width(_ size: CGFloat) -> CGFloat { LiveMapScene.keyline(size: size, scale: transform.scale) }
@@ -142,14 +142,14 @@ struct LiveMapRenderer {
         row.activity(now: now, stale: stale).resolving(waitingOnYou: waiting.contains(row.id))
     }
     private func text(_ text: String, in rect: CGRect, font: Font, color: Color, context: inout GraphicsContext) {
-        context.draw(Text(text).font(font).foregroundColor(color), in: rect)
+        context.draw(Text(UserFacingText.line(text)).font(font).foregroundColor(color), in: rect)
     }
 }
 
 struct LiveCapsule: View {
     let count: Int
     let agents: Int
-    var label: String { "\(count) sessions · \(agents) agents" }
+    var label: String { CountLabel.work(sessions: count, agents: agents) }
     var body: some View {
         Text(label).lineLimit(1).truncationMode(.tail)
             .fixedSize(horizontal: false, vertical: true).font(.system(size: 10, weight: .bold)).monospacedDigit()

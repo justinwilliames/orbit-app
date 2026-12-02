@@ -270,7 +270,7 @@ struct LiveMapScene {
             let count = group.reduce(0) { $0 + itemCount($1) }
             let sweep = 2 * .pi * Double(count) / Double(total)
             let title = missions.missions.first { $0.id == key || $0.history.contains { $0.id == key || $0.mission == key } }?.title ?? (key == "unassigned" ? "Live work" : key)
-            sectorList.append(Sector(id: key, title: (key == "unassigned" ? "LIVE WORK" : (group.contains { LiveMapGraph.title($0) == SessionTitle.plain(title) } ? "MISSION GROUP" : SessionTitle.plain(title).uppercased())) + " · \(count) " + (count == 1 ? "NODE" : "NODES"), start: start, sweep: sweep, count: count,
+            sectorList.append(Sector(id: key, title: (key == "unassigned" ? "LIVE WORK" : (group.contains { LiveMapGraph.title($0) == SessionTitle.plain(title) } ? "MISSION GROUP" : SessionTitle.plain(title).uppercased())) + " · " + plural(count, "NODE", "NODES"), start: start, sweep: sweep, count: count,
                 members: Set(result.dropFirst(groupStart).map(\.id))))
             start += sweep; x += groupSize.width + 64; shelfHeight = max(shelfHeight, groupSize.height)
         }

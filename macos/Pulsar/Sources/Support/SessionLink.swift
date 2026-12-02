@@ -38,17 +38,14 @@ enum SessionLink {
     }
 
     static func contextLine(title: String, status: String) -> String {
-        func oneLine(_ value: String, limit: Int) -> String {
-            String(value.split(whereSeparator: { $0.isNewline }).joined(separator: " ").prefix(limit))
-        }
-        let name = oneLine(title, limit: 120)
-        let detail = oneLine(status, limit: 240)
-        return "About \(name.isEmpty ? "this work" : name): \(detail.isEmpty ? "Please review its current status." : detail)"
+        let name = UserFacingText.line(title, fallback: "this work")
+        let detail = UserFacingText.line(status, fallback: "Please review its current status.")
+        return UserFacingText.line("About \(name): \(detail)", fallback: "Please review this work with me.")
     }
 
     @MainActor static func ask(title: String, status: String, sessionID: String = "") {
         present()
-        ChiefOfStaffWebModel.shared.accept(contextLine(title: title, status: status), sessionId: sessionID, title: title)
+        ChiefOfStaffWebModel.shared.accept(contextLine(title: title, status: status), sessionId: sessionID, title: UserFacingText.line(title, fallback: "Session"))
     }
 
     @MainActor static func chat(_ context: SessionContext) {
@@ -66,7 +63,7 @@ enum SessionLink {
         if let row = LiveSessionStore.shared.snapshot.sessions.first(where: { $0.id == ref || $0.cliSessionId == ref }) {
             ask(title: row.displayTitle, status: row.status, sessionID: ref)
         } else {
-            ask(title: "work \(ref)", status: "Please review its current status.", sessionID: ref)
+            ask(title: "this session", status: "Please review its current status.", sessionID: ref)
         }
     }
 

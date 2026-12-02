@@ -550,8 +550,16 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         return isAllowedDestination(opener)
     }
 
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        WebDownloads.shared.accept(download)
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        WebDownloads.shared.accept(download)
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        if WebDownloads.wantsDownload(action) { return decisionHandler(.download) }
         if action.targetFrame?.isMainFrame == true {
             navigationReasons[ObjectIdentifier(webView)] = String(describing: action.navigationType)
         }
@@ -589,6 +597,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     /// that page (one subdomain per artifact) can load. A new main-frame page resets the set.
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        if WebDownloads.wantsDownload(response) { return decisionHandler(.download) }
         let id = ObjectIdentifier(webView)
         if response.isForMainFrame { frameSources[id] = FrameSourcePolicy() }
         if let http = response.response as? HTTPURLResponse, let url = http.url,

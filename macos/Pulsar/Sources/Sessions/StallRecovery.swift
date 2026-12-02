@@ -122,6 +122,8 @@ actor StallRecovery {
         try encoder.encode(budgets).write(to: stateURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stateURL.path)
     }
+    private var reportedCards: [String: String] = [:]
+
     private func log(_ event: String, id: String, cause: RecoveryCause, detail: String, now: Date) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var data = try JSONSerialization.data(withJSONObject: ["event": "recovery_" + event, "session_id": id,
@@ -135,6 +137,7 @@ actor StallRecovery {
             throw InboxOutbox.Failure("Invalid recovery actions.log owner or type")
         }
         try handle.write(contentsOf: data); try handle.synchronize()
+        OrchestratorFeed.append(["event": "recovery_" + event, "session_id": id, "cause": cause.rawValue, "evidence": detail], home: home)
     }
 
     /// Shared by all automatic and card action paths, including aliases of a CLI.
@@ -223,6 +226,10 @@ actor StallRecovery {
                         detail: "Pending tool has no transcript write for at least 10 minutes", stuck: false, canResume: false))
                 }
             }
+            for card in next where reportedCards[card.id] != card.detail {
+                OrchestratorFeed.append(["event": "session_health", "session_id": card.id, "cause": card.cause.rawValue, "evidence": card.detail], home: home)
+            }
+            reportedCards = Dictionary(next.map { ($0.id, $0.detail) }, uniquingKeysWith: { _, last in last })
             cards = next.sorted { $0.id < $1.id }; try save(); error = nil
         } catch { self.error = error.localizedDescription; NSLog("[Pulsar] stall recovery failed: %@", error.localizedDescription) }
     }

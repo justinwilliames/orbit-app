@@ -91,16 +91,10 @@ struct SystemHealthView: View {
                         .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                 }
                 ForEach(snapshot.alerts, id: \.self) { alert in
-                    Label("Needs you · " + alert, systemImage: "exclamationmark.triangle.fill")
+                    Label(UserFacingText.health(alert), systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.bold()).foregroundStyle(DesignTokens.warning)
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                         .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))
-                }
-                if !snapshot.selfSample.isEmpty {
-                    DisclosureGroup("Main-thread self-sample · budget exceeded") {
-                        Text(snapshot.selfSample.joined(separator: "\n")).font(.system(.caption2, design: .monospaced))
-                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    }.font(.caption)
                 }
                 section("The Mac", subtitle: "System load and available headroom") {
                     tiles([
@@ -119,10 +113,10 @@ struct SystemHealthView: View {
                 section("Agent processes", subtitle: "Runaway: CPU >90% for 5 min or footprint >2 GB") {
                     if snapshot.processes.isEmpty { Text("No matching processes").font(.callout).foregroundStyle(DesignTokens.textSecondary) }
                     ForEach(snapshot.processes.filter { !$0.runaway }) { process in processRow(process) }
-                    if let error = model.stopError { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
+                    if let error = model.stopError { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.danger) }
                 }
                 section("Usage headroom", subtitle: "Cached CLI reports · checked at most every 5 min") {
-                    ForEach(snapshot.usage.isEmpty ? ["Claude · unknown", "Codex · unknown"] : snapshot.usage, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
+                    ForEach(snapshot.usage.isEmpty ? ["Claude · unknown", "Codex · unknown"] : snapshot.usage, id: \.self) { Text(UserFacingText.line($0)).font(.caption) }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -175,7 +169,7 @@ struct SystemHealthView: View {
     private func processRow(_ process: HealthProcess) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(process.reading.name).font(.callout.bold())
+                Text(UserFacingText.line(process.reading.name, fallback: "Agent process")).font(.callout.bold())
                 Text("PID \(process.reading.pid)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: 0)
             }

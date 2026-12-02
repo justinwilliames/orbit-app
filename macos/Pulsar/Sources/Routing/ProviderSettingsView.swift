@@ -44,7 +44,7 @@ struct ProviderSettingsView: View {
             Stepper("Trial promotion: \(trialGoodOutcomes) verified good outcomes", value: $trialGoodOutcomes, in: 1...100)
             Button(watch.checking ? "Checking models…" : "Review models and outcomes") { Task { await watch.check(force: true) } }
                 .disabled(watch.checking)
-            if let error = watch.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
+            if let error = watch.error { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.danger) }
             Text("Fit first. Usage only breaks equal-fit ties. Claude is the only required provider.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             ForEach(store.providers) { provider in
@@ -66,7 +66,7 @@ struct ProviderSettingsView: View {
             }
             Text("API overflow uses each tool’s existing configuration. Pulsar never reads or stores credentials.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
-            if let error = store.error { Text(error).font(.caption) }
+            if let error = store.error { Text(UserFacingText.line(error)).font(.caption) }
             Button(store.checking ? "Checking providers…" : "Check providers") {
                 Task { await connection.check(); await store.refresh(claude: connection.status) }
             }.disabled(store.checking)

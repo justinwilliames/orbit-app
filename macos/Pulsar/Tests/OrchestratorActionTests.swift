@@ -36,6 +36,8 @@ final class OrchestratorActionTests: XCTestCase {
     func testContextIsShortAndCLIDraftNeverSubmits() {
         let context = SessionLink.contextLine(title: "Sample task\nOther line", status: "Waiting for review\nChoose a direction")
         XCTAssertEqual(context, "About Sample task Other line: Waiting for review Choose a direction")
+        let hostile = SessionLink.contextLine(title: "/Users/sample/secret.md", status: "Pending tool /private/tmp/evidence.json")
+        XCTAssertEqual(hostile, "About this work: Please review its current status.")
         let model = NativeChatModel(resolve: { XCTFail("Staging must never start the CLI"); return nil })
         model.stage(context)
         XCTAssertEqual(model.draft, context)

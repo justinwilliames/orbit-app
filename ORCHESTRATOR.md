@@ -25,9 +25,10 @@ refusal points back to this managed command; it never authorizes a raw fallback.
 Supply name, Mission, cwd, worktree, inline brief source, parent session id and
 `--task-kind`; omit `--model` for policy routing. Never use `--bg`.
 
-Requests start immediately by default. Needs you shows a dismissible
-“Started: <name>” FYI. Only Settings → Advanced → “Ask before starting new
-sessions” enables the approval card. Guards still queue with a visible reason:
+Requests start immediately by default. Agents shows a dismissible
+“Started: <name>” FYI. Settings → Advanced → “Ask before starting new
+sessions” queues approval. Push a `tap` ask with the request ID to show its
+“Allow session start” button; the queue never creates an inbox row itself. Guards still queue with a visible reason:
 provider health, routing, permission modes, brief size, account mapping and cap
 are never bypassed. Check an interrupted launch before retrying. Briefs are
 embedded in the first work prompt; no model must read the source path.
@@ -70,14 +71,26 @@ ask here; do not delegate live execution.
 
 ## 5. Missions feed
 
-Pulsar's Missions view reads `~/.claude/pulsar/asks.json` (schema 2). Keep it as
-the curated current state.
+Only the Orchestrator decides what needs the user. `pulsar-needs` is the only
+way to put an action in front of the user in Missions / Needs you. Setup installs
+it beside `pulsar-spawn` in the skill scripts and links it into the local bin.
 
-- Write `asks.json` on every ask change: one entry per ask with `id`, `version`,
-  `mission`, `question`, `kind`, `options`, `target`, `waiting_on`, `since` (ISO),
-  `preview {url, sha256}` and `state`. Any markdown asks log is history only.
-- One entry per mission item; update it in place, never append duplicates.
-- Put the exact ask in `waiting_on` / status when it is the user's move.
+```sh
+pulsar-needs add --id palette --title "Choose palette" --question "Ocean or forest?" --option Ocean --option Forest --session <session-id>
+pulsar-needs resolve --id palette --note "Answered in chat"
+pulsar-needs list
+```
+
+`add` upserts by ID and increments an integer version. Kinds: `decision`
+(default), `approve_outward`, `permission`, `signin`, `tap`. Outward approval
+requires `--preview-url` and `--preview-sha256`. Writes validate schema 2 and
+atomically replace `~/.claude/pulsar/asks.json` under a writer lock. Newly pushed
+asks always have `waiting_on: "user"`. The tolerant reader also accepts the
+configured owner's first name, case-insensitively; other owners stay hidden.
+Never push a row while waiting for somebody else. Resolve it when the user's
+part is finished. Session state, idle/finished turns and questions inferred from
+transcripts never create asks. FYI launch and recovery notices do not count.
+
 - **Owner is the worker session** doing the work, not "Orchestrator". Faces follow
   the owner. Use "Orchestrator" only for items the Orchestrator handles itself
   (posts, approvals).
@@ -87,12 +100,14 @@ the curated current state.
   turn in the exact target conversation. Never automatically answer Missions.
 - For `approve_outward` answers, re-hash the current preview and refuse on a
   mismatch with the `sha256` the user approved.
-- Permission prompts are Pulsar cards above the Orchestrator chat and in Missions
-  Needs you. Read `~/.claude/pulsar/permission-feed.jsonl` (or authenticated
-  `GET /permissions`) for their waiting/known outcome context. Do not duplicate
-  these cards in `asks.json`, send chat messages for them, or answer them from a
-  worker/tool call. Only the user's card click can approve a hosted prompt;
-  keep any blocked desktop permission context in the Orchestrator chat. Timeouts deny.
+- Genuine permissions arrive in `permission-feed.jsonl` (or authenticated
+  `GET /permissions`). Recovery and health evidence arrive in `pulsar-events.jsonl`
+  and `health-alerts.jsonl`. Review them and push an ask only when the user must
+  act. These feeds never add rows themselves. Timeouts deny permission.
+- Every card or notice uses one short plain-English evidence line. Never put
+  raw paths, tool inputs, stack traces, tokens or diagnostic terminology in a
+  title, question, option, preview, status or details toggle. Keep raw evidence
+  in feeds and event logs only.
 - Never log scheduled-task runs or retired seats as asks.
 
 ## 6. Hygiene, every check-in

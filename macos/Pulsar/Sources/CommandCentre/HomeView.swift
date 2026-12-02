@@ -23,7 +23,7 @@ struct HomeView: View {
                     ErrorState(text: error) { store.reload() }
                 }
                 if let error = store.actionError {
-                    Text(error).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                    Text(UserFacingText.line(error)).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                         .accessibilityAddTraits(.updatesFrequently)
                 }
                 if store.rows.isEmpty && store.errors.isEmpty {

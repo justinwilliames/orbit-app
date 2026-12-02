@@ -85,6 +85,7 @@ struct CommandCentreView: View {
         .sheet(item: $headlessLogs.selected, onDismiss: { headlessLogs.close() }) { row in
             HeadlessSessionLogPane(model: headlessLogs, row: row)
         }
+        .overlay(alignment: .bottomTrailing) { DownloadToast() }
         .onReceive(NotificationCenter.default.publisher(for: ModuleMenu.saveRequested)) { _ in savePreset = true }
         .onReceive(NotificationCenter.default.publisher(for: Self.navigate)) { note in
             guard let route = note.object as? String else { return }
@@ -313,7 +314,7 @@ struct AgentMapList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
                 Legend()
-                if let error = snap.error { Text(error).foregroundStyle(DesignTokens.textSecondary) }
+                if let error = snap.error { Text(UserFacingText.line(error)).foregroundStyle(DesignTokens.textSecondary) }
                 if let cos = snap.chiefOfStaff {
                     group("Orchestrator") { AgentRow(node: cos) }
                 }
@@ -391,7 +392,7 @@ struct AgentRow: View {
                         StatePill(state: node.state)
                     }
                     if !node.detail.isEmpty {
-                        Text(node.detail).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                        Text(UserFacingText.line(node.detail)).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }
                     AgentChips(node: node)
                 }

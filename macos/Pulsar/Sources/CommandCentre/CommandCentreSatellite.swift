@@ -10,7 +10,7 @@ struct CommandCentreSatellite: Identifiable {
     let hasDrones: Bool
     let titles: [String]
     var id: String { source.id }
-    var title: String { overflow > 0 ? "\(overflow) more sub-sessions: " + titles.joined(separator: ", ") : source.label }
+    var title: String { overflow > 0 ? plural(overflow, "more sub-session") + ": " + titles.joined(separator: ", ") : source.label }
     var frame: CGRect { CGRect(x: point.x - 20, y: point.y - 20, width: 40, height: 40) }
     var occupiedFrame: CGRect { frame.insetBy(dx: hasDrones ? -15 : -4, dy: hasDrones ? -15 : -4) }
 

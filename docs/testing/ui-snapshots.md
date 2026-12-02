@@ -23,8 +23,7 @@ The test checks pixel variance before encoding and again after decoding each PNG
 
 One offline test owns the whole manifest, so artifact captures cannot overwrite the
 workspace inventory. Earlier unindexed native-module and System Health filenames
-are removed on the next run. Wave B captures every module preset (Default, Mission
-control, Map focus) at 1440 and 1280, Settings General/Accounts/Voice/Models/Panels/
+are removed on the next run. Wave B captures every module preset (Default, Comms, Map focus) at 1440 and 1280, Settings General/Accounts/Voice/Models/Panels/
 Setup/Advanced with overlapping scroll segments, CLI chat with an inline artifact
 and permission above it, System Health at 1280 and 360, Spinning and Stuck recovery
 cards, the model-watch Apply proposal, and meeting-muted status. Every variant has

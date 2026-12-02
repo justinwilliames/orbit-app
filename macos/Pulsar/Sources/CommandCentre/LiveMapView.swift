@@ -78,11 +78,11 @@ struct LiveMapView: View {
                     visible: visible, routedEdges: routes.edges(for: routeKey),
                     viewModel: viewModel, zoom: viewport.zoom)
                 .clipShape(Path(Self.graphViewport(proxy.size, topInset: 48 + bannerHeight)))
-                .accessibilityLabel("Live map. \(current.filter { $0.parentId == nil }.count) sessions · \(current.filter { $0.parentId != nil }.count) agents. Use Tab to move between agents and Enter for details.")
+                .accessibilityLabel("Live map. " + CountLabel.work(sessions: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count) + ". Use Tab to move between agents and Enter for details.")
                 .accessibilityChildren {
                     ForEach(scene.nodes.filter { $0.id == LiveMapGraph.centreID || byID[$0.id] != nil }) { node in
                         Button { selected = node.id } label: {
-                            Text(node.title + ". " + (byID[node.id]?.status ?? "Coordinating live work"))
+                            Text(UserFacingText.line(node.title + ". " + (byID[node.id]?.status ?? "Coordinating live work")))
                         }.buttonStyle(GhostButtonStyle())
                     }
                 }
@@ -171,8 +171,8 @@ struct LiveMapView: View {
             }
             LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
             let freshness = metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel
-            Text(freshness).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
-                .lineLimit(1).truncationMode(.tail).help(freshness)
+            Text(UserFacingText.line(freshness)).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                .lineLimit(1).truncationMode(.tail).help(UserFacingText.line(freshness))
         }.fixedSize(horizontal: false, vertical: true).padding(.bottom, 8).layoutPriority(1)
     }
     @ViewBuilder private var mapLegend: some View {
@@ -208,14 +208,14 @@ struct LiveMapView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 FaceView(category: node.category, size: 32)
-                Text(node.title).font(.headline).lineLimit(2).help(node.title)
+                Text(UserFacingText.line(node.title)).font(.headline).lineLimit(2).help(UserFacingText.line(node.title))
                 Spacer(minLength: 0)
                 Button { selected = nil } label: { Image(systemName: "xmark") }
                     .buttonStyle(GhostButtonStyle()).accessibilityLabel("Close agent details").help("Close (Esc)")
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(row?.status ?? "Coordinating live work").font(.callout)
+                    Text(UserFacingText.line(row?.status ?? "Coordinating live work")).font(.callout)
                         .foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                     if let row {
                         LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil))
@@ -245,7 +245,7 @@ struct LiveMapView: View {
                         HStack(spacing: 8) {
                             FaceView(category: row.castCategory, size: 24)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(LiveMapGraph.title(row)).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
+                                Text(UserFacingText.line(LiveMapGraph.title(row))).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
                                 LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id)))
                                 age(row)
                             }
