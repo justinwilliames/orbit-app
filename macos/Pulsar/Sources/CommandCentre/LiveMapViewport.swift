@@ -14,7 +14,7 @@ final class LiveMapViewport: ObservableObject {
     private var lastFit: (key: FitKey, value: LiveMapTransform)?
     private(set) var fitComputations = 0
     var zoom: CGFloat { transform.scale / max(0.0001, fitScale) }
-    func fit(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
+    func fitted(scene: LiveMapScene, viewport: CGRect) -> LiveMapTransform {
         let key = FitKey(signature: scene.signature, viewport: viewport)
         let destination: LiveMapTransform
         if let cached = lastFit, cached.key == key { destination = cached.value }
@@ -22,11 +22,20 @@ final class LiveMapViewport: ObservableObject {
             destination = LiveMapTransform.fit(scene: scene, in: viewport)
             lastFit = (key, destination); fitComputations += 1
         }
+        return destination
+    }
+    func fit(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
+        applyFit(fitted(scene: scene, viewport: viewport), animated: animated)
+    }
+    private func applyFit(_ destination: LiveMapTransform, animated: Bool) {
         if fitScale != destination.scale { fitScale = destination.scale }
         animate(to: destination, enabled: animated)
     }
     func update(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
         if !transform.userAdjusted { fit(scene: scene, viewport: viewport, animated: animated) }
+    }
+    func update(fitted destination: LiveMapTransform, animated: Bool) {
+        if !transform.userAdjusted { applyFit(destination, animated: animated) }
     }
     func pan(_ delta: CGSize) { stop(); transform.pan(delta) }
     func zoom(_ factor: CGFloat, at point: CGPoint, animated: Bool = false) {

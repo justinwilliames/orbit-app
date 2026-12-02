@@ -67,6 +67,8 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
             item.state = store.layout.hidden.contains(id) ? .off : .on
         }
         menu.addItem(.separator())
+        let move = add("Move module", key: "m", route: "move", to: menu)
+        move.keyEquivalentModifierMask = [.command, .shift]
         let expand = add("Expand focused module", key: "e", route: "expand", to: menu)
         expand.keyEquivalentModifierMask = [.command, .shift]
         let restore = add("Return to columns", key: "\u{1b}", route: "return", to: menu)
@@ -84,8 +86,11 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         menu.addItem(item); return item
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        // Leave Escape with the chat composer unless a module is actually expanded.
-        item.representedObject as? String != "return" || store.expanded != nil
+        switch item.representedObject as? String {
+        case "return": return store.expanded != nil
+        case "move": return store.expanded == nil && store.moving == nil && !store.layout.hidden.contains(store.focused)
+        default: return true
+        }
     }
     @objc func select(_ sender: NSMenuItem) {
         guard let route = sender.representedObject as? String else { return }
@@ -99,6 +104,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
             switch route {
             case "save": NotificationCenter.default.post(name: Self.saveRequested, object: nil)
             case "reset": store.reset()
+            case "move": store.moveRequested?(store.focused)
             case "expand": store.expand(store.focused)
             case "return": store.expand(nil)
             case "settings":

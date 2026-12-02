@@ -33,6 +33,104 @@ final class ModuleSystemTests: XCTestCase {
         XCTAssertLessThan(frames.modules[.missions]!.minX, frames.modules[.chat]!.minX)
         XCTAssertLessThan(frames.modules[.chat]!.minX, frames.modules[.map]!.minX)
     }
+    func testBuiltInPresetColumnsWidthsCollapsedStateAndMonitoringWeights() {
+        for preset in ModulePreset.allCases {
+            let layout = ModuleLayout.preset(preset)
+            XCTAssertTrue(layout.isValid)
+            XCTAssertTrue(layout.weights.isEmpty)
+            let size = CGSize(width: 1512, height: 900)
+            let frames = ModuleGeometry.frames(layout: layout, size: size)
+            for column in layout.columns.indices {
+                XCTAssertEqual(frames.columns[column].width, (size.width - 32) * layout.widths[column], accuracy: 0.001)
+                let visible = layout.columns[column].filter { !layout.hidden.contains($0) }
+                let open = visible.filter { !layout.collapsed.contains($0) }
+                let budget = size.height - 16 - Double(visible.count - open.count) * ModuleGeometry.headerHeight
+                    - Double(max(0, visible.count - 1)) * ModuleGeometry.gutter
+                for id in visible {
+                    let height = layout.collapsed.contains(id) ? ModuleGeometry.headerHeight : budget / Double(open.count)
+                    XCTAssertEqual(frames.modules[id]!.height, height, accuracy: 0.001)
+                }
+            }
+            for id in layout.hidden { XCTAssertNil(frames.modules[id]) }
+            if preset == .default {
+                XCTAssertLessThan(frames.modules[.cast]!.minY, frames.modules[.missions]!.minY)
+                XCTAssertGreaterThan(frames.columns[1].width, frames.columns[0].width)
+                XCTAssertGreaterThan(frames.columns[1].width, frames.columns[2].width)
+            }
+        }
+    }
+    func testPersistedCustomAndSavedLayoutSurviveChangedBuiltInDefaultsAndResetUsesNewDefault() throws {
+        let (_, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
+        // An arranged schema-v1 layout written before the new definitions (no narrow key).
+        let old = ModuleLayout(columns: [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]],
+                               widths: [0.23, 0.49, 0.28], weights: [.missions: 3, .cast: 1], collapsed: [.cast], hidden: [.systemHealth])
+        let data = try JSONEncoder().encode(old)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("narrow"))
+        defaults.set(data, forKey: ModuleLayoutStore.storageKey)
+        defaults.set(try JSONEncoder().encode(["My arrangement": old]), forKey: ModuleLayoutStore.storageKey + ".presets")
+        let store = ModuleLayoutStore(defaults: defaults)
+        XCTAssertNotEqual(old, ModuleLayout.preset(.default))
+        XCTAssertEqual(store.layout, old)
+        XCTAssertEqual(store.savedPresets["My arrangement"], old)
+        XCTAssertEqual(defaults.data(forKey: ModuleLayoutStore.storageKey), data)
+        XCTAssertNil(store.layout.narrow)
+        ModuleMenu(store: store).perform("reset")
+        XCTAssertEqual(store.layout, .preset(.default))
+        XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, .preset(.default))
+        store.applySaved("My arrangement")
+        XCTAssertEqual(store.layout, old)
+        XCTAssertEqual(ModuleLayoutStore(defaults: defaults).savedPresets["My arrangement"], old)
+    }
+    func testNarrowOrderMinimumHeightsAndScrollPreserveDesktopAndRetainedHosts() throws {
+        _ = NSApplication.shared
+        for preset in ModulePreset.allCases {
+            let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
+            store.apply(preset)
+            let desktop = store.layout
+            let workspace = ModuleWorkspaceView(store: store) { id, _ in NSTextField(labelWithString: id.title) }
+            let scroll = ModuleWorkspaceScrollView(workspace: workspace)
+            let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 760, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = scroll
+            defer { window.contentView = nil }
+            scroll.frame.size = CGSize(width: 760, height: 600)
+            let hosts = workspace.modules.mapValues(ObjectIdentifier.init)
+            for height in [520.0, 600, 900, 1200] {
+                scroll.frame.size.height = height
+                scroll.layoutSubtreeIfNeeded(); scroll.updateDocumentSize(); workspace.refresh(); workspace.layoutSubtreeIfNeeded()
+                XCTAssertTrue(workspace.isNarrow)
+                let narrow = try XCTUnwrap(desktop.narrow)
+                let ordered = narrow.order.filter { !desktop.hidden.contains($0) }
+                for pair in zip(ordered, ordered.dropFirst()) {
+                    XCTAssertEqual(workspace.modules[pair.0]!.frame.maxY + 8, workspace.modules[pair.1]!.frame.minY, accuracy: 0.001)
+                }
+                for id in ordered {
+                    if narrow.collapsed.contains(id) {
+                        XCTAssertEqual(workspace.modules[id]?.frame.height, ModuleGeometry.headerHeight)
+                    } else {
+                        XCTAssertGreaterThanOrEqual(workspace.modules[id]!.frame.height, narrow.minimumHeights[id] ?? 240)
+                    }
+                }
+                XCTAssertEqual(workspace.modules[.chat]!.frame.width, 744, accuracy: 0.001)
+                XCTAssertEqual(scroll.hasVerticalScroller, height < ModuleGeometry.contentHeight(layout: desktop, width: 760, viewportHeight: 0))
+            }
+            scroll.frame.size.height = 600; scroll.updateDocumentSize(); workspace.refresh()
+            let narrow = try XCTUnwrap(desktop.narrow)
+            let last = try XCTUnwrap(narrow.order.last { !desktop.hidden.contains($0) })
+            let bottom = workspace.modules[last]!.frame
+            workspace.scrollToVisible(bottom)
+            XCTAssertTrue(scroll.contentView.documentVisibleRect.intersects(bottom))
+            let collapsed = try XCTUnwrap(narrow.order.first { narrow.collapsed.contains($0) && !desktop.hidden.contains($0) })
+            store.toggleCollapse(collapsed, narrow: true); workspace.refresh()
+            XCTAssertGreaterThanOrEqual(workspace.modules[collapsed]!.frame.height, narrow.minimumHeights[collapsed] ?? 240)
+            store.toggleCollapse(collapsed, narrow: true)
+            scroll.frame.size.width = 1512; scroll.updateDocumentSize(); workspace.refresh()
+            XCTAssertFalse(workspace.isNarrow)
+            XCTAssertEqual(store.layout, desktop)
+            XCTAssertEqual(workspace.modules.mapValues(ObjectIdentifier.init), hosts)
+            XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, desktop)
+            XCTAssertFalse(window.isOnAnyScreen)
+        }
+    }
     func testPresetsApplyAndViewMenuUsesCommandOneThroughThree() {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
         let main = NSMenu()
@@ -149,13 +247,47 @@ final class ModuleSystemTests: XCTestCase {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
         let (window, workspace) = workspace(store); defer { window.contentView = nil }
         let chat = try XCTUnwrap(workspace.modules[.chat]?.frame)
-        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.midY))?.0, .swap(.chat))
-        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.minY + 5))?.0, .insert(column: 1, before: .chat))
-        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.maxY - 5))?.0, .insert(column: 1, before: nil))
-        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.minX + 5, y: chat.midY))?.0, .insert(column: 1, before: .chat))
+        let column = try XCTUnwrap(store.layout.location(.chat)).column
+        let end = store.layout.columns[column].count
+        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.midY)), ModuleSlot(column: column, index: end))
+        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.minY + 5)), ModuleSlot(column: column, index: 0))
+        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.maxY - 5)), ModuleSlot(column: column, index: end))
+        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.minX + 5, y: chat.midY)), ModuleSlot(column: column, index: end))
         XCTAssertNil(workspace.dropTarget(at: CGPoint(x: -20, y: -20)))
         store.hide(.chat)
-        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.midY))?.0, .insert(column: 1, before: nil))
+        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.midY)), ModuleSlot(column: column, index: end))
+        store.expand(.map)
+        XCTAssertNil(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.midY)))
+    }
+    func testPreviewMatchesCommittedDropAndClearsAfterInvalidPayload() throws {
+        let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
+        store.restore(.slack)
+        let (window, workspace) = workspace(store); defer { window.contentView = nil }
+        let chat = try XCTUnwrap(workspace.modules[.chat]?.frame)
+        let rect = try XCTUnwrap(workspace.modules[.slack]?.frame)
+        let point = CGPoint(x: rect.midX, y: rect.midY)
+        workspace.beginPointerMove(.chat, at: CGPoint(x: chat.midX, y: chat.minY + 16))
+        workspace.queuePointerMove(to: point); workspace.flushPointerMove()
+        let previewed = store.layout
+        XCTAssertEqual(workspace.previewFrame, workspace.modules[.chat]?.frame)
+        workspace.endPointerMove(at: point)
+        XCTAssertEqual(store.layout, previewed)
+        XCTAssertEqual(store.layout.location(.chat)?.column, store.layout.location(.slack)?.column)
+        XCTAssertNil(workspace.previewFrame); XCTAssertNil(workspace.previewTarget)
+        // A stale event without an active pickup is the new API's invalid payload.
+        workspace.queuePointerMove(to: point); workspace.flushPointerMove(); workspace.endPointerMove(at: point)
+        XCTAssertEqual(store.layout, previewed)
+        XCTAssertNil(workspace.previewFrame)
+    }
+    func testDragTargetsUseCurrentModelMidpointsAndEmptyColumn() throws {
+        let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
+        let (window, workspace) = workspace(store); defer { window.contentView = nil }
+        let chat = try XCTUnwrap(workspace.modules[.chat]?.frame)
+        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.minY + 5)), ModuleSlot(column: 1, index: 0))
+        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.maxY - 5)), ModuleSlot(column: 1, index: 1))
+        XCTAssertNil(workspace.dropTarget(at: CGPoint(x: -20, y: -20)))
+        store.hide(.chat)
+        XCTAssertEqual(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.midY)), ModuleSlot(column: 1, index: 1))
         store.expand(.map)
         XCTAssertNil(workspace.dropTarget(at: CGPoint(x: chat.midX, y: chat.midY)))
     }
@@ -246,7 +378,7 @@ final class ModuleSystemTests: XCTestCase {
         XCTAssertTrue(items.first(where: { $0.label == "Layout" })?.view is NSPopUpButton)
         let menu = try XCTUnwrap((items.first(where: { $0.label == "Layout" })?.view as? NSPopUpButton)?.menu)
         (menu.delegate as? ModuleMenu)?.menuNeedsUpdate(menu)
-        XCTAssertEqual(menu.items.prefix(4).map(\.title), ["Layout"] + ModulePreset.allCases.map(\.rawValue))
+        XCTAssertEqual(menu.items.prefix(ModulePreset.allCases.count + 1).map(\.title), ["Layout"] + ModulePreset.allCases.map(\.rawValue))
         XCTAssertFalse(window.isVisible)
     }
     func testFrameControlsUseMinimumTargetsAndFiveFaceSizes() {
@@ -268,22 +400,27 @@ final class ModuleSystemTests: XCTestCase {
             for button in buttons { XCTAssertGreaterThanOrEqual(button.frame.width, 28); XCTAssertGreaterThanOrEqual(button.frame.height, 28) }
         }
     }
-    func testPreviewMatchesCommittedDropAndClearsAfterInvalidPayload() throws {
+    func testLivePreviewMatchesCommittedSlotAndOutsideDropCancels() throws {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
         store.restore(.slack)
         let (window, workspace) = workspace(store); defer { window.contentView = nil }
-        let rect = try XCTUnwrap(workspace.modules[.slack]?.frame)
-        let point = CGPoint(x: rect.midX, y: rect.midY)
-        XCTAssertEqual(workspace.updatePreview(source: .chat, at: point), .move)
-        XCTAssertEqual(workspace.previewTarget, .swap(.slack))
-        XCTAssertEqual(workspace.previewFrame, rect)
-        XCTAssertTrue(workspace.performDrop(source: .chat, at: point))
-        XCTAssertEqual(store.layout.location(.chat)?.column, 2)
-        XCTAssertEqual(store.layout.location(.slack)?.column, 1)
-        XCTAssertNil(workspace.previewFrame); XCTAssertNil(workspace.previewTarget)
-        XCTAssertEqual(workspace.updatePreview(source: nil, at: point), [])
-        XCTAssertFalse(workspace.performDrop(source: nil, at: point))
+        let origin = store.layout
+        let chat = try XCTUnwrap(workspace.modules[.chat]?.frame)
+        let map = try XCTUnwrap(workspace.modules[.map]?.frame)
+        workspace.beginPointerMove(.chat, at: CGPoint(x: chat.midX, y: chat.minY + 16))
+        let point = CGPoint(x: map.midX, y: map.minY + 16)
+        workspace.queuePointerMove(to: point); workspace.flushPointerMove()
+        XCTAssertEqual(store.layout.columns[2].prefix(2), [.chat, .map])
+        XCTAssertEqual(workspace.previewFrame, workspace.modules[.chat]?.frame)
+        let shown = store.layout
+        workspace.endPointerMove(at: point)
+        XCTAssertEqual(store.layout, shown)
         XCTAssertNil(workspace.previewFrame)
+        workspace.beginPointerMove(.chat, at: point)
+        workspace.endPointerMove(at: CGPoint(x: -100, y: -100))
+        XCTAssertEqual(store.layout, shown)
+        XCTAssertNotEqual(store.layout, origin)
+        XCTAssertEqual(workspace.modules[.chat]?.alphaValue, 1)
     }
     func testNativeDividerTrackingFitsSixtyFPSLayoutBudgetWithoutSavingEveryFrame() {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }

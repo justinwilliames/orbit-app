@@ -116,7 +116,7 @@ native full screen) and back to menu-bar-only when it closes.
   “Sent to” is shown. Unknown pages, existing drafts, and missing confirmation offer Copy answer;
   no automatic retry or concurrent headless resume occurs. Offline composer fixtures run in an
   in-process WebKit DOM in restricted runners; `PULSAR_WEBKIT_TESTS=1` uses WKWebView itself.
-- Three built-in layouts use ⌘1–⌘3: **Default** (Agents above Missions, chat, map above Health; Slack hidden), **Comms**, and **Map focus**. Mission control is retired; saved custom layouts remain available.
+- Three built-in layouts use ⌘1–⌘3: **Default** (Agents above Missions, chat, map above Health; Slack hidden), **Comms**, and **Map focus**. Saved custom layouts remain available.
 - Needs you cards use plain, concise user-facing lines without raw evidence; counts share singular/plural labels. Refreshes are coalesced to one second, FSEvents normalizes `/private` aliases, mission reconciliation is incremental, and routing/inbox rows are cached.
 - Web panels support downloads through the native download lane. The local event log records stable action ids, uncaught exceptions and hang samples; inspect it with `pulsar-events` (see `docs/local-events.md`).
 - The single toolbar **Voice** toggle means **Agents speak** and follows daemon mute settings. Push-to-talk is an optional Settings → Voice hotkey, off by default, and inserts text into the composer for review.

@@ -18,9 +18,11 @@ struct AnswerInboxView: View {
     @ObservedObject var inbox: AnswerInbox
     @ObservedObject private var connection: ClaudeConnection
     init(inbox: AnswerInbox = .shared, permissions: PermissionCenter = .shared, compact: Bool = false, waitingRequest: Int = 0, initialAskID: String? = nil,
-         showCompleted: Bool = false, previewInitiallyExpanded: Bool = false, sessionStore: LiveSessionStore = .shared) {
+         showCompleted: Bool = false, previewInitiallyExpanded: Bool = false, sessionStore: LiveSessionStore = .shared,
+         layoutStore: ModuleLayoutStore? = nil) {
         self.inbox = inbox; self.connection = inbox.connection; self.permissions = permissions
         self._sessions = WindowObservedObject(wrappedValue: sessionStore)
+        self.layoutStore = layoutStore ?? .shared
         self.compact = compact; self.waitingRequest = waitingRequest; self.initialAskID = initialAskID
         _showDone = State(initialValue: showCompleted)
         _previewExpanded = State(initialValue: previewInitiallyExpanded || initialAskID.flatMap { id in
@@ -30,6 +32,9 @@ struct AnswerInboxView: View {
     @ObservedObject var permissions: PermissionCenter = .shared
     @WindowObservedObject private var sessions = LiveSessionStore.shared
     @ObservedObject private var native = NativeChatModel.shared
+    private let layoutStore: ModuleLayoutStore
+    private static let scrollTop = "inbox-scroll-top"
+    @State private var selectionScrollRequest = 0
     var compact = false
     var waitingRequest = 0
     var initialAskID: String? = nil
@@ -99,14 +104,20 @@ struct AnswerInboxView: View {
                             if showWaitingOnOthers { DisclosureGroup("Waiting on others", isExpanded: $othersExpanded) { section(.others) } }
                             DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)
                             DisclosureGroup("Parked · \(rows(.parked).count)", isExpanded: $showParked) { section(.parked) }.id(InboxGroup.parked)
-                        }
+                        }.id(Self.scrollTop)
                     }
+                    .defaultScrollAnchor(.top)
                     .scrollIndicators(.visible)
                     .frame(height: bounds.size.height).clipped()
                     .onReceive(NotificationCenter.default.publisher(for: Self.focusWaiting)) { note in
                         if let id = note.object as? String { DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) } }
                     }
-                    .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
+                    .onChange(of: selectionScrollRequest) { _, _ in if let selected { proxy.scrollTo(selected, anchor: .center) } }
+                    .onReceive(layoutStore.presetApplied) { _ in
+                        // The native workspace resizes its retained hosts during apply.
+                        // Reset after SwiftUI has consumed that geometry as well.
+                        DispatchQueue.main.async { proxy.scrollTo(Self.scrollTop, anchor: .top) }
+                    }
                     .onChange(of: group) { _, value in proxy.scrollTo(value, anchor: .top) }
                     }
                 }
@@ -125,7 +136,7 @@ struct AnswerInboxView: View {
         .onAppear {
             if let initialAskID, let ask = snapshot.asks.first(where: { $0.id == initialAskID }) { select(ask) }
             else if compact { selected = rows(.needs).first?.id }
-            else { selectFirst() }
+            else { selectFirst(scroll: false) }
             editorFocused = false; keyboardFocused = true
         }
         .onReceive(NotificationCenter.default.publisher(for: Self.focusWaiting)) { _ in
@@ -136,7 +147,7 @@ struct AnswerInboxView: View {
             if previous.first(where: { $0.id == selected }) != updated.first(where: { $0.id == selected }) {
                 mode = .read; draft = ""; previewExpanded = true; editorFocused = false
             }
-            if current == nil { selectFirst() }
+            if current == nil { selectFirst(scroll: false) }
         }
         .onKeyPress(phases: .down) { press in
             if press.modifiers.contains(.command) {
@@ -335,12 +346,13 @@ struct AnswerInboxView: View {
     private func canOpen(_ ask: InboxAsk) -> Bool {
         snapshot.routeDisabledReason(ask, sessions: sessions.snapshot.sessions) == nil
     }
-    private func select(_ ask: InboxAsk) {
+    private func select(_ ask: InboxAsk, scroll: Bool = true) {
+        if scroll { selectionScrollRequest += 1 }
         if selected != ask.id { draft = "" }
         selected = ask.id; expanded = ask.id; mode = .read; editorFocused = false
         if snapshot.outcome(for: ask) == .refused { previewExpanded = true }
     }
-    private func selectFirst() { if let ask = rows(group).first { select(ask) } else { selected = nil } }
+    private func selectFirst(scroll: Bool = true) { if let ask = rows(group).first { select(ask, scroll: scroll) } else { selected = nil } }
     private func move(_ delta: Int) {
         let asks = rows(group)
         guard !asks.isEmpty else { return }

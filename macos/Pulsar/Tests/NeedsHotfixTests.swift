@@ -58,10 +58,12 @@ final class NeedsHotfixTests: XCTestCase {
         let custom = store.layout
         store.applySaved("Personal")
         XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, custom)
-        defaults.set("Mission control", forKey: ModuleLayoutStore.storageKey + ".selected")
+        defaults.set("Retired layout", forKey: ModuleLayoutStore.storageKey + ".selected")
         let migrated = ModuleLayoutStore(defaults: defaults)
         XCTAssertEqual(migrated.layout, .preset(.default))
         XCTAssertEqual(migrated.savedPresets["Personal"], custom)
+        XCTAssertEqual(defaults.string(forKey: ModuleLayoutStore.storageKey + ".selected"), ModulePreset.default.rawValue)
+        XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, .preset(.default))
         store.reset(); XCTAssertEqual(store.layout, .preset(.default))
         var legacy = ModuleLayout(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24], collapsed: [.cast], hidden: [.systemHealth])
         defaults.removeObject(forKey: ModuleLayoutStore.storageKey + ".selected")

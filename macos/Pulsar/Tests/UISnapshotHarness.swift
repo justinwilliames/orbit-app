@@ -32,7 +32,8 @@ final class UISnapshotHarness: XCTestCase {
     private var dark = false
     private let sizes = [CGSize(width: 1440, height: 900), CGSize(width: 1280, height: 800)]
     private var defaults: UserDefaults { UISnapshotMode.defaults }
-    private var appearance: String { dark ? "dark" : "light" }
+    private var reviewTheme: ColourTheme?
+    private var appearance: String { (reviewTheme.map { $0.rawValue + "-" } ?? "") + (dark ? "dark" : "light") }
 
     /// Existing artifact only: no CLI, publish tool, UI interaction, or unrelated page load.
     func testLiveArtifactSurfaces() async throws {
@@ -616,6 +617,163 @@ final class UISnapshotHarness: XCTestCase {
                 }
             }
         }
+    }
+
+    /// Focused layout review; generic fixtures and the existing native capture path only.
+    func testLayoutReview() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_UI_SNAPSHOTS for the layout review")
+        }
+        let baseline = ProcessInfo.processInfo.environment["PULSAR_LAYOUT_REVIEW_BASELINE"] == "1"
+        destination = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        defaults.set(true, forKey: "onboarding.complete")
+        defaults.set(true, forKey: "orchestrator.sidebarHintDismissed")
+        defaults.set(false, forKey: NativeChatSettings.fallbackKey)
+        SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
+        ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
+        let modules = ModuleLayoutStore.shared
+        let previousTheme = ThemeStore.shared.selected
+        let vm = DashboardViewModel()
+        vm.connectionStatus = .connected
+        seedSpeech(vm)
+        let store = try makeStore(fixture: "3", missions: true)
+        let asks = Array(fixtureAsks().prefix(5))
+        let inboxDirectory = UISnapshotMode.isolatedHome.appendingPathComponent(".claude/pulsar")
+        try FileManager.default.createDirectory(at: inboxDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(InboxDocument(schema: 2, updatedAt: asks[0].updatedAt, asks: asks))
+            .write(to: inboxDirectory.appendingPathComponent("asks.json"))
+        AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: asks))
+        NativeChatModel.shared.installUISnapshot([
+            ChatEntry(kind: .user, text: "Review the garden planner and notebook export."),
+            ChatEntry(kind: .assistant, text: "Three sessions are running. The designer is comparing palettes while the export agent builds the archive."),
+            ChatEntry(kind: .user, text: "What needs a decision before the next pass?"),
+            ChatEntry(kind: .assistant, text: "Five questions are waiting in Missions. Choose a palette first, then review the card layout. A read permission is also pending.")
+        ])
+        PermissionCenter.shared.installUISnapshot([PermissionPrompt(id: "layout-permission", session: "fixture-0",
+            name: "Read sample project notes", tool: "Read", command: "/sample/workspace/notes.md",
+            project: "/sample/workspace", input: Data("{}".utf8), hosted: true)])
+        var math = HealthMath()
+        for second in stride(from: 0, through: 598, by: 2) {
+            SystemHealthModel.shared.snapshot = math.ingest(HealthRawReading(time: Double(second), processes: [
+                ProcessReading(pid: 100, parent: 1, name: "Pulsar", identity: "fixture", cpuNanoseconds: UInt64(second) * 8_000_000, footprint: 240_000_000),
+                ProcessReading(pid: 200, parent: 1, name: "claude", identity: "fixture", cpuNanoseconds: UInt64(second) * 400_000_000, footprint: 680_000_000)],
+                hostTicks: [UInt64(second * 20), UInt64(second * 8), UInt64(second * 72), 0],
+                memoryUsed: 9_400_000_000, pressure: 1, swapUsed: 128_000_000, gpu: 18,
+                thermal: "Nominal", diskFree: 240_000_000_000, battery: 84, power: "AC Power"), pulsarPID: 100, owners: [200: "fixture-0"])
+        }
+        let slack = SlackWebModel(), setup = SetupModel()
+        var rows: [String] = []
+        var failures: [String] = []
+        defer {
+            for window in mountedWindows.reversed() { dispose(window) }
+            PermissionCenter.shared.installUISnapshot([])
+            LiveSessionStore.shared.installUISnapshot(LiveSessionsSnapshot())
+            modules.apply(.default)
+            ThemeStore.shared.selected = previousTheme
+            reviewTheme = nil
+            try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
+            defaults.removePersistentDomain(forName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")
+            let intro = """
+            # Pulsar layout review — \(baseline ? "previous layout, matching themes" : "after")
+
+            \(rows.count) captures; \(failures.count) failures. Release XCTest, transparent OffscreenTestWindow, 1 pixel per point.
+            One generic fixture: three live root sessions, nested sub-agents, five open inbox asks with choices,
+            pending Read permission, four chat turns, six transcript lines, fixed System Health history and native Slack offline placeholder.
+            \(baseline ? "Frozen previous layout geometry, re-rendered with current shipping content and fixes. Original before/ captures remain preserved." : "Shipping built-ins from DECISION.md, with no harness overrides to arrangement, visibility, collapse or geometry.")
+            Desktop: 1280 x 800, 1512 x 945, 1728 x 1080.
+            \(baseline ? "Narrow: the original unsupported 760 x 900 composition, with equal-height rows and no minimum heights." : "Narrow: 760 x 900 (same viewport as before), plus 760 x 1512 for all headers. Below 900 points, the native workspace scrolls vertically; Needs you >= 420 and Orchestrator >= 440 points.")
+            Dusk dark, Ember light, Glacier light; comparisons use the same rendered theme in both halves.
+            Narrow frame coordinates describe the scroll document; rows beyond the viewport are reachable by scrolling.
+            Frames below come from `ModuleWorkspaceView.frames(layout:size:)`, transformed to PNG coordinates,
+            with origin at the top left; units are pixels (x,y,w,h), rounded to two decimals. Native toolbar is included.
+
+            | File | Visible modules and model frames (x,y,w,h) |
+            | --- | --- |
+            """
+            try? (intro + "\n" + rows.joined(separator: "\n") + "\n\nFailures: " + (failures.isEmpty ? "none" : failures.joined(separator: "; ")) + "\n")
+                .write(to: destination.appendingPathComponent("INDEX.md"), atomically: true, encoding: .utf8)
+        }
+        for (theme, isDark) in [(ColourTheme.dusk, true), (.ember, false), (.glacier, false)] {
+            dark = isDark
+            reviewTheme = theme
+            ThemeStore.shared.selected = theme
+            let matrix = ModulePreset.allCases.flatMap { preset in
+                [1280.0, 1512, 1728].map { (preset, CGSize(width: $0, height: $0 * 0.625), false) }
+            } + [(.default, CGSize(width: 760, height: 900), true)]
+                + (baseline ? [] : [(.default, CGSize(width: 760, height: 1512), true)])
+            for (preset, size, narrow) in matrix {
+                modules.apply(preset)
+                if baseline { for id in ModuleID.allCases { modules.reveal(id) } }
+                let surface = "layout-" + (narrow ? (size.height == 1512 ? "single-column-full" : "single-column") : slug(preset.rawValue))
+                let name = "\(surface)-\(Int(size.width))-\(appearance).png"
+                do {
+                    let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+                    let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
+                    var geometry = ModuleWorkspaceView.frames(layout: modules.layout, size: workspace.bounds.size)
+                    var coordinateView: NSView = workspace
+                    if baseline {
+                        // These are the pre-preset-change columns, with Cast expanded and
+                        // Health revealed exactly as in the preserved before/ review.
+                        let previous: ModuleLayout
+                        switch preset {
+                        case .default: previous = ModuleLayout(columns: [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]], widths: [0.23, 0.49, 0.28])
+                        case .comms: previous = .preset(.comms)
+                        case .mapFocus: previous = ModuleLayout(columns: [[.missions, .cast], [.map], [.chat, .slack, .systemHealth]], widths: [0.22, 0.54, 0.24])
+                        }
+                        var layout = previous
+                        layout.hidden = []
+                        let container = NSView(frame: CGRect(origin: .zero, size: workspace.enclosingScrollView!.contentSize))
+                        let parent = try XCTUnwrap(workspace.superview)
+                        workspace.removeFromSuperview(); parent.addSubview(container)
+                        if narrow {
+                            layout.columns = [[.missions, .chat, .map, .cast, .slack, .systemHealth], [], []]
+                            layout.widths = [1, 0, 0]
+                        }
+                        let geometrySize = CGSize(width: container.bounds.width + (narrow ? 16 : 0), height: container.bounds.height)
+                        geometry = ModuleWorkspaceView.frames(layout: layout, size: geometrySize)
+                        for id in ModuleID.allCases {
+                            let module = try XCTUnwrap(workspace.modules[id])
+                            module.removeFromSuperview(); container.addSubview(module)
+                            let rect = try XCTUnwrap(geometry.modules[id])
+                            module.frame = CGRect(x: rect.minX, y: container.bounds.height - rect.maxY, width: rect.width, height: rect.height)
+                            module.isHidden = false; module.setContentVisible(true)
+                            module.layoutSubtreeIfNeeded()
+                        }
+                        coordinateView = container
+                        try await settle(window)
+                    } else if narrow {
+                        XCTAssertTrue(workspace.isNarrow)
+                        XCTAssertGreaterThanOrEqual(workspace.modules[.missions]!.frame.height, 420)
+                        XCTAssertGreaterThanOrEqual(workspace.modules[.chat]!.frame.height, 440)
+                        if size.height == 900 { XCTAssertTrue(workspace.enclosingScrollView!.hasVerticalScroller) }
+                    }
+                    if !baseline, !narrow, preset == .mapFocus {
+                        let map = try XCTUnwrap(workspace.modules[.map])
+                        XCTAssertEqual(descendants(map).filter { $0 is LiveMapInput.InputView }.count, 1, "Map focus must render the graph at \(Int(size.width))")
+                    }
+                    let before = entries.count
+                    try await capture(window, surface: surface, size: size, fixture: "Rich generic layout review")
+                    guard entries.count == before + 1 else { throw ContentError(message: "Capture omitted") }
+                    let rasterView = try XCTUnwrap(window.contentView?.superview)
+                    let frames = ModuleID.allCases.compactMap { id -> String? in
+                        guard let rect = geometry.modules[id] else { return nil }
+                        let local = baseline ? CGRect(x: rect.minX, y: coordinateView.bounds.height - rect.maxY, width: rect.width, height: rect.height) : rect
+                        let converted = coordinateView.convert(local, to: rasterView)
+                        let y = rasterView.isFlipped ? converted.minY : rasterView.bounds.height - converted.maxY
+                        return String(format: "%@ (%.2f,%.2f,%.2f,%.2f)", id.title, converted.minX, y, converted.width, converted.height)
+                    }
+                    rows.append("| [\(name)](\(name)) | " + frames.joined(separator: "; ") + " |")
+                    dispose(window)
+                } catch {
+                    failures.append(name + ": " + error.localizedDescription)
+                    XCTFail("\(name): \(error)")
+                }
+            }
+        }
+        XCTAssertEqual(rows.count, 3 * (ModulePreset.allCases.count * 3 + (baseline ? 1 : 2)))
     }
 
     func testNativeModuleWorkspace() async throws {
@@ -1556,8 +1714,8 @@ final class UISnapshotHarness: XCTestCase {
         for (page, rect) in pages { page.draw(in: rect) }
         NSGraphicsContext.restoreGraphicsState()
         try assertNonBlank(bitmap, label: surface)
-        let data = try cappedPNG(bitmap, keepSize: surface == "hotfix-map" || Int(size.width) == 1280 || surface.hasPrefix("map-theme-") || surface.hasPrefix("modules-preset-") || surface.hasPrefix("system-health"))
-        let name = "\(surface)-\(appearance)-\(Int(size.width)).png"
+        let data = surface.hasPrefix("layout-") ? try XCTUnwrap(bitmap.representation(using: .png, properties: [:])) : try cappedPNG(bitmap, keepSize: surface == "hotfix-map" || Int(size.width) == 1280 || surface.hasPrefix("map-theme-") || surface.hasPrefix("modules-preset-") || surface.hasPrefix("system-health"))
+        let name = surface.hasPrefix("layout-") ? "\(surface)-\(Int(size.width))-\(appearance).png" : "\(surface)-\(appearance)-\(Int(size.width)).png"
         try data.write(to: destination.appendingPathComponent(name), options: .atomic)
         let decoded = try XCTUnwrap(NSBitmapImageRep(data: data))
         try assertNonBlank(decoded, label: name)
@@ -1905,7 +2063,7 @@ final class UISnapshotHarnessValidationTests: XCTestCase {
 
     func testWaveBContentGatesRejectChromeWithoutRequiredSurfaceContent() throws {
         let chrome = "missions orchestrator live map slack settings voice general accounts models advanced"
-        for surface in ["modules-default", "modules-mission-control", "modules-map-focus",
+        for surface in ["modules-default", "modules-comms", "modules-map-focus",
             "settings-window-general-01", "settings-window-accounts-01", "settings-window-voice-push-to-talk-01",
             "settings-window-models-providers-01", "settings-window-advanced-01", "cli-chat-artifact-permission",
             "system-health", "system-health-narrow", "missions-recovery", "missions-model-watch-apply",
