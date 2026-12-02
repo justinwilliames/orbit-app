@@ -51,7 +51,7 @@ grep -q 'ORCHESTRATOR.md' "$CLAUDE_PAYLOAD/scripts/session-start-voice.sh"
 
 # Session spawning ships through Setup byte for byte; this payload is Claude-specific.
 cmp "$REPO_ROOT/scripts/install-hooks.sh" "$CLAUDE_PAYLOAD/scripts/install-hooks.sh"
-for name in pulsar-needs pulsar-spawn spawn-guard.sh pulsar-permissions pulsar-permissions.py uninstall-hooks.sh; do
+for name in pulsar-events pulsar-events.py pulsar-needs pulsar-spawn spawn-guard.sh pulsar-permissions pulsar-permissions.py uninstall-hooks.sh; do
   cmp "$REPO_ROOT/scripts/$name" "$CLAUDE_PAYLOAD/scripts/$name"
   test -x "$CLAUDE_PAYLOAD/scripts/$name"
   grep -q "\"$name\"" "$installer"

@@ -85,8 +85,8 @@ struct RoutingProposalCard: View {
                 Text(UserFacingText.line(proposal.reason, fallback: "Orchestrator has a routing suggestion")).font(.caption)
                 Text("Routing checks passed. Apply saves backups and updates the delegation skills.").font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                 HStack {
-                    Button("Apply") { watch.apply() }
-                    Button("Dismiss") { watch.dismiss() }
+                    EventButton(id: "ModelWatchService.apply", surface: "ModelWatchService", "Apply") { watch.apply() }
+                    EventButton(id: "ModelWatchService.dismiss", surface: "ModelWatchService", "Dismiss") { watch.dismiss() }
                 }
                 if let error = watch.error { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.danger) }
             }.padding(16).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 20).padding(.vertical, 6)

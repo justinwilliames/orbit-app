@@ -28,7 +28,7 @@ struct LaunchRequestList: View {
             HStack {
                 Label("Started: " + UserFacingText.line(SessionTitle.plain(notice.title), fallback: "Session started"), systemImage: "checkmark.circle")
                 Spacer()
-                Button("Dismiss") { dismiss(notice.requestId) }
+                EventButton(id: "LaunchRequestRows.dismiss", surface: "missions", "Dismiss") { dismiss(notice.requestId) }
                     .buttonStyle(GhostButtonStyle())
             }.font(.caption).padding(10)
                 .background(DesignTokens.success.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
@@ -43,7 +43,7 @@ struct LaunchRequestList: View {
                 Text(UserFacingText.line(entry.result.reason ?? "Queued for a launch guard."))
                     .font(.caption).foregroundStyle(DesignTokens.warning)
                 if entry.needsApproval {
-                    Button("Allow") { approve(entry.id) }.buttonStyle(SecondaryButtonStyle())
+                    EventButton(id: "LaunchRequestRows.allow", surface: "missions", "Allow") { approve(entry.id) }.buttonStyle(SecondaryButtonStyle())
                 }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8))
@@ -65,7 +65,7 @@ struct ExplicitLaunchApproval: View {
     @ObservedObject var service = SessionLauncherService.shared
     var body: some View {
         if let entry = service.entries.first(where: { $0.id == askID && $0.needsApproval }) {
-            Button("Allow session start") { Task { await service.approve(entry.id) } }
+            EventButton(id: "LaunchRequestRows.allow_session_start", surface: "missions", "Allow session start") { Task { await service.approve(entry.id) } }
                 .buttonStyle(SecondaryButtonStyle())
         }
     }

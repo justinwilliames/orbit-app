@@ -18,7 +18,7 @@ actor CrashCapture {
     private let fallbackCommit: String
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-         fallbackCommit: String = Bundle.main.object(forInfoDictionaryKey: "PulsarGitCommit") as? String ?? "unknown") {
+         fallbackCommit: String = LocalEvents.build) {
         source = home.appendingPathComponent("Library/Logs/DiagnosticReports")
         destination = home.appendingPathComponent(".claude/pulsar/crashes")
         self.fallbackCommit = fallbackCommit
@@ -92,6 +92,7 @@ actor CrashCapture {
                 var line = try encoder.encode(record); line.append(10)
                 try handle.write(contentsOf: line); try handle.close()
             } catch { try? handle.close(); throw error }
+            LocalEvents.shared.record("crash.import", surface: "app", props: ["signal": record.signal, "exception": record.exception, "stack": record.topPulsarFrame, "buildCommit": record.buildCommit])
             records.append(record); known.insert(record.file)
         }
         let hangs = (try? fm.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)) ?? []

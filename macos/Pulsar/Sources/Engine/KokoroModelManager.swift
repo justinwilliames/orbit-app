@@ -59,6 +59,7 @@ final class KokoroModelManager {
     // MARK: - Download
 
     func download(files: [String]? = nil) {
+        LocalEvents.shared.record("install.start", surface: "voice-model")
         guard task == nil else { return }
         phase = .downloading(fraction: 0)
         task = Task { [weak self] in
@@ -69,6 +70,7 @@ final class KokoroModelManager {
                 // Trust the same strict check the speak path uses, not "the
                 // transfer returned without throwing".
                 if KokoroVoiceClient.isInstalled() {
+                    LocalEvents.shared.record("install.result", surface: "voice-model", props: ["ok": true])
                     self.phase = .installed
                     KokoroVoiceClient.unload()
                     if let files, !self.pendingUpdates.isEmpty {
@@ -86,6 +88,7 @@ final class KokoroModelManager {
                 self.phase = KokoroVoiceClient.isInstalled() ? .installed : .notInstalled
             } catch {
                 self.task = nil
+                LocalEvents.shared.record("install.result", surface: "voice-model", props: ["ok": false])
                 self.phase = .failed(error.localizedDescription)
             }
         }

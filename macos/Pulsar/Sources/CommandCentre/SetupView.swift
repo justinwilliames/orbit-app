@@ -200,14 +200,14 @@ struct SetupView: View {
                     openSlack: { if let openSlack { openSlack() } else { panel = .slack } })
                 HStack {
                     ForEach(SetupStatus.Seat.allCases) { seat in
-                        Button("Replace \(seat.title)…") { seatToReplace = seat }
+                        EventButton(id: "SetupView.seattoreplace", surface: "setup", "Replace \(seat.title)…") { seatToReplace = seat }
                             .disabled(model.busy || SetupStatus.seatIDs(home: FileManager.default.homeDirectoryForCurrentUser)[seat.rawValue] == nil)
                     }
                 }
                 Text(model.busy ? "Wait for the current connection operation to finish." : "Replace is available after a workspace session has been created.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 if let seat = model.replacementSeat {
                     Text("Opens Claude once to create your \(seat.title) seat").font(.system(size: 11))
-                    Button("Connect \(seat.title)") {
+                    EventButton(id: "SetupView.press", surface: "setup", "Connect \(seat.title)") {
                         model.setUpWorkspace(sections: store.snapshot.sections.map(\.name), replacing: seat,
                             openOrchestrator: { if let openPulsarTeam { openPulsarTeam() } else { panel = .team } })
                     }.disabled(!model.status.claudeReady)
@@ -231,11 +231,11 @@ struct SetupView: View {
         .task { await model.recheck(slack: slack) }
         .alert("Replace \(seatToReplace?.title ?? "seat")?", isPresented: Binding(
             get: { seatToReplace != nil }, set: { if !$0 { seatToReplace = nil } }), presenting: seatToReplace) { seat in
-            Button("Replace", role: .destructive) {
+            EventButton(id: "SetupView.replace", surface: "setup", "Replace", role: .destructive) {
                 model.replaceSeat(seat)
                 seatToReplace = nil
             }
-            Button("Cancel", role: .cancel) { seatToReplace = nil }
+            EventButton(id: "SetupView.cancel", surface: "setup", "Cancel", role: .cancel) { seatToReplace = nil }
         } message: { _ in
             Text("The old session is kept, not deleted. Pulsar will retire its seat ID and offer to open Claude once to create only this seat.")
         }
@@ -262,12 +262,12 @@ struct SetupView: View {
         return StepCard(number: 1, title: "Voice model (Kokoro)", done: done, status: status) {
             switch phase {
             case .installed:
-                Button("Remove") { kokoro.delete() }.buttonStyle(GhostButtonStyle())
+                EventButton(id: "SetupView.remove", surface: "setup", "Remove") { kokoro.delete() }.buttonStyle(GhostButtonStyle())
             case .downloading(let f):
                 ProgressView(value: f).frame(width: DesignTokens.Layout.progress)
-                Button("Cancel") { kokoro.cancel() }.buttonStyle(GhostButtonStyle())
+                EventButton(id: "SetupView.cancel_2", surface: "setup", "Cancel") { kokoro.cancel() }.buttonStyle(GhostButtonStyle())
             default:
-                Button("Download") { kokoro.download() }.buttonStyle(PrimaryButtonStyle())
+                EventButton(id: "SetupView.download", surface: "setup", "Download") { kokoro.download() }.buttonStyle(PrimaryButtonStyle())
             }
         }
     }
@@ -279,7 +279,7 @@ struct SetupView: View {
                         status: done ? "Wired in: \(groups.joined(separator: ", "))\(model.pluginInstalled ? ", Pulsar: Chief of Staff" : "")."
                                      : "Choose what to add. You'll see every change before anything is written, and your settings are backed up first.") {
             if done {
-                Button("Uninstall") { model.uninstall() }.buttonStyle(GhostButtonStyle()).disabled(model.busy)
+                EventButton(id: "SetupView.uninstall", surface: "setup", "Uninstall") { model.uninstall() }.buttonStyle(GhostButtonStyle()).disabled(model.busy)
             }
         } extra: {
             VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
@@ -298,12 +298,12 @@ struct SetupView: View {
                     Text("Orchestrator plugin unavailable. Setup can continue without it. Use a build with a bundled plugin or configure an accessible commandCentrePluginSource to add it later.")
                         .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("Check again") { model.checkPluginSource() }
+                    EventButton(id: "SetupView.check_again", surface: "setup", "Check again") { model.checkPluginSource() }
                         .buttonStyle(GhostButtonStyle()).disabled(model.checkingPluginSource)
                 }
                 HStack(spacing: DesignTokens.Space.sm) {
-                    Button("Preview changes") { model.makePreview() }.buttonStyle(SecondaryButtonStyle()).disabled(!model.claudeCodeReady)
-                    Button(done ? "Reconnect" : "Connect") { model.install() }
+                    EventButton(id: "SetupView.preview_changes", surface: "setup", "Preview changes") { model.makePreview() }.buttonStyle(SecondaryButtonStyle()).disabled(!model.claudeCodeReady)
+                    EventButton(id: "SetupView.model_install", surface: "setup", done ? "Reconnect" : "Connect") { model.install() }
                         .buttonStyle(PrimaryButtonStyle()).disabled(model.busy || !model.claudeCodeReady)
                     if model.busy { ProgressView().controlSize(.small) }
                 }
@@ -406,7 +406,7 @@ struct SetupWebPanelSheet: View {
     let back: () -> Void
     var body: some View {
         VStack {
-            Button("Back to setup", action: back).buttonStyle(GhostButtonStyle())
+            EventButton(id: "SetupView.back_to_setup", surface: "setup", "Back to setup", action: back).buttonStyle(GhostButtonStyle())
             if selected == .team { ChiefOfStaffPanel(model: .shared) }
             else { SlackPanel(model: slack) }
         }

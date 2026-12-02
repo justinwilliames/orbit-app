@@ -78,7 +78,7 @@ final class ModuleLayoutStore: ObservableObject {
     @Published private(set) var layout: ModuleLayout
     @Published private(set) var savedPresets: [String: ModuleLayout]
     @Published private(set) var expanded: ModuleID?
-    @Published var focused: ModuleID = .missions
+    @Published var focused: ModuleID = .missions { didSet { ExceptionCapture.shared.updateContext() } }
     private let defaults: UserDefaults
     private(set) var selectedPreset: ModulePreset?
     private var presetWidths: [String: [Double]] = [:]
@@ -109,7 +109,19 @@ final class ModuleLayoutStore: ObservableObject {
         if let data = try? JSONEncoder().encode(layout) { defaults.set(data, forKey: Self.storageKey) }
     }
     private func update(_ body: (inout ModuleLayout) -> Void, persist: Bool = true) {
+        let before = layout
         body(&layout)
+        for id in ModuleID.allCases {
+            let wasOpen = !before.hidden.contains(id) && !before.collapsed.contains(id)
+            let isOpen = !layout.hidden.contains(id) && !layout.collapsed.contains(id)
+            if wasOpen != isOpen {
+                LocalEvents.shared.record(isOpen ? "module.open" : "module.close", surface: id.rawValue, target: id.rawValue)
+                if isOpen && id == .map { LocalEvents.shared.record("map.open", surface: "map") }
+            }
+            if before.location(id)?.column != layout.location(id)?.column || before.location(id)?.index != layout.location(id)?.index {
+                LocalEvents.shared.record("module.move", surface: id.rawValue, target: id.rawValue, props: ["column": layout.location(id)?.column ?? -1, "index": layout.location(id)?.index ?? -1])
+            }
+        }
         if persist { self.persist() }
         changed?()
     }

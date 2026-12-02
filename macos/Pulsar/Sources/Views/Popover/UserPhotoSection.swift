@@ -16,9 +16,9 @@ struct UserPhotoSection: View {
                 UserAvatar(size: 56)
                 VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     HStack {
-                        Button("Choose image…", action: chooseImage)
+                        EventButton(id: "UserPhotoSection.choose_image", surface: "settings", "Choose image…", action: chooseImage)
                             .buttonStyle(SecondaryButtonStyle())
-                        Button("Remove") { perform { try photo.remove() } }
+                        EventButton(id: "UserPhotoSection.remove", surface: "settings", "Remove") { perform { try photo.remove() } }
                             .buttonStyle(GhostButtonStyle())
                             .disabled(photo.image == nil)
                     }
@@ -27,7 +27,7 @@ struct UserPhotoSection: View {
                 }
             }
             if let accountPicture {
-                Button("Use my macOS account picture") {
+                EventButton(id: "UserPhotoSection.use_my_macos_account_picture", surface: "settings", "Use my macOS account picture") {
                     perform { try photo.setPhoto(data: accountPicture) }
                 }
                 .buttonStyle(SecondaryButtonStyle())

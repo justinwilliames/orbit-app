@@ -447,10 +447,12 @@ final class ModuleFrameView: NSView {
     let content: NSView
     let header: ModuleHeaderView
     let visibility: ModuleVisibility
+    private let eventID: ModuleID
     private var windowShown = true
     private let windowVisibility = FlowWindowVisibility.Probe(changed: { _ in })
     override var isFlipped: Bool { true }
     init(id: ModuleID, visibility: ModuleVisibility, content: NSView, store: ModuleLayoutStore) {
+        self.eventID = id
         self.visibility = visibility; self.content = content
         header = ModuleHeaderView(id: id, store: store)
         super.init(frame: .zero)
@@ -483,6 +485,7 @@ final class ModuleFrameView: NSView {
     /// and subscriptions. Incoming models stay current and render when shown again.
     private func updateContentHidden() {
         let hidden = !visibility.visible || !windowShown
+        EventPresentation.shared.set(eventID.rawValue, visible: !hidden && window?.isVisible == true)
         visibility.setPresentationVisible(!hidden)
         if content.isHidden != hidden { content.isHidden = hidden }
     }
@@ -521,6 +524,7 @@ final class ModuleHeaderView: NSView, NSDraggingSource {
         addSubview(handle); addSubview(titleLabel)
         for (symbol, label, action) in [("arrow.up.left.and.arrow.down.right", "Expand", #selector(expand)), ("chevron.down", "Shrink to header", #selector(collapse)), ("xmark", "Hide", #selector(hideModule))] {
             let button = ModuleIconButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
+            button.identifier = NSUserInterfaceItemIdentifier(id.rawValue)
             button.isBordered = false; button.toolTip = label + " " + id.title
             button.setAccessibilityLabel(label + " " + id.title)
             controls.append(button); addSubview(button)

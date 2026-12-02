@@ -65,6 +65,15 @@ def read(path, default=None, limit=None):
 
 
 def audit(event, outcome=None):
+    try:
+        import runpy
+        runpy.run_path(str(Path(os.environ['PULSAR_SCRIPT_DIR']) / 'pulsar-events.py'))['record_event'](
+            'spawn.' + event, 'launcher', request_id,
+            {'status': (outcome or {}).get('status', 'requested'),
+             'session_id': (outcome or {}).get('sessionId', ''),
+             'route': (outcome or {}).get('route', '')}, home=home)
+    except (OSError, KeyError):
+        pass
     entry = dict(event=event, id=request_id, who=args.parent, title=name,
                  mission=mission, parent=args.parent, time=stamp(),
                  briefHash=hashlib.sha256(brief.encode()).hexdigest(), briefPreview=brief[:200])

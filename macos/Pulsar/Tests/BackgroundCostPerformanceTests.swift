@@ -67,7 +67,24 @@ final class BackgroundCostPerformanceTests: XCTestCase {
         let published = await engine.publishedSnapshot()
         _ = await reader.read(live: published)
         _ = map.build(live: published)
-        try await SafeSleep.sleep(.seconds(1))
+        // File watchers can coalesce directory-creation notifications after start()
+        // returns. A fixed sleep measured the tail of a cold full reconciliation
+        // as steady-state CPU and could delay the first append. Await that work
+        // and a quiet interval before starting the unchanged CPU/latency budgets.
+        let settlingStarted = Date(), settlingDeadline = Date().addingTimeInterval(15)
+        await engine.refreshAndWait()
+        var lastRefresh = await engine.refreshCount, quietSince = Date()
+        while Date() < settlingDeadline && Date().timeIntervalSince(quietSince) < 1 {
+            try await SafeSleep.sleep(.milliseconds(200))
+            let count = await engine.refreshCount
+            if count != lastRefresh {
+                await engine.refreshAndWait()
+                lastRefresh = await engine.refreshCount; quietSince = Date()
+            }
+        }
+        XCTAssertLessThan(Date(), settlingDeadline, "Cold fixture indexing must settle before measurement")
+        await engine.refreshAndWait()
+        print("PULSAR_BACKGROUND warmup_s=\(Date().timeIntervalSince(settlingStarted)) refreshes=\(lastRefresh)")
         func cpu() -> Double {
             var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
             return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
@@ -121,5 +138,22 @@ final class BackgroundCostPerformanceTests: XCTestCase {
             XCTAssertLessThan(used / wall, 0.25, "Background work regressed toward a saturated core")
         }
         await engine.stop()
+    }
+    func testLoggingProducerPerformanceBudget() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pulsar-events-perf-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let events = LocalEvents(directory: directory, mirror: false)
+        var times: [Double] = []
+        for i in 0..<4096 {
+            let start = ProcessInfo.processInfo.systemUptime
+            events.record("action", surface: "fixture", props: ["action_id": "fixture.press", "count": i])
+            times.append(ProcessInfo.processInfo.systemUptime - start)
+            if i % 128 == 127 { events.flush() }
+        }
+        events.flush(); times.sort()
+        let mean = times.reduce(0, +) / Double(times.count), p95 = times[times.count * 95 / 100]
+        print("PULSAR_EVENTS mean_us=\(mean * 1e6) p95_us=\(p95 * 1e6) budget_mean_us=100 budget_p95_us=1000")
+        XCTAssertLessThan(mean, 0.0001); XCTAssertLessThan(p95, 0.001)
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("events.jsonl")).split(separator: 10).count, 4096)
     }
 }

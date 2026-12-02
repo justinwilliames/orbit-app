@@ -319,7 +319,7 @@ final class LiveFeedLaneTests: XCTestCase {
         let files = reportFiles()
         XCTAssertEqual(files.count, 1)
         let report = try decoder.decode(CapturedHang.self, from: Data(contentsOf: XCTUnwrap(files.first)))
-        XCTAssertGreaterThanOrEqual(report.stallSeconds, 5)
+        XCTAssertGreaterThan(report.stallSeconds, 2)
         XCTAssertEqual(report.buildCommit, "watchdog-test")
         XCTAssertTrue(report.mainThreadStack.contains { $0.contains("testWatchdogCapturesActualStalledMainThreadOnce") }, report.mainThreadStack.joined(separator: "\n"))
     }

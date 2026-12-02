@@ -34,7 +34,7 @@ struct AboutView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(DesignTokens.textSecondary)
 
-                Link(destination: repositoryURL) {
+                EventLink(id: "AboutView.link1", surface: "AboutView", destination: repositoryURL) {
                     Label("GitHub repository", systemImage: "link")
                         .frame(maxWidth: .infinity)
                 }
@@ -44,7 +44,7 @@ struct AboutView: View {
                     orbitLogoImage
                         .frame(width: 14, height: 14)
                         .foregroundStyle(DesignTokens.textSecondary)
-                    Link("yourorbit.team", destination: orbitURL)
+                    EventLink(id: "AboutView.link2", surface: "AboutView", "yourorbit.team", destination: orbitURL)
                         .font(.callout)
                 }
 
@@ -52,7 +52,7 @@ struct AboutView: View {
                     Text("Forked from")
                         .font(.caption)
                         .foregroundStyle(DesignTokens.textSecondary)
-                    Link("speak", destination: upstreamURL)
+                    EventLink(id: "AboutView.link3", surface: "AboutView", "speak", destination: upstreamURL)
                         .font(.caption)
                 }
             }

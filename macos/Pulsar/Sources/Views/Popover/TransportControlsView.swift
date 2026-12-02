@@ -77,7 +77,7 @@ struct TransportControlsView: View {
             }
 
             HStack(spacing: 24) {
-                Button {
+                EventButton(id: "TransportControlsView.press", surface: "TransportControlsView") {
                     Task {
                         if viewModel.playback.globalPaused {
                             await viewModel.resume()
@@ -93,7 +93,7 @@ struct TransportControlsView: View {
                 .background(DesignTokens.raised, in: Circle())
                 .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4)
 
-                Button {
+                EventButton(id: "TransportControlsView.press_2", surface: "TransportControlsView") {
                     Task { await viewModel.skip() }
                 } label: {
                     Image(systemName: "forward.fill")

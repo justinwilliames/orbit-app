@@ -62,6 +62,8 @@ struct CodexIntegrationInstaller {
 
     @discardableResult
     func install() throws -> InstallResult {
+        var eventOK = false
+        defer { LocalEvents.shared.record("install.result", surface: "codex", props: ["ok": eventOK]) }
         guard let payloadDirectory,
               FileManager.default.fileExists(atPath: payloadDirectory.path) else {
             throw InstallError.bundlePayloadMissing(
@@ -96,6 +98,7 @@ struct CodexIntegrationInstaller {
             "plugin", "add", Self.pluginSelector, "--json",
         ])
 
+        eventOK = true
         return InstallResult(pluginPath: installedPayloadDirectory.path,
                              codexExecutable: codex.path)
     }

@@ -73,7 +73,7 @@ struct AnswerInboxView: View {
             }
             if let message = inbox.unavailableMessage {
                 Text(UserFacingText.line(message)).font(.callout).foregroundStyle(DesignTokens.textSecondary)
-                Button(connection.checking ? "Checking…" : "Check again") { Task { await connection.check() } }
+                EventButton(id: "AnswerInboxView.task", surface: "missions", connection.checking ? "Checking…" : "Check again") { Task { await connection.check() } }
                     .disabled(connection.checking)
             } else if let freshness = inbox.freshness {
                 Label(freshness, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(DesignTokens.warning)
@@ -81,7 +81,7 @@ struct AnswerInboxView: View {
                     .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }
             if !connection.connected && !inbox.unavailable {
-                Button(connection.checking ? "Checking…" : "Check again") { Task { await connection.check() } }
+                EventButton(id: "AnswerInboxView.task_2", surface: "missions", connection.checking ? "Checking…" : "Check again") { Task { await connection.check() } }
                     .buttonStyle(GhostButtonStyle()).disabled(connection.checking)
             }
             if !connection.connected && !inbox.unavailable && !compact {
@@ -178,17 +178,17 @@ struct AnswerInboxView: View {
                 AccountNameTag(name: sessions.snapshot.accountName(local: ask.target.session_local_id, cli: ask.target.cli_session_id))
                 Spacer()
                 Text(ask.age(now: now)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
-                Button { fullPanel = ask } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
+                EventButton(id: "AnswerInboxView.fullpanel", surface: "missions") { fullPanel = ask } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
                     .buttonStyle(GhostButtonStyle()).help("Open full answer panel")
             }
-            Button { select(ask) } label: {
+            EventButton(id: "AnswerInboxView.select", surface: "missions") { select(ask) } label: {
                 Text(UserFacingText.line(ask.question)).font(.headline).lineLimit(nil).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(GhostButtonStyle())
             if snapshot.requiresReview(ask) {
                 HStack {
                     WaitingOnYou()
                     Spacer()
-                    if expanded != ask.id { Button("Review") { select(ask) }.accessibilityLabel("Review " + UserFacingText.line(ask.question)) }
+                    if expanded != ask.id { EventButton(id: "AnswerInboxView.review", surface: "missions", "Review") { select(ask) }.accessibilityLabel("Review " + UserFacingText.line(ask.question)) }
                 }
             }
             else if !snapshot.isUser(ask.waiting_on) { Text("Waiting on " + UserFacingText.line(ask.waiting_on, fallback: "someone else")).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
@@ -204,7 +204,7 @@ struct AnswerInboxView: View {
             if let limitation = deliveryNotice(ask),
                snapshot.outcome(for: ask) != .done && snapshot.outcome(for: ask) != .delivered {
                 Text(UserFacingText.line(limitation)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
-                Button("Copy answer") {
+                EventButton(id: "AnswerInboxView.copy_answer", surface: "missions", "Copy answer") {
                     let answer = snapshot.answer(for: ask)
                     let text = answer.map { InboxOutbox.userTurn($0, owner: inbox.ownerName) }
                         ?? (inbox.ownerName + " (via Pulsar Missions): " + draft)
@@ -214,7 +214,7 @@ struct AnswerInboxView: View {
             if snapshot.outcome(for: ask) == .sent, let answer = snapshot.answer(for: ask),
                InboxOutbox.canResume(ask, sessions: sessions.snapshot.sessions) || native.ownsMissionTarget(ask.target)
                 || MissionDelivery.target(ask, sessions: sessions.snapshot.sessions).flatMap(MissionDelivery.remoteURL) != nil {
-                Button(MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions)) {
+                EventButton(id: "AnswerInboxView.press", surface: "missions", MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions)) {
                     Task { _ = await inbox.send(ask, kind: answer.kind, answer: answer.answer, editedText: answer.edited_text, shownHash: answer.preview_sha256) }
                 }.buttonStyle(PrimaryButtonStyle()).disabled(inbox.busy.contains(ask.id))
             }
@@ -229,26 +229,26 @@ struct AnswerInboxView: View {
                         VStack(alignment: .leading) { optionButtons(ask, locked: locked) }
                     }
                 } else if [.reply, .permission, .signin, .tap].contains(ask.kind) {
-                    Button("Reply") { select(ask); begin(.reply) }.disabled(locked)
+                    EventButton(id: "AnswerInboxView.reply", surface: "missions", "Reply") { select(ask); begin(.reply) }.disabled(locked)
                 } else if ask.kind == .approve_outward {
-                    Button { select(ask); previewExpanded = true; mode = .confirm } label: {
+                    EventButton(id: "AnswerInboxView.select_2", surface: "missions") { select(ask); previewExpanded = true; mode = .confirm } label: {
                         Text("Review: " + UserFacingText.line(ask.action?.label ?? "Missing action target")).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                     }.buttonStyle(InboxActionButtonStyle()).disabled(locked)
                 }
                 if !ask.options.isEmpty && (ask.kind == .decision || ask.kind == .approve_outward), mode == .read {
-                    Button { sendOption(ask) } label: { Label(MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions), systemImage: "paperplane.fill") }
+                    EventButton(id: "AnswerInboxView.sendoption", surface: "missions") { sendOption(ask) } label: { Label(MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions), systemImage: "paperplane.fill") }
                         .buttonStyle(PrimaryButtonStyle()).disabled(locked || draft.isEmpty)
                         .accessibilityIdentifier("mission-send-answer")
                 }
                 HStack {
                     replyAndEdit(ask, locked: locked)
-                    Button("Ask Orchestrator") { inbox.open(ask) }
+                    EventButton(id: "AnswerInboxView.ask_orchestrator", surface: "missions", "Ask Orchestrator") { inbox.open(ask) }
                     if snapshot.requiresReview(ask) {
-                        Button("Snooze") { select(ask); snooze() }.disabled(!connection.connected)
+                        EventButton(id: "AnswerInboxView.snooze", surface: "missions", "Snooze") { select(ask); snooze() }.disabled(!connection.connected)
                     }
                     if developerActions, let id = ask.target.session_local_id {
                         Menu {
-                            Button("Open session (developer)") { SessionLink.openInClaudeApp(id) }
+                            EventButton(id: "AnswerInboxView.open_session_developer", surface: "missions", "Open session (developer)") { SessionLink.openInClaudeApp(id) }
                         } label: { Text("Developer").font(.caption) }
                             .menuStyle(.borderlessButton).fixedSize()
                     }
@@ -262,20 +262,20 @@ struct AnswerInboxView: View {
                             Text(UserFacingText.line(text)).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
                         }
-                        if let link = preview.url, let url = MissionPreview.url(link) { Link("Open preview", destination: url) }
+                        if let link = preview.url, let url = MissionPreview.url(link) { EventLink(id: "AnswerInboxView.link1", surface: "AnswerInboxView", "Open preview", destination: url) }
                     }
                 }
                 if mode == .reply || mode == .edit {
                     Text(mode == .edit ? "Edit draft — saving requests a new version; it does not approve." : "Reply to the owning session")
                         .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                     TextEditor(text: $draft).frame(minHeight: 90).focused($editorFocused).accessibilityLabel(mode == .edit ? "Edit preview" : "Reply text")
-                    Button(mode == .edit ? "Save edit" : MissionDelivery.limitation(ask, sessions: sessions.snapshot.sessions) == nil ? "Send reply" : "Save reply") { primary() }.disabled(locked || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    EventButton(id: "AnswerInboxView.primary", surface: "missions", mode == .edit ? "Save edit" : MissionDelivery.limitation(ask, sessions: sessions.snapshot.sessions) == nil ? "Send reply" : "Save reply") { primary() }.disabled(locked || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else if mode == .confirm, let preview = ask.preview, let action = ask.action {
                     Text("Confirm this exact preview and target?").font(.subheadline.bold())
-                    Button { send(ask, kind: .approve, answer: action.label, hash: preview.sha256) } label: {
+                    EventButton(id: "AnswerInboxView.send", surface: "missions") { send(ask, kind: .approve, answer: action.label, hash: preview.sha256) } label: {
                         Text("Confirm " + UserFacingText.line(action.label)).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                     }.buttonStyle(InboxActionButtonStyle()).disabled(locked).accessibilityIdentifier("mission-confirm-answer")
-                    Button("Cancel") { mode = .read }
+                    EventButton(id: "AnswerInboxView.cancel", surface: "missions", "Cancel") { mode = .read }
                 }
             }
             if let reason, snapshot.requiresReview(ask) { Text(UserFacingText.line(reason)).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
@@ -287,6 +287,7 @@ struct AnswerInboxView: View {
         .overlay(alignment: .leading) {
             if selected == ask.id { Capsule().fill(DesignTokens.accent).frame(width: 3).padding(.vertical, 10) }
         }
+        .eventTarget(ask.id)
         .id(ask.id)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(UserFacingText.line(ask.mission + ": " + ask.question))
@@ -301,13 +302,13 @@ struct AnswerInboxView: View {
     }
     @ViewBuilder private func replyAndEdit(_ ask: InboxAsk, locked: Bool) -> some View {
         if ask.kind != .info {
-            if ask.kind != .reply { Button("Reply") { select(ask); begin(.reply) }.disabled(locked) }
-            Button("Edit") { select(ask); begin(.edit) }.disabled(locked || ask.preview?.text == nil)
+            if ask.kind != .reply { EventButton(id: "AnswerInboxView.reply_2", surface: "missions", "Reply") { select(ask); begin(.reply) }.disabled(locked) }
+            EventButton(id: "AnswerInboxView.edit", surface: "missions", "Edit") { select(ask); begin(.edit) }.disabled(locked || ask.preview?.text == nil)
         }
     }
     @ViewBuilder private func optionButtons(_ ask: InboxAsk, locked: Bool) -> some View {
         ForEach(Array(ask.options.enumerated()), id: \.offset) { _, option in
-            Button { select(ask); draft = option } label: {
+            EventButton(id: "AnswerInboxView.select_3", surface: "missions") { select(ask); draft = option } label: {
                 Label(UserFacingText.line(option, fallback: "Ask Orchestrator about this choice"), systemImage: selected == ask.id && draft == option ? "largecircle.fill.circle" : "circle")
             }
             .buttonStyle(SecondaryButtonStyle(selected: selected == ask.id && draft == option))
@@ -388,7 +389,7 @@ struct FullAnswerPanel: View {
     var close: () -> Void = {}
     var body: some View {
         VStack(alignment: .leading) {
-            HStack { Text("Full answer panel").font(.title2); Spacer(); Button("Close", action: close) }
+            HStack { Text("Full answer panel").font(.title2); Spacer(); EventButton(id: "AnswerInboxView.close", surface: "missions", "Close", action: close) }
             Text(UserFacingText.line(ask.mission)).font(.headline)
             AnswerInboxView(inbox: inbox, initialAskID: ask.id).frame(minWidth: 520, minHeight: 520)
         }.padding()

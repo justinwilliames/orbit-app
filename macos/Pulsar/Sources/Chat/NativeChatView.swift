@@ -25,12 +25,12 @@ struct NativeChatView: View {
                         Text(UserFacingText.line(model.remoteControlStatus)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     }
                     Spacer()
-                    Button("Actions ⌘K") { actions.toggle() }.keyboardShortcut("k", modifiers: .command)
+                    EventButton(id: "NativeChatView.actions_k", surface: "chat", "Actions ⌘K") { actions.toggle() }.keyboardShortcut("k", modifiers: .command)
                 }.padding(12)
                 if actions {
                     HStack {
-                        Button("New conversation") { model.newConversation(); actions = false }
-                        Button("Interrupt") { model.interrupt(); actions = false }.disabled(!model.busy)
+                        EventButton(id: "NativeChatView.new_conversation", surface: "chat", "New conversation") { model.newConversation(); actions = false }
+                        EventButton(id: "NativeChatView.interrupt", surface: "chat", "Interrupt") { model.interrupt(); actions = false }.disabled(!model.busy)
                         Spacer()
                     }.padding(.horizontal, 12).padding(.bottom, 8)
                 }
@@ -61,10 +61,10 @@ struct NativeChatView: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
                         .accessibilityLabel("Message Orchestrator")
                     VStack(spacing: 8) {
-                        Button(model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
+                        EventButton(id: "NativeChatView.model_senddraft", surface: "chat", model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
                             .buttonStyle(PrimaryButtonStyle())
                             .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Interrupt", action: model.interrupt).disabled(!model.busy)
+                        EventButton(id: "NativeChatView.interrupt_2", surface: "chat", "Interrupt", action: model.interrupt).disabled(!model.busy)
                     }
                     }
                     HStack {
@@ -72,7 +72,7 @@ struct NativeChatView: View {
                             .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                         if model.waitingForUsageReset {
-                            Button("Use overflow", action: model.useOverflow).disabled(model.busy)
+                            EventButton(id: "NativeChatView.use_overflow", surface: "chat", "Use overflow", action: model.useOverflow).disabled(model.busy)
                         }
                     }
                 }.padding(12)
@@ -111,7 +111,7 @@ struct NativeChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .tool:
             VStack(alignment: .leading, spacing: 6) {
-                Button { toggle(entry.id) } label: {
+                EventButton(id: "NativeChatView.toggle", surface: "chat") { toggle(entry.id) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: expanded.contains(entry.id) ? "chevron.down" : "chevron.right")
                         Text(UserFacingText.line(entry.text, fallback: "Working on your request")).lineLimit(1)
@@ -380,7 +380,7 @@ struct ChatLinkSheet: View {
                 Text(link.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 Spacer()
                 Text(link.url.host ?? "").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
-                Button("Close", action: close).keyboardShortcut(.cancelAction)
+                EventButton(id: "NativeChatView.close", surface: "chat", "Close", action: close).keyboardShortcut(.cancelAction)
             }.padding(14)
             Divider()
             ChatArtifactPane(url: link.url, makeWebView: makeWebView, didLoadTitle: didLoadTitle)
@@ -459,10 +459,10 @@ struct ChatArtifactPane: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { publishTitle(webView) }
 
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-            WebDownloads.shared.accept(download)
+            WebDownloads.shared.accept(download, panel: "chat")
         }
         func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-            WebDownloads.shared.accept(download)
+            WebDownloads.shared.accept(download, panel: "chat")
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,

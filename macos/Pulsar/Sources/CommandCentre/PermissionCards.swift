@@ -12,8 +12,8 @@ struct PermissionCard: View {
             Text(prompt.state == "timeout" ? "Permission expired" : "Permission requested").font(.caption)
             if prompt.hosted && prompt.state == "waiting" {
                 HStack {
-                    Button("Allow once") { center.userClicked(prompt.id, choice: .once) }.disabled(prompt.canAllowOnce == false)
-                    Button("Deny", role: .destructive) { center.userClicked(prompt.id, choice: .deny) }
+                    EventButton(id: "PermissionCards.allow_once", surface: "PermissionCards", "Allow once") { center.userClicked(prompt.id, choice: .once) }.disabled(prompt.canAllowOnce == false)
+                    EventButton(id: "PermissionCards.deny", surface: "PermissionCards", "Deny", role: .destructive) { center.userClicked(prompt.id, choice: .deny) }
                 }
             }
         }.accessibilityIdentifier("permission-" + prompt.id)

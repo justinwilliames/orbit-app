@@ -178,7 +178,7 @@ struct CommandCentreListControl: View {
     let expanded: Bool
     var action: () -> Void
     var body: some View {
-        Button(expanded ? "Hide list" : "List", action: action)
+        EventButton(id: "CommandCentreConstellation.action", surface: "CommandCentreConstellation", expanded ? "Hide list" : "List", action: action)
             .buttonStyle(SecondaryButtonStyle(selected: expanded))
             .fixedSize()
             .frame(width: expanded ? 104 : 76, height: 32)

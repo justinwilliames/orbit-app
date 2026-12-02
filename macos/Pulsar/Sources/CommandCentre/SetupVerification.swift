@@ -61,7 +61,7 @@ struct SetupVerificationView: View {
             HStack {
                 Text(SetupVerification.count(rows, at: Date())).font(.headline)
                 Spacer()
-                Button(checking ? "Checking…" : "Re-check") { Task { await check() } }.disabled(checking).buttonStyle(SecondaryButtonStyle())
+                EventButton(id: "SetupVerification.task", surface: "setup", checking ? "Checking…" : "Re-check") { Task { await check() } }.disabled(checking).buttonStyle(SecondaryButtonStyle())
             }
             ForEach(SetupVerification.ordered(rows, at: Date())) { row in
                 let done = row.isDone(at: Date()), stale = row.isStale(at: Date())
@@ -73,7 +73,7 @@ struct SetupVerificationView: View {
                         Spacer()
                         Text(row.label(at: Date())).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                         if done || stale {
-                            Button(details.contains(row.id) ? "Hide details" : "Details") {
+                            EventButton(id: "SetupVerification.press", surface: "setup", details.contains(row.id) ? "Hide details" : "Details") {
                                 if !details.insert(row.id).inserted { details.remove(row.id) }
                             }.buttonStyle(GhostButtonStyle())
                         }
@@ -91,7 +91,7 @@ struct SetupVerificationView: View {
         switch id {
         case .claude: ClaudeConnectionView()
         case .spawn:
-            Button("Repair session launcher") {
+            EventButton(id: "SetupVerification.repair_session_launcher", surface: "setup", "Repair session launcher") {
                 Task {
                     do { try ClaudeIntegrationInstaller().install(); await check() }
                     catch { actionError = error.localizedDescription }
@@ -99,15 +99,15 @@ struct SetupVerificationView: View {
             }
                 .disabled(setup.busy).buttonStyle(PrimaryButtonStyle())
         case .hooks, .skills:
-            Button("Review installation") { setup.makePreview(); details.insert(id) }.buttonStyle(SecondaryButtonStyle())
+            EventButton(id: "SetupVerification.review_installation", surface: "setup", "Review installation") { setup.makePreview(); details.insert(id) }.buttonStyle(SecondaryButtonStyle())
             if let preview = setup.preview {
                 ForEach(Array(preview.enumerated()), id: \.offset) { _, change in Text(change.text).font(.caption) }
-                Button("Install integration") { setup.install() }.disabled(setup.busy).buttonStyle(PrimaryButtonStyle())
+                EventButton(id: "SetupVerification.install_integration", surface: "setup", "Install integration") { setup.install() }.disabled(setup.busy).buttonStyle(PrimaryButtonStyle())
             }
         case .voice:
-            Button("Download voice model") { KokoroModelManager.shared.download() }.disabled(KokoroModelManager.shared.isBusy).buttonStyle(SecondaryButtonStyle())
+            EventButton(id: "SetupVerification.download_voice_model", surface: "setup", "Download voice model") { KokoroModelManager.shared.download() }.disabled(KokoroModelManager.shared.isBusy).buttonStyle(SecondaryButtonStyle())
         case .codex:
-            Button("Install Codex integration") {
+            EventButton(id: "SetupVerification.install_codex_integration", surface: "setup", "Install Codex integration") {
                 Task {
                     let result = await Task.detached { Result { try CodexIntegrationInstaller().install() } }.value
                     if case .failure(let error) = result { actionError = error.localizedDescription }
@@ -116,11 +116,11 @@ struct SetupVerificationView: View {
             }.buttonStyle(SecondaryButtonStyle())
         case .seats: Text("Use the workspace controls below to create or replace a seat.").font(.caption)
         case .notifications:
-            Button("Open notification settings") { openSystem("x-apple.systempreferences:com.apple.Notifications-Settings.extension") }.buttonStyle(SecondaryButtonStyle())
+            EventButton(id: "SetupVerification.open_notification_settings", surface: "setup", "Open notification settings") { openSystem("x-apple.systempreferences:com.apple.Notifications-Settings.extension") }.buttonStyle(SecondaryButtonStyle())
         case .microphone:
-            Button("Open microphone settings") { openSystem("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") }.buttonStyle(SecondaryButtonStyle())
-        case .team: Button("Open sign-in", action: openTeam).buttonStyle(SecondaryButtonStyle())
-        case .slack: Button("Open workspace", action: openSlack).buttonStyle(SecondaryButtonStyle())
+            EventButton(id: "SetupVerification.open_microphone_settings", surface: "setup", "Open microphone settings") { openSystem("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") }.buttonStyle(SecondaryButtonStyle())
+        case .team: EventButton(id: "SetupVerification.open_sign_in", surface: "setup", "Open sign-in", action: openTeam).buttonStyle(SecondaryButtonStyle())
+        case .slack: EventButton(id: "SetupVerification.open_workspace", surface: "setup", "Open workspace", action: openSlack).buttonStyle(SecondaryButtonStyle())
         case .daemon: Text("Keep Pulsar running and use Re-check to test the local service again.").font(.caption)
         }
     }

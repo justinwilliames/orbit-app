@@ -161,10 +161,10 @@ final class ChatArtifactPreviews: NSObject, ObservableObject, WKNavigationDelega
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if webView === web { finish(image: nil, title: nil) } }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        WebDownloads.shared.accept(download)
+        WebDownloads.shared.accept(download, panel: "chat-artifact")
     }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        WebDownloads.shared.accept(download)
+        WebDownloads.shared.accept(download, panel: "chat-artifact")
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
@@ -202,7 +202,7 @@ struct ChatArtifactCard: View {
     private var preview: ChatArtifactPreviews.Preview? { entry.url.flatMap { previews.previews[$0] } }
     private var title: String { entry.artifactTitleProvided || entry.text != "Artifact" ? entry.text : preview?.title ?? entry.text }
     var body: some View {
-        Button(action: open) {
+        EventButton(id: "ChatArtifact.open", surface: "chat", action: open) {
             HStack(spacing: 14) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8).fill(DesignTokens.fill)

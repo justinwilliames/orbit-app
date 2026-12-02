@@ -17,3 +17,7 @@ enum DaemonAuth {
 enum VoiceEngine {
     static func voice(forAgent category: String?) -> String { "harness" }
 }
+
+final class EventPresentation { static let shared = EventPresentation(); var speechSurface: String { "audio-only" } }
+
+enum PulsarBuild { static let commit = "harness" }

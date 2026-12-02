@@ -42,7 +42,7 @@ struct ProviderSettingsView: View {
             Text("Read-only model discovery weekly and at startup when overdue. Changes appear in Missions for review.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Stepper("Trial promotion: \(trialGoodOutcomes) verified good outcomes", value: $trialGoodOutcomes, in: 1...100)
-            Button(watch.checking ? "Checking models…" : "Review models and outcomes") { Task { await watch.check(force: true) } }
+            EventButton(id: "ProviderSettingsView.task", surface: "settings", watch.checking ? "Checking models…" : "Review models and outcomes") { Task { await watch.check(force: true) } }
                 .disabled(watch.checking)
             if let error = watch.error { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.danger) }
             Text("Fit first. Usage only breaks equal-fit ties. Claude is the only required provider.")
@@ -58,16 +58,16 @@ struct ProviderSettingsView: View {
                     }
                     Spacer()
                     if provider.connectCommand != nil {
-                        Button(provider.id.isLocal ? "Connect local tool" : "Connect \(name(provider.id))") { store.connect(provider) }
+                        EventButton(id: "ProviderSettingsView.store_connect", surface: "settings", provider.id.isLocal ? "Connect local tool" : "Connect \(name(provider.id))") { store.connect(provider) }
                     } else if provider.id == .codex {
-                        Link("Install Codex", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
+                        EventLink(id: "ProviderSettingsView.link1", surface: "ProviderSettingsView", "Install Codex", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
                     }
                 }
             }
             Text("API overflow uses each tool’s existing configuration. Pulsar never reads or stores credentials.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             if let error = store.error { Text(UserFacingText.line(error)).font(.caption) }
-            Button(store.checking ? "Checking providers…" : "Check providers") {
+            EventButton(id: "ProviderSettingsView.press", surface: "settings", store.checking ? "Checking providers…" : "Check providers") {
                 Task { await connection.check(); await store.refresh(claude: connection.status) }
             }.disabled(store.checking)
         }

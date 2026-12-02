@@ -6,7 +6,10 @@ enum LiveMapGraph {
     static let centreID = "pulsar-orchestrator"
     static func rows(flow: RoutingFlowSnapshot, live: LiveSessionsSnapshot, missions: MissionBoard,
                      waiting: Set<String> = [], at now: Date = Date()) -> [LiveSession] {
-        guard live.readerError == nil else { return [] }
+        guard live.readerError == nil else {
+            LocalEvents.shared.record("map.filter", surface: "map", props: ["counts": ["reader_error": live.sessions.count], "included": 0, "excluded": live.sessions.count])
+            return []
+        }
         let seats = Set([flow.seat?.id, flow.team?.id].compactMap { $0 })
         let all = Dictionary(live.sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         func working(_ row: LiveSession) -> Bool {
@@ -23,10 +26,23 @@ enum LiveMapGraph {
             }
             return false
         }
+        var counts: [String: Int] = [:]
         var rows = all.filter { id, row in
-            !seats.contains(id) && working(row) && hasProcess(row)
-                && flow.sources[id].map { !$0.excludedFromFlow && !$0.isRetired && !$0.isTucked && !$0.isSuperseded } != false
+            let reason: String
+            if seats.contains(id) { reason = "seat" }
+            else if row.isExcluded { reason = "excluded" }
+            else if row.isArchived { reason = "archived" }
+            else if row.isRetired { reason = "retired" }
+            else if row.hasPendingAttention || waiting.contains(id) { reason = "waiting" }
+            else if row.state != .thinking && row.state != .tool { reason = "inactive" }
+            else if now.timeIntervalSince(row.lastActivityAt) < -0.001 || now.timeIntervalSince(row.lastActivityAt) >= 90 { reason = "stale" }
+            else if !hasProcess(row) { reason = "no_process" }
+            else if flow.sources[id].map({ $0.excludedFromFlow || $0.isRetired || $0.isTucked || $0.isSuperseded }) == true { reason = "source_excluded" }
+            else { reason = "included" }
+            counts[reason, default: 0] += 1
+            return reason == "included"
         }
+        LocalEvents.shared.record("map.filter", surface: "map", props: ["counts": counts, "included": rows.count, "excluded": all.count - rows.count])
         let missionIDs = Dictionary(missions.missions.flatMap { mission in
             (Array(mission.sessionIDs) + mission.liveSessions.map(\.id)).map { ($0, mission.id) }
         }, uniquingKeysWith: { a, b in min(a, b) })

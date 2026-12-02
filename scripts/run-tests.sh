@@ -44,6 +44,7 @@ swiftc \
   "$ENGINE/PulsarConfig.swift" \
   "$APP_DIR/Sources/Support/UISnapshotMode.swift" \
   "$APP_DIR/Sources/Support/SafeSleep.swift" \
+  "$APP_DIR/Sources/Support/LocalEvents.swift" \
   "$APP_DIR/Tests/HarnessStubs/DroneHarnessStubs.swift" \
   "$HARNESS"
 
@@ -57,3 +58,5 @@ echo "Running..."
 PULSAR_STORAGE="$STORAGE" "$BIN"
 
 python3 "$SCRIPT_DIR/test-needs.py"
+
+python3 "$SCRIPT_DIR/test-events.py"

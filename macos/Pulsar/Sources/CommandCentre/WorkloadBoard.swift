@@ -79,7 +79,7 @@ struct WorkloadCard<Actions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: item.need == nil ? 4 : 12) {
             // The reading surface is a button; footer controls are independent siblings.
-            Button(action: open) {
+            EventButton(id: "WorkloadBoard.open", surface: "missions", action: open) {
                 VStack(alignment: .leading, spacing: item.need == nil ? 4 : 8) {
                     if item.need != nil {
                         HStack(spacing: DesignTokens.Space.sm) {
@@ -154,31 +154,31 @@ struct WorkloadActionRow: View {
         HStack(spacing: DesignTokens.Space.sm) {
             if let pending {
                 Text(UserFacingText.line(pending.prompt)).pulsarText(.label)
-                Button("Confirm") { confirmation.confirm(store: store, sender: sender) }
+                EventButton(id: "WorkloadBoard.confirm", surface: "missions", "Confirm") { confirmation.confirm(store: store, sender: sender) }
                     .focused($confirmFocused)
                     .accessibilityLabel("Confirm " + pending.prompt.dropLast() + " " + item.node.title)
-                Button("Cancel") { confirmation.cancel() }
+                EventButton(id: "WorkloadBoard.cancel", surface: "missions", "Cancel") { confirmation.cancel() }
                     .keyboardShortcut(.cancelAction)
                 Spacer(minLength: 0)
             } else if store.isTucked(item.node.id) {
-                Button("Bring back") { store.bringBack(item.node.id) }
+                EventButton(id: "WorkloadBoard.bring_back", surface: "missions", "Bring back") { store.bringBack(item.node.id) }
                 Spacer(minLength: 0)
             } else if sender.phases[item.id] == .sent {
                 Text("Sent ✓").pulsarText(.label).foregroundStyle(DesignTokens.success)
                     .accessibilityLabel("Sent to Orchestrator")
                 Spacer(minLength: 0)
             } else {
-                Button("Ask Orchestrator") { SessionLink.chat(item.context) }
+                EventButton(id: "WorkloadBoard.ask_orchestrator", surface: "missions", "Ask Orchestrator") { SessionLink.chat(item.context) }
                     .accessibilityLabel("Reply in chat about " + item.node.title)
                 if let action = item.action {
-                    Button("Accept") { confirmation.request(.accept(action)) }
+                    EventButton(id: "WorkloadBoard.accept", surface: "missions", "Accept") { confirmation.request(.accept(action)) }
                         .disabled(!sender.canAccept(item.id))
                         .help("Confirm the suggested action on this card")
                 }
-                if let link = item.need?.link { Link("Open pull request", destination: link) }
+                if let link = item.need?.link { EventLink(id: "WorkloadBoard.link1", surface: "WorkloadBoard", "Open pull request", destination: link) }
                 Spacer(minLength: 0)
                 if showsRemove, store.canRemove(item.node.id) {
-                    Button("Remove") { confirmation.request(.remove(item.node.id)) }
+                    EventButton(id: "WorkloadBoard.remove", surface: "missions", "Remove") { confirmation.request(.remove(item.node.id)) }
                         .disabled(store.tuckError != nil)
                         .accessibilityLabel("Remove " + item.node.title + " from Missions")
                         .help("Confirm removal on this card")
@@ -208,12 +208,12 @@ struct WorkloadInspector: View {
             HStack(alignment: .top) {
                 Text(UserFacingText.line(SessionTitle.plain(item.node.title))).pulsarText(.title).textSelection(.enabled)
                 Spacer(minLength: DesignTokens.Space.sm)
-                Button("Back") { presentation.close() }.buttonStyle(GhostButtonStyle())
+                EventButton(id: "WorkloadBoard.back", surface: "missions", "Back") { presentation.close() }.buttonStyle(GhostButtonStyle())
                     .focused($focused)
             }
             HStack {
-                Button("Previous mission") { presentation.move(-1) }
-                Button("Next mission") { presentation.move(1) }
+                EventButton(id: "WorkloadBoard.previous_mission", surface: "missions", "Previous mission") { presentation.move(-1) }
+                EventButton(id: "WorkloadBoard.next_mission", surface: "missions", "Next mission") { presentation.move(1) }
                 Spacer(minLength: 0)
             }.buttonStyle(SecondaryButtonStyle())
             ScrollView {
@@ -233,9 +233,9 @@ struct WorkloadInspector: View {
                     Text("Mission report · " + Date(timeIntervalSince1970: item.node.lastActivityAt / 1000).formatted(date: .abbreviated, time: .shortened))
                         .pulsarText(.label).foregroundStyle(DesignTokens.textTertiary)
                     if let link = item.need?.link {
-                        Link("Open source report", destination: link).buttonStyle(SecondaryButtonStyle())
+                        EventLink(id: "WorkloadBoard.link2", surface: "WorkloadBoard", "Open source report", destination: link).buttonStyle(SecondaryButtonStyle())
                     }
-                    Button("Ask Orchestrator") { SessionLink.open(item.node) }.buttonStyle(SecondaryButtonStyle())
+                    EventButton(id: "WorkloadBoard.ask_orchestrator_2", surface: "missions", "Ask Orchestrator") { SessionLink.open(item.node) }.buttonStyle(SecondaryButtonStyle())
                     if item.allRequests.isEmpty { WorkloadActionRow(item: item, store: store, confirmation: store.confirmation) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }

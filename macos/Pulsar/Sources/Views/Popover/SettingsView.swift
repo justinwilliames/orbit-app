@@ -66,7 +66,7 @@ struct SettingsView: View {
                     if viewModel.connectionStatus != .connected {
                         HStack {
                             Text("Voice service disconnected. Restart the local listener.").font(.caption)
-                            Button("Retry voice service") { DaemonHealth.shared.recover() }
+                            EventButton(id: "SettingsView.retry_voice_service", surface: "settings", "Retry voice service") { DaemonHealth.shared.recover() }
                         }
                     }
                     recoveryBanners
@@ -85,7 +85,7 @@ struct SettingsView: View {
                 Section("Workspace") {
                     Text("Move or swap modules by dragging their headers. Restore hidden modules from View or + Modules.")
                     Toggle("Show waiting on others in Missions", isOn: Binding(get: { UISnapshotMode.defaults.bool(forKey: "missions.showWaitingOnOthers") }, set: { UISnapshotMode.defaults.set($0, forKey: "missions.showWaitingOnOthers") }))
-                    Button("Reset layout") { ModuleLayoutStore.shared.reset() }
+                    EventButton(id: "SettingsView.reset_layout", surface: "settings", "Reset layout") { ModuleLayoutStore.shared.reset() }
                 }
                 Section("Web panels") { ModulePanelSettings(slack: .shared) }
                 MissionSettingsView()
@@ -103,7 +103,7 @@ struct SettingsView: View {
                 HStack {
                     Text("Crashes + hangs: \(crashCapture.countIn24Hours) in 24h").foregroundStyle(DesignTokens.textSecondary)
                     Spacer()
-                    Button("Open crash logs") { NSWorkspace.shared.open(crashCapture.folder) }
+                    EventButton(id: "SettingsView.open_crash_logs", surface: "settings", "Open crash logs") { NSWorkspace.shared.open(crashCapture.folder) }
                 }.padding(12)
                 Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
@@ -177,10 +177,10 @@ struct SettingsView: View {
             }
 
             HStack {
-                Button("Check for voice updates") { kokoro.checkForUpdates() }
+                EventButton(id: "SettingsView.check_for_voice_updates", surface: "settings", "Check for voice updates") { kokoro.checkForUpdates() }
                     .disabled(kokoro.isBusy || kokoro.checkingUpdates)
                 if !kokoro.pendingUpdates.isEmpty {
-                    Button("Update") { kokoro.download(files: kokoro.pendingUpdates) }
+                    EventButton(id: "SettingsView.update", surface: "settings", "Update") { kokoro.download(files: kokoro.pendingUpdates) }
                         .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled())
                 }
             }
@@ -188,7 +188,7 @@ struct SettingsView: View {
 
             switch kokoro.phase {
             case .notInstalled:
-                Button { kokoro.download() } label: {
+                EventButton(id: "SettingsView.kokoro_download", surface: "settings") { kokoro.download() } label: {
                     Label("Download voice (315 MB)", systemImage: "arrow.down.circle")
                 }
                 .buttonStyle(SecondaryButtonStyle())
@@ -205,7 +205,7 @@ struct SettingsView: View {
                             .foregroundStyle(DesignTokens.textSecondary)
                             .monospacedDigit()
                         Spacer(minLength: 0)
-                        Button("Cancel") { kokoro.cancel() }
+                        EventButton(id: "SettingsView.cancel", surface: "settings", "Cancel") { kokoro.cancel() }
                             .buttonStyle(GhostButtonStyle())
                             .controlSize(.small)
                     }
@@ -231,7 +231,7 @@ struct SettingsView: View {
                     Spacer(minLength: 0)
                 }
 
-                Button(role: .destructive) { kokoro.delete() } label: {
+                EventButton(id: "SettingsView.kokoro_delete", surface: "settings", role: .destructive) { kokoro.delete() } label: {
                     Label("Remove download", systemImage: "trash")
                 }
                 .buttonStyle(GhostButtonStyle())
@@ -243,7 +243,7 @@ struct SettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(DesignTokens.danger)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button { kokoro.download() } label: {
+                    EventButton(id: "SettingsView.kokoro_download_2", surface: "settings") { kokoro.download() } label: {
                         Label("Try again", systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(SecondaryButtonStyle())
@@ -272,7 +272,7 @@ struct SettingsView: View {
                     HStack {
                         Text(speaker.name).foregroundStyle(speaker.color)
                         Spacer()
-                        Button("Preview") {
+                        EventButton(id: "SettingsView.preview", surface: "settings", "Preview") {
                             Task {
                                 do { try await DaemonAPI().previewVoice(agent: speaker.category) }
                                 catch { voiceError = error.localizedDescription }
@@ -304,13 +304,13 @@ struct SettingsView: View {
             if let voiceError { Text(voiceError).font(.caption).foregroundStyle(DesignTokens.danger) }
         }
         .confirmationDialog("Download this voice?", isPresented: $confirmVoiceDownload, titleVisibility: .visible) {
-            Button("Download voice (about 510 KB)") {
+            EventButton(id: "SettingsView.download_voice_about_510_kb", surface: "settings", "Download voice (about 510 KB)") {
                 guard let pendingVoice, let pendingSpeaker else { return }
                 downloadingSpeaker = pendingSpeaker
                 downloadingVoice = pendingVoice
                 kokoro.downloadVoice(pendingVoice)
             }
-            Button("Cancel", role: .cancel) { }
+            EventButton(id: "SettingsView.cancel_2", surface: "settings", "Cancel", role: .cancel) { }
         } message: { Text("Downloads from the Kokoro repository. Progress and cancellation appear above.") }
         .onChange(of: kokoro.phase) { _, phase in
             guard !kokoro.isBusy, let speaker = downloadingSpeaker, let voice = downloadingVoice else { return }
@@ -363,11 +363,11 @@ struct SettingsView: View {
 
             if claudeIntegrationInstalled && !isInstallingClaude {
                 doneBadge("Installed — both skills and all hooks are wired.")
-                Button("Reconnect") { installClaudeIntegration() }
+                EventButton(id: "SettingsView.reconnect", surface: "settings", "Reconnect") { installClaudeIntegration() }
                     .buttonStyle(GhostButtonStyle())
                     .controlSize(.small)
             } else {
-                Button(action: installClaudeIntegration) {
+                EventButton(id: "SettingsView.installclaudeintegration", surface: "settings", action: installClaudeIntegration) {
                     Label(isInstallingClaude ? "Installing…" : "Connect Claude Code",
                           systemImage: "wand.and.stars")
                 }
@@ -377,7 +377,7 @@ struct SettingsView: View {
             }
 
             if didInstallClaude {
-                Button(action: restartClaudeCode) {
+                EventButton(id: "SettingsView.restartclaudecode", surface: "settings", action: restartClaudeCode) {
                     Label("Restart the Claude app", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(SecondaryButtonStyle())
@@ -386,7 +386,7 @@ struct SettingsView: View {
 
             // Reversibility — the installer edits a stranger's settings.json, so it
             // must be undoable in-app. Destructive tint; best-effort + non-fatal.
-            Button(role: .destructive, action: uninstallClaudeIntegration) {
+            EventButton(id: "SettingsView.uninstallclaudeintegration", surface: "settings", role: .destructive, action: uninstallClaudeIntegration) {
                 Label(isUninstallingClaude ? "Removing…" : "Remove from Claude Code",
                       systemImage: "trash")
             }
@@ -407,11 +407,11 @@ struct SettingsView: View {
 
             if codexIntegrationInstalled && !isInstallingCodex {
                 doneBadge("Installed — Pulsar, Pulsar Team and hooks are available.")
-                Button("Reconnect") { installCodexIntegration() }
+                EventButton(id: "SettingsView.reconnect_2", surface: "settings", "Reconnect") { installCodexIntegration() }
                     .buttonStyle(GhostButtonStyle())
                     .controlSize(.small)
             } else {
-                Button(action: installCodexIntegration) {
+                EventButton(id: "SettingsView.installcodexintegration", surface: "settings", action: installCodexIntegration) {
                     Label(isInstallingCodex ? "Installing…" : "Connect Codex",
                           systemImage: "wand.and.stars")
                 }
@@ -420,7 +420,7 @@ struct SettingsView: View {
                 .disabled(integrationOperationInProgress)
             }
 
-            Button(role: .destructive, action: uninstallCodexIntegration) {
+            EventButton(id: "SettingsView.uninstallcodexintegration", surface: "settings", role: .destructive, action: uninstallCodexIntegration) {
                 Label(isUninstallingCodex ? "Removing…" : "Remove from Codex",
                       systemImage: "trash")
             }
@@ -430,7 +430,7 @@ struct SettingsView: View {
 
             if !claudeIntegrationInstalled || !codexIntegrationInstalled {
                 Divider()
-                Button(action: installBothIntegrations) {
+                EventButton(id: "SettingsView.installbothintegrations", surface: "settings", action: installBothIntegrations) {
                     Label(isInstallingBoth ? "Installing both…" : "Connect both",
                           systemImage: "person.2.badge.gearshape")
                 }
@@ -647,7 +647,7 @@ struct SettingsView: View {
             if personaInstalled {
                 doneBadge("Added to your Claude Code instructions.")
             }
-            Button(action: copyPersonaPrompt) {
+            EventButton(id: "SettingsView.copypersonaprompt", surface: "settings", action: copyPersonaPrompt) {
                 Label("Copy Pulsar persona for your Claude", systemImage: "doc.on.clipboard")
             }
             .buttonStyle(SecondaryButtonStyle())
@@ -822,7 +822,7 @@ struct SettingsView: View {
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: icon).foregroundStyle(tint)
             Text(text).font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-            Button(actionLabel, action: action)
+            EventButton(id: "SettingsView.action", surface: "settings", actionLabel, action: action)
                 .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
         }

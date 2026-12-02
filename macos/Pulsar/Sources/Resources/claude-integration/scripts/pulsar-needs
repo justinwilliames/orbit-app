@@ -131,6 +131,12 @@ def main():
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
+        try:
+            import runpy
+            runpy.run_path(str(Path(os.environ['PULSAR_SCRIPT_DIR']) / 'pulsar-events.py'))['record_event'](
+                'needs.' + args.command, 'missions', args.id, home=Path.home())
+        except (OSError, KeyError):
+            pass
         print(json.dumps(previous if args.command == 'resolve' else ask))
 
 

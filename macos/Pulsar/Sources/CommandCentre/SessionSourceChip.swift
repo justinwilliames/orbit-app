@@ -6,7 +6,7 @@ struct SessionSourceChip: View {
     var showsTitle = true
 
     var body: some View {
-        Button { SessionLink.ask(title: source.label, status: source.section ?? "Source for this work", sessionID: source.id) } label: {
+        EventButton(id: "SessionSourceChip.sessionlink_ask", surface: "SessionSourceChip") { SessionLink.ask(title: source.label, status: source.section ?? "Source for this work", sessionID: source.id) } label: {
             HStack(spacing: DesignTokens.Space.xs) {
                 // The section is extra context; a resolved title without one is still a known source.
                 if let section = source.section {

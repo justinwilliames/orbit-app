@@ -37,7 +37,7 @@ struct MissionSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Missions").font(.headline)
-            Button("Choose extra missions file…") {
+            EventButton(id: "MissionsView.choose_extra_missions_file", surface: "missions", "Choose extra missions file…") {
                 let panel = NSOpenPanel(); panel.canChooseDirectories = false
                 panel.allowsMultipleSelection = false
                 if panel.runModal() == .OK, let url = panel.url { asksLog = url.path }

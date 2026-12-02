@@ -6,7 +6,7 @@ struct VoiceToolbarView: View {
     @ObservedObject var talk: PushToTalk
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        Button { talk.toggle() } label: {
+        EventButton(id: "VoiceToolbarView.talk_toggle", surface: "chat") { talk.toggle() } label: {
             HStack(spacing: 6) {
                 TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !talk.isListening || reduceMotion)) { clock in
                     let phase = clock.date.timeIntervalSinceReferenceDate * .pi * 3
@@ -73,9 +73,9 @@ struct VoiceInputHelp: View {
                 .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             if talk.permissionNeeded {
                 if talk.permissionDenied {
-                    Button("Open System Settings") { talk.openPermissionSettings() }.buttonStyle(SecondaryButtonStyle())
+                    EventButton(id: "VoiceToolbarView.open_system_settings", surface: "chat", "Open System Settings") { talk.openPermissionSettings() }.buttonStyle(SecondaryButtonStyle())
                 } else {
-                    Button(talk.requestingPermission ? "Requesting access…" : "Allow microphone") { talk.allowMicrophone() }
+                    EventButton(id: "VoiceToolbarView.talk_allowmicrophone", surface: "chat", talk.requestingPermission ? "Requesting access…" : "Allow microphone") { talk.allowMicrophone() }
                         .buttonStyle(SecondaryButtonStyle())
                         .disabled(talk.requestingPermission)
                 }

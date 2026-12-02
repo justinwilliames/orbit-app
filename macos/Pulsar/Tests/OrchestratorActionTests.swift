@@ -79,7 +79,7 @@ final class OrchestratorActionTests: XCTestCase {
         }
     }
 
-    // The real permission card's secondary action changes the Orchestrator draft
+    // The real session-source action changes the Orchestrator draft
     // in the isolated screenshot process; no approval, CLI or live web page is used.
     func testAskOrchestratorButtonHasVisibleEffectOffscreen() async throws {
         guard UISnapshotMode.enabled else { throw XCTSkip("Runs with the isolated offscreen screenshot suite") }
@@ -93,10 +93,8 @@ final class OrchestratorActionTests: XCTestCase {
             if let old { defaults.set(old, forKey: NativeChatSettings.fallbackKey) }
             else { defaults.removeObject(forKey: NativeChatSettings.fallbackKey) }
         }
-        let center = PermissionCenter(home: UISnapshotMode.isolatedHome)
-        let prompt = PermissionPrompt(id: "sample-action", session: "sample-session", name: "Sample read",
-            tool: "Read", command: "sample.txt", project: "/sample", input: Data("{}".utf8), hosted: true)
-        let host = NSHostingView(rootView: PermissionCard(prompt: prompt, center: center).frame(width: 600, height: 400))
+        let source = SessionSource(id: "sample-session", title: "Sample read", section: "Sample status")
+        let host = NSHostingView(rootView: SessionSourceChip(source: source).frame(width: 600, height: 400))
         let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host; window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
@@ -108,12 +106,12 @@ final class OrchestratorActionTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         func press(_ object: AnyObject, depth: Int = 0) -> Bool {
             guard depth < 40 else { return false }
-            if object.accessibilityLabel?() == "Ask Orchestrator", object.accessibilityPerformPress?() == true { return true }
+            if object.accessibilityLabel?() == "Ask Orchestrator about Sample read", object.accessibilityPerformPress?() == true { return true }
             return (object.accessibilityChildren?() ?? []).contains { press($0 as AnyObject, depth: depth + 1) }
         }
         let count = NativeChatModel.shared.entries.count
         XCTAssertTrue(press(host))
-        XCTAssertTrue(NativeChatModel.shared.draft.contains("About Sample read: sample.txt"))
+        XCTAssertTrue(NativeChatModel.shared.draft.contains("About Sample read: Sample status"))
         XCTAssertEqual(NativeChatModel.shared.entries.count, count)
         XCTAssertFalse(window.isOnAnyScreen)
     }

@@ -51,7 +51,7 @@ struct AgentBar: View {
                 HStack {
                     if embedded || expanded { Text("Agents").font(.headline); LiveCapsule(count: sessions.snapshot.sessionCount, agents: sessions.snapshot.agentCount); Spacer() }
                     if !embedded {
-                    Button { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
+                    EventButton(id: "AgentBar.expanded_toggle", surface: "cast") { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
                         .buttonStyle(GhostButtonStyle())
                         .help("Toggle agent bar (⌘⇧A)")
                         .accessibilityLabel(expanded ? "Collapse agent bar" : "Expand agent bar")
@@ -146,7 +146,7 @@ struct AgentBar: View {
             }
             .overlay(alignment: .bottom) {
                 if newLines && !followingTranscript {
-                    Button("New lines above") { followingTranscript = true; newLines = false; proxy.scrollTo("newest", anchor: .top) }
+                    EventButton(id: "AgentBar.new_lines_above", surface: "cast", "New lines above") { followingTranscript = true; newLines = false; proxy.scrollTo("newest", anchor: .top) }
                         .buttonStyle(SecondaryButtonStyle()).padding(8)
                 }
             }
@@ -185,7 +185,7 @@ struct AgentBar: View {
                             reduceMotion: reduceMotion, recovery: recovery.labels[row.cliSessionId ?? row.id])) {
                         HStack(alignment: .center, spacing: 4) {
                             if hasChildren {
-                                Button {
+                                EventButton(id: "AgentBar.press", surface: "cast") {
                                     if !collapsedSessions.insert(row.id).inserted { collapsedSessions.remove(row.id) }
                                 } label: {
                                     Image(systemName: collapsedSessions.contains(row.id) ? "chevron.right" : "chevron.down")
@@ -193,7 +193,7 @@ struct AgentBar: View {
                                 }.buttonStyle(GhostButtonStyle())
                                     .accessibilityLabel((collapsedSessions.contains(row.id) ? "Expand " : "Collapse ") + row.displayTitle)
                             }
-                            Button { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
+                            EventButton(id: "AgentBar.sessionlink_ask", surface: "cast") { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                                 HStack(alignment: .top, spacing: 8) {
                                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                                     VStack(alignment: .leading, spacing: 3) {
@@ -226,7 +226,7 @@ struct AgentBar: View {
                                     if stoppingID == row.id {
                                         Text("Stop this session?").font(.caption2)
                                         HStack {
-                                            Button(stopBusy ? "Stopping…" : "Stop") {
+                                            EventButton(id: "AgentBar.press_2", surface: "cast", stopBusy ? "Stopping…" : "Stop") {
                                                 stopBusy = true
                                                 Task {
                                                     defer { stopBusy = false }
@@ -235,10 +235,10 @@ struct AgentBar: View {
                                                 }
                                             }
                                             .disabled(stopBusy)
-                                            Button("Cancel") { stoppingID = nil }.disabled(stopBusy)
+                                            EventButton(id: "AgentBar.cancel", surface: "cast", "Cancel") { stoppingID = nil }.disabled(stopBusy)
                                         }.font(.caption2)
                                     } else {
-                                        Button("Stop") { stoppingID = row.id; stopError = nil }.font(.caption2)
+                                        EventButton(id: "AgentBar.stop", surface: "cast", "Stop") { stoppingID = row.id; stopError = nil }.font(.caption2)
                                     }
                                 }
                             }
@@ -252,6 +252,7 @@ struct AgentBar: View {
                                 }.stroke(DesignTokens.border, lineWidth: 1).allowsHitTesting(false)
                             }
                         }
+                        .eventTarget(row.id)
                         .padding(.leading, CGFloat(depth) * 20)
                         .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                             removal: WorkloadPoof.transition(color: droneColor(for: row.droneCategory), reduceMotion: reduceMotion || !windowVisible)))
@@ -271,10 +272,10 @@ struct AgentBar: View {
             AgentBarPortrait(viewModel: viewModel, category: category, visible: windowVisible && moduleVisible, size: 32)
                 .modifier(AgentBarPulse(active: windowVisible && moduleVisible && viewModel.playback.speechAnimationActive, reduceMotion: reduceMotion))
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
-                Button { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
+                EventButton(id: "AgentBar.sessionlink_ask_2", surface: "cast") { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                         .modifier(AgentBarPulse(active: windowVisible && moduleVisible && activity(row, now: Date()) == .waiting, reduceMotion: reduceMotion))
-                }.buttonStyle(GhostButtonStyle()).help(UserFacingText.line(row.displayTitle + ": " + row.status))
+                }.eventTarget(row.id).buttonStyle(GhostButtonStyle()).help(UserFacingText.line(row.displayTitle + ": " + row.status))
                     .accessibilityLabel(SessionTitle.plain(row.displayTitle) + ". " + activity(row, now: Date()).rawValue)
             }
             Spacer(minLength: 0)

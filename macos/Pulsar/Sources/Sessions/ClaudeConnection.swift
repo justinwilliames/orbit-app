@@ -109,13 +109,13 @@ struct ClaudeConnectionView: View {
                 if !connection.connected, connection.status.loginCommand != nil {
                     Text("Sign in to Claude Code in Terminal.").font(.caption)
                     HStack {
-                        Button("Copy") { connection.copyLogin() }
-                        Button("Open in Terminal") { connection.openLoginInTerminal() }
+                        EventButton(id: "ClaudeConnection.copy", surface: "ClaudeConnection", "Copy") { connection.copyLogin() }
+                        EventButton(id: "ClaudeConnection.open_in_terminal", surface: "ClaudeConnection", "Open in Terminal") { connection.openLoginInTerminal() }
                     }
                 }
             } else if !connection.connected {
-                Link("Install Claude Code — official instructions", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
-                Link("Get the Claude app (optional)", destination: URL(string: "https://claude.ai/download")!)
+                EventLink(id: "ClaudeConnection.link1", surface: "ClaudeConnection", "Install Claude Code — official instructions", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
+                EventLink(id: "ClaudeConnection.link2", surface: "ClaudeConnection", "Get the Claude app (optional)", destination: URL(string: "https://claude.ai/download")!)
             }
             if let error = connection.loginError { Text(UserFacingText.line(error)).font(.caption) }
             Text(connection.checking ? "Checking connection…" : "Connection checks run automatically.").font(.caption).foregroundStyle(DesignTokens.textSecondary)

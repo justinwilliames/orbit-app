@@ -521,7 +521,13 @@ final class AnswerInbox: ObservableObject {
         if let error = next.error {
             if snapshot.error != error { snapshot.error = error }
         } else if connection.connected || !hasReadableCache {
-            if snapshot != next { snapshot = next }
+            if snapshot != next {
+                let before = Set(snapshot.asks.filter { $0.needsYou }.map(\.id))
+                let after = Set(next.asks.filter { $0.needsYou }.map(\.id))
+                for id in after.subtracting(before) { LocalEvents.shared.record("needs.add", surface: "missions", target: id) }
+                for id in before.subtracting(after) { LocalEvents.shared.record("needs.resolve", surface: "missions", target: id, props: ["state": next.asks.first { $0.id == id }?.state.rawValue ?? "removed"]) }
+                snapshot = next
+            }
             let updated = next.updatedAt ?? now
             if lastUpdated.map({ Int($0.timeIntervalSince1970 / 60) }) != Int(updated.timeIntervalSince1970 / 60) { lastUpdated = updated }
         }

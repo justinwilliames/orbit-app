@@ -24,6 +24,7 @@ struct LiveMapRenderer {
     enum Layer: Int, CaseIterable { case edges, cards, heads, labels }
     static let drawOrder = Layer.allCases
     func draw(context: inout GraphicsContext, size: CGSize) {
+        LocalEvents.shared.record("map.render", surface: "map", props: ["nodes": scene.nodes.count], sampleEvery: 1)
         let world = CGRect(origin: transform.world(.zero), size: CGSize(width: size.width / transform.scale, height: size.height / transform.scale))
         context.translateBy(x: transform.offset.x, y: transform.offset.y)
         context.scaleBy(x: transform.scale, y: transform.scale)

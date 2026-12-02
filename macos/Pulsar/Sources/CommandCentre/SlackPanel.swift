@@ -116,6 +116,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         wv.customUserAgent = Self.userAgent
         wv.pageZoom = Self.pageZoom
         loadedWebView = wv
+        WebAccountEvents.observe(config.websiteDataStore, surface: "slack", storeID: Self.storeID.uuidString, webView: wv)
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = false
@@ -267,10 +268,10 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        WebDownloads.shared.accept(download)
+        WebDownloads.shared.accept(download, panel: "slack")
     }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        WebDownloads.shared.accept(download)
+        WebDownloads.shared.accept(download, panel: "slack")
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
@@ -597,7 +598,7 @@ struct WebSignInSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Spacer()
-                Button("Close", action: close)
+                EventButton(id: "SlackPanel.close", surface: "SlackPanel", "Close", action: close)
             }.padding(DesignTokens.Space.sm)
             SlackWebView(webView: webView)
         }

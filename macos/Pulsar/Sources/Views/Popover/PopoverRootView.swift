@@ -78,12 +78,12 @@ struct PopoverRootView: View {
                 Text("Pulsar").font(.headline)
                 Spacer()
                 ConnectionStatusView(status: viewModel.connectionStatus)
-                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                EventButton(id: "PopoverRootView.nsapp_terminate", surface: "PopoverRootView") { NSApp.terminate(nil) } label: { Image(systemName: "power") }
                     .buttonStyle(GhostButtonStyle()).help("Quit Pulsar")
             }
             HStack(spacing: 4) {
                 ForEach(DashboardTab.allCases, id: \.self) { tab in
-                    Button { selectedTab = tab } label: {
+                    EventButton(id: "PopoverRootView.selectedtab", surface: "PopoverRootView") { selectedTab = tab } label: {
                         Label(tab.rawValue, systemImage: tab.icon)
                             .font(.system(size: 11, weight: selectedTab == tab ? .semibold : .regular))
                             .frame(maxWidth: .infinity)
@@ -125,7 +125,7 @@ struct PopoverRootView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Claude Code, voice health, panels and integrations").font(.headline)
                     Text("Configure Pulsar in Settings.").foregroundStyle(DesignTokens.textSecondary)
-                    Button("Open Settings", action: showSettings).buttonStyle(PrimaryButtonStyle())
+                    EventButton(id: "PopoverRootView.open_settings", surface: "PopoverRootView", "Open Settings", action: showSettings).buttonStyle(PrimaryButtonStyle())
                     Spacer()
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -135,7 +135,7 @@ struct PopoverRootView: View {
                 Text(session.displayTitle).lineLimit(1).foregroundStyle(DesignTokens.textSecondary)
             }
             if sessions.snapshot.live.isEmpty { Text("No running sessions").foregroundStyle(DesignTokens.textSecondary) }
-            Button {
+            EventButton(id: "PopoverRootView.press", surface: "PopoverRootView") {
                 if !modelReady || viewModel.connectionStatus != .connected || health.failure != nil {
                     if !SettingsWindowAction.shared.open(section: .voice) { openSettings() }
                 }
@@ -147,7 +147,7 @@ struct PopoverRootView: View {
             if !modelReady {
                 Text(voiceCause + " · open Settings to repair").font(.caption2).foregroundStyle(DesignTokens.textSecondary)
             }
-            Button("Open workspace") { AppDelegate.shared?.openCommandCentre(waiting: true) }
+            EventButton(id: "PopoverRootView.open_workspace", surface: "PopoverRootView", "Open workspace") { AppDelegate.shared?.openCommandCentre(waiting: true) }
                 .buttonStyle(PrimaryButtonStyle())
         }
         .buttonStyle(SecondaryButtonStyle())

@@ -245,9 +245,13 @@ final class PulsarConfig: @unchecked Sendable {
     func set(_ key: String, value: String) throws {
         try Self.writeLock.withLock {
             var current = loadCoerced() ?? [:]
+            let before = current[key]
             current[key] = value
             let data = try JSONSerialization.data(withJSONObject: current, options: .prettyPrinted)
             try data.write(to: configPath)
+            if before != value {
+                LocalEvents.shared.record("settings.change", surface: "settings", target: key, props: ["before": LocalEvents.redact(before ?? "", key: key), "after": LocalEvents.redact(value, key: key)])
+            }
         }
         reload()
     }

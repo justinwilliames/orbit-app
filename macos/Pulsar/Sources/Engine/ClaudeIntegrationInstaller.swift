@@ -83,7 +83,7 @@ final class ClaudeIntegrationInstaller {
     // Files that make up the payload. Kept in lockstep with
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
-        "pulsar-spawn", "pulsar-needs", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py",
+        "pulsar-spawn", "pulsar-events", "pulsar-events.py", "pulsar-needs", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py",
         "pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh",
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
         "chime.sh", "turn-start.sh", "statusline.sh",
@@ -99,6 +99,9 @@ final class ClaudeIntegrationInstaller {
 
     @discardableResult
     func install() throws -> InstallResult {
+        var eventOK = false
+        defer { LocalEvents.shared.record("install.result", surface: "claude", props: ["ok": eventOK]) }
+        LocalEvents.shared.record("install.start", surface: "setup")
         let fm = FileManager.default
 
         // (a) Claude Code must be present. We treat an existing ~/.claude as the
@@ -125,11 +128,13 @@ final class ClaudeIntegrationInstaller {
         try copyPayload(from: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
         try installSpawnLink()
         try installNeedsLink()
+        try installEventsLink()
 
         // (d) Wire the hooks into settings.json — backed up, idempotent, atomic.
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
         let wiring = try wireHooks(settingsPath: settingsPath, scriptsDir: scriptsDir)
 
+        eventOK = true
         return InstallResult(
             skillPath: skillDir.path,
             scriptsPath: scriptsDir.path,
@@ -149,6 +154,7 @@ final class ClaudeIntegrationInstaller {
     /// key. Safe to run when nothing is installed (all outcomes "not present").
     @discardableResult
     func uninstall() throws -> UninstallResult {
+        LocalEvents.shared.record("install.uninstall", surface: "setup")
         let fm = FileManager.default
 
         guard fm.fileExists(atPath: claudeDir.path) else {
@@ -164,6 +170,9 @@ final class ClaudeIntegrationInstaller {
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
         let wiring = try unwireHooks(settingsPath: settingsPath)
 
+        if (try? fm.destinationOfSymbolicLink(atPath: eventsLink.path)) == eventsExecutable.path {
+            try? fm.removeItem(at: eventsLink)
+        }
         if (try? fm.destinationOfSymbolicLink(atPath: needsLink.path)) == needsExecutable.path {
             try? fm.removeItem(at: needsLink)
         }
@@ -246,6 +255,10 @@ final class ClaudeIntegrationInstaller {
                                   to: dest)
                 try fm.setAttributes(execPerms, ofItemAtPath: dest.path)
             }
+
+            let metadata = scriptsDir.appendingPathComponent("events-build.txt")
+            let commit = Data(LocalEvents.build.utf8)
+            if (try? Data(contentsOf: metadata)) != commit { try commit.write(to: metadata, options: .atomic) }
 
             // Retire the old advisory script as well as its hook registration.
             let retired = scriptsDir.appendingPathComponent("spawn-routing-hint.sh")
@@ -346,10 +359,32 @@ final class ClaudeIntegrationInstaller {
             && FileManager.default.isExecutableFile(atPath: claudeDir.appendingPathComponent("skills/pulsar/scripts/spawn-guard.sh").path)
             && FileManager.default.isExecutableFile(atPath: needsExecutable.path)
             && (try? FileManager.default.destinationOfSymbolicLink(atPath: needsLink.path)) == needsExecutable.path
+            && FileManager.default.isExecutableFile(atPath: eventsExecutable.path)
+            && FileManager.default.isExecutableFile(atPath: eventsExecutable.deletingLastPathComponent().appendingPathComponent("pulsar-events.py").path)
+            && (try? FileManager.default.destinationOfSymbolicLink(atPath: eventsLink.path)) == eventsExecutable.path
     }
 
     var needsLink: URL { claudeDir.deletingLastPathComponent().appendingPathComponent(".local/bin/pulsar-needs") }
     var needsExecutable: URL { claudeDir.appendingPathComponent("skills/pulsar/scripts/pulsar-needs") }
+    var eventsLink: URL { claudeDir.deletingLastPathComponent().appendingPathComponent(".local/bin/pulsar-events") }
+    var eventsExecutable: URL { claudeDir.appendingPathComponent("skills/pulsar/scripts/pulsar-events") }
+    private func installEventsLink() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: eventsLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let existing = try? fm.destinationOfSymbolicLink(atPath: eventsLink.path) {
+            if existing == eventsExecutable.path { return }
+            guard existing.hasSuffix("/skills/pulsar/scripts/pulsar-events") else {
+                throw InstallError.fileCopyFailed("The pulsar-events command belongs to another tool.")
+            }
+            try fm.removeItem(at: eventsLink)
+        } else if fm.fileExists(atPath: eventsLink.path) {
+            throw InstallError.fileCopyFailed("The pulsar-events command belongs to another tool.")
+        }
+        try fm.createSymbolicLink(atPath: eventsLink.path, withDestinationPath: eventsExecutable.path)
+        copiedFiles.append(eventsLink.path)
+    }
+
+
     private func installNeedsLink() throws {
         let fm = FileManager.default
         try fm.createDirectory(at: needsLink.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -892,6 +927,9 @@ extension ClaudeIntegrationInstaller {
     }
 
     func apply(options: SetupOptions, dryRun: Bool) throws -> SetupReport {
+        var eventOK = false
+        if !dryRun { LocalEvents.shared.record("install.start", surface: "setup") }
+        defer { if !dryRun { LocalEvents.shared.record("install.result", surface: "setup", props: ["ok": eventOK]) } }
         let fm = FileManager.default
         guard fm.fileExists(atPath: claudeDir.path) else {
             throw InstallError.claudeNotFound("Claude Code hasn't been set up on this Mac yet. Open the Claude app, sign in and start one Code session, then come back.")
@@ -923,6 +961,7 @@ extension ClaudeIntegrationInstaller {
                 try copyPayload(from: payloadDir, skillDir: skillDir, scriptsDir: scriptsDir)
                 try installSpawnLink()
                 try installNeedsLink()
+                try installEventsLink()
                 report.changes.append(SetupChange(group: .voice, text: copiedFiles.isEmpty
                     ? "Pulsar skill files: already up to date"
                     : "Pulsar skill files: \(copiedFiles.count) written", isChange: !copiedFiles.isEmpty))
@@ -948,6 +987,7 @@ extension ClaudeIntegrationInstaller {
             if let b = wiring.backupPath { m.backups.append(b) }
             m.save(claudeDir: claudeDir)
         }
+        eventOK = true
         return report
     }
 
