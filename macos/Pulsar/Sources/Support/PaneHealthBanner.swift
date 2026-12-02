@@ -17,7 +17,8 @@ struct PaneHealthBanner: View {
                 EventButton(id: "PaneHealthBanner.sign_in", surface: "PaneHealthBanner", "Sign in", action: retry)
             }
             Spacer()
-            if let updatedAt { Text(LiveFreshness.label(updatedAt)) }
+            // When the web page last loaded; its content updates itself after that.
+            if let updatedAt { Text(LiveFreshness.pageLabel(updatedAt)) }
         }.font(.caption).foregroundStyle(DesignTokens.textSecondary).padding(6)
     }
 }
@@ -27,6 +28,7 @@ enum LiveFreshness {
         let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"
         return formatter
     }()
+    static func pageLabel(_ date: Date) -> String { "Page loaded " + formatter.string(from: date) }
     static func label(_ date: Date?) -> String {
         guard let date else { return "Waiting for updates" }
         return "Updated " + formatter.string(from: date)

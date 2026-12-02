@@ -15,6 +15,21 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable {
         case .systemHealth: return "System Health"
         }
     }
+    /// Header order, left to right.
+    static let toggleOrder: [ModuleID] = [.cast, .missions, .chat, .map, .systemHealth, .slack]
+    /// Outline when hidden, filled when shown, so state never rests on colour alone.
+    func symbol(shown: Bool) -> String {
+        let name: String
+        switch self {
+        case .cast: name = "person.2"
+        case .missions: name = "flag"
+        case .chat: name = "bubble.left"
+        case .map: name = "map"
+        case .systemHealth: name = "heart.text.square"
+        case .slack: name = "number.square"
+        }
+        return shown ? name + ".fill" : name
+    }
 }
 
 enum ModulePreset: String, CaseIterable, Codable {
@@ -42,6 +57,9 @@ struct ModuleLayout: Codable, Equatable {
 
     // Optional for schema-v1 compatibility: existing arrangements have no new defaults applied.
     var narrow: ModuleNarrowLayout?
+    /// Widths dragged while some columns were empty, keyed by the open columns ("02").
+    /// `widths` stays untouched so a restored module returns at its saved size.
+    var filled: [String: [Double]]?
 
     static func preset(_ preset: ModulePreset) -> Self {
         switch preset {
@@ -133,6 +151,7 @@ final class ModuleLayoutStore: ObservableObject {
     private func update(_ body: (inout ModuleLayout) -> Void, persist: Bool = true) {
         let before = layout
         body(&layout)
+        if ModuleID.allCases.contains(where: { before.location($0)?.column != layout.location($0)?.column }) { layout.filled = nil }
         for id in ModuleID.allCases {
             let wasOpen = !before.hidden.contains(id) && !before.collapsed.contains(id)
             let isOpen = !layout.hidden.contains(id) && !layout.collapsed.contains(id)
@@ -229,6 +248,7 @@ final class ModuleLayoutStore: ObservableObject {
         if expanded == id { expanded = nil }
         update { $0.hidden.insert(id) }
     }
+    func toggle(_ id: ModuleID) { if layout.hidden.contains(id) { reveal(id) } else { hide(id) } }
     func restore(_ id: ModuleID) { cancelMove(); update { $0.hidden.remove(id) } }
     func toggleCollapse(_ id: ModuleID, narrow: Bool = false) {
         cancelMove()
@@ -280,6 +300,17 @@ final class ModuleLayoutStore: ObservableObject {
         let first = min(sum - minimum, max(minimum, initial[boundary] + delta))
         update({ $0.widths[boundary] = first; $0.widths[boundary + 1] = sum - first }, persist: false)
     }
+    /// Divider between two neighbouring open columns while another column is empty.
+    func resizeFilled(_ boundary: Int, delta: Double, initial: [Double], minimumFraction: Double) {
+        let key = layout.fillKey
+        guard key.count == initial.count, initial.indices.contains(boundary + 1) else { return }
+        let sum = initial[boundary] + initial[boundary + 1]
+        let minimum = min(max(0.05, minimumFraction), sum / 2)
+        let first = min(sum - minimum, max(minimum, initial[boundary] + delta))
+        var widths = initial
+        widths[boundary] = first; widths[boundary + 1] = sum - first
+        update({ $0.filled = ($0.filled ?? [:]).merging([key: widths]) { $1 } }, persist: false)
+    }
     func resizeRows(_ first: ModuleID, _ second: ModuleID, firstHeight: Double, secondHeight: Double) {
         let total = (layout.weights[first] ?? 1) + (layout.weights[second] ?? 1)
         let fraction = max(1, firstHeight) / (max(1, firstHeight) + max(1, secondHeight))
@@ -311,23 +342,60 @@ enum ModuleGeometry {
         let rows = ids.reduce(CGFloat.zero) { $0 + (narrow.collapsed.contains($1) ? headerHeight : CGFloat(narrow.minimumHeights[$1] ?? 240)) }
         return max(viewportHeight, rows + CGFloat(max(0, ids.count - 1)) * gutter + 16)
     }
-    static func frames(layout: ModuleLayout, size: CGSize) -> (columns: [CGRect], modules: [ModuleID: CGRect]) {
-        let narrow = isNarrow(layout: layout, width: size.width)
-        let layout = presentation(layout: layout, width: size.width)
+    /// Column rectangles. An empty column has no width and takes no gutter.
+    static func columnRects(layout: ModuleLayout, size: CGSize) -> [CGRect] {
         let inset: CGFloat = 8
-        let available = max(0, size.width - inset * 2 - (narrow ? 0 : Self.gutter * 2))
+        let narrow = isNarrow(layout: layout, width: size.width)
         let height = max(0, contentHeight(layout: layout, width: size.width, viewportHeight: size.height) - inset * 2)
+        let layout = presentation(layout: layout, width: size.width)
+        let active = narrow ? [0] : layout.activeColumns
+        let fractions = narrow ? [1] : layout.activeWidths
+        let available = max(0, size.width - inset * 2 - gutter * CGFloat(max(0, active.count - 1)))
         var x = inset
-        var columns: [CGRect] = []
+        return (0..<3).map { column in
+            guard let index = active.firstIndex(of: column) else {
+                // At the boundary where the column would open again.
+                return CGRect(x: max(inset, min(x - gutter / 2, size.width - inset)), y: inset, width: 0, height: height)
+            }
+            let rect = CGRect(x: x, y: inset, width: available * fractions[index], height: height)
+            x = rect.maxX + gutter
+            return rect
+        }
+    }
+    /// Columns to use while a pointer is dragging: nothing reflows sideways under the
+    /// pointer, and each empty column offers a strip to drop on.
+    static let dropStripWidth: CGFloat = 56
+    static func dragColumns(layout: ModuleLayout, size: CGSize) -> (columns: [CGRect], strips: Set<Int>) {
+        var columns = columnRects(layout: layout, size: size)
+        guard !isNarrow(layout: layout, width: size.width) else { return (columns, []) }
+        let strips = Set(0..<3).subtracting(layout.activeColumns)
+        // Neighbouring empty columns share one boundary: sit their strips side by side.
+        for column in strips {
+            let peers = strips.filter { abs(columns[$0].minX - columns[column].minX) < 1 }.sorted()
+            let total = dropStripWidth * CGFloat(peers.count)
+            let start = min(max(8, columns[column].minX - total / 2), max(8, size.width - 8 - total))
+            let offset = CGFloat(peers.firstIndex(of: column) ?? 0) * dropStripWidth
+            columns[column] = CGRect(x: start + offset, y: columns[column].minY, width: 0, height: columns[column].height)
+        }
+        for column in strips { columns[column].size.width = dropStripWidth }
+        return (columns, strips)
+    }
+    static func frames(layout: ModuleLayout, size: CGSize, columns fixed: [CGRect]? = nil) -> (columns: [CGRect], modules: [ModuleID: CGRect]) {
+        let narrow = isNarrow(layout: layout, width: size.width)
+        let columns = fixed ?? columnRects(layout: layout, size: size)
+        let layout = presentation(layout: layout, width: size.width)
+        let hosts = narrow ? [:] : layout.headerHosts
+        let inset: CGFloat = 8
         var frames: [ModuleID: CGRect] = [:]
-        for column in 0..<3 {
-            let rect = CGRect(x: x, y: inset, width: available * layout.widths[column], height: height)
-            columns.append(rect); x = rect.maxX + Self.gutter
-            let ids = layout.columns[column].filter { !layout.hidden.contains($0) }
+        for column in 0..<3 where hosts[column] == nil {
+            let rect = columns[column]
+            // Headers from a column holding nothing else keep their side of the host column.
+            let ids = ((0..<column).filter { hosts[$0] == column } + [column] + (column..<3).filter { hosts[$0] == column })
+                .flatMap { layout.columns[$0] }.filter { !layout.hidden.contains($0) }
             let open = ids.filter { !layout.collapsed.contains($0) }
             let fixed = CGFloat(ids.count - open.count) * Self.headerHeight + CGFloat(max(0, ids.count - 1)) * Self.gutter
             let minimums = open.reduce(0.0) { $0 + (narrow ? layout.narrow?.minimumHeights[$1] ?? 240 : 0) }
-            let budget = max(0, height - fixed - minimums)
+            let budget = max(0, rect.height - fixed - minimums)
             let weight = open.reduce(0.0) { $0 + (layout.weights[$1] ?? 1) }
             var y = inset
             for id in ids {
@@ -337,6 +405,42 @@ enum ModuleGeometry {
             }
         }
         return (columns, frames)
+    }
+}
+
+extension ModuleLayout {
+    private func visible(_ column: Int) -> [ModuleID] { columns[column].filter { !hidden.contains($0) } }
+    private func isOpen(_ column: Int) -> Bool { visible(column).contains { !collapsed.contains($0) } }
+    var hasOpenModule: Bool { columns.indices.contains(where: isOpen) }
+    /// Columns that get width: those with an open module, or, when nothing is open,
+    /// those with a header left to show.
+    var activeColumns: [Int] {
+        let open = columns.indices.filter(isOpen)
+        return open.isEmpty ? columns.indices.filter { !visible($0).isEmpty } : open
+    }
+    /// A column of shrunk headers gives its width away; its headers sit in the nearest open column.
+    var headerHosts: [Int: Int] {
+        guard hasOpenModule else { return [:] }
+        let active = activeColumns
+        var result: [Int: Int] = [:]
+        for column in columns.indices where !active.contains(column) && !visible(column).isEmpty {
+            result[column] = active.min { (abs($0 - column), $0) < (abs($1 - column), $1) }
+        }
+        return result
+    }
+    var fillKey: String { activeColumns.map(String.init).joined() }
+    /// Fractions for `activeColumns`, summing to 1. Freed width goes to an open Orchestrator
+    /// first, otherwise to the remaining columns in proportion.
+    var activeWidths: [Double] {
+        let active = activeColumns
+        if active.count == columns.count { return widths }
+        if let saved = filled?[fillKey], saved.count == active.count,
+           saved.allSatisfy({ $0.isFinite && $0 >= 0.04 }), abs(saved.reduce(0, +) - 1) < 0.001 { return saved }
+        let total = active.reduce(0.0) { $0 + widths[$1] }
+        if !hidden.contains(.chat), !collapsed.contains(.chat), let chat = location(.chat)?.column {
+            return active.map { widths[$0] + ($0 == chat ? 1 - total : 0) }
+        }
+        return active.map { widths[$0] / max(Double.leastNonzeroMagnitude, total) }
     }
 }
 
@@ -367,9 +471,11 @@ extension ModuleLayout {
     }
     /// Use current model rectangles, never animated view frames. Retain the current slot
     /// while the pointer is inside it; this prevents oscillation as neighbours reflow.
-    func slot(for id: ModuleID, at point: CGPoint, size: CGSize) -> ModuleSlot? {
-        let geometry = ModuleGeometry.frames(layout: self, size: size)
-        guard let column = geometry.columns.firstIndex(where: { $0.insetBy(dx: 4, dy: 0).contains(point) }) else { return nil }
+    func slot(for id: ModuleID, at point: CGPoint, size: CGSize, columns fixed: [CGRect]? = nil, strips: Set<Int> = []) -> ModuleSlot? {
+        let geometry = ModuleGeometry.frames(layout: self, size: size, columns: fixed)
+        // Strips lie over their neighbours, so they are tested first.
+        let order = strips.sorted() + columns.indices.filter { !strips.contains($0) }
+        guard let column = order.first(where: { geometry.columns[$0].insetBy(dx: 4, dy: 0).contains(point) }) else { return nil }
         if ModuleGeometry.isNarrow(layout: self, width: size.width), let narrow {
             if geometry.modules[id]?.contains(point) == true, let origin = location(id) {
                 return ModuleSlot(column: origin.column, index: origin.index)
@@ -383,8 +489,9 @@ extension ModuleLayout {
             return ModuleSlot(column: 2, index: columns[2].filter { $0 != id }.count)
         }
         let remaining = columns[column].filter { $0 != id }
-        if let own = geometry.modules[id], own.contains(point), let origin = location(id), origin.column == column {
-            return ModuleSlot(column: column, index: origin.index)
+        if let own = geometry.modules[id], own.contains(point), let origin = location(id),
+           origin.column == column || (!strips.contains(column) && headerHosts[origin.column] == column) {
+            return ModuleSlot(column: origin.column, index: origin.index)
         }
         for (index, other) in remaining.enumerated() where !hidden.contains(other) {
             if let rect = geometry.modules[other], point.y < rect.midY { return ModuleSlot(column: column, index: index) }

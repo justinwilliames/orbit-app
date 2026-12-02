@@ -121,10 +121,12 @@ def main():
         if args.command == 'add':
             if bool(args.preview_url) != bool(args.preview_sha256):
                 raise ValueError('Supply both preview URL and SHA256')
+            # An ask with no target can't be answered: default to the session adding it.
+            session = args.session or os.environ.get('CLAUDE_CODE_SESSION_ID')
             ask = dict(id=args.id, version=previous['version'] + 1 if previous and type(previous.get('version')) is int else 1,
                        mission=args.title, question=args.question, options=args.option,
                        kind=args.kind, waiting_on='user', state='open', since=stamp,
-                       updatedAt=stamp, target={'cli_session_id': args.session} if args.session else {})
+                       updatedAt=stamp, target={'cli_session_id': session} if session else {})
             if args.preview_url:
                 ask['preview'] = {'url': args.preview_url, 'sha256': args.preview_sha256}
             if previous:

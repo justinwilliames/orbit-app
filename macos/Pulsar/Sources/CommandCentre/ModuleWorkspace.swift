@@ -195,7 +195,11 @@ final class ModuleWorkspaceView: NSView {
     private(set) var modules: [ModuleID: ModuleFrameView] = [:]
     private(set) var columnFrames: [CGRect] = []
     private var dividers: [ModuleDividerView] = []
-    private(set) var emptyColumns: [ModuleEmptyColumnView] = []
+    let emptyState: ModuleEmptyStateView
+    private var dragColumns: [CGRect]?
+    private var dragStrips = Set<Int>()
+    /// A strip under the pointer at pickup stays inert until the pointer has left it.
+    private var inertStrips = Set<Int>()
     private let preview = ModuleDropPreview()
     private var lastExpanded: ModuleID?
     private var keyMonitor: Any?
@@ -211,13 +215,14 @@ final class ModuleWorkspaceView: NSView {
     private var settling = false
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private(set) var previewTarget: ModuleSlot?
-    private var lastColumns: [[ModuleID]]?
+    private var lastArrangement: ModuleLayout?
     private var cursorLifted = false
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
     init(store: ModuleLayoutStore, content: (ModuleID, ModuleVisibility) -> NSView) {
         self.store = store
+        emptyState = ModuleEmptyStateView(store: store)
         super.init(frame: .zero)
         wantsLayer = true
         setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel("Module workspace")
@@ -226,11 +231,7 @@ final class ModuleWorkspaceView: NSView {
             let module = ModuleFrameView(id: id, visibility: visibility, content: content(id, visibility), store: store)
             modules[id] = module; addSubview(module)
         }
-        for _ in 0..<3 {
-            let placeholder = ModuleEmptyColumnView(store: store)
-            placeholder.isHidden = true
-            emptyColumns.append(placeholder); addSubview(placeholder)
-        }
+        emptyState.isHidden = true; addSubview(emptyState)
         preview.isHidden = true; addSubview(preview)
         lift.isHidden = true; addSubview(lift)
         store.moveRequested = { [weak self] id in self?.beginKeyboardMove(id) }
@@ -270,8 +271,8 @@ final class ModuleWorkspaceView: NSView {
     func refresh() {
         (enclosingScrollView as? ModuleWorkspaceScrollView)?.updateDocumentSize()
         if store.moving == nil && (!lift.isHidden || keyboardMoving) { resetMovePresentation() }
-        let animate = (store.moving != nil || settling || lastExpanded != store.expanded || (lastColumns != nil && lastColumns != store.layout.columns)) && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
-        lastExpanded = store.expanded; lastColumns = store.layout.columns
+        let animate = (store.moving != nil || settling || lastExpanded != store.expanded || (lastArrangement.map { $0.columns != store.layout.columns || $0.hidden != store.layout.hidden || $0.collapsed != store.layout.collapsed } ?? false)) && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
+        lastExpanded = store.expanded; lastArrangement = store.layout
         arrange(animated: animate)
     }
     private var renderedTheme: ColourTheme?
@@ -295,10 +296,8 @@ final class ModuleWorkspaceView: NSView {
         }
         dividers.forEach { $0.needsDisplay = true }
         preview.needsDisplay = true
-        for column in emptyColumns {
-            for label in column.subviews.compactMap({ $0 as? NSTextField }) {
-                label.textColor = DesignTokens.nativeColour(.textSecondary)
-            }
+        for label in emptyState.subviews.compactMap({ $0 as? NSTextField }) {
+            label.textColor = DesignTokens.nativeColour(.textSecondary)
         }
         window?.backgroundColor = DesignTokens.nativeColour(.surface)
     }
@@ -308,12 +307,13 @@ final class ModuleWorkspaceView: NSView {
     }
 
     private func arrange(animated: Bool) {
-        let geometry = Self.frames(layout: store.layout, size: bounds.size)
+        let geometry = ModuleGeometry.frames(layout: store.layout, size: bounds.size, columns: dragColumns)
         let presentation = ModuleGeometry.presentation(layout: store.layout, width: bounds.width)
         columnFrames = geometry.columns
         let full = bounds.insetBy(dx: 8, dy: 8)
         for (id, module) in modules {
             let shown = !store.layout.hidden.contains(id) && (store.expanded == nil || store.expanded == id)
+            let appearing = module.isHidden && shown
             if module.isHidden == shown { module.isHidden = !shown }
             let collapsed = store.expanded == nil && presentation.collapsed.contains(id)
             module.setContentVisible(shown && !collapsed)
@@ -324,9 +324,11 @@ final class ModuleWorkspaceView: NSView {
                     let oldBounds = module.layer?.presentation()?.bounds ?? module.layer?.bounds
                     module.frame = destination
                     if animated && shown && !(store.moving == id && !keyboardMoving), let layer = module.layer {
-                        if reduceMotion {
+                        if reduceMotion && appearing {
+                            // Reduce Motion: it is simply there.
+                        } else if reduceMotion || appearing {
                             let fade = CABasicAnimation(keyPath: "opacity")
-                            fade.fromValue = 0.65; fade.toValue = 1; fade.duration = 0.12
+                            fade.fromValue = appearing ? 0 : 0.65; fade.toValue = 1; fade.duration = 0.12
                             layer.add(fade, forKey: "reflowFade")
                         } else {
                             for (key, from, to) in [("position", oldPosition.map { NSValue(point: $0) }, NSValue(point: layer.position)),
@@ -341,18 +343,14 @@ final class ModuleWorkspaceView: NSView {
                 }
             }
         }
-        for (index, placeholder) in emptyColumns.enumerated() {
-            let ids = store.layout.columns[index]
-            let visible = ids.filter { !store.layout.hidden.contains($0) }
-            let noOpenContent = visible.allSatisfy { store.layout.collapsed.contains($0) }
-            placeholder.isHidden = isNarrow || store.expanded != nil || !noOpenContent
-            if !placeholder.isHidden {
-                let column = geometry.columns[index]
-                let top = visible.compactMap { geometry.modules[$0]?.maxY }.max().map { $0 + Self.gutter } ?? column.minY
-                let frame = CGRect(x: column.minX, y: top, width: column.width, height: max(0, column.maxY - top))
-                if placeholder.frame != frame { placeholder.frame = frame }
-                placeholder.update(ids, collapsed: !visible.isEmpty)
-            }
+        // Only when nothing is open is there space left to explain.
+        emptyState.isHidden = store.expanded != nil || store.moving != nil || presentation.hasOpenModule
+        if !emptyState.isHidden {
+            let shown = ModuleID.allCases.filter { !presentation.hidden.contains($0) }
+            let top = shown.compactMap { geometry.modules[$0]?.maxY }.max().map { $0 + Self.gutter } ?? full.minY
+            let frame = CGRect(x: full.minX, y: top, width: full.width, height: max(0, full.maxY - top))
+            if emptyState.frame != frame { emptyState.frame = frame }
+            emptyState.update(presentation.columns.flatMap { $0 }, collapsed: !shown.isEmpty)
         }
         rebuildDividers(geometry.modules)
         if !lift.isHidden { addSubview(lift, positioned: .above, relativeTo: nil) }
@@ -362,8 +360,8 @@ final class ModuleWorkspaceView: NSView {
         // would interrupt native tracking and introduce work on every frame.
         var specs: [(CGRect, ModuleDividerView.Kind)] = []
         if store.expanded == nil && !isNarrow {
-            for boundary in 0..<2 {
-                let col = columnFrames[boundary]
+            for (boundary, column) in store.layout.activeColumns.dropLast().enumerated() where dragColumns == nil {
+                let col = columnFrames[column]
                 specs.append((CGRect(x: col.maxX, y: 8, width: Self.gutter, height: max(0, bounds.height - 16)), .columns(boundary)))
             }
             for column in store.layout.columns {
@@ -386,20 +384,34 @@ final class ModuleWorkspaceView: NSView {
             }
         }
     }
+    /// Width shared by the open columns, without insets and gutters.
+    var columnSpace: CGFloat { max(1, bounds.width - 16 - Self.gutter * CGFloat(max(0, store.layout.activeColumns.count - 1))) }
     func resizeColumns(_ boundary: Int, delta: Double, initial: [Double]) {
-        let available = max(1, bounds.width - 32)
-        store.resizeColumns(boundary, delta: delta, initial: initial, minimumFraction: 180 / available)
+        if store.layout.activeColumns.count == 3 {
+            store.resizeColumns(boundary, delta: delta, initial: initial, minimumFraction: 180 / columnSpace)
+        } else {
+            store.resizeFilled(boundary, delta: delta, initial: initial, minimumFraction: 180 / columnSpace)
+        }
     }
     /// The only pointer hit test: pure model geometry, independent of presentation layers.
     func dropTarget(at point: CGPoint) -> ModuleSlot? {
         guard store.expanded == nil else { return nil }
-        return store.layout.slot(for: store.moving ?? store.focused, at: point, size: bounds.size)
+        let drag = ModuleGeometry.dragColumns(layout: store.layout, size: bounds.size)
+        return store.layout.slot(for: store.moving ?? store.focused, at: point, size: bounds.size,
+                                 columns: dragColumns ?? drag.columns,
+                                 strips: dragColumns == nil ? drag.strips : dragStrips.subtracting(inertStrips))
     }
     var previewFrame: CGRect? { preview.isHidden ? nil : preview.frame }
 
     func beginPointerMove(_ id: ModuleID, at point: CGPoint) {
         guard let module = modules[id], store.beginMove(id) else { return }
         keyboardMoving = false
+        if !isNarrow {
+            let drag = ModuleGeometry.dragColumns(layout: store.layout, size: bounds.size)
+            dragColumns = drag.columns; dragStrips = drag.strips
+            inertStrips = drag.strips.filter { drag.columns[$0].contains(point) }
+            arrange(animated: false)
+        }
         if window?.isVisible == true, (window?.alphaValue ?? 0) > 0 { NSCursor.closedHand.push(); cursorLifted = true }
         module.layoutSubtreeIfNeeded()
         if let bitmap = module.bitmapImageRepForCachingDisplay(in: module.bounds) {
@@ -442,19 +454,25 @@ final class ModuleWorkspaceView: NSView {
         lift.isHidden = true; lift.image = nil
         modules.values.forEach { $0.alphaValue = 1; $0.header.cancelTracking() }
         preview.isHidden = true; previewTarget = nil; keyboardMoving = false
+        endDragColumns()
     }
+    private func endDragColumns() { dragColumns = nil; dragStrips = []; inertStrips = [] }
     /// Coalesce high-rate mouse events to one geometry update per display refresh.
     func flushPointerMove() {
         guard let point = pendingPoint, let id = store.moving else { return }
         pendingPoint = nil
         lift.frame.origin = CGPoint(x: point.x - pointerOffset.x - liftSize.width * 0.015 - ModuleLiftView.padding,
                                     y: point.y - pointerOffset.y - liftSize.height * 0.015 - ModuleLiftView.padding)
-        if let slot = store.layout.slot(for: id, at: point, size: bounds.size) { store.previewMove(to: slot) }
+        inertStrips = inertStrips.filter { dragColumns?[$0].contains(point) == true }
+        // An inert strip must not catch the pointer through its column rectangle either.
+        let columns = dragColumns.map { all in all.indices.map { inertStrips.contains($0) ? CGRect.null : all[$0] } }
+        if let slot = store.layout.slot(for: id, at: point, size: bounds.size, columns: columns,
+                                        strips: dragStrips.subtracting(inertStrips)) { store.previewMove(to: slot) }
         updateLandingPreview()
     }
     private func updateLandingPreview() {
         guard let id = store.moving,
-              let frame = Self.frames(layout: store.layout, size: bounds.size).modules[id] else { return }
+              let frame = ModuleGeometry.frames(layout: store.layout, size: bounds.size, columns: dragColumns).modules[id] else { return }
         preview.fillsSlot = !keyboardMoving
         preview.frame = frame; preview.isHidden = false
         if let location = store.layout.location(id) { previewTarget = ModuleSlot(column: location.column, index: location.index) }
@@ -465,7 +483,7 @@ final class ModuleWorkspaceView: NSView {
     }
     func endMove(commit: Bool) {
         guard let id = store.moving else { return }
-        stopTracking()
+        stopTracking(); endDragColumns()
         modules[id]?.header.cancelTracking()
         if cursorLifted { NSCursor.pop(); cursorLifted = false }
         settling = true
@@ -531,9 +549,9 @@ final class ModuleWorkspaceView: NSView {
 
 }
 
-/// A deliberately hidden or vacated column always explains how to fill it again.
+/// With nothing open, the workspace lists every module to bring back.
 @MainActor
-final class ModuleEmptyColumnView: NSView {
+final class ModuleEmptyStateView: NSView {
     private let store: ModuleLayoutStore
     private var ids: [ModuleID]?
     private var collapsed = false
@@ -562,18 +580,15 @@ final class ModuleEmptyColumnView: NSView {
         self.ids = ids; self.collapsed = collapsed
         needsLayout = true
         rows.forEach { $0.removeFromSuperview() }; rows = []
-        let label = NSTextField(labelWithString: ids.isEmpty ? "No modules in this column" : collapsed ? "Collapsed or hidden modules" : "Hidden modules")
+        let label = NSTextField(labelWithString: collapsed ? "Collapsed or hidden modules" : "All modules are hidden")
         label.alignment = .center; label.textColor = DesignTokens.nativeColour(.textSecondary)
         append(label)
-        if ids.isEmpty {
-            append(NSButton(title: "Restore Default layout", target: self, action: #selector(restoreDefault)))
-        } else {
-            for id in ids {
-                let button = NSButton(title: "Restore " + id.title, target: self, action: #selector(restoreModule(_:)))
-                button.identifier = NSUserInterfaceItemIdentifier(id.rawValue)
-                append(button)
-            }
+        for id in ids {
+            let button = NSButton(title: "Restore " + id.title, target: self, action: #selector(restoreModule(_:)))
+            button.identifier = NSUserInterfaceItemIdentifier(id.rawValue)
+            append(button)
         }
+        append(NSButton(title: "Restore Default layout", target: self, action: #selector(restoreDefault)))
     }
     @objc private func restoreModule(_ sender: NSButton) {
         if let id = sender.identifier.flatMap({ ModuleID(rawValue: $0.rawValue) }) { store.reveal(id) }
@@ -632,7 +647,7 @@ final class ModuleFrameView: NSView {
         self.visibility = visibility; self.content = content
         header = ModuleHeaderView(id: id, store: store)
         super.init(frame: .zero)
-        wantsLayer = true; layer?.cornerRadius = 8; layer?.borderWidth = 1; layer?.masksToBounds = true
+        wantsLayer = true; layer?.cornerRadius = 8; layer?.cornerCurve = .continuous; layer?.borderWidth = 1; layer?.masksToBounds = true
         addSubview(content); addSubview(header)
         windowVisibility.changed = { [weak self] visible in
             guard let self, self.windowShown != visible else { return }
@@ -705,9 +720,12 @@ final class ModuleHeaderView: NSView {
         toolTip = "Drag to move. Or choose Move module and use arrow keys."
         addSubview(handle); addSubview(titleLabel)
         for (symbol, label, action) in [("arrow.up.left.and.arrow.down.right", "Expand", #selector(expand)), ("chevron.down", "Shrink to header", #selector(collapse)), ("xmark", "Hide", #selector(hideModule))] {
-            let button = ModuleIconButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
+            let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
             button.identifier = NSUserInterfaceItemIdentifier(id.rawValue)
-            button.isBordered = false; button.toolTip = label + " " + id.title
+            // System hover, press and contrast states; plain symbols until pointed at, and no
+            // glass here: this header is part of a content panel.
+            button.bezelStyle = .accessoryBarAction; button.showsBorderOnlyWhileMouseInside = true
+            button.imagePosition = .imageOnly; button.toolTip = label + " " + id.title
             button.setAccessibilityLabel(label + " " + id.title)
             controls.append(button); addSubview(button)
         }
@@ -794,25 +812,6 @@ final class ModuleHeaderView: NSView {
 
 }
 
-/// Native symbol buttons share the same continuous rounded hover used by the SwiftUI kit.
-final class ModuleIconButton: NSButton {
-    private var hovered = false
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
-    override func draw(_ dirtyRect: NSRect) {
-        if hovered || isHighlighted {
-            DesignTokens.nativeColour(isHighlighted ? .accentTint : .fill).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        }
-        super.draw(dirtyRect)
-    }
-}
-
 @MainActor
 final class ModuleDividerView: NSView {
     enum Kind { case columns(Int), rows(ModuleID, ModuleID, CGFloat, CGFloat) }
@@ -842,7 +841,7 @@ final class ModuleDividerView: NSView {
     }
     override func mouseDown(with event: NSEvent) {
         workspace?.endMove(commit: false)
-        start = event.locationInWindow; initialWidths = workspace?.store.layout.widths ?? []; initialKind = kind
+        start = event.locationInWindow; initialWidths = workspace?.store.layout.activeWidths ?? []; initialKind = kind
     }
     override func mouseDragged(with event: NSEvent) {
         guard let workspace, let start, let initialKind else { return }
@@ -851,7 +850,7 @@ final class ModuleDividerView: NSView {
             guard let workspace else { return }
             switch initialKind {
             case .columns(let boundary):
-                workspace.resizeColumns(boundary, delta: (point.x - start.x) / max(1, workspace.bounds.width - 32), initial: widths)
+                workspace.resizeColumns(boundary, delta: (point.x - start.x) / workspace.columnSpace, initial: widths)
             case .rows(let first, let second, let a, let b):
                 let delta = start.y - point.y
                 let minimum = min(64, (a + b) / 2)
