@@ -19,8 +19,7 @@ enum LiveMapGraph {
             // A routine or tucked session that is mid-turn is running work like any other.
             if row.processBusy == true { return !row.isArchived }
             // A running process with a background job is working even while a reply waits.
-            let background = row.isRunning && (row.processBusy == true || row.processHasShell
-                || (row.processBusy == nil && row.recoveryEvidence?.backgroundJobs.isEmpty == false))
+            let background = row.isRunning && row.processBusy == nil && row.recoveryEvidence?.backgroundJobs.isEmpty == false
             return !row.isExcluded && !row.isArchived && !row.isRetired
                 && row.recoveryEvidence?.exited != true && row.recoveryEvidence?.intentionallyStopped != true
                 && (background || (!row.hasPendingAttention && row.state != .waiting_on_user && !waiting.contains(row.id)))
@@ -40,7 +39,7 @@ enum LiveMapGraph {
             if seat(row) && row.isRunning { return true }
             if row.parentId != nil { return row.state != .ended && (row.state == .thinking || row.state == .tool || row.isRunning) }
             // The process says whether a turn is running; transcripts only guess.
-            if let busy = row.processBusy { return busy || row.processHasShell }
+            if let busy = row.processBusy { return busy }
             let evidence = row.recoveryEvidence
             let background = evidence.map { !$0.backgroundJobs.isEmpty || $0.toolNames.values.contains { ["Agent", "Task", "Monitor"].contains($0) } } == true
             let midTurn = row.state == .thinking || row.state == .tool || evidence?.midTurn == true

@@ -3,9 +3,9 @@ import XCTest
 
 final class MapTruthTests: XCTestCase {
     private let now = Date()
-    private func session(_ id: String, busy: Bool?, shell: Bool = false, state: LiveSession.State = .idle) -> LiveSession {
+    private func session(_ id: String, busy: Bool?, state: LiveSession.State = .idle) -> LiveSession {
         var row = LiveSession(id: id, title: "Fixture " + id, startedAt: now, lastActivityAt: now)
-        row.isRunning = true; row.processBusy = busy; row.processHasShell = shell; row.state = state
+        row.isRunning = true; row.processBusy = busy; row.state = state
         return row
     }
     private func ids(_ rows: [LiveSession], seat: String? = nil) -> [String] {
@@ -21,7 +21,6 @@ final class MapTruthTests: XCTestCase {
         row.recoveryEvidence = SessionRecoveryEvidence(backgroundJobs: ["old"])
         row.lastTurnEndedAt = now
         XCTAssertEqual(ids([row]), [])
-        XCTAssertEqual(ids([session("a", busy: false, shell: true)]), ["a"])
     }
     func testEndedAgentLeavesWhileItsParentLives() {
         var agent = LiveSession(id: "a/agent-1", title: "Agent", startedAt: now, lastActivityAt: now)
@@ -45,6 +44,9 @@ final class MapTruthTests: XCTestCase {
         let endings: [(String, [String: Any], Bool)] = [
             ("cancelled", ["type": "user", "message": ["role": "user", "content": [["type": "text", "text": "[Request interrupted by user]"]]]], false),
             ("structured", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "content": "Structured output provided successfully"]]]], false),
+            ("handback", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "content": "{\"success\":true}"]]]], false),
+            ("failed handback", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "is_error": true, "content": "Schema mismatch"]]]], true),
+            ("api error", ["type": "assistant", "isApiErrorMessage": true, "message": ["role": "assistant", "content": [["type": "text", "text": "API Error"]]]], false),
             ("ended", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "end_turn", "content": [["type": "text", "text": "Done"]]]], false),
             ("running", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "tool_use", "content": [["type": "tool_use", "id": "t2", "name": "Bash", "input": ["command": "sleep 900"]]]]], true)]
         for (name, last, expected) in endings {
@@ -59,7 +61,9 @@ final class MapTruthTests: XCTestCase {
             }
             let start: [String: Any] = ["type": "user", "message": ["role": "user", "content": "Start"]]
             try (line(start, quiet)).write(to: root.appendingPathComponent(".claude/projects/fixture/\(id).jsonl"))
-            try (line(start, quiet) + line(last, quiet.addingTimeInterval(5))).write(to: folder.appendingPathComponent("agent-x1.jsonl"))
+            let tool = name == "structured" ? "StructuredOutput" : name.hasSuffix("handback") ? "SubagentHandback" : "Read"
+            let call: [String: Any] = ["type": "assistant", "message": ["role": "assistant", "stop_reason": "tool_use", "content": [["type": "tool_use", "id": "t", "name": tool, "input": [:]]]]]
+            try (line(start, quiet) + line(call, quiet.addingTimeInterval(2)) + line(last, quiet.addingTimeInterval(5))).write(to: folder.appendingPathComponent("agent-x1.jsonl"))
             var process = try XCTUnwrap(SessionProcess.parse(pid: 42, arguments: ["claude", "--desktop", "--resume", id]))
             process.busy = false
             let engine = LiveSessions(home: root, processProvider: { [process] })
@@ -69,5 +73,36 @@ final class MapTruthTests: XCTestCase {
             XCTAssertEqual(rows.contains { $0.id.hasSuffix("/agent-x1") }, expected, name)
             await engine.stop()
         }
+    }
+
+    /// Record rewrites every 100 ms must not rebuild everything each time, and the last one must land.
+    func testRecordRewritesArePacedAndNotLost() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/a/b")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for path in [".claude/projects", ".claude/sessions", ".claude/pulsar/session-requests"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        func put(_ title: String) throws {
+            try JSONSerialization.data(withJSONObject: ["sessionId": "local_a", "title": title]).write(to: folder.appendingPathComponent("local_a.json"))
+        }
+        try put("Fixture zero")
+        let engine = LiveSessions(home: root, minRefreshInterval: 0.2, processProvider: { [] })
+        await engine.start(pollProcesses: false)
+        await engine.waitForFileEvents()
+        try await SafeSleep.sleep(.milliseconds(1500))
+        let before = await engine.metadataCycles
+        for step in 0..<40 { try put("Fixture \(step)"); try await SafeSleep.sleep(.milliseconds(100)) }
+        let during = await engine.metadataCycles - before
+        XCTAssertLessThanOrEqual(during, 3, "Four seconds of rewrites")
+        let deadline = Date().addingTimeInterval(8)
+        var title: String?
+        repeat {
+            try await SafeSleep.sleep(.milliseconds(200))
+            title = await engine.snapshot().sessions.first { $0.id == "local_a" }?.title
+        } while title != "Fixture 39" && Date() < deadline
+        XCTAssertEqual(title, "Fixture 39")
+        await engine.stop()
     }
 }

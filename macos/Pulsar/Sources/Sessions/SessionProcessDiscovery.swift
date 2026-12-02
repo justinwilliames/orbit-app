@@ -20,8 +20,6 @@ struct SessionProcess: Equatable, Sendable {
     /// Claude's own word for this process: true while a turn runs, false when idle or
     /// waiting, nil when its registry record does not say.
     var busy: Bool? = nil
-    /// A shell started by this process is still running.
-    var hasShell = false
     var fallbackID: String { "cli-\(kind.rawValue)-\(pid)" }
 
     static func parse(pid: Int, arguments: [String], environment: [String: String] = [:]) -> SessionProcess? {
@@ -250,9 +248,6 @@ actor SessionProcessProbe {
                 }
             }
             return process
-        }
-        for index in cached.indices where cached[index].kind == .claude && cached[index].busy == false {
-            cached[index].hasShell = ProcessTable.hasShellChild(of: Int32(cached[index].pid))
         }
         let parents = Dictionary(uniqueKeysWithValues: listing.map { ($0.pid, $0.parent) })
         cached = Self.attachingWorkers(cached, parents: parents)

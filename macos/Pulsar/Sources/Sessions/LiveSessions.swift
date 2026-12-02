@@ -45,9 +45,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var startedAt: Date
     var lastActivityAt: Date
     var lastTurnEndedAt: Date? = nil
-    /// The process's own busy/idle word and any shell it still runs; nil without a record.
+    /// The process's own busy/idle word; nil without a registry record.
     var processBusy: Bool? = nil
-    var processHasShell = false
     var taskBrief: String? = nil
     var externalWorker: Bool? = nil
     var isArchived = false
@@ -469,7 +468,7 @@ actor LiveSessions {
         let next = await processProvider()
         guard next != observedProcesses else { return }
         observedProcesses = next
-        metadataDirty = true
+        metadataDirty = true; metadataUrgent = true
         scheduleRefresh(reason: "process_set")
     }
     private let supportsProcessPolling: Bool
@@ -496,6 +495,12 @@ actor LiveSessions {
     private var accountIndexes: [String: SessionFileIndex] = [:]
     private var accountCursors: [String: UInt64] = [:]
     private var metadataDirty = true
+    /// False when only desktop records changed. The desktop app rewrites them every few
+    /// seconds while anything runs, so those rebuilds are paced; everything else is not.
+    private var metadataUrgent = true
+    private var pacedMetadata: Task<Void, Never>?
+    static let recordPace: TimeInterval = 3
+    private(set) var metadataCycles = 0
     private var lastMetadataRefresh = Date.distantPast
     private var cachedCLIOwners: [String: String] = [:]
     private var cachedAccounts: [String] = []
@@ -650,7 +655,7 @@ actor LiveSessions {
                 || row.title != old.title || row.parentId != old.parentId || row.mission != old.mission
                 || row.account != old.account || row.modelRoute != old.modelRoute || row.startedAt != old.startedAt
                 || row.live != old.live || row.isRunning != old.isRunning || row.cliPID != old.cliPID
-                || row.processBusy != old.processBusy || row.processHasShell != old.processHasShell
+                || row.processBusy != old.processBusy
                 || row.isHeadless != old.isHeadless || row.remoteControl != old.remoteControl
                 || row.recoverySeat != old.recoverySeat || row.isArchived != old.isArchived
                 || row.isExcluded != old.isExcluded || row.isRetired != old.isRetired
@@ -885,6 +890,7 @@ actor LiveSessions {
         auditTask?.cancel(); auditTask = nil
         wireTask?.cancel(); wireTask = nil
         errorRetry?.cancel(); errorRetry = nil
+        pacedMetadata?.cancel(); pacedMetadata = nil
         uiTask?.cancel(); uiTask = nil; pendingUI = nil
         debounce?.cancel(); expiry?.cancel(); processTask?.cancel(); processTask = nil
         debounce = nil; expiry = nil; expiryDeadline = nil; pendingFileChanges.removeAll()
@@ -899,6 +905,9 @@ actor LiveSessions {
             metadataDirty = true
         }
         let desktop = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions").path
+        if paths.contains(where: { path in !path.hasPrefix(desktop + "/") && !transcriptRoots.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) }) {
+            metadataUrgent = true
+        }
         if paths.contains(where: { $0 == desktop || $0.hasPrefix(desktop + "/") || desktop.hasPrefix($0 + "/") }) {
             desktopGeneration &+= 1; desktopCache = nil
         }
@@ -940,7 +949,7 @@ actor LiveSessions {
         let registry = home.appendingPathComponent(".claude/sessions").path + "/"
         if paths.contains(where: { $0.hasPrefix(registry) && $0.hasSuffix(".json") }) {
             // A turn started or ended. Read it now instead of at the next process poll.
-            metadataDirty = true
+            metadataDirty = true; metadataUrgent = true
             Task { await SessionProcessProbe.shared.invalidate() }
         }
         eventObservedAt = eventObservedAt ?? Date()
@@ -974,8 +983,14 @@ actor LiveSessions {
         errorRetry = nil
         guard readerError != nil || recordsPending else { return }
         // A read error must not outlive its cause: reconcile in full, at most every 5 s.
-        desktopCache = nil; metadataDirty = true
+        desktopCache = nil; metadataDirty = true; metadataUrgent = true
         await refresh(reason: "read_error")
+    }
+    private func pacedMetadataDue() async {
+        pacedMetadata = nil
+        guard metadataDirty else { return }
+        metadataUrgent = true
+        await refresh(reason: "records")
     }
     private func refreshFromEvent() async {
         debounce = nil
@@ -1097,7 +1112,7 @@ actor LiveSessions {
             // registrations can arrive on different edges. Reconcile both roots
             // on the first edge so discovering an unnamed transcript does not
             // spend a second throttle interval waiting for its desktop title.
-            metadataDirty = true; desktopCache = nil
+            metadataDirty = true; metadataUrgent = true; desktopCache = nil
             await reader.filesChanged([home.appendingPathComponent(".claude/projects").path,
                 home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions").path])
             for (name, index) in accountIndexes {
@@ -1110,7 +1125,15 @@ actor LiveSessions {
             watcher?.update(roots: watchRoots)
             await indexFilesChanged(paths)
         }
-        if let watcher, !metadataDirty, !watcher.requiresPeriodicValidation || now.timeIntervalSince(lastMetadataRefresh) < 60 {
+        let sinceMetadata = now.timeIntervalSince(lastMetadataRefresh)
+        let paced = metadataDirty && !metadataUrgent && reason == "file_event" && sinceMetadata >= 0 && sinceMetadata < Self.recordPace
+        if paced, pacedMetadata == nil {
+            pacedMetadata = Task { [weak self] in
+                do { try await SafeSleep.sleep(.milliseconds(Int64((Self.recordPace - sinceMetadata) * 1000) + 20)) } catch { return }
+                await self?.pacedMetadataDue()
+            }
+        }
+        if let watcher, !metadataDirty || paced, !watcher.requiresPeriodicValidation || now.timeIntervalSince(lastMetadataRefresh) < 60 {
             var changed = await reader.changedTranscriptURLs()
             for (name, index) in accountIndexes {
                 let (cursor, updates) = index.changedURLs(since: accountCursors[name] ?? 0)
@@ -1135,7 +1158,8 @@ actor LiveSessions {
             return
         }
         countAudit("metadata_cycle")
-        metadataDirty = false
+        metadataDirty = false; metadataUrgent = false
+        metadataCycles += 1
         lastMetadataRefresh = now
         do {
             refreshAgain = false
@@ -1263,7 +1287,7 @@ actor LiveSessions {
             let previousProcesses = managedProcessIDs
             for id in managedProcessIDs {
                 sessions[id]?.isRunning = false; sessions[id]?.cliPID = nil
-                sessions[id]?.processBusy = nil; sessions[id]?.processHasShell = false
+                sessions[id]?.processBusy = nil
             }
             managedProcessIDs.removeAll(keepingCapacity: true)
             processTitles.removeAll(keepingCapacity: true)
@@ -1281,7 +1305,7 @@ actor LiveSessions {
                 row.title = knownTitle(for: id) ?? (process.kind == .codex ? "Codex exec" : "Claude CLI")
                 row.isRunning = true
                 row.cliPID = process.pid
-                row.processBusy = process.busy; row.processHasShell = process.hasShell
+                row.processBusy = process.busy
                 row.recoverySeat = process.seat ?? row.recoverySeat
                 row.remoteControl = row.remoteControl || process.remoteControl
                 row.isHeadless = desktopTitles[id] == nil && process.headless
@@ -1773,14 +1797,16 @@ actor LiveSessions {
                 row.status = SessionStatusSentence.make(tool: row.tool, input: tool["input"] as? [String: Any] ?? [:], assistant: assistantSentences[id] ?? "")
             } else {
                 row.tool = nil; row.pendingToolCall = nil
-                row.state = recovery.cleanlyEnded ? .idle : .thinking
+                row.state = recovery.cleanlyEnded || raw["isApiErrorMessage"] as? Bool == true ? .idle : .thinking
                 if !text.isEmpty { row.status = SessionStatusSentence.make(tool: nil, assistant: text) }
             }
         } else {
+            // An agent's last act is handing its result over with one of these tools.
+            let handover = ["StructuredOutput", "SubagentHandback"].contains(row.tool ?? "") && id.contains("/agent-")
             row.state = .thinking; row.tool = nil; row.pendingToolCall = nil; row.status = "Thinking"
             let spoken = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
-            let finished = blocks.contains { $0["type"] as? String == "tool_result" && $0["content"] as? String == "Structured output provided successfully" }
-            if spoken.hasPrefix("[Request interrupted by user") || (finished && id.contains("/agent-")) {
+            let finished = handover && blocks.contains { $0["type"] as? String == "tool_result" && $0["is_error"] as? Bool != true }
+            if spoken.hasPrefix("[Request interrupted by user") || finished {
                 // Cancelled, or delivered its result: nothing follows in this transcript.
                 row.state = id.contains("/agent-") ? .ended : .idle
                 row.status = finished ? "Done" : "Stopped"
