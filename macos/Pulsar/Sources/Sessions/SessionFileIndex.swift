@@ -48,8 +48,8 @@ struct SessionIndexFileSystem: Sendable {
 /// A bounded path index, seeded once, then changed only by filesystem events.
 /// Normal polls copy only matching candidate paths and stat no unrelated transcripts.
 final class SessionFileIndex: @unchecked Sendable {
-    static let projects = SessionFileIndex(root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects"), kind: .transcripts)
-    static let desktop = SessionFileIndex(root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), kind: .desktop)
+    static let projects = SessionFileIndex(root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects"), kind: .transcripts, recency: .standard)
+    static let desktop = SessionFileIndex(root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), kind: .desktop, recency: .standard)
     enum Kind { case transcripts, desktop }
     private let root: String
     private let kind: Kind
@@ -73,7 +73,35 @@ final class SessionFileIndex: @unchecked Sendable {
     private(set) var fullScans = 0
     private(set) var selectionBuilds = 0
 
-    init(root: URL, kind: Kind, capacity: Int = 16_384, watches: Bool = true, fileSystem: SessionIndexFileSystem = .disk) {
+    // The seven-day rule (see SessionRecency). Nil: index every file, as plain path indexes do.
+    private let recency: SessionRecency?
+    private struct Fact {
+        var inode: UInt64 = 0, size: Int64 = -1
+        var modified = Date.distantFuture
+        /// A desktop record's own activity; nil when the record does not say.
+        var activity: Date?
+        var session: String
+        var cli: String?
+        var main = true
+        func same(_ other: Fact) -> Bool { inode == other.inode && size == other.size && modified == other.modified }
+    }
+    private var facts: [String: Fact] = [:]
+    private var members: [String: Set<String>] = [:]
+    private var eligible = Set<String>()
+    private var exceptions = Set<String>()
+    /// Copies whose session has another copy with newer activity.
+    private var superseded = Set<String>()
+    private var newestSelection: [URL]?
+    private var seenRecency: UInt64 = 0
+    private var nextAgeOut = Date.distantFuture
+    private var eligibilityVersion: UInt64 = 1
+    private var conversations: [String: (fact: Fact, at: Date?)] = [:]
+    private var lastRevalidation = Date.distantPast
+    /// Bounded record peeks so far (SessionRecordPeek), for tests and the local event.
+    private(set) var peeks = 0
+
+    init(root: URL, kind: Kind, capacity: Int = 16_384, watches: Bool = true, fileSystem: SessionIndexFileSystem = .disk, recency: SessionRecency? = nil) {
+        self.recency = recency
         self.root = root.resolvingSymlinksInPath().path
         self.kind = kind; self.fs = fileSystem; self.watches = watches
         self.maxDepth = 6
@@ -114,9 +142,14 @@ final class SessionFileIndex: @unchecked Sendable {
             } else if accepted(child) { paths[child] = child }
         }
     }
-    func files(cliIDs: Set<String>? = nil) -> [URL] { autoreleasepool { filesOnPool(cliIDs: cliIDs) } }
+    /// Files in the seven-day window, or kept by an exception. `anyAge` is for a file the user
+    /// asked for. `newestCopies` leaves out a copy that a newer copy of the same session replaces.
+    func files(cliIDs: Set<String>? = nil, anyAge: Bool = false, newestCopies: Bool = false) -> [URL] {
+        autoreleasepool { filesOnPool(cliIDs: cliIDs, anyAge: anyAge, newestCopies: newestCopies) }
+    }
 
-    private func filesOnPool(cliIDs: Set<String>?) -> [URL] {
+    private func filesOnPool(cliIDs: Set<String>?, anyAge: Bool, newestCopies: Bool) -> [URL] {
+        let recencyVersion = recency?.reloadExceptions() ?? 0
         lock.lock(); defer { lock.unlock() }
         var rebuild = false
         if !seeded {
@@ -132,11 +165,12 @@ final class SessionFileIndex: @unchecked Sendable {
         }
         let changes = Array(dirty); dirty.removeAll(keepingCapacity: false)
         var membershipChanged = rebuild
-        var touched = Set<String>()
+        var touched = Set<String>(), rewalked: [String] = []
         for path in changes {
             let target = root.hasPrefix(path + "/") ? root : path
             if fs.isDirectory(target) {
                 let prefix = target + "/"
+                rewalked.append(prefix)
                 paths.retain(keys: paths.keys.filter { !$0.hasPrefix(prefix) })
                 walk(target, depth: target == root ? 0 : target.dropFirst(root.count + 1).split(separator: "/").count)
                 membershipChanged = true
@@ -171,24 +205,186 @@ final class SessionFileIndex: @unchecked Sendable {
                 byCLI[cli, default: []].append(path)
             }
         }
+        if recency != nil { applyRecency(membership: rebuild, touched: touched, rewalked: rewalked, version: recencyVersion) }
+        if anyAge {
+            let all = cliIDs.map { ids in Set(ids.flatMap { byCLI[$0] ?? [] }) } ?? paths.keys
+            return all.sorted().map { URL(fileURLWithPath: $0, isDirectory: false) }
+        }
+        if newestCopies, recency != nil {
+            if let cached = newestSelection { return cached }
+            let result = paths.keys.intersection(eligible).subtracting(superseded).sorted().map { URL(fileURLWithPath: $0, isDirectory: false) }
+            newestSelection = result
+            return result
+        }
         if let cached = selections[cliIDs] { return cached }
         selectionBuilds += 1
         let selected: Set<String>
         if let cliIDs, kind == .transcripts { selected = Set(cliIDs.flatMap { byCLI[$0] ?? [] }) }
         else { selected = paths.keys }
-        let result = selected.sorted().map { path in
+        let result = (recency == nil ? selected : selected.intersection(eligible)).sorted().map { path in
             _ = paths[path] // candidate access updates LRU recency
             return URL(fileURLWithPath: path, isDirectory: false)
         }
         selections[cliIDs] = result
         return result
     }
+    // MARK: Seven-day window (caller holds the lock)
+
+    private func readFact(_ path: String, touched: Bool) -> Fact {
+        let name = String((path as NSString).lastPathComponent)
+        let parts = path.dropFirst(root.count + 1).split(separator: "/")
+        let isSubagent = kind == .transcripts && parts.count >= 4 && parts[parts.count - 2] == "subagents"
+        var fact = Fact(session: path, main: !isSubagent)
+        if kind == .transcripts { fact.cli = isSubagent ? String(parts[parts.count - 3]) : String(name.dropLast(6)) }
+        var info = stat()
+        guard stat(path, &info) == 0 else { return fact }
+        fact.inode = info.st_ino; fact.size = Int64(info.st_size)
+        fact.modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000)
+        guard kind == .desktop else { return fact }
+        let previous = facts[path]
+        if let previous, previous.same(fact), previous.activity != nil || !touched { return previous }
+        if name.hasPrefix("local_") { fact.session = SessionRecency.bare(String(name.dropLast(5))) }
+        peeks += 1
+        guard let peek = SessionRecordPeek(path: path) else { return previous ?? fact }
+        if let id = peek.sessionID, !id.isEmpty { fact.session = SessionRecency.bare(id) }
+        fact.cli = peek.cliID ?? previous?.cli
+        // A half-written record must not turn an old session into a new one.
+        fact.activity = peek.activity ?? previous?.activity
+        return fact
+    }
+    private func install(_ path: String, touched: Bool) {
+        let fact = readFact(path, touched: touched)
+        if let old = facts[path], old.session != fact.session { drop(path) }
+        facts[path] = fact
+        members[fact.session, default: []].insert(path)
+        if kind == .transcripts, let cli = fact.cli {
+            recency?.transcript(path, cli: cli, recent: recency?.inWindow(fact.modified) == true, touched: touched)
+        }
+    }
+    private func drop(_ path: String) {
+        guard let fact = facts.removeValue(forKey: path) else { return }
+        members[fact.session]?.remove(path)
+        if members[fact.session]?.isEmpty == true { members[fact.session] = nil }
+        eligible.remove(path); exceptions.remove(path); superseded.remove(path); conversations[path] = nil
+        newestSelection = nil
+        if kind == .transcripts, let cli = fact.cli { recency?.transcript(path, cli: cli, recent: false, touched: false) }
+    }
+    /// The newest conversation entry in an out-of-window record's recently modified transcripts.
+    /// File dates alone are not activity: background rewrites touch old transcripts too.
+    private func conversation(_ cli: String) -> Date? {
+        guard let recency else { return nil }
+        var candidates: [(path: String, fact: Fact)] = []
+        for path in recency.recentTranscriptPaths(cli) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { continue }
+            var fact = Fact(session: path, main: !path.contains("/subagents/"))
+            fact.inode = info.st_ino; fact.size = Int64(info.st_size)
+            fact.modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000)
+            candidates.append((path, fact))
+        }
+        candidates.sort { $0.fact.main != $1.fact.main ? $0.fact.main : $0.fact.modified > $1.fact.modified }
+        return candidates.prefix(4).compactMap { path, fact -> Date? in
+            if let hit = conversations[path], hit.fact.same(fact) { return hit.at }
+            let at = RecentTranscripts.recentActivity(in: URL(fileURLWithPath: path))
+            conversations[path] = (fact, at)
+            return at
+        }.max()
+    }
+    /// Decide one session. Returns true when its files joined or left the window.
+    private func evaluate(_ session: String, kept: Set<String>, dormant: Set<String>) -> Bool {
+        guard let recency, let paths = members[session] else { return false }
+        let rows = paths.map { ($0, facts[$0]!) }
+        var isKept: Bool
+        var last: Date
+        if kind == .desktop {
+            let clis = Set(rows.compactMap(\.1.cli))
+            isKept = kept.contains(session) || !clis.isDisjoint(with: kept)
+            last = rows.map { $0.1.activity ?? $0.1.modified }.max()!
+            if !isKept, !recency.inWindow(last), let woken = clis.compactMap({ conversation($0) }).max() { last = max(last, woken) }
+            let newest = rows.compactMap(\.1.activity).max()
+            for (path, fact) in rows {
+                let old = newest.map { newest in fact.activity.map { $0 < newest } == true } == true
+                if old ? superseded.insert(path).inserted : superseded.remove(path) != nil { newestSelection = nil }
+            }
+        } else {
+            let fact = rows[0].1
+            isKept = fact.main && kept.contains(fact.cli ?? "")
+            last = fact.cli.map { dormant.contains($0) } == true ? .distantPast : fact.modified
+        }
+        let allowed = isKept || recency.inWindow(last)
+        if allowed, !isKept, last != .distantFuture { nextAgeOut = min(nextAgeOut, last.addingTimeInterval(SessionRecency.window)) }
+        if isKept { exceptions.formUnion(paths) } else { exceptions.subtract(paths) }
+        let before = paths.intersection(eligible)
+        guard allowed ? before.count != paths.count : !before.isEmpty else { return false }
+        if allowed {
+            eligible.formUnion(paths)
+            // A transcript that joins counts as changed for every consumer's cursor.
+            if kind == .transcripts { revision &+= 1; for path in paths.subtracting(before) { fileRevisions[path] = revision } }
+        } else { eligible.subtract(paths) }
+        return true
+    }
+    private func applyRecency(membership: Bool, touched: Set<String>, rewalked: [String], version: UInt64) {
+        guard let recency else { return }
+        let now = recency.clock()
+        var joined = Set<String>(), affected = Set<String>()
+        func reinstall(_ path: String, touched: Bool) {
+            if let old = facts[path]?.session { affected.insert(old) } else { joined.insert(path) }
+            install(path, touched: touched)
+            if let session = facts[path]?.session { affected.insert(session) }
+        }
+        if membership {
+            let current = paths.keys
+            for path in facts.keys where !current.contains(path) { affected.insert(facts[path]!.session); drop(path) }
+            for path in current {
+                if facts[path] == nil || touched.contains(path) { reinstall(path, touched: touched.contains(path)) }
+                // A directory event names no file: compare the stamps below it once.
+                else if rewalked.contains(where: path.hasPrefix) { reinstall(path, touched: false) }
+            }
+        } else { for path in touched where facts[path] != nil { reinstall(path, touched: true) } }
+        // A capped watcher cannot promise an event for a woken file.
+        if watcher?.requiresPeriodicValidation == true, now.timeIntervalSince(lastRevalidation) >= 1 {
+            lastRevalidation = now
+            for path in facts.keys where !eligible.contains(path) { reinstall(path, touched: false) }
+        }
+        let latest = max(version, recency.currentVersion)
+        let all = latest != seenRecency || now > nextAgeOut
+        guard all || !affected.isEmpty else { return }
+        let kept = kind == .desktop ? recency.keptRefs : recency.keptTranscriptIDs
+        let dormant = kind == .desktop ? [] : recency.dormantCLIs
+        seenRecency = latest
+        let sessions: [String]
+        if all { nextAgeOut = .distantFuture; sessions = Array(members.keys) }
+        else { sessions = Array(affected) }
+        var changed = false, flipped = false
+        for session in sessions {
+            let known = members[session]?.contains { !joined.contains($0) } == true
+            if evaluate(session, kept: kept, dormant: dormant) { changed = true; if known { flipped = true } }
+        }
+        if changed { selections.removeAll(); newestSelection = nil }
+        if flipped { eligibilityVersion &+= 1 }
+        if kind == .desktop, changed || all {
+            var active = Set<String>(), asleep = Set<String>(), keptCLIs = Set<String>()
+            for (path, fact) in facts {
+                guard let cli = fact.cli else { continue }
+                if eligible.contains(path) { active.insert(cli) } else { asleep.insert(cli) }
+                if exceptions.contains(path) { keptCLIs.insert(cli) }
+            }
+            recency.publish(keptCLIs: keptCLIs, dormant: asleep.subtracting(active))
+        }
+    }
+    /// Changes when a known file joins or leaves the window (woken, aged out, exception added or removed).
+    func windowVersion() -> UInt64 { _ = files(cliIDs: []); return lock.withLock { eligibilityVersion } }
+    /// When the next file leaves the window, if nothing else happens first.
+    var ageOut: Date? { lock.withLock { nextAgeOut == .distantFuture ? nil : nextAgeOut } }
+    /// True when an exception, not age, keeps this file.
+    func isException(_ path: String) -> Bool { lock.withLock { exceptions.contains(path) } }
+
     /// Each consumer keeps a revision; one reader cannot consume another's events.
     func changedURLs(since cursor: UInt64) -> (UInt64, [URL]) {
         _ = files(cliIDs: [])
         lock.lock(); defer { lock.unlock() }
         guard cursor != revision else { return (revision, []) }
-        return (revision, fileRevisions.filter { $0.value > cursor }.keys.sorted().map { URL(fileURLWithPath: $0, isDirectory: false) })
+        return (revision, fileRevisions.filter { $0.value > cursor && (recency == nil || eligible.contains($0.key)) }.keys.sorted().map { URL(fileURLWithPath: $0, isDirectory: false) })
     }
 
     /// Old archived desktop entries leave the path index too. A later write event
@@ -197,7 +393,7 @@ final class SessionFileIndex: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard !removed.isEmpty else { return }
         selections.removeAll()
-        for path in removed { paths[path] = nil }
+        for path in removed { paths[path] = nil; drop(path) }
         if kind == .transcripts { byCLI = byCLI.mapValues { $0.filter { !removed.contains($0) } }.filter { !$0.value.isEmpty } }
     }
     /// Wait for the bounded vnode bootstrap, whose registration reconciliation

@@ -453,6 +453,13 @@ actor LiveSessions {
         }
     }
     private var transcriptStats: [String: TranscriptCursor] = [:]
+    /// Transcripts opened by the refresh in progress, and the last refresh's totals.
+    private let reads = SessionReads()
+    private(set) var lastReads = SessionReads.Count()
+    private var recordReads = 0
+    /// The seven-day window's membership as of the last metadata cycle, and when it next shrinks.
+    private var window: UInt64 = 0
+    private var ageOut: Date?
     private var processTask: Task<Void, Never>?
     private var windowVisible = false
     private var observedProcesses: [SessionProcess] = []
@@ -477,6 +484,7 @@ actor LiveSessions {
         await SessionProcessProbe.shared.setLiveAndVisible(visible && !managedProcessIDs.isEmpty)
     }
     private func pollProcesses(now: Date) async {
+        await recheckWindow()
         let active = windowVisible && !managedProcessIDs.isEmpty
         guard now.timeIntervalSince(lastProcessPoll) >= SessionProcessProbe.interval(liveAndVisible: active) else { return }
         lastProcessPoll = now
@@ -487,6 +495,17 @@ actor LiveSessions {
         observedProcesses = next
         metadataDirty = true; metadataUrgent = true
         scheduleRefresh(reason: "process_set")
+    }
+    /// Time alone ages a session out, and an exception file can change without any session file
+    /// changing. Cheap when nothing moved: three stats and a date comparison.
+    func recheckWindow() async {
+        let version = await windowVersion()
+        ageOut = await reader.nextAgeOut
+        if version != window { scheduleRefresh(reason: "window") }
+    }
+    private func windowVersion() async -> UInt64 {
+        for index in accountIndexes.values { _ = index.files(cliIDs: []) }
+        return await reader.windowVersion()
     }
     private let supportsProcessPolling: Bool
     private let processProvider: @Sendable () async -> [SessionProcess]
@@ -601,6 +620,7 @@ actor LiveSessions {
     private static let titleMarkers: [Data] = ["aiTitle", "agentName", "customTitle", "\"summary\"", "\"title\"", "\"name\"", "ai-title", "agent-name", "custom-title", "agentId", "agent_id"].map { Data($0.utf8) }
     private func indexTitle(_ url: URL, id: String) {
         guard let file = try? FileHandle(forReadingFrom: url) else { return }
+        reads.transcript(url.path)
         defer { try? file.close() }
         var partial = Data(), skipping = false
         while let chunk = try? file.read(upToCount: 65_536), !chunk.isEmpty {
@@ -847,6 +867,7 @@ actor LiveSessions {
         let config = home.appendingPathComponent(".claude/command-centre.json").path
         let accounts = home.appendingPathComponent("Library/Application Support/Pulsar/accounts").path
         let accountSettings = ClaudeAccounts(home: home).file.path
+        let exceptions = Set(reader.recency.exceptionPaths)
         watcher = SessionFileEvents(roots: Array(Set(roots))) { [weak self] paths in
             // FSEvents reports /private/var|tmp|etc while resolvingSymlinksInPath drops /private;
             // strip it once, cheaply, so event paths match the canonical watch roots.
@@ -855,6 +876,7 @@ actor LiveSessions {
                 let rest = path.dropFirst("/private".count)
                 return rest.hasPrefix("/var/") || rest.hasPrefix("/tmp/") || rest.hasPrefix("/etc/") ? String(rest) : path
             }
+            if canonical.contains(where: { exceptions.contains($0) }) { Task { await self?.recheckWindow() } }
             guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config || $0.hasPrefix(launches) || $0.hasPrefix(accounts) || $0 == accountSettings
                 || projects.hasPrefix($0 + "/") || desktop.hasPrefix($0 + "/") || accounts.hasPrefix($0 + "/") }) else { return }
             Task { await self?.filesChanged(canonical) }
@@ -1151,6 +1173,8 @@ actor LiveSessions {
             watcher?.update(roots: watchRoots)
             await indexFilesChanged(paths)
         }
+        // A session woke, aged out, or gained or lost an exception: rebuild now, unpaced.
+        if await windowVersion() != window { metadataDirty = true; metadataUrgent = true; desktopCache = nil }
         let sinceMetadata = now.timeIntervalSince(lastMetadataRefresh)
         let paced = metadataDirty && !metadataUrgent && reason == "file_event" && sinceMetadata >= 0 && sinceMetadata < Self.recordPace
         if paced, pacedMetadata == nil {
@@ -1208,18 +1232,27 @@ actor LiveSessions {
                     }
                 }
             }
+            // Known before the records are chosen: a running process keeps its session at any age.
+            let processes = await processProvider()
+            let standardHome = home == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+            let probeError = standardHome ? await SessionProcessProbe.shared.readError : nil
+            if probeError == nil { reader.recency.setRunning(Set(processes.compactMap(\.sessionID)), from: "process") }
+            let currentWindow = await windowVersion()
+            if currentWindow != window { desktopCache = nil; window = currentWindow }
             let records: [RoutingFlowReader.Record]
             if watcher != nil, let cache = desktopCache, cache.generation == desktopGeneration {
                 records = cache.records
             } else {
                 let generation = desktopGeneration
                 records = await reader.desktopRecords(trustEvents: watcher != nil)
+                recordReads += await reader.lastRecordReads.records
                 readerError = await reader.liveReadError
                 recordsPending = await reader.hasUnreadable
                 if watcher != nil, readerError == nil, !recordsPending, generation == desktopGeneration {
                     desktopCache = (generation, records)
                 }
             }
+            ageOut = await reader.nextAgeOut
             let auditRecords = Date()
             desktopTitles = Dictionary(uniqueKeysWithValues: records.filter { SessionTitle.isMeaningful($0.title) }.map { ($0.id, $0.title) })
             let containerIDs = await reader.containerSessionIDs(records: records)
@@ -1299,10 +1332,8 @@ actor LiveSessions {
             lastDesktopRecords = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
             // Process identity is independent of OS ancestry. A named running CLI
             // remains a candidate even when its transcript is older than the live window.
-            let processes = await processProvider()
             observedProcesses = processes
-            if home == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath(),
-               let processError = await SessionProcessProbe.shared.readError { readerError = readerError ?? processError }
+            if let processError = probeError { readerError = readerError ?? processError }
             let workerCounts = Dictionary(grouping: processes.compactMap(\.workerID), by: { $0 }).mapValues(\.count)
             func processID(_ process: SessionProcess) -> String {
                 if let worker = process.workerID, workerCounts[worker] == 1 { return worker }
@@ -1389,7 +1420,7 @@ actor LiveSessions {
             accountIndexes = accountIndexes.filter { accounts.contains($0.key) }
             for name in accounts {
                 let root = ClaudeAccount(name)!.projects(home: home)
-                let index = accountIndexes[name] ?? SessionFileIndex(root: root, kind: .transcripts)
+                let index = accountIndexes[name] ?? SessionFileIndex(root: root, kind: .transcripts, recency: reader.recency)
                 accountIndexes[name] = index
                 let (cursor, updates) = index.changedURLs(since: accountCursors[name] ?? 0)
                 accountCursors[name] = cursor
@@ -1446,6 +1477,13 @@ actor LiveSessions {
                 existing.contains(path) && (sessions[tail.sessionID]?.isLive(at: now) == true || sessions[tail.sessionID]?.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince(tail.lastLiveAt) < tailRetention)
             }
             let recordIDs = Set(records.map(\.id))
+            // A row whose record left the window goes with it, unless an exception keeps the session.
+            let recency = reader.recency
+            let aged = Set(sessions.values.filter { row in
+                !recordIDs.contains(row.id) && !row.isRunning && row.lastActivityAt > .distantPast && !recency.inWindow(row.lastActivityAt)
+                    && !recency.isKept([row.id, row.cliSessionId, row.parentId])
+            }.map(\.id))
+            for id in aged { sessions[id] = nil }
             sessions = sessions.filter { recordIDs.contains($0.key) || $0.value.isRunning || $0.value.hasPendingAttention || $0.value.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince($0.value.lastActivityAt) < ($0.value.isAgent && [.thinking, .tool].contains($0.value.state) ? Self.quietAgent : 600) }
             if sessions.count > 8192 {
                 sessions = Dictionary(uniqueKeysWithValues: sessions.values.sorted { $0.lastActivityAt > $1.lastActivityAt }.prefix(8192).map { ($0.id, $0) })
@@ -1524,6 +1562,15 @@ actor LiveSessions {
         if tails.count > 256 {
             tails = Dictionary(uniqueKeysWithValues: tails.sorted { $0.value.lastLiveAt > $1.value.lastLiveAt }.prefix(256).map { ($0.key, $0.value) })
         }
+        lastReads = reads.drain()
+        lastReads.records += recordReads; recordReads = 0
+        countAudit("records_read", by: lastReads.records)
+        countAudit("transcripts_read", by: lastReads.transcripts)
+        if lastReads != SessionReads.Count() {
+            // "conversations" because LocalEvents redacts any key naming a transcript.
+            LocalEvents.shared.record("sessions.read", surface: "sessions",
+                props: ["records": lastReads.records, "conversations": lastReads.transcripts], sampleEvery: 60)
+        }
         countAudit("refresh_us", by: Int(Date().timeIntervalSince(lastRefreshStart) * 1_000_000))
         scheduleErrorRetry()
         refreshTimings.append(Date().timeIntervalSince(lastRefreshStart) * 1000)
@@ -1557,7 +1604,7 @@ actor LiveSessions {
             // Named headless CLI work has no desktop record. Discover from indexed
             // transcripts once, then read only appended bytes on filesystem events.
             if !isSubagent, sessions[owner] == nil,
-               ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url), now: now) {
+               ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url, reads: reads), now: now) {
                 let size = attributes.size
                 let stamp = NameStamp(inode: attributes.inode, size: size)
                 if inspectedNames[path] != stamp {
@@ -1568,7 +1615,7 @@ actor LiveSessions {
                         startedAt: .distantPast, lastActivityAt: .distantPast, isHeadless: desktopTitles[owner] == nil)
                 }
             }
-            if isSubagent, sessions[owner] == nil, ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url), now: now) {
+            if isSubagent, sessions[owner] == nil, ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url, reads: reads), now: now) {
                 let parentURL = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathExtension("jsonl")
                 indexTitle(parentURL, id: owner)
                 sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: title(for: owner),
@@ -1577,7 +1624,7 @@ actor LiveSessions {
             sessions[owner]?.account = folderAccount ?? launchAccounts[cli] ?? "default"
             guard let parent = sessions[owner], !parent.isArchived, !parent.isExcluded else { continue }
             // Old subagents and old disk tails have no live work to contribute.
-            guard parent.isRunning || !isSubagent || ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url), now: now) || tails[path] != nil else { continue }
+            guard parent.isRunning || !isSubagent || ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url, reads: reads), now: now) || tails[path] != nil else { continue }
             if sessions[id] == nil {
                 sessions[id] = LiveSession(id: id, cliSessionId: cli, parentId: isSubagent ? owner : nil,
                     title: title(for: id, cli: cli), startedAt: now, lastActivityAt: .distantPast)
@@ -1677,6 +1724,7 @@ actor LiveSessions {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             readerError = "Session transcript unreadable. Showing stale data."; return false
         }
+        reads.transcript(path)
         defer { try? handle.close() }
         let previous = tails[path] ?? checkpoints[path]
         var tail = previous ?? Tail(identity: identity, offset: 0)
@@ -1994,8 +2042,8 @@ actor LiveSessions {
             try handle.seek(toOffset: size > 65_536 ? size - 65_536 : 0)
             return String(decoding: try handle.readToEnd() ?? Data(), as: UTF8.self)
         }
-        var urls = await reader.transcriptURLs(cliIDs: [cli])
-        for index in accountIndexes.values { urls += index.files(cliIDs: [cli]) }
+        var urls = await reader.transcriptURLs(cliIDs: [cli], anyAge: true)
+        for index in accountIndexes.values { urls += index.files(cliIDs: [cli], anyAge: true) }
         guard let url = urls.first(where: { $0.deletingPathExtension().lastPathComponent == cli }) else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -2036,7 +2084,9 @@ actor LiveSessions {
         let tailDeadlines = tails.values.filter { sessions[$0.sessionID]?.isLive(at: now) != true && sessions[$0.sessionID]?.recoveryEvidence?.needsMonitoring != true }
             .map { $0.lastLiveAt.addingTimeInterval(tailRetention) }
         let castDeadlines = castWork.map { $0.timestamp.addingTimeInterval(7200) }
-        let deadline = (workingDeadlines + liveDeadlines + tailDeadlines + castDeadlines).filter { $0 > now }.min()
+        // Just past the boundary: exactly seven days is still inside the window.
+        let windowDeadlines = ageOut.map { [$0.addingTimeInterval(0.05)] } ?? []
+        let deadline = (workingDeadlines + liveDeadlines + tailDeadlines + castDeadlines + windowDeadlines).filter { $0 > now }.min()
         guard deadline != expiryDeadline else { return }
         expiry?.cancel(); expiry = nil; expiryDeadline = deadline
         if let deadline {
@@ -2051,6 +2101,7 @@ actor LiveSessions {
     private func deadlineElapsed() async {
         expiry = nil; expiryDeadline = nil
         countAudit("deadline")
+        await recheckWindow()
         await publish(now: Date())
     }
 

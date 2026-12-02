@@ -215,6 +215,23 @@ actor RoutingFlowReader {
     private(set) var recordFileChecks = 0
     private let transcriptIndex: SessionFileIndex
     private let recordIndex: SessionFileIndex
+    nonisolated let recency: SessionRecency
+    private let reads = SessionReads()
+    /// Files parsed by the last desktopRecords() and the last read().
+    private(set) var lastRecordReads = SessionReads.Count()
+    private(set) var lastFlowReads = SessionReads.Count()
+    var recordPeeks: Int { recordIndex.peeks }
+    private var flowWindow: UInt64 = 0
+    private var recordWindow: UInt64 = 0
+    /// Both indexes, transcripts first: a transcript can wake a record and a record can
+    /// exempt a transcript. The result changes when the window's membership does.
+    func windowVersion() -> UInt64 {
+        _ = transcriptIndex.files(cliIDs: [])
+        let version = recordIndex.windowVersion()
+        _ = transcriptIndex.files(cliIDs: [])
+        return version
+    }
+    var nextAgeOut: Date? { recordIndex.ageOut }
     private struct Cursor {
         var transcript: URL?
         var fileIdentity: UInt64?
@@ -242,13 +259,15 @@ actor RoutingFlowReader {
         return formatter
     }()
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, minimumPollInterval: TimeInterval = 3, recordCacheCapacity: Int = 8192) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, minimumPollInterval: TimeInterval = 3, recordCacheCapacity: Int = 8192, recency: SessionRecency? = nil) {
         self.home = home
         self.records = BoundedCache(capacity: recordCacheCapacity)
         self.minimumPollInterval = minimumPollInterval
         let standard = home.resolvingSymlinksInPath() == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
-        transcriptIndex = standard ? .projects : SessionFileIndex(root: home.appendingPathComponent(".claude/projects"), kind: .transcripts)
-        recordIndex = standard ? .desktop : SessionFileIndex(root: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), kind: .desktop)
+        let recency = standard ? SessionRecency.standard : recency ?? SessionRecency(home: home)
+        self.recency = recency
+        transcriptIndex = standard ? .projects : SessionFileIndex(root: home.appendingPathComponent(".claude/projects"), kind: .transcripts, recency: recency)
+        recordIndex = standard ? .desktop : SessionFileIndex(root: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), kind: .desktop, recency: recency)
     }
 
     func containerSessionIDs(records supplied: [Record]? = nil) -> Set<String> {
@@ -306,6 +325,8 @@ actor RoutingFlowReader {
         if let lastRead, Date().timeIntervalSince(lastRead) < minimumPollInterval { return lastSnapshot }
         lastRead = Date()
         if let live {
+            recency.setRunning(Set(live.sessions.filter(\.isRunning).flatMap { [$0.id, $0.cliSessionId].compactMap { $0 } }), from: "flow")
+            let window = windowVersion()
             let transcripts = transcriptIndex.changes(since: flowTranscriptCursor)
             let desktop = recordIndex.changes(since: flowRecordCursor)
             flowTranscriptCursor = transcripts.cursor; flowRecordCursor = desktop.cursor
@@ -313,11 +334,12 @@ actor RoutingFlowReader {
             let stamp = [".claude/command-centre.json", "Library/Application Support/Claude/claude_desktop_config.json", "Library/Application Support/Pulsar/cleared.json"].map {
                 (try? FileManager.default.attributesOfItem(atPath: home.appendingPathComponent($0).path))?[.modificationDate] as? Date
             }
-            if lastLiveInput == live, transcripts.paths?.isEmpty == true, desktop.paths?.isEmpty == true,
+            if lastLiveInput == live, window == flowWindow, transcripts.paths?.isEmpty == true, desktop.paths?.isEmpty == true,
                stamp == flowMetadataStamp, Date().timeIntervalSince(lastFlowCheck) < 60 { return lastSnapshot }
-            flowMetadataStamp = stamp; lastLiveInput = live; lastFlowCheck = Date()
+            flowMetadataStamp = stamp; lastLiveInput = live; lastFlowCheck = Date(); flowWindow = window
         }
         lastSnapshot = build(live: live)
+        lastFlowReads = reads.drain()
         return lastSnapshot
     }
 
@@ -391,7 +413,7 @@ actor RoutingFlowReader {
             // The CLI transcript is the live signal: desktop records often lag by hours and
             // many carry no status or running flag at all.
             let transcriptActivity = liveByID != nil ? liveByID?[record.id]?.lastActivityAt : record.cliIDs.compactMap { cli in
-                transcriptFiles[cli].flatMap { RecentTranscripts.lastActivity(in: $0) }
+                transcriptFiles[cli].flatMap { RecentTranscripts.lastActivity(in: $0, reads: reads) }
             }.max()
             let activity = [record.lastActivityAt, transcriptActivity].compactMap { $0 }.max()
             let recent = activity.map { Date().timeIntervalSince($0) < 600 } ?? false
@@ -501,16 +523,18 @@ actor RoutingFlowReader {
         var paths = Set<String>()
         var expiredPaths = Set<String>()
         let fm = FileManager.default
-        let urls = recordIndex.files()
+        let window = windowVersion()
+        let urls = recordIndex.files(newestCopies: true)
         // Unchanged records skip the stat: the index's file events say which paths changed.
         // Without a reliable live watcher every record is revalidated.
         let (touched, cursor) = recordIndex.changes(since: recordCursor)
         recordCursor = cursor
         let trustEvents = touched != nil
-        if trustWarmEvents, trustEvents, touched?.isEmpty == true, Date() < nextRecordExpiry, recordRowsError == nil, unreadablePaths.isEmpty {
+        if trustWarmEvents, trustEvents, touched?.isEmpty == true, window == recordWindow, Date() < nextRecordExpiry, recordRowsError == nil, unreadablePaths.isEmpty {
             liveReadError = recordRowsError
             return recordRows
         }
+        recordWindow = window
         nextRecordExpiry = .distantFuture
         unreadablePaths.removeAll(keepingCapacity: true)
         for url in urls {
@@ -525,7 +549,7 @@ actor RoutingFlowReader {
             if trustEvents, let touched, !touched.contains(url.path), let hit = records[url.path],
                trustWarmEvents || Date().timeIntervalSince(hit.modified) > 600 {
                 if let record = hit.record {
-                    if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? hit.modified) > 7 * 86400 {
+                    if record.isArchived && !recordIndex.isException(url.path) && Date().timeIntervalSince(record.lastActivityAt ?? hit.modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
                     } else { result.append(record) }
                 }
@@ -539,12 +563,13 @@ actor RoutingFlowReader {
             }
             if let hit = records[url.path], hit.modified == modified, hit.size == size {
                 if let record = hit.record {
-                    if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400 {
+                    if record.isArchived && !recordIndex.isException(url.path) && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
                     } else { result.append(record) }
                 }
                 continue
             }
+            reads.record(url.path)
             guard let raw = json(url) else {
                 // Any other valid JSON kept here (a list, say) is not a session record.
                 if !url.lastPathComponent.hasPrefix("local_"), let data = try? Data(contentsOf: url),
@@ -601,7 +626,7 @@ actor RoutingFlowReader {
                 let expiry = (record.lastActivityAt ?? modified).addingTimeInterval(7 * 86400)
                 if expiry > Date() { nextRecordExpiry = min(nextRecordExpiry, expiry) }
             }
-            let expired = record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400
+            let expired = record.isArchived && !recordIndex.isException(url.path) && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400
             if expired { expiredPaths.insert(url.path); records[url.path] = nil }
             else { records[url.path] = CachedRecord(modified: modified, size: size, record: record); result.append(record) }
         }
@@ -620,6 +645,7 @@ actor RoutingFlowReader {
 
     private func desktopRecordsOnPool(trustEvents: Bool) -> [Record] {
         let rows = sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), trustWarmEvents: trustEvents)
+        lastRecordReads = reads.drain()
         if desktopVersion == recordsVersion { return desktopRows }
         var newest: [String: Record] = [:]
         for record in rows {
@@ -632,7 +658,8 @@ actor RoutingFlowReader {
     }
 
     /// The shared event-driven index is queried only for candidate CLI ids.
-    func transcriptURLs(cliIDs: Set<String>) -> [URL] { transcriptIndex.files(cliIDs: cliIDs) }
+    /// `anyAge` is for a transcript the user asked to see.
+    func transcriptURLs(cliIDs: Set<String>, anyAge: Bool = false) -> [URL] { transcriptIndex.files(cliIDs: cliIDs, anyAge: anyAge) }
     /// Transcript paths changed after `since` (nil: revalidate all). See SessionFileIndex.changes.
     func transcriptChanges(since: UInt64) -> (paths: Set<String>?, cursor: UInt64) { transcriptIndex.changes(since: since) }
     private var liveTranscriptRevision: UInt64 = 0
@@ -693,6 +720,7 @@ actor RoutingFlowReader {
     }
 
     private func appendTranscript(_ url: URL) throws {
+        reads.transcript(url.path)
         let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
         let identity = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
         let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0

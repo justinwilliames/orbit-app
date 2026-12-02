@@ -353,14 +353,22 @@ final class AgentMapReader: @unchecked Sendable {
     private let recordIndex: SessionFileIndex
     private let transcriptIndex: SessionFileIndex
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, recordCacheCapacity: Int = 4096) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, recordCacheCapacity: Int = 4096, recency: SessionRecency? = nil) {
         cache = BoundedCache(capacity: recordCacheCapacity)
         appDir = home.appendingPathComponent("Library/Application Support/Claude")
         configURL = home.appendingPathComponent(".claude/command-centre.json")
         let standard = home.resolvingSymlinksInPath() == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
-        recordIndex = standard ? .desktop : SessionFileIndex(root: appDir.appendingPathComponent("claude-code-sessions"), kind: .desktop)
-        transcriptIndex = standard ? .projects : SessionFileIndex(root: home.appendingPathComponent(".claude/projects"), kind: .transcripts)
+        let recency = standard ? SessionRecency.standard : recency ?? SessionRecency(home: home)
+        self.recency = recency
+        recordIndex = standard ? .desktop : SessionFileIndex(root: appDir.appendingPathComponent("claude-code-sessions"), kind: .desktop, recency: recency)
+        transcriptIndex = standard ? .projects : SessionFileIndex(root: home.appendingPathComponent(".claude/projects"), kind: .transcripts, recency: recency)
     }
+    private let recency: SessionRecency
+    private let reads = SessionReads()
+    private var lastWindow: UInt64 = 0
+    /// Records parsed by the last build().
+    private var readCount = SessionReads.Count()
+    var lastReads: SessionReads.Count { lock.lock(); defer { lock.unlock() }; return readCount }
     private let lock = NSLock()
     private var cache: BoundedCache<String, (mtime: Date, size: Int, slim: Slim?)>
     func releaseCaches() { lock.lock(); defer { lock.unlock() }; cache.removeAll(); lastMetadataSnapshot = nil }
@@ -378,6 +386,8 @@ final class AgentMapReader: @unchecked Sendable {
     private var metadataStamp: [Date?] = []
     private var metadataCursor: UInt64 = 0
 
+    /// Test seam: an event the watcher would deliver.
+    func filesChanged(_ paths: [String]) { transcriptIndex.changed(paths); recordIndex.changed(paths) }
     func waitForFileEvents() async {
         await transcriptIndex.waitForFileEvents()
         await recordIndex.waitForFileEvents()
@@ -387,15 +397,29 @@ final class AgentMapReader: @unchecked Sendable {
 
     private func buildOnPool(live: LiveSessionsSnapshot?) -> AgentMapSnapshot {
         lock.lock()
-        defer { lock.unlock() }
+        defer {
+            readCount = reads.drain()
+            if readCount.records > 0 {
+                LocalEvents.shared.record("sessions.read", surface: "missions", props: ["records": readCount.records], sampleEvery: 60)
+            }
+            lock.unlock()
+        }
         if let live {
+            recency.setRunning(Set(live.sessions.filter(\.isRunning).flatMap { [$0.id, $0.cliSessionId].compactMap { $0 } }), from: "missions")
+        }
+        // Transcripts first: a transcript can bring an old record back into the window.
+        _ = transcriptIndex.files(cliIDs: [])
+        let window = recordIndex.windowVersion()
+        let sameWindow = window == lastWindow
+        lastWindow = window
+        if live != nil {
             // Desktop metadata has its own events; transcript activity is already in LiveSessions.
             let changes = recordIndex.changes(since: metadataCursor)
             metadataCursor = changes.cursor
             let stamp = [configURL, appDir.appendingPathComponent("config.json"), appDir.appendingPathComponent("claude_desktop_config.json")].map {
                 (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date
             }
-            if let cached = lastMetadataSnapshot, changes.paths?.isEmpty == true, stamp == metadataStamp,
+            if let live, let cached = lastMetadataSnapshot, sameWindow, changes.paths?.isEmpty == true, stamp == metadataStamp,
                Date().timeIntervalSince(lastMetadataCheck) < 60 { return cached.applyingLive(live) }
             metadataStamp = stamp
             lastMetadataCheck = Date()
@@ -440,15 +464,16 @@ final class AgentMapReader: @unchecked Sendable {
                   let size = (attrs[.size] as? NSNumber)?.intValue else { partial = true; continue }
             if let hit = cache[url.path], hit.mtime == mtime, hit.size == size {
                 if let slim = hit.slim {
-                    if slim.isArchived && Date().timeIntervalSince1970 * 1000 - (slim.lastActivityAt > 0 ? slim.lastActivityAt : mtime.timeIntervalSince1970 * 1000) > 7 * 86400_000 { cache[url.path] = nil; expiredPaths.insert(url.path) }
+                    if slim.isArchived && !recordIndex.isException(url.path) && Date().timeIntervalSince1970 * 1000 - (slim.lastActivityAt > 0 ? slim.lastActivityAt : mtime.timeIntervalSince1970 * 1000) > 7 * 86400_000 { cache[url.path] = nil; expiredPaths.insert(url.path) }
                     else { S[slim.id] = slim }
                 }
                 continue
             }
+            reads.record(url.path)
             guard let d = json(url), let slim = Self.slim(d) else {
                 cache[url.path] = (mtime, size, nil); partial = true; continue
             }
-            let expired = slim.isArchived && Date().timeIntervalSince1970 * 1000 - (slim.lastActivityAt > 0 ? slim.lastActivityAt : mtime.timeIntervalSince1970 * 1000) > 7 * 86400_000
+            let expired = slim.isArchived && !recordIndex.isException(url.path) && Date().timeIntervalSince1970 * 1000 - (slim.lastActivityAt > 0 ? slim.lastActivityAt : mtime.timeIntervalSince1970 * 1000) > 7 * 86400_000
             if expired { expiredPaths.insert(url.path); cache[url.path] = nil }
             else { cache[url.path] = (mtime, size, slim); S[slim.id] = slim }
         }

@@ -15,20 +15,25 @@ enum RecentTranscripts {
     }
     private static let cache = Cache()
 
-    static func lastActivity(in file: URL) -> Date? {
+    static func lastActivity(in file: URL, reads: SessionReads? = nil) -> Date? {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
               let modified = attributes[.modificationDate] as? Date else { return nil }
         let stamp = Stamp(inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0,
             size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0, modified: modified)
         if let hit = cache.lock.withLock({ cache.values[file.path] }), hit.stamp == stamp { return hit.at }
+        reads?.transcript(file.path)
         let at = readLastActivity(in: file)
         cache.lock.withLock { cache.values[file.path] = Activity(stamp: stamp, at: at) }
         return at
     }
 
+    /// The same answer from at most the last megabyte. The seven-day window asks this of a
+    /// recently modified transcript whose own record says the session is old.
+    static func recentActivity(in file: URL) -> Date? { readLastActivity(in: file, limit: 1_048_576) }
+
     /// Read backwards in bounded chunks: arbitrarily many ledger appends must not
     /// hide the last conversation entry. File dates are only filesystem metadata.
-    private static func readLastActivity(in file: URL) -> Date? {
+    private static func readLastActivity(in file: URL, limit: UInt64 = .max) -> Date? {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         guard var offset = try? handle.seekToEnd() else { return nil }
@@ -41,7 +46,8 @@ enum RecentTranscripts {
                   SessionRecoveryEvidence.isConversation(raw), let text = raw["timestamp"] as? String else { return nil }
             return fractional.date(from: text) ?? dates.date(from: text)
         }
-        while offset > 0 {
+        let floor = offset > limit ? offset - limit : 0
+        while offset > floor {
             let count = min(offset, 65_536)
             offset -= count
             do {
@@ -59,7 +65,7 @@ enum RecentTranscripts {
                 else { suffix = data }
             } catch { return nil }
         }
-        return skipping ? nil : timestamp(suffix)
+        return skipping || offset > 0 ? nil : timestamp(suffix)
     }
 
     static func activeCliIDs(candidates: Set<String>, now: Date = Date(),
