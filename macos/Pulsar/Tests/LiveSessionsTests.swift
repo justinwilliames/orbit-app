@@ -237,6 +237,178 @@ final class LiveSessionsTests: XCTestCase {
         await engine.stop()
     }
 
+    func testRecoveryRefreshUsesOnlyChangedTranscriptFiles() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        try writer.metadata()
+        try writer.append(tool: "Read")
+        let engine = LiveSessions(home: writer.home)
+        await engine.start(pollProcesses: false)
+        try await SafeSleep.sleep(.seconds(1))
+        let recovery = StallRecovery(home: writer.home, enabled: { true }, table: { [] }, owners: { [] })
+        let before = await engine.transcriptFilesProcessed
+        for _ in 0..<10 {
+            await recovery.tick(sessions: engine.publishedSnapshot().sessions, launched: [])
+            await engine.refreshAndWait()
+        }
+        let after = await engine.transcriptFilesProcessed
+        XCTAssertEqual(after, before)
+        try writer.append(tool: "Edit")
+        await engine.indexFilesChanged([writer.transcript.path])
+        await engine.refreshAndWait()
+        try await SafeSleep.sleep(.seconds(1)) // drain the real close notification as well as the injected event
+        let changed = await engine.transcriptFilesProcessed
+        XCTAssertGreaterThanOrEqual(changed - after, 1)
+        XCTAssertLessThanOrEqual(changed - after, 2)
+        // Metadata reconciliation must also reuse the index with recovery retained.
+        await engine.indexFilesChanged([writer.record.path])
+        await engine.refreshAndWait()
+        let metadata = await engine.transcriptFilesProcessed
+        XCTAssertEqual(metadata, changed)
+        await engine.refreshAndWait(now: Date().addingTimeInterval(61))
+        let periodic = await engine.transcriptFilesProcessed
+        XCTAssertEqual(periodic, metadata, "A healthy live index must also bypass the periodic full-stat fallback")
+        await engine.stop()
+    }
+
+    func testWireCacheAndCoalescedDiffsExcludeRecoveryEvidence() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        try FileManager.default.createDirectory(at: writer.home, withIntermediateDirectories: true)
+        let engine = LiveSessions(home: writer.home)
+        let broadcaster = SSEBroadcaster()
+        await engine.start(broadcaster: broadcaster, pollProcesses: false)
+        await engine.hook("SessionStart", body: ["session_id": writer.cli, "title": "Build project"])
+        var encodings = await engine.wireEncodingCount
+        XCTAssertEqual(encodings, 0, "Publishing with no SSE clients must never encode")
+        let cached = try await engine.sessionsJSON()
+        let repeated = try await engine.sessionsJSON()
+        XCTAssertEqual(cached, repeated)
+        encodings = await engine.wireEncodingCount
+        XCTAssertEqual(encodings, 1)
+        XCTAssertFalse(cached.contains("recoveryEvidence"))
+        XCTAssertFalse(cached.contains("observations"))
+        let original = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(cached.utf8)) as? [String: Any])
+        XCTAssertEqual(original["reset"] as? Bool, true)
+        let stream = await broadcaster.makeStream()
+        var iterator = stream.makeAsyncIterator()
+        await engine.hook("PreToolUse", body: ["session_id": writer.cli, "tool_name": "Read"])
+        let firstPacket = await iterator.next()
+        let first = try XCTUnwrap(firstPacket)
+        XCTAssertTrue(first.contains("\"reset\":false"))
+        let before = await engine.sessionsBroadcastCount
+        for index in 0..<12 {
+            await engine.hook("PreToolUse", body: ["session_id": writer.cli, "tool_name": "Read", "tool_input": ["file_path": "File\(index).swift"]])
+        }
+        try await SafeSleep.sleep(.milliseconds(1100))
+        let after = await engine.sessionsBroadcastCount
+        XCTAssertEqual(after - before, 1, "A burst must produce one trailing diff")
+        let latestPacket = await iterator.next()
+        let latest = try XCTUnwrap(latestPacket)
+        let json = latest.components(separatedBy: "data: ")[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let rows = try XCTUnwrap(object["sessions"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual((rows[0]["pendingToolCall"] as? [String: Any])?["command"] as? String, "File11.swift")
+        XCTAssertGreaterThan(rows[0]["version"] as? Int ?? 0, 0)
+        let updated = try await engine.sessionsJSON()
+        XCTAssertNotEqual(cached, updated)
+        await engine.stop()
+    }
+
+    func testElapsedClockDoesNotChangeUnchangedSessionRows() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        let engine = LiveSessions(home: writer.home)
+        let now = Date()
+        await engine.hook("SessionStart", body: ["session_id": writer.cli, "title": "Build project"], now: now)
+        let first = await engine.snapshot(now: now)
+        let later = await engine.snapshot(now: now.addingTimeInterval(10))
+        XCTAssertEqual(first.sessions, later.sessions)
+        XCTAssertEqual(first.rows, later.rows)
+        await engine.stop()
+    }
+
+    func testFullWireResponseReencodesOnlyChangedSessionVersions() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        let engine = LiveSessions(home: writer.home)
+        let other = UUID().uuidString
+        await engine.hook("SessionStart", body: ["session_id": writer.cli, "title": "Build project"])
+        await engine.hook("SessionStart", body: ["session_id": other, "title": "Inspect project"])
+        _ = try await engine.sessionsJSON()
+        let before = await engine.wireRowEncodingCount
+        XCTAssertEqual(before, 2)
+        await engine.hook("PreToolUse", body: ["session_id": writer.cli, "tool_name": "Read"])
+        let json = try await engine.sessionsJSON()
+        let after = await engine.wireRowEncodingCount
+        XCTAssertEqual(after - before, 1)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let rows = try XCTUnwrap(object["sessions"] as? [[String: Any]])
+        XCTAssertEqual(Set(rows.compactMap { $0["id"] as? String }), [writer.cli, other])
+        await engine.stop()
+    }
+
+    func testUIStreamKeepsRecoveryEvidenceOnTheEngine() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        let engine = LiveSessions(home: writer.home)
+        await engine.hook("SessionStart", body: ["session_id": writer.cli, "title": "Build project"])
+        await engine.hook("PreToolUse", body: ["session_id": writer.cli, "tool_name": "Read"])
+        let full = await engine.publishedSnapshot()
+        XCTAssertNotNil(full.sessions.first?.recoveryEvidence)
+        let stream = await engine.updates()
+        var iterator = stream.makeAsyncIterator()
+        let value = await iterator.next()
+        let presentation = try XCTUnwrap(value)
+        XCTAssertNil(presentation.sessions.first?.recoveryEvidence)
+        XCTAssertTrue(presentation.rows.allSatisfy { $0.recoveryEvidence == nil })
+        XCTAssertEqual(presentation.rows.map(\.id), full.rows.map(\.id))
+        XCTAssertEqual(presentation.sessions.first?.pendingToolCall, full.sessions.first?.pendingToolCall)
+        XCTAssertEqual(presentation.sessions.first?.state, full.sessions.first?.state)
+        await engine.stop()
+    }
+
+    func testPermissionAttentionBypassesPendingUIProgress() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        let engine = LiveSessions(home: writer.home)
+        await engine.hook("SessionStart", body: ["session_id": writer.cli, "title": "Build project"])
+        let stream = await engine.updates()
+        var iterator = stream.makeAsyncIterator()
+        _ = await iterator.next()
+        await engine.hook("PreToolUse", body: ["session_id": writer.cli, "tool_name": "Read"])
+        _ = await iterator.next()
+        await engine.hook("PreToolUse", body: ["session_id": writer.cli, "tool_name": "Read", "tool_input": ["file_path": "Changed.swift"]])
+        let start = ContinuousClock.now
+        await engine.hook("Notification", body: ["session_id": writer.cli, "notification_type": "permission_prompt"])
+        let value = await iterator.next()
+        XCTAssertEqual(value?.sessions.first?.state, .waiting_on_user)
+        XCTAssertLessThan(start.duration(to: .now), .seconds(1))
+        await engine.stop()
+    }
+
+    func testSSEBackpressureClosesStreamForAFullReset() async {
+        let broadcaster = SSEBroadcaster()
+        let stream = await broadcaster.makeStream()
+        for index in 0..<65 { await broadcaster.broadcast(event: "sessions", json: "{\"version\":\(index)}") }
+        let connected = await broadcaster.clientCount
+        XCTAssertEqual(connected, 0, "Dropping a session diff requires reconnect with a full reset")
+        var received = 0
+        for await _ in stream { received += 1 }
+        XCTAssertEqual(received, 64)
+    }
+
+    func testHierarchyCacheTracksMutationDecodingAndCycles() throws {
+        let now = Date()
+        let root = LiveSession(id: "root", title: "Root", startedAt: now, lastActivityAt: now, live: true)
+        let child = LiveSession(id: "child", parentId: root.id, title: "Child", startedAt: now, lastActivityAt: now, live: true)
+        var snapshot = LiveSessionsSnapshot(sessions: [root, child])
+        XCTAssertEqual(snapshot.depth(of: child), 1)
+        XCTAssertEqual(snapshot.parentIDs, [root.id])
+        let decoded = try JSONDecoder().decode(LiveSessionsSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(decoded.depths, snapshot.depths)
+        snapshot.sessions[0].live = false
+        XCTAssertEqual(snapshot.depth(of: child), 0)
+        snapshot.sessions[0].live = true
+        snapshot.sessions[0].parentId = child.id
+        XCTAssertEqual(snapshot.depth(of: child), 1)
+    }
+
     func testHookLatencyAndSessionsSSE() async throws {
         let writer = Writer(); defer { writer.clean() }
         try FileManager.default.createDirectory(at: writer.home, withIntermediateDirectories: true)

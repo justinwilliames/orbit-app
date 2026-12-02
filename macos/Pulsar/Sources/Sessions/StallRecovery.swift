@@ -179,7 +179,6 @@ actor StallRecovery {
                 guard let id = row.cliSessionId, UUID(uuidString: id) != nil, visited.insert(id).inserted,
                       var e = row.recoveryEvidence, !e.intentionallyStopped, !e.cleanlyEnded else { continue }
                 let own = row.cliPID.flatMap { pid in processes.first { $0.pid == pid } }
-                let blocked = Self.protected(row, sessions: sessions, now: now, home: home)
                 guard e.eligible(now: now, window: eligibilityWindow, liveProcess: own != nil)
                     || SessionRecoveryEvidence.recent(e.processDiedAt, now: now, window: 3600) else { continue }
                 if e.realPermissionPrompt {
@@ -190,6 +189,9 @@ actor StallRecovery {
                 // An absent process is insufficient: discovery must have witnessed it die mid-turn.
                 if own == nil {
                     guard e.midTurn, SessionRecoveryEvidence.recent(e.processDiedAt, now: now, window: 3600) else { continue }
+                    // Protection reads seat configuration and resolves aliases. Only a
+                    // witnessed death can reach recovery; healthy/history rows need no I/O.
+                    let blocked = Self.protected(row, sessions: sessions, now: now, home: home)
                     let cooldown = budgets[id]?.lastResume.map { now.timeIntervalSince($0) < 3600 } == true
                     let allowed = !blocked && !cooldown && Self.canResume(row, sessions: sessions, launched: launched, now: now)
                     next.append(RecoveryCard(id: id, title: row.displayTitle, cause: .crash,
@@ -216,7 +218,7 @@ actor StallRecovery {
                         continue
                     }
                 }
-                if !e.openTools.isEmpty, let growth = e.lastGrowthAt, now.timeIntervalSince(growth) >= timeout {
+                if !e.pendingTranscriptTools.isEmpty, let growth = e.lastGrowthAt, now.timeIntervalSince(growth) >= timeout {
                     next.append(RecoveryCard(id: id, title: row.displayTitle, cause: .hungTool,
                         detail: "Pending tool has no transcript write for at least 10 minutes", stuck: false, canResume: false))
                 }
@@ -443,7 +445,7 @@ final class StallRecoveryService: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var actionStatus: [String: String] = [:]
     private let engine = StallRecovery(home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser,
-        latestSessions: { await LiveSessions.shared.snapshot().sessions })
+        latestSessions: { await LiveSessions.shared.publishedSnapshot().sessions })
     private var task: Task<Void, Never>?
     func start() {
         guard task == nil, !UISnapshotMode.enabled else { return }
@@ -483,7 +485,7 @@ final class StallRecoveryService: ObservableObject {
         if UISnapshotMode.enabled { actionStatus[id] = "Recovery actions are disabled in previews."; return }
         do {
             let records = launchRecords()
-            let stopped = try await engine.stopSpinning(id, sessions: LiveSessions.shared.snapshot().sessions,
+            let stopped = try await engine.stopSpinning(id, sessions: LiveSessions.shared.publishedSnapshot().sessions,
                 launched: Set(records.filter { $0.confirmed && !$0.ended }.map(\.sessionId)))
             if stopped { await LiveSessions.shared.markStopped(id) }
             else { error = "Session changed or is owned by Desktop; ask Orchestrator to review it."; return }
@@ -500,7 +502,7 @@ final class StallRecoveryService: ObservableObject {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let records = (try? decoder.decode([LaunchedSession].self, from: Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json")))) ?? []
-        await engine.tick(sessions: LiveSessions.shared.snapshot().sessions,
+        await engine.tick(sessions: LiveSessions.shared.publishedSnapshot().sessions,
             launched: Set(records.filter { $0.confirmed && !$0.ended }.map(\.sessionId)), manualID: manualID)
         cards = await engine.cards; labels = await engine.labels; error = await engine.error
     }

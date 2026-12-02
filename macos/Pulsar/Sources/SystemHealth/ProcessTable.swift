@@ -26,13 +26,17 @@ enum ProcessTable {
     static func read(pid: Int32, agentUsageOnly: Bool = false) -> ProcessReading? {
         var info = proc_bsdinfo()
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout.size(ofValue: info))) == MemoryLayout.size(ofValue: info) else { return nil }
-        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let length = proc_pidpath(pid, &path, UInt32(path.count))
         let command = withUnsafeBytes(of: info.pbi_comm) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
         let name: String
-        if ["claude", "codex", "xcodebuild", "xctest", "swift-build", "swift-test", "swift-frontend"].contains(command) { name = command }
-        else if length > 0 { name = URL(fileURLWithPath: String(cString: path)).lastPathComponent }
-        else { name = withUnsafeBytes(of: info.pbi_comm) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) } }
+        if agentUsageOnly || ["claude", "codex", "xcodebuild", "xctest", "swift-build", "swift-test", "swift-frontend"].contains(command) {
+            // Health only displays these short kernel command names. Ancestor rows
+            // need identity/parent links, not an allocated executable path and URL.
+            name = command
+        } else {
+            var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            let length = proc_pidpath(pid, &path, UInt32(path.count))
+            name = length > 0 ? URL(fileURLWithPath: String(cString: path)).lastPathComponent : command
+        }
         // Start time, including microseconds, guards every signal and delta against PID reuse.
         let identity = "\(info.pbi_start_tvsec):\(info.pbi_start_tvusec)"
         var usage = rusage_info_v2()

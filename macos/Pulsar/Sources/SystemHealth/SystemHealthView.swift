@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum HealthReviewSection: String, CaseIterable {
@@ -43,8 +44,7 @@ final class SystemHealthModel: ObservableObject {
         guard configuredMode != mode else { return }; configuredMode = mode
         Task { await sampler.configure(mode) { [weak self] in self?.snapshot = $0 } }
     }
-    func setSessions(_ sessions: [LiveSession]) {
-        let owners = Dictionary(sessions.compactMap { row in row.cliPID.map { ($0, row.id) } }, uniquingKeysWith: { first, _ in first })
+    func setOwners(_ owners: [Int: String]) {
         Task { await sampler.setOwners(owners) }
     }
     func stop(_ process: HealthProcess) {
@@ -62,7 +62,6 @@ final class SystemHealthModel: ObservableObject {
 
 struct SystemHealthView: View {
     @ObservedObject var model: SystemHealthModel = .shared
-    @ObservedObject private var sessions = LiveSessionStore.shared
     @Environment(\.webPanelVisible) private var moduleVisible
     @State private var windowOpen = false
     @State private var windowVisible = false
@@ -73,7 +72,7 @@ struct SystemHealthView: View {
     var body: some View {
         ScrollViewReader { proxy in
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 if !embedded { HStack {
                     Label("System Health", systemImage: "waveform.path.ecg").font(.title2.bold())
                     Spacer(minLength: 0)
@@ -134,8 +133,10 @@ struct SystemHealthView: View {
         .background(HealthWindowOpen { value in windowOpen = value; configure() })
         .background(FlowWindowVisibility { value in windowVisible = value; configure() })
         .onChange(of: moduleVisible) { configure() }
-        .onChange(of: sessions.snapshot.sessions) { _, rows in if !fixture { model.setSessions(rows) } }
-        .onAppear { if !fixture { model.setSessions(sessions.snapshot.sessions); configure() } }
+        .onReceive(LiveSessionStore.shared.$snapshot.map(\.processOwners).removeDuplicates()) { owners in
+            if !fixture { model.setOwners(owners) }
+        }
+        .onAppear { if !fixture { configure() } }
         .onDisappear { if !fixture { model.configure(windowOpen: false, moduleVisible: false) } }
         .alert(pendingStop?.confirmation ?? "Stop process?", isPresented: Binding(get: { pendingStop != nil }, set: { if !$0 { pendingStop = nil } })) {
             Button("Cancel", role: .cancel) { pendingStop = nil }
@@ -184,7 +185,7 @@ struct SystemHealthView: View {
             HStack {
                 if let session = process.session {
                     Button("Ask Orchestrator") {
-                        SessionLink.ask(title: sessions.snapshot.sessions.first { $0.id == session || $0.cliSessionId == session }?.displayTitle ?? process.reading.name,
+                        SessionLink.ask(title: LiveSessionStore.shared.snapshot.sessions.first { $0.id == session || $0.cliSessionId == session }?.displayTitle ?? process.reading.name,
                             status: process.runaway ? "Process needs review" : "Process within limits")
                     }
                 }

@@ -18,7 +18,26 @@ struct HealthRawReading: Sendable {
     var power: String
 }
 
+struct HealthEnvironmentReading: Sendable {
+    var diskFree: Int64?
+    var battery: Double?
+    var power: String
+}
+/// Capacity and battery metadata changes slowly; keep it out of the 2s CPU sampling path.
+final class HealthEnvironmentCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private let interval: TimeInterval
+    private var previous: (time: TimeInterval, value: HealthEnvironmentReading)?
+    init(interval: TimeInterval = 30) { self.interval = interval }
+    func read(now: TimeInterval, load: () -> HealthEnvironmentReading) -> HealthEnvironmentReading {
+        lock.lock(); defer { lock.unlock() }
+        if let previous, now >= previous.time, now - previous.time < interval { return previous.value }
+        let value = load(); previous = (now, value); return value
+    }
+}
+
 enum SystemHealthReader {
+    private static let environmentCache = HealthEnvironmentCache()
     static func thermal(_ state: ProcessInfo.ThermalState) -> String {
         switch state { case .nominal: return "Nominal"; case .fair: return "Fair"; case .serious: return "Serious"; case .critical: return "Critical"; @unknown default: return "Unknown" }
     }
@@ -64,21 +83,24 @@ enum SystemHealthReader {
         let pressureOK = sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &pressureSize, nil, 0) == 0
         var swapValue = xsw_usage(), swapSize = MemoryLayout<xsw_usage>.size
         let swapOK = sysctlbyname("vm.swapusage", &swapValue, &swapSize, nil, 0) == 0
-        let disk = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-        var battery: Double?, power = "Unknown"
-        if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() {
-            power = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String? ?? "Unknown"
-            if let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
-                for source in sources {
-                    guard let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
-                          let current = description[kIOPSCurrentCapacityKey] as? Double,
-                          let maximum = description[kIOPSMaxCapacityKey] as? Double, maximum > 0 else { continue }
-                    battery = current / maximum * 100
+        let environment = environmentCache.read(now: ProcessInfo.processInfo.systemUptime) {
+            let disk = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+            var battery: Double?, power = "Unknown"
+            if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() {
+                power = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String? ?? "Unknown"
+                if let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
+                    for source in sources {
+                        guard let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
+                              let current = description[kIOPSCurrentCapacityKey] as? Double,
+                              let maximum = description[kIOPSMaxCapacityKey] as? Double, maximum > 0 else { continue }
+                        battery = current / maximum * 100
+                    }
                 }
             }
+            return HealthEnvironmentReading(diskFree: disk, battery: battery, power: power)
         }
         return HealthRawReading(time: ProcessInfo.processInfo.systemUptime, processes: ProcessTable.read(agentUsageOnly: true) ?? [], hostTicks: ticks,
             memoryUsed: used, pressure: pressureOK ? Int(pressure) : nil, swapUsed: swapOK ? swapValue.xsu_used : nil,
-            gpu: gpuUtilization(), thermal: thermal(ProcessInfo.processInfo.thermalState), diskFree: disk, battery: battery, power: power)
+            gpu: gpuUtilization(), thermal: thermal(ProcessInfo.processInfo.thermalState), diskFree: environment.diskFree, battery: environment.battery, power: environment.power)
     }
 }

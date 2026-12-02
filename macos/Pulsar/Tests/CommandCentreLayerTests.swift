@@ -671,8 +671,8 @@ extension CommandCentreLayerTests {
         try fixture.record("transcript_recent", values: ["cliSessionId": "recent"])
         try fixture.record("transcript_old", values: ["cliSessionId": "old"])
         try fixture.record("stood_down", values: ["lastActivityAt": now - 900_000])
-        try fixture.transcript("recent", lines: [], age: 599)
-        try fixture.transcript("old", lines: [], age: 600)
+        try fixture.transcript("recent", lines: [["type": "assistant", "timestamp": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-599)), "message": ["content": "Working"]]], age: 599)
+        try fixture.transcript("old", lines: [["type": "assistant", "timestamp": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-600)), "message": ["content": "Completed"]]], age: 600)
         try fixture.transcript("seat", lines: CommandCentreDiskFixture.send("stand-down", to: "local_stood_down"))
         let snapshot = await RoutingFlowReader(home: fixture.home, minimumPollInterval: 0).read()
         XCTAssertEqual(Set(snapshot.targets.map(\.id)), ["local_running", "local_record_recent", "local_transcript_recent"])
@@ -757,10 +757,16 @@ extension CommandCentreLayerTests {
         try record("local_quiet", cli: "cli-quiet", title: "Quiet task", activity: stale)
         try record("local_routine", cli: "cli-routine", title: "Routine", activity: stale, scheduled: "nightly")
         let projects = claude.appendingPathComponent("projects/p")
-        try Data("{}\n".utf8).write(to: projects.appendingPathComponent("cli-live.jsonl"))
-        try Data("{}\n".utf8).write(to: projects.appendingPathComponent("cli-routine.jsonl"))
-        try Data("{}\n".utf8).write(to: projects.appendingPathComponent("cli-quiet.jsonl"))
-        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: projects.appendingPathComponent("cli-quiet.jsonl").path)
+        for cli in ["cli-live", "cli-routine", "cli-quiet"] {
+            let activity = Date().addingTimeInterval(cli == "cli-quiet" ? -7200 : 0)
+            var data = try JSONSerialization.data(withJSONObject: ["type": "assistant",
+                "timestamp": ISO8601DateFormatter().string(from: activity), "message": ["content": "Fixture work"]])
+            data.append(10)
+            try data.write(to: projects.appendingPathComponent(cli + ".jsonl"))
+        }
+        // Conversation timestamps win in both directions: fresh mtime with old
+        // conversation is idle; an old mtime with fresh conversation is live.
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: projects.appendingPathComponent("cli-live.jsonl").path)
         let snapshot = await RoutingFlowReader(home: home, minimumPollInterval: 0).read()
         XCTAssertEqual(snapshot.targets.map(\.id), ["local_live"], "live transcripts count once; scheduled runs and stale sessions stay hidden")
         XCTAssertEqual(snapshot.targets.first?.status, "Working")

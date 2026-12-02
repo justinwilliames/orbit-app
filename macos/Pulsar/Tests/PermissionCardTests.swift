@@ -272,7 +272,11 @@ final class PermissionCardTests: XCTestCase {
                 let deadline = Date().addingTimeInterval(4)
                 while !FileManager.default.fileExists(atPath: file.path) && Date() < deadline { try await SafeSleep.sleep(.milliseconds(5)) }
                 let response = await PulsarHTTPServer.permissionRequest(try Data(contentsOf: file), center: center)
-                try response.write(to: home.appendingPathComponent("daemon-response.json"), options: .atomic)
+                // Publish the transport response only after its bytes are complete.
+                // The file-backed client polls existence, like a completed HTTP body.
+                let temporary = home.appendingPathComponent("response.tmp")
+                try response.write(to: temporary)
+                try FileManager.default.moveItem(at: temporary, to: home.appendingPathComponent("daemon-response.json"))
             }
             let start = Date(), prompt = try await waitForCard(center)
             // Chat links to the single decision surface in Needs you.

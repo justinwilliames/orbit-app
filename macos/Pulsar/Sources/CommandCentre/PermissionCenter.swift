@@ -7,7 +7,7 @@ enum PermissionHookPrompt {
     /// UI waiting state and notification text alone cannot prove a stalled permission.
     static func awaitingPermission(_ evidence: SessionRecoveryEvidence) -> Bool {
         evidence.permissionPending && !evidence.turnEnded
-            && !(evidence.transcriptTools ?? []).isDisjoint(with: evidence.openTools)
+            && !evidence.pendingTranscriptTools.isEmpty
     }
 
     static func matches(_ body: [String: Any], call: LiveSession.ToolCall?) -> Bool {

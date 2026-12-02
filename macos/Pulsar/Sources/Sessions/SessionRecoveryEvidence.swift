@@ -47,14 +47,17 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     }
 
     var needsMonitoring: Bool {
-        !openTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true || loop?.needsMonitoring == true
+        !pendingTranscriptTools.isEmpty || !backgroundJobs.isEmpty || unfinishedPlan || overnightPlan || limitMessage != nil || permissionPending || exitStatus.map { $0 != 0 } == true || loop?.needsMonitoring == true
     }
 
-    var cleanlyEnded: Bool { turnEnded && openTools.isEmpty }
-    var midTurn: Bool { !turnEnded && (turnStartedAt != nil || !openTools.isEmpty) }
+    /// Only the latest transcript conversation entry establishes pending calls.
+    /// Hook pre/post events cannot invent or resolve transcript calls.
+    var pendingTranscriptTools: Set<String> { transcriptTools ?? [] }
+    var cleanlyEnded: Bool { turnEnded && pendingTranscriptTools.isEmpty }
+    var midTurn: Bool { !turnEnded && (turnStartedAt != nil || !pendingTranscriptTools.isEmpty) }
     var realPermissionPrompt: Bool { PermissionHookPrompt.awaitingPermission(self) }
     static func isConversation(_ raw: [String: Any]) -> Bool {
-        ["assistant", "user", "result", "session_end"].contains(raw["type"] as? String ?? "")
+        ["assistant", "user"].contains(raw["type"] as? String ?? "") && raw["timestamp"] is String
     }
 
     mutating func tool(_ name: String, id: String, input: [String: Any]) {
@@ -86,12 +89,12 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
         let type = raw["type"] as? String ?? ""
         if let exitAt, at > exitAt, ["assistant", "user"].contains(type) { exited = false; exitStatus = nil }
         let message = raw["message"] as? [String: Any] ?? [:]
-        let role = message["role"] as? String ?? type
+        let role = type
         let blocks = message["content"] as? [[String: Any]] ?? []
         let text = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
         if role == "assistant", let limitAt, at > limitAt, !Self.isLimitMessage(text) { limitMessage = nil; resetAt = nil }
-        // Error/result fields are authoritative CLI output, not quoted user/tool text.
-        if (role == "assistant" && (raw["isApiErrorMessage"] as? Bool == true || Self.isLimitMessage(text))) || type == "result" || type == "system" {
+        // Assistant error fields are authoritative CLI output, not quoted user/tool text.
+        if role == "assistant", raw["isApiErrorMessage"] as? Bool == true || Self.isLimitMessage(text) {
             if let limitAt, at > limitAt { limitMessage = nil; resetAt = nil }
             observeOutput(text + " " + (raw["result"] as? String ?? "") + " " + (raw["error"] as? String ?? ""), at: at)
         }
@@ -102,10 +105,15 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
             limitMessage = nil; resetAt = nil; exited = false; exitStatus = nil
             if text.lowercased().contains("overnight plan") { overnightPlan = true }
         }
+        // Pending belongs ONLY to the latest timestamped conversation entry. A
+        // later result, user message or final text supersedes every older call.
+        openTools.removeAll(); toolNames.removeAll()
+        transcriptTools = []
         for block in blocks {
-            if block["type"] as? String == "tool_use", let name = block["name"] as? String {
-                transcriptTools = (transcriptTools ?? []).union([block["id"] as? String ?? name])
-                tool(name, id: block["id"] as? String ?? name, input: block["input"] as? [String: Any] ?? [:])
+            if type == "assistant", block["type"] as? String == "tool_use", let id = block["id"] as? String {
+                let name = block["name"] as? String ?? "tool"
+                transcriptTools = (transcriptTools ?? []).union([id])
+                tool(name, id: id, input: block["input"] as? [String: Any] ?? [:])
             }
             if block["type"] as? String == "tool_result", let id = block["tool_use_id"] as? String {
                 openTools.remove(id); transcriptTools?.remove(id); toolNames[id] = nil
@@ -128,14 +136,12 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
             backgroundJobs.remove(String(text[start.upperBound..<end.lowerBound]))
         }
         if message["stop_reason"] as? String == "end_turn" || message["stop_reason"] as? String == "stop"
-            || raw["isFinal"] as? Bool == true || raw["subtype"] as? String == "turn_complete"
-            || type == "result" { turnEnded = true }
+            || raw["isFinal"] as? Bool == true || raw["subtype"] as? String == "turn_complete" { turnEnded = true }
         if role == "assistant", !blocks.contains(where: { $0["type"] as? String == "tool_use" }),
            message["stop_reason"] == nil, !text.isEmpty, raw["isApiErrorMessage"] as? Bool != true {
             // Persisted text-only assistant messages are final responses; streamed tool calls carry tool_use.
             turnEnded = true
         }
-        if type == "session_end" { exited = true; exitAt = at }
         if let code = raw["exit_code"] as? Int32 { exitStatus = code; exited = true; exitAt = at }
     }
 

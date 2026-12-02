@@ -39,8 +39,10 @@ final class BackgroundCostPerformanceTests: XCTestCase {
             try JSONSerialization.data(withJSONObject: object).write(to: url)
         }
         try write(["commandCentreSessionId": "local_fixture-0"], to: home.appendingPathComponent(".claude/command-centre.json"))
-        let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-120))
         for i in 0..<3000 {
+            // Both active and historical fixtures carry their real conversation age;
+            // filesystem dates cannot establish liveness.
+            let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(i < 800 ? -120 : -3600))
             let url = projects.appendingPathComponent("fixture-\(i).jsonl")
             var lines = Data()
             let records: [[String: Any]] = [

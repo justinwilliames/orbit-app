@@ -57,7 +57,7 @@ final class StallRecoveryTests: XCTestCase {
         return row
     }
     private func plan() -> SessionRecoveryEvidence {
-        var e = SessionRecoveryEvidence(); e.unfinishedPlan = true; e.openTools = ["pending"]; return e
+        var e = SessionRecoveryEvidence(); e.unfinishedPlan = true; e.openTools = ["pending"]; e.transcriptTools = ["pending"]; return e
     }
     private func tick(_ engine: StallRecovery, rows: [LiveSession], at: Date, manual: String? = nil) async {
         await engine.tick(sessions: rows, launched: [id], now: at, manualID: manual)
@@ -112,7 +112,7 @@ final class StallRecoveryTests: XCTestCase {
             if !live { await table.set([]) }
             let engine = try engine(home(), runner: runner, table: table)
             var session = live ? row(plan(), running: true) : dead()
-            session.recoveryEvidence?.turnEnded = true; session.recoveryEvidence?.openTools = []
+            session.recoveryEvidence?.turnEnded = true; session.recoveryEvidence?.openTools = []; session.recoveryEvidence?.transcriptTools = []
             session.recoveryEvidence?.backgroundJobs = ["job"]; session.recoveryEvidence?.permissionPending = true
             session.recoveryEvidence?.exitStatus = 139; session.recoveryEvidence?.observeOutput("Usage limit reached", at: now)
             await tick(engine, rows: [session], at: now, manual: id)
@@ -137,6 +137,7 @@ final class StallRecoveryTests: XCTestCase {
         var session = row(plan(), running: true)
         session.recoveryEvidence?.lastGrowthAt = now.addingTimeInterval(-30)
         session.state = .waiting_on_user; session.recoveryEvidence?.permissionPending = true
+        session.recoveryEvidence?.transcriptTools = nil
         await tick(engine, rows: [session], at: now)
         var cards = await engine.cards; XCTAssertTrue(cards.isEmpty)
         session.recoveryEvidence?.transcriptTools = ["pending"]
@@ -240,20 +241,21 @@ final class StallRecoveryTests: XCTestCase {
     func testFinalAssistantAndWrapUpAreIdleButPendingToolPreventsCleanEnd() {
         for message: [String: Any] in [["content": "Completed.", "stop_reason": "end_turn"], ["content": "Completed."]] {
             var evidence = SessionRecoveryEvidence()
-            evidence.observe(["type": "assistant", "message": message], at: now)
+            evidence.observe(["type": "assistant", "timestamp": ISO8601DateFormatter().string(from: now), "message": message], at: now)
             XCTAssertTrue(evidence.cleanlyEnded)
-            evidence.openTools = ["pending"]
+            evidence.openTools = ["pending"]; evidence.transcriptTools = ["pending"]
             XCTAssertFalse(evidence.cleanlyEnded)
         }
         var evidence = SessionRecoveryEvidence()
-        evidence.observe(["type": "result", "result": "Completed."], at: now)
-        XCTAssertTrue(evidence.cleanlyEnded)
+        evidence.observe(["type": "result", "timestamp": ISO8601DateFormatter().string(from: now), "result": "Completed."], at: now)
+        XCTAssertNil(evidence.lastGrowthAt)
+        XCTAssertFalse(evidence.cleanlyEnded)
     }
     func testUserTurnsExcludeToolResultsAndNonConversationLedger() {
         var evidence = SessionRecoveryEvidence()
-        evidence.observe(["type": "user", "message": ["content": "Continue the task."]], at: now)
+        evidence.observe(["type": "user", "timestamp": ISO8601DateFormatter().string(from: now), "message": ["content": "Continue the task."]], at: now)
         XCTAssertEqual(evidence.lastUserTurnAt, now)
-        evidence.observe(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "fixture", "content": "result"]]]], at: now.addingTimeInterval(1))
+        evidence.observe(["type": "user", "timestamp": ISO8601DateFormatter().string(from: now), "message": ["content": [["type": "tool_result", "tool_use_id": "fixture", "content": "result"]]]], at: now.addingTimeInterval(1))
         evidence.observe(["type": "artifact-autoreact-ledger", "message": ["role": "user", "content": "metadata"]], at: now.addingTimeInterval(2))
         XCTAssertEqual(evidence.lastUserTurnAt, now)
         XCTAssertEqual(evidence.lastGrowthAt, now.addingTimeInterval(1))
@@ -271,6 +273,108 @@ final class StallRecoveryTests: XCTestCase {
         XCTAssertEqual(SessionRecoveryEvidence.boundedWindow(7200), 3600)
         XCTAssertEqual(SessionRecoveryEvidence.boundedWindow(.infinity), 3600)
     }
+    @MainActor
+    func testLatestConversationControlsPendingAndAgesDespiteFreshLedgerWrites() async throws {
+        for pending in [false, true] {
+            let home = try home(), feedNow = Date()
+            let old = feedNow.addingTimeInterval(-601)
+            let stamp = ISO8601DateFormatter().string(from: old)
+            let file = home.appendingPathComponent(".claude/projects/fixture/" + id + ".jsonl")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var records: [[String: Any]] = [
+                ["type": "agent-name", "agentName": "Fixture session"],
+                ["type": "assistant", "timestamp": stamp, "message": ["content": [
+                    ["type": "tool_use", "id": "fixture-call", "name": "Bash", "input": ["command": "echo ready"]]]]]
+            ]
+            if !pending {
+                records += [
+                    ["type": "user", "timestamp": stamp, "message": ["content": [
+                        ["type": "tool_result", "tool_use_id": "fixture-call", "content": "ready"]]]],
+                    ["type": "assistant", "timestamp": stamp, "message": ["content": "Completed the task."]]
+                ]
+            }
+            func append(_ entries: [[String: Any]]) throws {
+                if !FileManager.default.fileExists(atPath: file.path) { try Data().write(to: file) }
+                let handle = try FileHandle(forWritingTo: file); defer { try? handle.close() }
+                try handle.seekToEnd()
+                for entry in entries {
+                    var data = try JSONSerialization.data(withJSONObject: entry); data.append(10)
+                    try handle.write(contentsOf: data)
+                }
+                try FileManager.default.setAttributes([.modificationDate: feedNow], ofItemAtPath: file.path)
+            }
+            var ledger: [[String: Any]] = (0..<4).map { _ in
+                ["type": "artifact-autoreact-ledger", "padding": String(repeating: "x", count: 20_000)]
+            }
+            ledger += [
+                ["type": "assistant", "message": ["content": [["type": "tool_use", "id": "untimed", "name": "Bash"]]]],
+                ["type": "system", "timestamp": ISO8601DateFormatter().string(from: feedNow), "message": ["role": "assistant", "content": "Metadata"]]
+            ]
+            try append(records + ledger)
+            let process = SessionProcess(pid: 100, kind: .claude, sessionID: id, headless: true)
+            let live = LiveSessions(home: home, minRefreshInterval: 0, processProvider: { [process] })
+            let runner = RecoveryRunner(), table = RecoveryTable()
+            let engine = try engine(home, runner: runner, table: table)
+            let permissions = PermissionCenter(home: home)
+            for pass in 0..<2 {
+                if pass == 1 { try append(ledger) }
+                await live.refresh(now: feedNow)
+                let snapshot = await live.snapshot(now: feedNow)
+                let session = try XCTUnwrap(snapshot.sessions.first { $0.cliSessionId == id })
+                let evidence = try XCTUnwrap(session.recoveryEvidence)
+                XCTAssertEqual(evidence.pendingTranscriptTools, pending ? ["fixture-call"] : [])
+                XCTAssertEqual(evidence.lastGrowthAt?.timeIntervalSince1970 ?? 0, old.timeIntervalSince1970, accuracy: 1)
+                XCTAssertEqual(RecentTranscripts.lastActivity(in: file)?.timeIntervalSince1970 ?? 0, old.timeIntervalSince1970, accuracy: 1)
+                let index = SessionFileIndex(root: home.appendingPathComponent(".claude/projects"), kind: .transcripts)
+                XCTAssertTrue(RecentTranscripts.activeCliIDs(candidates: [id], now: feedNow, index: index).isEmpty)
+                XCTAssertFalse(evidence.realPermissionPrompt)
+                permissions.observe(snapshot)
+                XCTAssertTrue(permissions.pending.isEmpty)
+                await engine.tick(sessions: snapshot.sessions, launched: [id], now: feedNow, manualID: id)
+                await engine.waitForRecoveries()
+                let cards = await engine.cards
+                XCTAssertEqual(cards.map(\.cause), pending ? [.hungTool] : [])
+                XCTAssertTrue(cards.allSatisfy { !$0.canResume && !$0.canStop })
+                await assertOnlyResumes(runner, count: 0)
+                if !pending {
+                    XCTAssertTrue(evidence.cleanlyEnded); XCTAssertEqual(session.state, .idle)
+                    XCTAssertNil(session.pendingToolCall)
+                }
+            }
+            let kills = await table.killed; XCTAssertTrue(kills.isEmpty)
+            await live.stop()
+            // With no live owner, fresh file dates cannot bring the old session back.
+            let dormant = LiveSessions(home: home, minRefreshInterval: 0, processProvider: { [] })
+            await dormant.refresh(now: feedNow)
+            let dormantSnapshot = await dormant.snapshot(now: feedNow)
+            XCTAssertTrue(dormantSnapshot.live.isEmpty)
+            await dormant.stop()
+        }
+    }
+
+    func testOnlyTimedUserAndAssistantEntriesCanReplacePendingState() {
+        var evidence = SessionRecoveryEvidence()
+        let stamp = ISO8601DateFormatter().string(from: now)
+        let tool: [String: Any] = ["content": [["type": "tool_use", "id": "current", "name": "Bash"]]]
+        evidence.observe(["type": "assistant", "timestamp": stamp, "message": tool], at: now)
+        for type in ["artifact-autoreact-ledger", "system", "result", "session_end"] {
+            evidence.observe(["type": type, "timestamp": stamp, "message": ["role": "assistant", "content": "Completed."]], at: now.addingTimeInterval(1))
+        }
+        evidence.observe(["type": "assistant", "message": ["content": "Completed."]], at: now.addingTimeInterval(2))
+        XCTAssertEqual(evidence.pendingTranscriptTools, ["current"])
+        XCTAssertEqual(evidence.lastGrowthAt, now)
+        XCTAssertEqual(evidence.loop?.lastObservedAt, now)
+        evidence.hook("PostToolUse", body: ["tool_use_id": "current"], at: now.addingTimeInterval(2))
+        XCTAssertEqual(evidence.pendingTranscriptTools, ["current"], "Hooks cannot resolve a transcript call")
+        // Even an unmatched historical call cannot survive a later conversation entry.
+        evidence.observe(["type": "assistant", "timestamp": stamp, "message": ["content": "Completed."]], at: now.addingTimeInterval(3))
+        XCTAssertTrue(evidence.pendingTranscriptTools.isEmpty)
+        XCTAssertTrue(evidence.cleanlyEnded)
+        evidence.observe(["type": "assistant", "message": tool], at: now.addingTimeInterval(4))
+        XCTAssertTrue(evidence.pendingTranscriptTools.isEmpty)
+        XCTAssertTrue(evidence.cleanlyEnded)
+    }
+
     func testLiveFeedIgnoresFreshMtimeAndUntimedLedgerAfterFourteenHourFinal() async throws {
         let home = try home(), feedNow = Date(), old = Date().addingTimeInterval(-14 * 3600)
         let process = SessionProcess(pid: 100, kind: .claude, sessionID: id, headless: true)
@@ -403,7 +507,7 @@ final class StallRecoveryTests: XCTestCase {
             let home = try home(), runner = RecoveryRunner(), original = dead()
             var changed = original
             if variant == 0 { changed.recoveryEvidence?.lastUserTurnAt = now }
-            if variant == 1 { changed.recoveryEvidence?.turnEnded = true; changed.recoveryEvidence?.openTools = [] }
+            if variant == 1 { changed.recoveryEvidence?.turnEnded = true; changed.recoveryEvidence?.openTools = []; changed.recoveryEvidence?.transcriptTools = [] }
             if variant == 2 { changed.remoteControl = true }
             let final = changed
             let engine = StallRecovery(home: home, cli: try cli(home, runner: runner), latestSessions: { [final] }, enabled: { true }, table: { [] }, owners: { [] })

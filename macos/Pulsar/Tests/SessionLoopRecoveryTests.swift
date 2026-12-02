@@ -80,14 +80,14 @@ final class SessionLoopRecoveryTests: XCTestCase {
     private func call(_ e: inout SessionRecoveryEvidence, _ index: Int, name: String = "Bash", input: [String: Any] = ["command": "swift test"],
                       output: String = "error: expected value in ExampleTests", failed: Bool = true, at: Date? = nil, tokens: Int = 200) {
         let at = at ?? now.addingTimeInterval(Double(index - 100))
-        e.observe(["uuid": "a\(index)", "type": "assistant", "message": ["usage": ["input_tokens": tokens, "output_tokens": 20],
+        e.observe(["uuid": "a\(index)", "timestamp": ISO8601DateFormatter().string(from: at), "type": "assistant", "message": ["usage": ["input_tokens": tokens, "output_tokens": 20],
             "content": [["type": "tool_use", "id": "call\(index)", "name": name, "input": input]]]], at: at)
-        e.observe(["uuid": "r\(index)", "type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "call\(index)",
+        e.observe(["uuid": "r\(index)", "timestamp": ISO8601DateFormatter().string(from: at.addingTimeInterval(0.1)), "type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "call\(index)",
             "is_error": failed, "content": output]]]], at: at.addingTimeInterval(0.1))
     }
     private func repeated(_ count: Int = 3) -> SessionRecoveryEvidence {
         var e = SessionRecoveryEvidence()
-        e.observe(["type": "user", "message": ["content": "Repair Sources/Example.swift and run swift test."]], at: now.addingTimeInterval(-2000))
+        e.observe(["type": "user", "timestamp": ISO8601DateFormatter().string(from: now.addingTimeInterval(-2000)), "message": ["content": "Repair Sources/Example.swift and run swift test."]], at: now.addingTimeInterval(-2000))
         for i in 0..<count { call(&e, i) }
         return e
     }
@@ -126,7 +126,7 @@ final class SessionLoopRecoveryTests: XCTestCase {
     }
     func testNoProgressBeyondWindowNeverQualifiesEvenWithLiveCLI() {
         var e = SessionRecoveryEvidence()
-        e.observe(["type": "user", "message": ["content": "Repair Sources/Example.swift"]], at: now.addingTimeInterval(-40_000 * 60))
+        e.observe(["type": "user", "timestamp": ISO8601DateFormatter().string(from: now.addingTimeInterval(-40_000 * 60)), "message": ["content": "Repair Sources/Example.swift"]], at: now.addingTimeInterval(-40_000 * 60))
         for i in 0..<3 { call(&e, i) }
         let signals = e.loop!.signals(now: now)
         XCTAssertTrue(signals.contains(where: \.isPositive))
@@ -233,18 +233,18 @@ final class SessionLoopRecoveryTests: XCTestCase {
     }
     func testScopeDriftFromFirstPromptAndExplicitToolArea() {
         var e = SessionRecoveryEvidence()
-        e.observe(["type": "user", "message": ["content": "Fix Sources/Feature/ only."]], at: now.addingTimeInterval(-2000))
+        e.observe(["type": "user", "timestamp": ISO8601DateFormatter().string(from: now.addingTimeInterval(-2000)), "message": ["content": "Fix Sources/Feature/ only."]], at: now.addingTimeInterval(-2000))
         for i in 0..<3 { call(&e, i, name: "Read", input: ["file_path": "Marketing/copy.md"], output: "small", failed: false) }
         XCTAssertTrue(e.loop!.signals(now: now).contains { $0.kind == .scopeDrift && $0.evidence.contains("Marketing/copy.md (3x)") })
         var tool = SessionRecoveryEvidence()
-        tool.observe(["type": "user", "message": ["content": "Tools only: Read, Edit"]], at: now.addingTimeInterval(-2000))
+        tool.observe(["type": "user", "timestamp": ISO8601DateFormatter().string(from: now.addingTimeInterval(-2000)), "message": ["content": "Tools only: Read, Edit"]], at: now.addingTimeInterval(-2000))
         for i in 0..<3 { call(&tool, i, name: "WebSearch", input: ["query": "unrelated"], output: "result", failed: false) }
         XCTAssertTrue(tool.loop!.signals(now: now).contains { $0.kind == .scopeDrift && $0.evidence.contains("WebSearch") })
     }
     func testScopeUsesWholeBriefBeforeCompactingForConfirmation() {
         var e = SessionRecoveryEvidence()
         let brief = "Repair Sources/Feature/. " + String(repeating: "Context. ", count: 300) + " Also update Marketing/copy.md."
-        e.observe(["type": "user", "message": ["content": brief]], at: now.addingTimeInterval(-2000))
+        e.observe(["type": "user", "timestamp": ISO8601DateFormatter().string(from: now.addingTimeInterval(-2000)), "message": ["content": brief]], at: now.addingTimeInterval(-2000))
         for i in 0..<3 { call(&e, i, name: "Read", input: ["file_path": "Marketing/copy.md"], output: "small", failed: false) }
         XCTAssertFalse(e.loop!.signals(now: now).contains { $0.kind == .scopeDrift })
         XCTAssertLessThanOrEqual(e.loop!.brief!.utf8.count, 1600)
@@ -494,7 +494,7 @@ final class SessionLoopRecoveryTests: XCTestCase {
     }
     func testStaleSpinningEpisodeNeverFallsThroughToHungToolTermination() async throws {
         let runner = LoopRunner(), processes = LoopProcesses(), engine = try engine(home(), runner: runner, processes: processes)
-        var e = repeated(); e.openTools = ["still-open"]
+        var e = repeated(); e.openTools = ["still-open"]; e.transcriptTools = ["still-open"]
         await tick(engine, e)
         await tick(engine, e, at: now.addingTimeInterval(3600))
         await tick(engine, e, at: now.addingTimeInterval(3700))

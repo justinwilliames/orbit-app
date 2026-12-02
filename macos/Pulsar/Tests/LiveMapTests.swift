@@ -398,6 +398,24 @@ final class LiveMapTests: XCTestCase {
         await engine.stop()
     }
 
+    @MainActor
+    func testViewportCachesFitAndPreservesPanResetAndResize() {
+        let model = LiveMapViewport()
+        let scene = LiveMapScene(rows: [row("fit-sample")])
+        let viewport = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        model.update(scene: scene, viewport: viewport, animated: false)
+        let fitted = model.transform
+        model.update(scene: LiveMapScene(rows: [row("fit-sample")]), viewport: viewport, animated: false)
+        XCTAssertEqual(model.fitComputations, 1)
+        model.pan(CGSize(width: 30, height: 10))
+        XCTAssertNotEqual(model.transform, fitted)
+        model.fit(scene: scene, viewport: viewport, animated: false)
+        XCTAssertEqual(model.transform, fitted)
+        XCTAssertEqual(model.fitComputations, 1)
+        model.update(scene: scene, viewport: viewport.insetBy(dx: 20, dy: 10), animated: false)
+        XCTAssertEqual(model.fitComputations, 2)
+    }
+
     func testRoutingBudgetAndObstacleCapFallBackToStraightLines() {
         let source = CGRect(x: 0, y: 0, width: 20, height: 20), target = source.offsetBy(dx: 500, dy: 0)
         let fallback = LiveMapScene.straight(from: source, to: target, clearance: 3)

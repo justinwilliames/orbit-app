@@ -248,6 +248,16 @@ lines and live local Claude sessions. Use ⌘⇧A to collapse it to a rail; drag
 edge to resize it from 260–420 pt. Live rows use local transcript and hook events,
 expire after two minutes of inactivity, and open in Pulsar when clicked. Scheduled
 runs and router seats are excluded. `/sessions` and the `sessions` event on
-`/events` expose the same token-authenticated snapshot. Status sentences are
+`/events` expose token-authenticated session presentation data. `GET /sessions`
+and each SSE connection begin with a cached full envelope (`reset: true`). Later
+`sessions` events arrive at most once per second with `reset: false`, changed
+`sessions` keyed by `id` and `version`, and a `removed` list of IDs. Replace the
+client map on reset, otherwise upsert the changed rows and remove those IDs;
+discard envelopes older than the current envelope `version`. Reconnect for a
+fresh reset after stream loss. Recovery evidence and raw observations stay local. Elapsed labels derive from
+`startedAt`; the compatibility `elapsed` field stays zero. Status sentences are
 computed locally with no API key. Session termination is unavailable because the
 existing local Stop endpoint controls speech only.
+
+The [steady-state CPU harness](docs/testing/steady-state-cpu.md) covers recovery,
+visible System Health and a connected session stream at 830 sessions on disk.

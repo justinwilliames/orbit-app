@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import Hummingbird
 import ObjectiveC.runtime
 import QuartzCore
 import SwiftUI
@@ -227,6 +228,286 @@ final class MainWindowPerformanceTests: XCTestCase {
         if let path = env["PULSAR_MAP_PERF_REPORT"] { try report.write(toFile: path, atomically: true, encoding: .utf8) }
         XCTAssertLessThan(cpu, 5)
         XCTAssertLessThan(p95, 16.7)
+        await engine.stop()
+    }
+
+    /// Installed-scale regression: real indexed files, recovery ON, the full window with
+    /// System Health visible and a consuming SSE subscriber. rusage includes ALL threads.
+    func testSteadyStateAtInstalledScale() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["PULSAR_STEADY_CHILD"] == "1" else {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("steady-scale-\(UUID())")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let log = directory.appendingPathComponent("result.log")
+            FileManager.default.createFile(atPath: log.path, contents: nil)
+            let output = try FileHandle(forWritingTo: log)
+            defer { try? output.close() }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.arguments = ["xctest", "-XCTest", "PulsarTests.MainWindowPerformanceTests/testSteadyStateAtInstalledScale", Bundle(for: Self.self).bundlePath]
+            process.environment = env.merging(["PULSAR_STEADY_CHILD": "1", "PULSAR_UI_SNAPSHOTS": directory.path,
+                "PULSAR_STORAGE": directory.path]) { _, new in new }
+            process.standardOutput = output; process.standardError = output
+            try process.run()
+            let deadline = Date().addingTimeInterval(150)
+            while process.isRunning && Date() < deadline { try await SafeSleep.sleep(.milliseconds(100)) }
+            if process.isRunning { process.terminate(); XCTFail("Steady-state harness timed out") }
+            let result = try String(contentsOf: log, encoding: .utf8)
+            print(result)
+            if !process.isRunning { XCTAssertEqual(process.terminationStatus, 0, result) }
+            XCTAssertTrue(result.contains("STEADY_HOTFIX_PERF"), result)
+            return
+        }
+        _ = NSApplication.shared
+        // Match a user-open window even though the fixture must stay offscreen.
+        // Prevent App Nap heuristics for this finite benchmark, allowing idle sleep.
+        let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "Visible Pulsar window CPU measurement")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        let home = UISnapshotMode.isolatedHome
+        defer { try? FileManager.default.removeItem(at: home) }
+        let projects = home.appendingPathComponent(".claude/projects/fixture")
+        let records = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/fixture")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
+        let now = Date(), formatter = ISO8601DateFormatter()
+        let ids = (0..<830).map { String(format: "00000000-0000-4000-8000-%012d", $0) }
+        var processes: [SessionProcess] = []
+        for index in ids.indices {
+            let id = ids[index], active = index < 30
+            let stamp = formatter.string(from: now.addingTimeInterval(active ? -120 : -3600))
+            var lines = Data()
+            let title: [String: Any] = ["type": "custom-title", "customTitle": "Sample task \(index)", "timestamp": stamp]
+            lines.append(try JSONSerialization.data(withJSONObject: title)); lines.append(10)
+            for step in 0..<(active ? 60 : 1) {
+                let event: [String: Any] = ["type": "assistant", "timestamp": stamp, "message": ["role": "assistant", "content": [
+                    ["type": "tool_use", "id": "read-\(step)", "name": "Read", "input": ["file_path": "Sources/Example\(step).swift"]]]]]
+                lines.append(try JSONSerialization.data(withJSONObject: event)); lines.append(10)
+            }
+            try lines.write(to: projects.appendingPathComponent(id + ".jsonl"))
+            let record: [String: Any] = ["sessionId": "local_" + id, "cliSessionId": id, "title": "Sample task \(index)",
+                "lastActivityAt": now.addingTimeInterval(active ? -120 : -3600).timeIntervalSince1970 * 1000]
+            try JSONSerialization.data(withJSONObject: record).write(to: records.appendingPathComponent("local_" + id + ".json"))
+            if active { processes.append(try XCTUnwrap(SessionProcess.parse(pid: 20_000 + index, arguments: ["claude", "--resume", id]))) }
+        }
+        let running = processes
+        let broadcaster = SSEBroadcaster()
+        let engine = LiveSessions(home: home, processProvider: { running })
+        await engine.start(broadcaster: broadcaster, pollProcesses: false)
+        for index in 0..<50 { await engine.hook("SubagentStart", body: ["session_id": ids[index % 30], "agent_id": "sample-\(index)", "description": "Check sample \(index)"]) }
+        let recovery = StallRecovery(home: home, enabled: { true }, owners: { running })
+        // Prefer a real loopback connection. Managed sandboxes may deny bind(); retain
+        // the same consuming SSE stream there and label the measured transport explicitly.
+        var session: URLSession?, base: URL?, server: Task<Void, Error>?, consume: Task<Void, Error>?
+        defer { consume?.cancel(); session?.invalidateAndCancel(); server?.cancel() }
+        let socketFD = socket(AF_INET, SOCK_STREAM, 0)
+        guard socketFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(socketFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        let bindError = errno
+        if bound == 0 {
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let named = withUnsafeMutablePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(socketFD, $0, &length) }
+            }
+            let nameError = errno
+            close(socketFD)
+            guard named == 0 else { throw POSIXError(POSIXErrorCode(rawValue: nameError) ?? .EIO) }
+            let port = Int(UInt16(bigEndian: address.sin_port))
+            let router = Router<BasicRequestContext>()
+            let queue = AudioQueueActor()
+            router.get("/events") { _, _ in
+                try await PulsarHTTPServer.handleEvents(audioQueue: queue, sseBroadcaster: broadcaster, sessions: engine)
+            }
+            router.get("/sessions") { _, _ in
+                Response(status: .ok, headers: [.contentType: "application/json"],
+                    body: .init(byteBuffer: ByteBuffer(string: try await engine.sessionsJSON())))
+            }
+            let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: port)))
+            server = Task { try await app.runService() }
+            let client = URLSession(configuration: .ephemeral)
+            let url = URL(string: "http://127.0.0.1:\(port)")!
+            session = client; base = url
+            var ready = false
+            for _ in 0..<50 {
+                if let (_, response) = try? await client.data(from: url.appendingPathComponent("/sessions")),
+                   (response as? HTTPURLResponse)?.statusCode == 200 { ready = true; break }
+                try await SafeSleep.sleep(.milliseconds(100))
+            }
+            XCTAssertTrue(ready)
+            consume = Task {
+                let (bytes, _) = try await client.bytes(from: url.appendingPathComponent("/events"))
+                for try await _ in bytes.lines { if Task.isCancelled { break } }
+            }
+            for _ in 0..<50 {
+                if await broadcaster.clientCount > 0 { break }
+                try await SafeSleep.sleep(.milliseconds(100))
+            }
+        } else {
+            close(socketFD)
+            guard bindError == EPERM || bindError == EACCES else { throw POSIXError(POSIXErrorCode(rawValue: bindError) ?? .EIO) }
+            print("STEADY_HOTFIX_TRANSPORT loopback=denied errno=\(bindError) using=consuming-SSE-stream")
+            let stream = await broadcaster.makeStream()
+            _ = try await engine.sessionsJSON()
+            consume = Task { for await _ in stream { if Task.isCancelled { break } } }
+        }
+        let connected = await broadcaster.clientCount
+        XCTAssertEqual(connected, 1)
+        // Recovery's first durable state write creates directories and triggers metadata
+        // reconciliation. Warm that path before timing steady state, including parent
+        // activity propagation, so the map does not cold-fit 80 nodes in the CPU window.
+        await recovery.tick(sessions: engine.publishedSnapshot().sessions, launched: [])
+        // Drain any startup refresh that began before the hook fixture was complete.
+        await engine.refreshAndWait()
+        await engine.indexFilesChanged([home.appendingPathComponent(".claude/pulsar/recovery.json").path])
+        await engine.refreshAndWait()
+        let initial = await engine.publishedSnapshot()
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: initial, missions: .init()).count, 80)
+        XCTAssertEqual(initial.sessions.filter { $0.parentId == nil }.count, 830)
+        XCTAssertGreaterThanOrEqual(initial.live.count, 80)
+        XCTAssertTrue(initial.sessions.contains { $0.recoveryEvidence?.loop != nil })
+        LiveSessionStore.shared.installUISnapshot(initial)
+        AnswerInbox.shared.installUISnapshot(.init())
+        let defaults = UISnapshotMode.defaults
+        defaults.set(true, forKey: StallRecovery.setting)
+        defaults.set(true, forKey: "onboarding.complete")
+        let modules = ModuleLayoutStore.shared
+        modules.apply(.default); modules.reveal(.systemHealth)
+        let store = AgentMapStore(clearedURL: home.appendingPathComponent("cleared.json"), markDoneURL: home.appendingPathComponent("done.json"))
+        let vm = DashboardViewModel(); vm.connectionStatus = .connected
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.simulatedOcclusion = .visible
+        let host = NSHostingView.frameSized(rootView: CommandCentreView(store: store, slack: SlackWebModel(), setup: SetupModel(), viewModel: vm)
+            .defaultAppStorage(defaults).environment(vm))
+        window.contentView = host; window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil; window.close(); vm.disconnect() }
+        // Snapshot mode disables automatic singleton loops; explicitly run the real health
+        // sampler here so the measured window includes its read and render cost.
+        let profileHealth = env["PULSAR_PERF_LOG"] == "1"
+        let health = SystemHealthSampler(read: {
+            guard profileHealth else { return SystemHealthReader.read() }
+            var before = rusage(); getrusage(RUSAGE_SELF, &before)
+            let start = ProcessInfo.processInfo.systemUptime
+            let result = SystemHealthReader.read()
+            var after = rusage(); getrusage(RUSAGE_SELF, &after)
+            let used = Double(after.ru_utime.tv_sec + after.ru_stime.tv_sec - before.ru_utime.tv_sec - before.ru_stime.tv_sec)
+                + Double(after.ru_utime.tv_usec + after.ru_stime.tv_usec - before.ru_utime.tv_usec - before.ru_stime.tv_usec) / 1_000_000
+            print(String(format: "STEADY_HEALTH_READ process_cpu_ms=%.3f wall_ms=%.3f processes=%d", used * 1000,
+                         (ProcessInfo.processInfo.systemUptime - start) * 1000, result.processes.count))
+            return result
+        })
+        await health.configure(.visible) { SystemHealthModel.shared.snapshot = $0 }
+        let updates = await engine.updates()
+        let deliver = Task { for await value in updates { LiveSessionStore.shared.installUISnapshot(value) } }
+        defer { deliver.cancel() }
+        try await SafeSleep.sleep(.seconds(3))
+        // Offscreen windows do not receive normal display servicing. Drain the
+        // native layout/SwiftUI transaction and routing work before starting CPU.
+        for _ in 0..<12 {
+            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            try await SafeSleep.sleep(.milliseconds(100))
+        }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let workspace = try XCTUnwrap(descendants(host).compactMap { $0 as? ModuleWorkspaceView }.first)
+        let healthModule = try XCTUnwrap(workspace.modules[.systemHealth])
+        XCTAssertFalse(healthModule.isHidden)
+        XCTAssertGreaterThan(healthModule.content.bounds.height, 90)
+        func processCPU() -> Double {
+            var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
+            return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
+        }
+        let captureStacks = env["PULSAR_PERF_STACKS"] == "1"
+        let watchdog = MainThreadWatchdog(home: home)
+        if captureStacks { watchdog.start() }
+        defer { if captureStacks { watchdog.stop() } }
+        let stacks = Task.detached { () -> [[String]] in
+            guard captureStacks else { return [] }
+            var result: [[String]] = []
+            for _ in 0..<1000 {
+                if Task.isCancelled { break }
+                if let stack = watchdog.cheapSelfSample() { result.append(stack) }
+                try? await SafeSleep.sleep(.milliseconds(10))
+            }
+            return result
+        }
+        defer { stacks.cancel() }
+        let initialFiles = await engine.transcriptFilesProcessed
+        print("STEADY_HOTFIX_MEASURE begin")
+        let start = ProcessInfo.processInfo.systemUptime, totalStart = processCPU(), mainStart = try mainThreadCPU()
+        let duration = env["PULSAR_PERF_TEST"] == "1" ? 30.0 : 6.0
+        var tick = 0
+        let profileStages = env["PULSAR_PERF_LOG"] == "1"
+        var stageCPU = processCPU(), stageMain = try mainThreadCPU()
+        var stageCosts: [String: (process: Double, main: Double)] = [:]
+        func mark(_ name: String) throws {
+            guard profileStages else { return }
+            let nextCPU = processCPU(), nextMain = try mainThreadCPU()
+            let old = stageCosts[name] ?? (0, 0)
+            stageCosts[name] = (old.process + nextCPU - stageCPU, old.main + nextMain - stageMain)
+            stageCPU = nextCPU; stageMain = nextMain
+        }
+        while ProcessInfo.processInfo.systemUptime - start < duration {
+            try mark("events")
+            if tick % 10 == 0 {
+                // File appends exercise the same event index with recovery evidence retained.
+                let url = projects.appendingPathComponent(ids[0] + ".jsonl")
+                let event: [String: Any] = ["type": "assistant", "timestamp": formatter.string(from: Date()),
+                    "message": ["role": "assistant", "content": [["type": "tool_use", "id": "steady-\(tick)",
+                        "name": "Read", "input": ["file_path": "Sources/Step\(tick).swift"]]]]]
+                let handle = try FileHandle(forWritingTo: url)
+                try handle.seekToEnd(); try handle.write(contentsOf: JSONSerialization.data(withJSONObject: event)); try handle.write(contentsOf: Data([10])); try handle.close()
+            }
+            try mark("append")
+            if tick % 5 == 0 { await engine.refreshAndWait() }
+            try mark("refresh")
+            if tick % 100 == 0 { await recovery.tick(sessions: engine.publishedSnapshot().sessions, launched: []) }
+            try mark("recovery")
+            if tick % 10 == 0 {
+                if let session, let base { _ = try await session.data(from: base.appendingPathComponent("/sessions")) }
+                else { _ = try await engine.sessionsJSON() }
+            }
+            try mark("HTTP")
+            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            try mark("layout")
+            tick += 1
+            try await SafeSleep.sleep(.milliseconds(100))
+        }
+        try mark("events")
+        let wall = ProcessInfo.processInfo.systemUptime - start
+        let total = (processCPU() - totalStart) / wall * 100, main = (try mainThreadCPU() - mainStart) / wall * 100
+        if captureStacks {
+            for (index, frames) in (await stacks.value).enumerated() {
+                print("STEADY_STACK \(index)\n" + frames.joined(separator: "\n"))
+            }
+        }
+        for key in stageCosts.keys.sorted() {
+            let cost = stageCosts[key]!
+            print(String(format: "STEADY_HOTFIX_STAGE stage=%@ process_cpu_pct=%.3f main_cpu_pct=%.3f", key, cost.process / wall * 100, cost.main / wall * 100))
+        }
+        let finalSnapshot = await engine.publishedSnapshot()
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: finalSnapshot, missions: .init()).count, 80,
+            "Steady-state fixture membership must not end a turn during measurement")
+        let processed = await engine.transcriptFilesProcessed - initialFiles
+        let healthSamples = await health.current().sampleCount
+        XCTAssertGreaterThan(healthSamples, 2)
+        // Append/close events can arrive separately, including a refresh between them.
+        // Allow bounded duplicate notifications for the changed file, never a disk sweep.
+        XCTAssertLessThan(processed, (tick / 10 + 1) * 3, "Recovery must not stat unchanged transcripts each tick")
+        print("STEADY_HOTFIX_COUNTERS transcript_files_processed=\(processed) health_samples=\(healthSamples)")
+        print(String(format: "STEADY_HOTFIX_PERF disk=830 live=30 agents=50 recovery=on health=visible sse=%@ wall_s=%.3f process_cpu_pct=%.3f main_cpu_pct=%.3f", base == nil ? "in-process" : "HTTP-connected", wall, total, main))
+        if env["PULSAR_PERF_BASELINE"] != "1" {
+            // The extended release run is the CPU acceptance gate; the short suite
+            // also runs unoptimized builds and catches saturation/layout storms.
+            let extended = env["PULSAR_PERF_TEST"] == "1"
+            XCTAssertLessThan(total, extended ? 5 : 25)
+            XCTAssertLessThan(main, extended ? 2 : 15)
+        }
+        await health.configure(.stopped) { _ in }
         await engine.stop()
     }
 

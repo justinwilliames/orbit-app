@@ -104,16 +104,25 @@ struct InboxAck: Codable, Equatable, Sendable {
     var at: String
 }
 struct InboxSnapshot: Equatable, Sendable {
-    var ownerName: String? = nil
+    var ownerName: String? = nil { didSet { cacheNeedsYou() } }
     func isUser(_ value: String) -> Bool {
         AskOwner.isUser(value, fullName: ownerName ?? (UISnapshotMode.enabled ? "User" : NSFullUserName()))
     }
-    var asks: [InboxAsk] = []
+    var asks: [InboxAsk] = [] { didSet { cacheNeedsYou() } }
     var history: [MissionAsk] = []
-    var answers: [InboxAnswer] = []
-    var acks: [String: InboxAck] = [:]
+    var answers: [InboxAnswer] = [] { didSet { cacheNeedsYou() } }
+    var acks: [String: InboxAck] = [:] { didSet { cacheNeedsYou() } }
     var error: String?
     var updatedAt: Date?
+    private var cachedNeedsYou: [InboxAsk] = []
+    init(ownerName: String? = nil, asks: [InboxAsk] = [], history: [MissionAsk] = [],
+         answers: [InboxAnswer] = [], acks: [String: InboxAck] = [:], error: String? = nil, updatedAt: Date? = nil) {
+        self.ownerName = ownerName; self.asks = asks; self.history = history
+        self.answers = answers; self.acks = acks; self.error = error; self.updatedAt = updatedAt
+        cacheNeedsYou()
+    }
+    /// Snapshot copies retain the result; only a new inbox version recomputes ownership/outcomes.
+    private mutating func cacheNeedsYou() { cachedNeedsYou = asks.filter { requiresReview($0) } }
     func answer(for ask: InboxAsk) -> InboxAnswer? {
         answers.filter { $0.ask_id == ask.id && $0.ask_version == ask.version }.sorted {
             if $0.created_at != $1.created_at { return $0.created_at > $1.created_at }
@@ -167,7 +176,7 @@ struct InboxSnapshot: Equatable, Sendable {
         if ask.state == .stale || ask.state == .parked || (ask.kind == .info && ask.state == .open) { return .parked }
         return nil
     }
-    var needsYou: [InboxAsk] { asks.filter { requiresReview($0) } }
+    var needsYou: [InboxAsk] { cachedNeedsYou }
     /// Hook/desktop waits also belong in Needs you, even without an Orchestrator ask.
     func waitingSessions(_ live: LiveSessionsSnapshot) -> [LiveSession] {
         live.rows.filter { $0.state == .waiting_on_user }
