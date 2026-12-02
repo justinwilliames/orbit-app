@@ -1635,7 +1635,7 @@ final class UISnapshotHarness: XCTestCase {
             }
             if surface == "missions-question-full" { expected += ["before proceeding", "free docking labels", "all labels visible", "send answer", "ocean", "forest"] }
             if surface == "missions-empty" { expected += ["nothing needs you"] }
-            if surface == "missions-sent" { expected += ["sent · waiting for the session", "which sample palette", "waiting on others · 1", "done today · 0"] }
+            if surface == "missions-sent" { expected += ["saved · waiting for delivery", "which sample palette", "waiting on others · 1", "done today · 0"] }
             if surface == "missions-delivered" { expected += ["delivered · the session has it", "which sample palette", "waiting on others · 1", "done today · 0"] }
             if surface == "missions-refused-stale" { expected += ["refused · the ask changed, review the new version", "needs you · 1", "review", "post the revised sample update", "done today · 0", "please review the updated spacing"] }
             if surface == "missions-stale-data" { expected += ["stale data", "last updated", "which sample palette"] }
@@ -1664,7 +1664,7 @@ final class UISnapshotHarness: XCTestCase {
             expected = ["needs you", "team", "settings", "missions"]
             if surface.hasSuffix("-01") {
                 if surface.contains("refused") { expected += ["refused · the ask changed, review the new version", "review", "revised cards", "needs you · 8"] }
-                else { expected += [surface.contains("delivered") ? "delivered · the session has it" : "sent · waiting for the session", "waiting on others · 1"] }
+                else { expected += [surface.contains("delivered") ? "delivered · the session has it" : "saved · waiting for delivery", "waiting on others · 1"] }
             }
         }
         else if surface.hasPrefix("menubar-review-") {

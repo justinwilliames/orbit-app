@@ -375,7 +375,7 @@ final class RedesignFoundationTests: XCTestCase {
         }
     }
 
-    func testSubmissionExistsOnlyForExplicitAcceptAndCommittedRemove() throws {
+    func testSubmissionExistsOnlyForExplicitUIActions() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         let submit = try NSRegularExpression(pattern: #"\.\s*(?:requestSubmit|submit|dispatchEvent)\s*\(|new\s+KeyboardEvent\s*\(|(?:key|code)\s*:\s*['\"](?:Enter|NumpadEnter)['\"]|keyCode\s*[:=]\s*(?:13|36)\b"#)
@@ -388,7 +388,11 @@ final class RedesignFoundationTests: XCTestCase {
             }
             if submit.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)) != nil { submissionFiles.insert(file.lastPathComponent) }
         }
-        XCTAssertEqual(submissionFiles, ["OrchestratorSender.swift"])
+        XCTAssertEqual(submissionFiles, ["OrchestratorSender.swift", "MissionRemoteDelivery.swift"])
+        let remote = try String(contentsOf: sources.appendingPathComponent("CommandCentre/MissionRemoteDelivery.swift"), encoding: .utf8)
+        XCTAssertEqual(remote.components(separatedBy: ".click()").count - 1, 1)
+        XCTAssertFalse(remote.contains("new KeyboardEvent"))
+        XCTAssertTrue(remote.contains("send(_ authorization: MissionRemoteSend)"))
         let sender = try String(contentsOf: sources.appendingPathComponent("CommandCentre/OrchestratorSender.swift"), encoding: .utf8)
         XCTAssertEqual(sender.components(separatedBy: "new KeyboardEvent(").count - 1, 1)
         XCTAssertEqual(sender.components(separatedBy: ".click()").count - 1, 1)

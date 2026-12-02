@@ -98,6 +98,13 @@ native full screen) and back to menu-bar-only when it closes.
 - State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`
   with the orchestrator's drone; at most once a minute per session.
 - **Missions → Waiting on you** is the single inbox for questions, blocks, proposals and PRs, with Chat and Accept.
+  Missions Send uses a desktop session's recorded Remote Control bridge in an isolated, offscreen
+  WKWebView and the owning account's web store (Default retains the existing claude.ai login;
+  named accounts have separate stores). Only a UI tap can authorize delivery. A versioned DOM
+  shape check gates composer insertion/submission; an exact new user turn must appear before
+  “Sent to” is shown. Unknown pages, existing drafts, and missing confirmation offer Copy answer;
+  no automatic retry or concurrent headless resume occurs. Offline composer fixtures run in an
+  in-process WebKit DOM in restricted runners; `PULSAR_WEBKIT_TESTS=1` uses WKWebView itself.
 - **Home** is gated by `feature.home` (default false); its readers and watchers stay off while hidden.
 - **Command Centre** (⌘3): the session reader retains recent transcript metadata for discovery, but the Live map shows only thinking/tool work under 90 seconds old with a live process, plus working sub-agents using their parent process. Idle, waiting, finished and stale sessions stay off the map; waiting-on-you remains in Needs you. The map has no historical mode or replay index. Paths are prepared by a bounded background routing cache, never in SwiftUI body. A routing hop alone never activates a session. Only delivered/queued SendMessage results create outbound hops; unresolved ids are dropped. All scheduled routine runs, retired, archived and tucked sessions are excluded.
 - The command layer is Orchestrator → transparent Orbit core, with one centred straight link and an Orchestrator keep-out circle. There is no You node or core text label; the core retains its accessibility label. Both core and toolbar use the original transparent 1024px `orbit-icon-white.png`, template-tinted to `textPrimary` in light mode and white as-is in dark, without a plate or clip.

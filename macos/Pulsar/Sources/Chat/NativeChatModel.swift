@@ -110,6 +110,19 @@ final class NativeChatModel: ObservableObject {
     func stage(_ context: String) {
         draft = draft.isEmpty ? context : draft + "\n\n" + context
     }
+    /// Missions may use only the existing connection to this exact conversation.
+    func ownsMissionTarget(_ target: InboxAsk.Target) -> Bool {
+        connected && sessionID != nil && (sessionID == target.cli_session_id || sessionID == target.session_local_id)
+    }
+    func sendMissionAnswer(_ text: String, to target: InboxAsk.Target) throws -> Bool {
+        guard ownsMissionTarget(target) else { return false }
+        guard !busy, permissionIDs.isEmpty, !waitingForUsageReset else {
+            throw InboxOutbox.Failure("The session is busy or waiting for permission. Try sending again when it is ready.")
+        }
+        submit(text)
+        guard busy else { throw InboxOutbox.Failure("The session input could not be written") }
+        return true
+    }
     func sendDraft() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }

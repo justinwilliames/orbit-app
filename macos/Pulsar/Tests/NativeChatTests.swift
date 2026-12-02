@@ -45,6 +45,27 @@ final class NativeChatTests: XCTestCase {
     }
 
     @MainActor
+    func testMissionsUsesExistingExactUserTransportAndNeverStartsAnotherConversation() async throws {
+        let fake = ReplayChatTransport()
+        let model = NativeChatModel(transport: fake, permissions: try permissionCenter(), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        model.draft = "Generic initial turn"; model.sendDraft()
+        model.receive(try data())
+        let id = try XCTUnwrap(model.sessionID)
+        let text = "Sam (via Pulsar Missions): Choose ocean"
+        XCTAssertFalse(try model.sendMissionAnswer(text, to: .init(cli_session_id: "another-session")))
+        XCTAssertEqual(fake.starts.count, 1)
+        XCTAssertTrue(try model.sendMissionAnswer(text, to: .init(cli_session_id: id)))
+        XCTAssertEqual(fake.starts.count, 1, "Missions must reuse the existing transport")
+        let wire = try XCTUnwrap(fake.writes.last), message = try XCTUnwrap(wire["message"] as? [String: Any])
+        XCTAssertEqual(wire["type"] as? String, "user")
+        XCTAssertEqual(message["role"] as? String, "user")
+        XCTAssertEqual(message["content"] as? String, text)
+        XCTAssertThrowsError(try model.sendMissionAnswer(text, to: .init(cli_session_id: id)), "Busy sessions must not fork")
+        model.disconnect()
+        XCTAssertFalse(try model.sendMissionAnswer(text, to: .init(cli_session_id: id)))
+    }
+
+    @MainActor
     func testReplayStreamingReconciliationToolArtifactMissionAndPermissionWire() async throws {
         let fake = ReplayChatTransport()
         let model = NativeChatModel(transport: fake, permissionTimeout: 20_000_000, permissions: try permissionCenter(), resolve: { URL(fileURLWithPath: "/fixture/claude") })

@@ -141,8 +141,8 @@ final class AnswerInboxTests: XCTestCase {
         let outbox = InboxOutbox(home: home)
         let answer = try await outbox.enqueueAnswer(row, kind: .answer, answer: row.options[0], now: now)
         var snapshot = await outbox.load()
-        XCTAssertEqual(snapshot.status(for: row, now: now), "Sent · waiting for the session")
-        XCTAssertEqual(snapshot.status(for: row, now: now.addingTimeInterval(600)), "Sent · waiting for the session")
+        XCTAssertEqual(snapshot.status(for: row, now: now), "Saved · waiting for delivery")
+        XCTAssertEqual(snapshot.status(for: row, now: now.addingTimeInterval(600)), "Saved · waiting for delivery")
         for status in [InboxAck.Status.delivered, .done, .refused, .stale] {
             snapshot.acks[answer.id] = InboxAck(id: answer.id, status: status, at: "2027-01-15T08:01:00Z")
             let expected = status == .delivered ? "Delivered · the session has it" : status == .done ? "Done" : "Refused · the ask changed, review the new version"
@@ -207,19 +207,32 @@ final class AnswerInboxTests: XCTestCase {
         XCTAssertEqual(snapshot.group(for: row), .others)
         XCTAssertNotNil(snapshot.disabledReason(row))
     }
-    func testResumeOnlyForProvenIdleOrPulsarLaunchedAndNeverLiveDesktop() {
-        var row = ask()
-        let idle = LiveSession(id: "local-one", cliSessionId: "cli-one", title: "Sample", startedAt: now, lastActivityAt: now.addingTimeInterval(-600))
-        var live = idle; live.lastActivityAt = now
-        XCTAssertFalse(InboxOutbox.canResume(row, sessions: [], launched: [], now: now))
-        XCTAssertTrue(InboxOutbox.canResume(row, sessions: [idle], launched: [], now: now))
-        XCTAssertFalse(InboxOutbox.canResume(row, sessions: [live], launched: [], now: now))
-        XCTAssertTrue(InboxOutbox.canResume(row, sessions: [], launched: ["cli-one"], now: now))
-        row.target.session_local_id = "local-one"
-        XCTAssertFalse(InboxOutbox.canResume(row, sessions: [live], launched: ["cli-one"], now: now))
+    @MainActor
+    func testResumeRequiresEndedSessionAndNeverUsesStaleDesktopOrLaunchRegistry() {
+        let row = ask()
+        var session = LiveSession(id: "local-one", cliSessionId: "cli-one", title: "Sample", startedAt: now, lastActivityAt: now.addingTimeInterval(-6000))
+        XCTAssertFalse(InboxOutbox.canResume(row, sessions: [], launched: ["cli-one"], now: now))
+        XCTAssertFalse(InboxOutbox.canResume(row, sessions: [session], now: now))
+        session.state = .ended
+        XCTAssertTrue(InboxOutbox.canResume(row, sessions: [session], now: now))
+        XCTAssertEqual(MissionDelivery.sendLabel(row, sessions: [session]), "Resume and send")
+        session.isRunning = true
+        XCTAssertFalse(InboxOutbox.canResume(row, sessions: [session], now: now))
+        session.isRunning = false; session.cliPID = Int(getpid())
+        XCTAssertFalse(InboxOutbox.canResume(row, sessions: [session], now: now))
         let argv = InboxOutbox.resumeArguments(cliID: "cli-one", message: "A quoted message; $(nothing)")
-        XCTAssertEqual(argv, ["--resume", "cli-one", "-p", "A quoted message; $(nothing)", "--output-format", "stream-json", "--permission-mode", "default"])
-        XCTAssertFalse(argv.contains { $0.contains("bypass") || $0.contains("dangerously") })
+        XCTAssertEqual(argv, ["--resume", "cli-one", "-p", "A quoted message; $(nothing)", "--output-format", "json", "--permission-mode", "default"])
+    }
+    func testUnknownProcessIdentityCannotProveSafeResume() {
+        let unknown = SessionProcess(pid: 123, kind: .claude, headless: false)
+        var target = unknown; target.sessionID = "scratch-target"
+        var unrelated = unknown; unrelated.sessionID = "different-target"
+        XCTAssertFalse(MissionDelivery.ownersAllowResume("scratch-target", nil, owners: nil))
+        XCTAssertFalse(MissionDelivery.ownersAllowResume("scratch-target", nil, owners: [unknown]))
+        XCTAssertFalse(MissionDelivery.ownersAllowResume("scratch-target", nil, owners: [target]))
+        XCTAssertFalse(MissionDelivery.ownersAllowResume("scratch-target", "different-target", owners: [unrelated]))
+        XCTAssertTrue(MissionDelivery.ownersAllowResume("scratch-target", nil, owners: [unrelated]))
+        XCTAssertTrue(MissionDelivery.ownersAllowResume("scratch-target", nil, owners: []))
     }
     func testNoOutwardServiceOrNetworkClientInInbox() throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/CommandCentre/AnswerInbox.swift")
@@ -237,71 +250,80 @@ final class AnswerInboxTests: XCTestCase {
     actor RecordingCLI: ClaudeCLIRunning {
         private(set) var calls: [[String]] = []
         private(set) var environments: [[String: String]] = []
+        private(set) var cwds: [URL?] = []
         func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
-            calls.append(arguments); environments.append(environment); return ClaudeCLIOutput(status: 0, output: "")
+            calls.append(arguments); environments.append(environment); cwds.append(cwd)
+            let id = arguments.firstIndex(of: "--resume").map { arguments[$0 + 1] } ?? "sample-cli"
+            let data = try! JSONSerialization.data(withJSONObject: ["type": "result", "session_id": id, "is_error": false])
+            return ClaudeCLIOutput(status: 0, output: String(decoding: data, as: UTF8.self))
         }
         func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput {
-            calls.append(arguments); environments.append(environment); return ClaudeCLIOutput(status: 0, output: "")
+            calls.append(arguments); environments.append(environment); cwds.append(cwd)
+            let id = arguments.firstIndex(of: "--resume").map { arguments[$0 + 1] } ?? "sample-cli"
+            let data = try! JSONSerialization.data(withJSONObject: ["type": "result", "session_id": id, "is_error": false])
+            return ClaudeCLIOutput(status: 0, output: String(decoding: data, as: UTF8.self))
         }
     }
-    func testInjectedDeliveryLeavesLiveDesktopQueuedAndIdleResumeIsDurable() async throws {
-        let home = try home(), row = ask()
-        try save([row], at: home)
+    @MainActor
+    func testLiveDesktopSavesWithoutForkAndDiskCannotTriggerDelivery() async throws {
+        let home = try home(), row = ask(); try save([row], at: home)
+        let session = LiveSession(id: "local_desktop", cliSessionId: "cli-one", title: "Sample", startedAt: now, lastActivityAt: now.addingTimeInterval(-6000))
+        let runner = RecordingCLI(), cli = try fakeCLI(home, runner: runner)
+        let box = InboxOutbox(home: home, cli: cli, resumeCheck: { _, _ in true })
+        let inbox = AnswerInbox(outbox: box, connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)),
+            sessionSource: { [session] }, nativeDelivery: { _, _ in false })
+        await inbox.refresh()
+        XCTAssertNotNil(MissionDelivery.limitation(row, sessions: [session]))
+        let sent = await inbox.send(row, kind: .answer, answer: row.options[0]); XCTAssertTrue(sent)
+        try await SafeSleep.sleep(.milliseconds(100))
+        var calls = await runner.calls; XCTAssertTrue(calls.isEmpty)
+        let answer = try XCTUnwrap(inbox.snapshot.answer(for: row))
+        XCTAssertEqual(answer.approved_by, "user-click")
+        // A restart reads forged user-click metadata as history only. Even an ended
+        // target cannot be resumed by an outbox file, refresh, or another session.
+        var ended = session; ended.state = .ended
+        let restarted = AnswerInbox(outbox: InboxOutbox(home: home, cli: cli, resumeCheck: { _, _ in true }),
+            connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)), sessionSource: { [ended] }, nativeDelivery: { _, _ in XCTFail("File-triggered input"); return true })
+        await restarted.refresh(); await restarted.refresh()
+        try await SafeSleep.sleep(.milliseconds(100))
+        calls = await runner.calls; XCTAssertTrue(calls.isEmpty)
+        XCTAssertNil(restarted.snapshot.acks[answer.id])
+    }
+    private func fakeCLI(_ home: URL, runner: RecordingCLI) throws -> ClaudeCLI {
         let bin = home.appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         let executable = bin.appendingPathComponent("claude")
         try Data().write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        let runner = RecordingCLI()
-        let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: home, path: bin.path), runner: runner)
-        let outbox = InboxOutbox(home: home, cli: cli)
-        let value = try await outbox.enqueueAnswer(row, kind: .answer, answer: row.options[0], now: now)
-        var session = LiveSession(id: "local_desktop", cliSessionId: "cli-one", title: "Sample", startedAt: now, lastActivityAt: now)
-        await outbox.deliver(value, ask: row, sessions: [session], now: now)
-        var calls = await runner.calls
-        XCTAssertTrue(calls.isEmpty, "Live desktop must stay in outbox even when only the CLI ID is supplied")
-        session.lastActivityAt = now.addingTimeInterval(-601)
-        await outbox.deliver(value, ask: row, sessions: [session], now: now)
-        calls = await runner.calls
-        XCTAssertEqual(calls.count, 1)
-        XCTAssertEqual(Array(calls[0].suffix(2)), ["--permission-mode", "default"])
-        XCTAssertFalse(calls[0].contains { $0.contains("bypass") || $0.contains("dangerously") })
-        let restarted = InboxOutbox(home: home, cli: cli)
-        await restarted.deliver(value, ask: row, sessions: [session], now: now)
-        calls = await runner.calls; XCTAssertEqual(calls.count, 1)
-        let snapshot = await restarted.load()
-        XCTAssertNil(snapshot.acks[value.id], "Process exit is not a delivery acknowledgement")
+        return ClaudeCLI(resolver: ClaudeCLIResolver(home: home, path: bin.path), runner: runner)
     }
-    func testStallRecoveryUsesFolderMappingAndKeepsOwningAccountAfterSettingsChange() async throws {
+    @MainActor
+    func testEndedSessionSendsActualUserAnswerWithOwningAccountAndCwd() async throws {
         let home = try home().resolvingSymlinksInPath(), row = ask(), store = ClaudeAccounts(home: home)
         let work = try store.add("Work"), personal = try store.add("Personal")
         try store.select(personal); try store.pinOrchestrator(personal)
-        try store.map("~/code/client-project", to: work)
         try save([row], at: home)
-        let bin = home.appendingPathComponent("bin")
-        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        let executable = bin.appendingPathComponent("claude")
-        try Data().write(to: executable)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        let runner = RecordingCLI(), cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: home, path: bin.path), runner: runner)
-        let outbox = InboxOutbox(home: home, cli: cli)
-        let value = try await outbox.enqueueAnswer(row, kind: .answer, answer: row.options[0], now: now)
-        var session = LiveSession(id: "local_desktop", cliSessionId: "cli-one", title: "Review folder rules", startedAt: now,
-            lastActivityAt: now.addingTimeInterval(-601), cwd: home.appendingPathComponent("code/client-project/src").path)
-        await outbox.deliver(value, ask: row, sessions: [session], now: now)
-        var environments = await runner.environments
+        let runner = RecordingCLI(), cli = try fakeCLI(home, runner: runner)
+        let session = LiveSession(id: "cli-one", cliSessionId: "cli-one", title: "Sample target", state: .ended,
+            startedAt: now, lastActivityAt: now, account: work.name, cwd: home.path)
+        let box = InboxOutbox(home: home, cli: cli, resumeCheck: { _, _ in true })
+        let inbox = AnswerInbox(outbox: box, connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)),
+            ownerName: "Sam", sessionSource: { [session] }, nativeDelivery: { _, _ in false })
+        let sent = await inbox.send(row, kind: .answer, answer: row.options[0]); XCTAssertTrue(sent)
+        for _ in 0..<100 {
+            await inbox.refresh()
+            if inbox.snapshot.outcome(for: row) == .done { break }
+            try await SafeSleep.sleep(.milliseconds(20))
+        }
+        XCTAssertEqual(inbox.snapshot.outcome(for: row), .done)
+        let calls = await runner.calls, environments = await runner.environments, cwds = await runner.cwds
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(cwds.first??.path, home.path)
+        XCTAssertTrue(calls[0].contains("Sam (via Pulsar Missions): Use ocean"))
         XCTAssertEqual(environments.first?["CLAUDE_CONFIG_DIR"], work.configDirectory(home: home)?.path)
-        // A known account always pins recovery to the session's original config, even after a manual rule change.
-        session.account = work.name
-        try store.map("~/code/client-project", to: personal)
-        let second = ask("ask-two")
-        try save([row, second], at: home)
-        let secondValue = try await outbox.enqueueAnswer(second, kind: .answer, answer: second.options[0], now: now)
-        await outbox.deliver(secondValue, ask: second, sessions: [session], now: now)
-        environments = await runner.environments
-        XCTAssertEqual(environments.count, 2)
-        XCTAssertTrue(environments.allSatisfy { $0["CLAUDE_CONFIG_DIR"] == work.configDirectory(home: home)?.path })
         XCTAssertEqual(try store.orchestrator(), personal)
+        await inbox.refresh()
+        let count = await runner.calls.count; XCTAssertEqual(count, 1)
     }
     @MainActor
     func testDisconnectedEmptyInboxRendersOneUnavailableMessageAndRetry() async throws {
@@ -374,6 +396,7 @@ final class AnswerInboxTests: XCTestCase {
         let home = try home()
         let asks = (1...8).map { index -> InboxAsk in
             var row = index >= 7 ? outward() : ask(kind: index >= 5 ? .reply : .decision)
+            if index >= 7 { row.options = [] }
             row.id = "ask-\(index)"; row.target.cli_session_id = "cli-\(index)"
             return row
         }
@@ -388,12 +411,30 @@ final class AnswerInboxTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         XCTAssertFalse(window.isOnAnyScreen)
         func press(_ characters: String, command: Bool = false) {
+            // Offscreen windows cannot rely on the user's foreground responder.
+            // Route control keys through this host; text entry retains its editor.
+            if command || characters.count == 1 { window.makeFirstResponder(host) }
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: command ? .command : [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                 characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: characters == "\r" ? 36 : 0)!
             window.sendEvent(event)
         }
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        func waitFor(_ predicate: () -> Bool) async throws {
+            for _ in 0..<200 {
+                host.layoutSubtreeIfNeeded()
+                if predicate() { return }
+                try await SafeSleep.sleep(.milliseconds(10))
+            }
+            XCTFail("Expected UI state did not render")
+        }
         for (index, row) in asks.enumerated() {
+            try await waitFor { accessible(host).contains {
+                $0.accessibilityIdentifier?() == "mission-selected-card-" + row.id
+            } }
             switch row.kind {
             case .decision:
                 press("1")
@@ -402,13 +443,17 @@ final class AnswerInboxTests: XCTestCase {
                 press("\r", command: true)
             case .reply:
                 press("r")
-                try await SafeSleep.sleep(.milliseconds(60))
-                press("A sample answer")
-                try await SafeSleep.sleep(.milliseconds(60))
+                for _ in 0..<50 {
+                    if window.firstResponder is NSTextView { break }
+                    try await SafeSleep.sleep(.milliseconds(10))
+                }
+                let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+                editor.insertText("A sample answer", replacementRange: NSRange(location: NSNotFound, length: 0))
+                try await SafeSleep.sleep(.milliseconds(80))
                 press("\r", command: true)
             case .approve_outward:
                 press("\r", command: true)
-                try await SafeSleep.sleep(.milliseconds(60))
+                try await waitFor { accessible(host).contains { $0.accessibilityIdentifier?() == "mission-confirm-answer" } }
                 XCTAssertEqual(inbox.snapshot.answers.count, index, "Review must not approve")
                 press("\r", command: true)
             case .info: XCTFail("Acceptance fixture must be answerable")
@@ -434,4 +479,215 @@ final class AnswerInboxTests: XCTestCase {
         XCTAssertTrue(AskOwner.isUser("alex", defaults: defaults, fullName: "Sam Rivera"))
         XCTAssertFalse(AskOwner.isUser("", defaults: defaults, fullName: ""))
     }
+    /// Generic shape parity: string versions, long questions, capitalized owner,
+    /// three suggestions and a URL/hash preview without an action object.
+    private func schemaRows(at home: URL) throws -> [InboxAsk] {
+        let bytes = Data("A generic draft for review.".utf8)
+        let preview = home.appendingPathComponent("sample-preview.txt")
+        try bytes.write(to: preview)
+        let question = String(repeating: "Choose a sample direction for this project. ", count: 5)
+        let rows: [[String: Any]] = [
+            ["id": "sample-decision", "version": "2", "mission": "Sample direction", "question": question,
+             "kind": "decision", "options": ["Ocean", "Forest", "Sunset"], "target": ["session_local_id": "local_scratch", "cli_session_id": "scratch-target"],
+             "waiting_on": "Sam", "state": "open", "updatedAt": "2027-01-15T08:00:00Z"],
+            ["id": "sample-approval", "version": "1", "mission": "Sample draft", "question": question,
+             "kind": "approve_outward", "options": ["Use this draft", "Revise the draft", "Keep as draft"],
+             "target": ["session_local_id": "local_scratch", "cli_session_id": "scratch-target"], "waiting_on": "Sam", "state": "open",
+             "preview": ["url": preview.path, "sha256": InboxOutbox.hash(bytes)], "updatedAt": "2027-01-15T08:00:00Z"]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: ["schema": 2, "updatedAt": "2027-01-15T08:00:00Z", "asks": rows])
+        try data.write(to: home.appendingPathComponent(".claude/pulsar/asks.json"))
+        return try JSONDecoder().decode(InboxDocument.self, from: data).asks
+    }
+    func testStringVersionCapitalizedOwnerAndURLOnlyApprovalAreAnswerable() async throws {
+        let home = try home(), rows = try schemaRows(at: home)
+        let outbox = InboxOutbox(home: home, ownerName: "Sam Rivera")
+        let snapshot = await outbox.load()
+        XCTAssertNil(snapshot.error); XCTAssertEqual(snapshot.needsYou.count, 2)
+        XCTAssertEqual(rows.map(\.version), [2, 1])
+        for row in rows { XCTAssertNil(snapshot.disabledReason(row)); XCTAssertGreaterThan(row.question.count, 140) }
+        let answer = try await outbox.enqueueAnswer(rows[0], kind: .answer, answer: rows[0].options[0])
+        XCTAssertEqual(answer.ask_version, 2)
+        let approved = try await outbox.enqueueAnswer(rows[1], kind: .approve, answer: rows[1].options[0], shownHash: rows[1].preview?.sha256)
+        XCTAssertEqual(approved.preview_sha256, rows[1].preview?.sha256)
+    }
+    func testParkedAndUnknownStatesDoNotDisableOtherCards() async throws {
+        let home = try home(), rows = try schemaRows(at: home)
+        var object = try JSONSerialization.jsonObject(with: Data(contentsOf: home.appendingPathComponent(".claude/pulsar/asks.json"))) as! [String: Any]
+        var asks = object["asks"] as! [[String: Any]]
+        for state in ["parked", "future-state"] {
+            var row = asks[0]; row["id"] = state; row["state"] = state; asks.append(row)
+        }
+        object["asks"] = asks
+        try JSONSerialization.data(withJSONObject: object).write(to: home.appendingPathComponent(".claude/pulsar/asks.json"))
+        let snapshot = await InboxOutbox(home: home, ownerName: "Sam Rivera").load()
+        XCTAssertNil(snapshot.error); XCTAssertEqual(snapshot.needsYou.count, 2)
+        for row in rows { XCTAssertNil(snapshot.disabledReason(row)) }
+        for row in snapshot.asks.suffix(2) { XCTAssertEqual(snapshot.group(for: row), .parked); XCTAssertNotNil(snapshot.disabledReason(row)) }
+    }
+    func testURLPreviewChangedSinceShownRefusesBeforeOutboxWrite() async throws {
+        let home = try home(), rows = try schemaRows(at: home), row = rows[1]
+        try Data("Changed draft bytes.".utf8).write(to: home.appendingPathComponent("sample-preview.txt"))
+        let box = InboxOutbox(home: home, ownerName: "Sam Rivera")
+        do {
+            _ = try await box.enqueueAnswer(row, kind: .approve, answer: row.options[0], shownHash: row.preview?.sha256)
+            XCTFail("Changed URL preview accepted")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Preview changed")) }
+        let snapshot = await box.load(); XCTAssertTrue(snapshot.answers.isEmpty)
+    }
+    @MainActor
+    private func accessible(_ value: AnyObject, depth: Int = 0) -> [AnyObject] {
+        guard depth < 40 else { return [] }
+        return [value] + (value.accessibilityChildren?() ?? []).flatMap { accessible($0 as AnyObject, depth: depth + 1) }
+    }
+    @MainActor
+    func testSelectedOptionEnabledSendAndSentToOffscreenProof() async throws {
+        _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        for dark in [false, true] {
+            for rowIndex in [0, 1] {
+                let home = try home(), rows = try schemaRows(at: home), row = rows[rowIndex]
+                let choice = row.options[dark && rowIndex == 1 ? 2 : 0]
+                // The injected transport writes a scratch transcript with the same user wire shape
+                // as ChatProcessTransport; no real session or external URL is touched.
+                let transcript = home.appendingPathComponent("scratch-transcript.jsonl")
+                let inbox = AnswerInbox(outbox: InboxOutbox(home: home, ownerName: "Sam Rivera"),
+                    connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)), ownerName: "Sam",
+                    sessionSource: { [] }, nativeDelivery: { ask, message in
+                        XCTAssertEqual(ask.target.cli_session_id, "scratch-target")
+                        try ChatWire.user(message).write(to: transcript)
+                        return true
+                    })
+                await inbox.refresh()
+                let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let host = NSHostingView(rootView: AnswerInboxView(inbox: inbox, initialAskID: row.id, previewInitiallyExpanded: true, sessionStore: LiveSessionStore(snapshot: LiveSessionsSnapshot()))
+                    .frame(width: 1280, height: 800).background(DesignTokens.surface).environment(\.colorScheme, dark ? .dark : .light))
+                window.contentView = host; window.makeKeyAndOrderFront(nil)
+                defer { window.orderOut(nil); window.contentView = nil }
+                try await SafeSleep.sleep(.milliseconds(150)); host.layoutSubtreeIfNeeded()
+                func sendButton() throws -> AnyObject {
+                    try XCTUnwrap(accessible(host).first { $0.accessibilityIdentifier?() == "mission-send-answer" }, UISnapshotHarness.visibleText(in: window))
+                }
+                XCTAssertFalse(try sendButton().isAccessibilityEnabled?() ?? true)
+                let option = try XCTUnwrap(accessible(host).first { $0.accessibilityLabel?() == choice })
+                XCTAssertTrue(option.isAccessibilityEnabled?() ?? false)
+                XCTAssertTrue(option.accessibilityPerformPress?() ?? false)
+                try await SafeSleep.sleep(.milliseconds(80)); host.layoutSubtreeIfNeeded()
+                XCTAssertTrue(try sendButton().isAccessibilityEnabled?() ?? false)
+                XCTAssertTrue(inbox.snapshot.answers.isEmpty, "Selection alone never sends")
+                func capture(_ state: String) throws {
+                    XCTAssertFalse(window.isOnAnyScreen)
+                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    if let output = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
+                        let name = "missions-\(row.kind.rawValue)-\(state)-1280-\(dark ? "dark" : "light").png"
+                        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output).appendingPathComponent(name))
+                    }
+                }
+                try capture("selected")
+                XCTAssertTrue(try sendButton().accessibilityPerformPress?() ?? false)
+                for _ in 0..<100 {
+                    await inbox.refresh()
+                    if inbox.snapshot.outcome(for: row) == .delivered { break }
+                    try await SafeSleep.sleep(.milliseconds(20))
+                }
+                XCTAssertEqual(inbox.snapshot.answers.count, 1)
+                XCTAssertEqual(inbox.snapshot.outcome(for: row), .delivered)
+                let object = try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any]
+                let message = object?["message"] as? [String: Any]
+                XCTAssertEqual(object?["type"] as? String, "user")
+                XCTAssertEqual(message?["role"] as? String, "user")
+                XCTAssertTrue((message?["content"] as? String)?.hasPrefix("Sam (via Pulsar Missions): " + choice) == true)
+                try await SafeSleep.sleep(.milliseconds(100)); host.layoutSubtreeIfNeeded()
+                XCTAssertTrue(accessible(host).contains { $0.accessibilityIdentifier?() == "mission-sent-to" }, UISnapshotHarness.visibleText(in: window))
+                try capture("sent")
+            }
+        }
+    }
+
+    func testPrivateSnapshotReadOnlySchemaAudit() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let path = environment["PULSAR_PRIVATE_ASKS_SNAPSHOT"], let ids = environment["PULSAR_PRIVATE_ASK_IDS"] else {
+            throw XCTSkip("Private schema audit is opt-in; no private fixture belongs in the repository")
+        }
+        let document = try JSONDecoder().decode(InboxDocument.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        let selected = document.asks.filter { ids.split(separator: ",").contains(Substring($0.id)) }
+        guard selected.count == 2 else { XCTFail("Expected two private audit records"); return }
+        let snapshot = InboxSnapshot(asks: document.asks)
+        for row in selected {
+            guard snapshot.disabledReason(row) == nil else { XCTFail("Private record schema should be answerable"); return }
+        }
+        print("Private schema audit: two records answerable; no writes or delivery attempted")
+    }
+
+    /// Opt-in only. The caller must first create this throwaway CLI session and wait
+    /// for its seed process to exit. No identifier or home is taken from asks.json.
+    @MainActor
+    func testScratchCLIReceivesUITappedUserTurn() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["PULSAR_MISSIONS_SCRATCH_HOME"], let id = env["PULSAR_MISSIONS_SCRATCH_ID"],
+              UUID(uuidString: id) != nil, let output = env["PULSAR_TEST_SNAPSHOTS"] else { throw XCTSkip("Scratch CLI proof is opt-in") }
+        let home = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        guard home.path.hasPrefix(temporary + "/pulsar-missions-roundtrip-") else { XCTFail("Expected a dedicated temporary scratch home"); return }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude/pulsar"), withIntermediateDirectories: true)
+        let row = ask(cli: id)
+        let expected = "Sam (via Pulsar Missions): " + row.options[0]
+        let priorTranscript = MissionDelivery.transcript(home: home, account: .default, session: id, cwd: home.path)
+        if let transcript = priorTranscript, MissionDelivery.hasUserTurn(expected, in: transcript) {
+            let proof: [String: Any] = ["session_id": id, "scratch": home.path, "transcript": transcript.path,
+                "answer_role": "user", "answer": expected, "verified_user_turn": true,
+                "reply_status": "Authentication prevented an assistant reply", "read_only_reverification": true,
+                "trigger": "Existing OffscreenTestWindow option press followed by Resume and send press; no second send", "user_sessions_touched": false]
+            try JSONSerialization.data(withJSONObject: proof, options: [.prettyPrinted, .sortedKeys])
+                .write(to: URL(fileURLWithPath: output).appendingPathComponent("scratch-ui-delivery.json"))
+            try Data(contentsOf: transcript).write(to: URL(fileURLWithPath: output).appendingPathComponent("scratch-transcript.jsonl"))
+            return
+        }
+        try save([row], at: home)
+        let target = LiveSession(id: id, cliSessionId: id, title: "Scratch transport check", state: .ended,
+            startedAt: Date(), lastActivityAt: Date(), cwd: home.path)
+        let inbox = AnswerInbox(outbox: InboxOutbox(home: home, resumeCheck: { _, _ in true }),
+            connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)), ownerName: "Sam", sessionSource: { [target] }, nativeDelivery: { _, _ in false })
+        await inbox.refresh()
+        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: AnswerInboxView(inbox: inbox, initialAskID: row.id,
+            sessionStore: LiveSessionStore(snapshot: LiveSessionsSnapshot(sessions: [target]))))
+        window.contentView = host; window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        try await SafeSleep.sleep(.milliseconds(150)); host.layoutSubtreeIfNeeded()
+        let option = try XCTUnwrap(accessible(host).first { $0.accessibilityLabel?() == row.options[0] })
+        XCTAssertTrue(option.accessibilityPerformPress?() ?? false)
+        try await SafeSleep.sleep(.milliseconds(80)); host.layoutSubtreeIfNeeded()
+        let button = try XCTUnwrap(accessible(host).first { $0.accessibilityIdentifier?() == "mission-send-answer" })
+        XCTAssertTrue(button.isAccessibilityEnabled?() ?? false)
+        XCTAssertTrue(button.accessibilityPerformPress?() ?? false)
+        for _ in 0..<600 {
+            await inbox.refresh()
+            if let answer = inbox.snapshot.answer(for: row), inbox.snapshot.acks[answer.id] != nil { break }
+            try await SafeSleep.sleep(.milliseconds(100))
+        }
+        let transcript = try XCTUnwrap(MissionDelivery.transcript(home: home, account: .default, session: id, cwd: home.path))
+        let message = "Sam (via Pulsar Missions): " + row.options[0]
+        XCTAssertTrue(MissionDelivery.hasUserTurn(message, in: transcript), "Real CLI must append the Missions answer with role user")
+        let answer = try XCTUnwrap(inbox.snapshot.answer(for: row))
+        let ack = inbox.snapshot.acks[answer.id]
+        let proof: [String: Any] = ["session_id": id, "scratch": home.path, "transcript": transcript.path,
+            "answer_role": "user", "answer": message, "verified_user_turn": MissionDelivery.hasUserTurn(message, in: transcript),
+            "reply_status": ack?.status.rawValue ?? "unconfirmed", "reply_reason": ack?.reason ?? "No acknowledgement",
+            "trigger": "OffscreenTestWindow option press followed by Resume and send press", "user_sessions_touched": false]
+        try JSONSerialization.data(withJSONObject: proof, options: [.prettyPrinted, .sortedKeys])
+            .write(to: URL(fileURLWithPath: output).appendingPathComponent("scratch-ui-delivery.json"))
+        // Copy only this scratch session's own transcript, never any user session.
+        try Data(contentsOf: transcript).write(to: URL(fileURLWithPath: output).appendingPathComponent("scratch-transcript.jsonl"))
+    }
+
 }

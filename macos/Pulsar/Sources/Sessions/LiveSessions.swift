@@ -54,6 +54,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var cliPID: Int? = nil
     var recoverySeat: String? = nil
     var remoteControl = false
+    var bridgeSessionId: String? = nil
     var recoveryEvidence: SessionRecoveryEvidence? = nil
     var account: String? = nil
     var cwd: String? = nil
@@ -737,6 +738,8 @@ actor LiveSessions {
                 row.mission = record.cliIDs.compactMap { launchMissions[$0] }.first
                 row.isHeadless = false
                 row.remoteControl = record.remoteControl == true
+                // Process argv can retain --remote-control after Desktop turns it off.
+                row.bridgeSessionId = record.remoteControl ? record.bridgeSessionId : nil
                 row.desktopNeedsUser = false
                 row.cliSessionId = record.cliIDs.first
                 let orchestrator = config.chiefOfStaffSessionId.map { seat in

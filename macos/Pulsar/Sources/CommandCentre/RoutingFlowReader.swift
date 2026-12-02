@@ -134,6 +134,7 @@ actor RoutingFlowReader {
         var needsUser = false
         var containerReferences: [String] = []
         var remoteControl = false
+        var bridgeSessionId: String? = nil
     }
     /// IDs always win over names. A name is evidence only when it identifies
     /// exactly one desktop session; duplicate titles must never merge sessions.
@@ -552,7 +553,8 @@ actor RoutingFlowReader {
                 containerReferences: [(raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
                     (raw["previousSpawnedFrom"] as? [String: Any])?["sessionId"] as? String,
                     (raw["startChain"] as? [String: Any])?["firstSessionId"] as? String].compactMap { $0 },
-                remoteControl: raw["remoteControlUserEnabled"] as? Bool == true)
+                remoteControl: raw["remoteControlUserEnabled"] as? Bool == true,
+                bridgeSessionId: (raw["bridgeSessionIds"] as? [String])?.last)
             let expired = record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400
             if expired { expiredPaths.insert(url.path); records[url.path] = nil }
             else { records[url.path] = CachedRecord(modified: modified, size: size, record: record); result.append(record) }

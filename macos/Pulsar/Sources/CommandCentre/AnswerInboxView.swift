@@ -17,8 +17,9 @@ struct AnswerInboxView: View {
     @ObservedObject var inbox: AnswerInbox
     @ObservedObject private var connection: ClaudeConnection
     init(inbox: AnswerInbox = .shared, permissions: PermissionCenter = .shared, compact: Bool = false, waitingRequest: Int = 0, initialAskID: String? = nil,
-         showCompleted: Bool = false, previewInitiallyExpanded: Bool = false) {
+         showCompleted: Bool = false, previewInitiallyExpanded: Bool = false, sessionStore: LiveSessionStore = .shared) {
         self.inbox = inbox; self.connection = inbox.connection; self.permissions = permissions
+        self._sessions = WindowObservedObject(wrappedValue: sessionStore)
         self.compact = compact; self.waitingRequest = waitingRequest; self.initialAskID = initialAskID
         _showDone = State(initialValue: showCompleted)
         _previewExpanded = State(initialValue: previewInitiallyExpanded || initialAskID.flatMap { id in
@@ -27,6 +28,7 @@ struct AnswerInboxView: View {
     }
     @ObservedObject var permissions: PermissionCenter = .shared
     @WindowObservedObject private var sessions = LiveSessionStore.shared
+    @ObservedObject private var native = NativeChatModel.shared
     @ObservedObject private var health = SystemHealthModel.shared
     @ObservedObject private var recovery = StallRecoveryService.shared
     @ObservedObject private var watch = ModelWatchService.shared
@@ -210,12 +212,12 @@ struct AnswerInboxView: View {
             if let initialAskID, let ask = snapshot.asks.first(where: { $0.id == initialAskID }) { select(ask) }
             else if compact { selected = rows(.needs).first?.id }
             else { selectFirst() }
-            keyboardFocused = true
+            editorFocused = false; keyboardFocused = true
         }
         .onReceive(NotificationCenter.default.publisher(for: Self.focusWaiting)) { _ in
-            showingAllNeeds = true; group = .needs; selectFirst(); keyboardFocused = true
+            showingAllNeeds = true; group = .needs; selectFirst(); editorFocused = false; keyboardFocused = true
         }
-        .onChange(of: waitingRequest) { _, _ in group = .needs; selectFirst(); keyboardFocused = true }
+        .onChange(of: waitingRequest) { _, _ in group = .needs; selectFirst(); editorFocused = false; keyboardFocused = true }
         .onChange(of: snapshot.asks) { previous, updated in
             if previous.first(where: { $0.id == selected }) != updated.first(where: { $0.id == selected }) {
                 mode = .read; draft = ""; previewExpanded = true; editorFocused = false
@@ -233,7 +235,7 @@ struct AnswerInboxView: View {
                 }
             }
             guard !editorFocused, press.modifiers.isEmpty else { return .ignored }
-            if let number = Int(press.characters), let ask = current, ask.kind == .decision, ask.options.indices.contains(number - 1) {
+            if let number = Int(press.characters), let ask = current, (ask.kind == .decision || ask.kind == .approve_outward), ask.options.indices.contains(number - 1) {
                 select(ask); draft = ask.options[number - 1]; return .handled
             }
             switch press.characters.lowercased() {
@@ -297,10 +299,35 @@ struct AnswerInboxView: View {
                     if expanded != ask.id { Button("Review") { select(ask) }.accessibilityLabel("Review " + ask.question) }
                 }
             }
-            else if !AskOwner.isUser(ask.waiting_on) { Text("Waiting on " + ask.waiting_on).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            else if !snapshot.isUser(ask.waiting_on) { Text("Waiting on " + ask.waiting_on).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
             if let status = snapshot.status(for: ask, now: now) { Text(status).font(.caption.bold()) }
+            if snapshot.outcome(for: ask) == .refused, let answer = snapshot.answer(for: ask), let reason = snapshot.acks[answer.id]?.reason {
+                Text(reason).font(.caption).foregroundStyle(DesignTokens.danger)
+            }
+            if let answer = snapshot.answer(for: ask), let outcome = snapshot.outcome(for: ask), outcome == .delivered || outcome == .done {
+                Text("Sent to " + (MissionDelivery.target(ask, sessions: sessions.snapshot.sessions)?.displayTitle ?? ask.target.cli_session_id ?? ask.target.session_local_id ?? "session"))
+                    .font(.subheadline.bold()).accessibilityIdentifier("mission-sent-to")
+                Text(native.ownsMissionTarget(ask.target) ? native.status : snapshot.acks[answer.id]?.reason ?? "Waiting for reply").font(.caption)
+            }
+            if let limitation = deliveryNotice(ask),
+               snapshot.outcome(for: ask) != .done && snapshot.outcome(for: ask) != .delivered {
+                Text(limitation).font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                Button("Copy answer") {
+                    let answer = snapshot.answer(for: ask)
+                    let text = answer.map { InboxOutbox.userTurn($0, owner: inbox.ownerName) }
+                        ?? (inbox.ownerName + " (via Pulsar Missions): " + draft)
+                    NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+                }.disabled(draft.isEmpty && snapshot.answer(for: ask) == nil)
+            }
+            if snapshot.outcome(for: ask) == .sent, let answer = snapshot.answer(for: ask),
+               InboxOutbox.canResume(ask, sessions: sessions.snapshot.sessions) || native.ownsMissionTarget(ask.target)
+                || MissionDelivery.target(ask, sessions: sessions.snapshot.sessions).flatMap(MissionDelivery.remoteURL) != nil {
+                Button(MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions)) {
+                    Task { _ = await inbox.send(ask, kind: answer.kind, answer: answer.answer, editedText: answer.edited_text, shownHash: answer.preview_sha256) }
+                }.buttonStyle(PrimaryButtonStyle()).disabled(inbox.busy.contains(ask.id))
+            }
             if expanded == ask.id {
-                if ask.kind == .decision {
+                if !ask.options.isEmpty && (ask.kind == .decision || ask.kind == .approve_outward) {
                     ViewThatFits(in: .horizontal) {
                         HStack { optionButtons(ask, locked: locked) }
                         VStack(alignment: .leading) { optionButtons(ask, locked: locked) }
@@ -312,9 +339,10 @@ struct AnswerInboxView: View {
                         Text("Review: " + (ask.action?.label ?? "Missing action target")).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                     }.buttonStyle(InboxActionButtonStyle()).disabled(locked)
                 }
-                if ask.kind == .decision, mode == .read {
-                    Button { send(ask, kind: .answer, answer: draft) } label: { Label("Send answer", systemImage: "paperplane.fill") }
+                if !ask.options.isEmpty && (ask.kind == .decision || ask.kind == .approve_outward), mode == .read {
+                    Button { sendOption(ask) } label: { Label(MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions), systemImage: "paperplane.fill") }
                         .buttonStyle(PrimaryButtonStyle()).disabled(locked || draft.isEmpty)
+                        .accessibilityIdentifier("mission-send-answer")
                 }
                 Menu {
                     if ask.kind != .info {
@@ -333,7 +361,7 @@ struct AnswerInboxView: View {
                             Text(text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
                         }
-                        if let link = preview.url, let url = URL(string: link), ["https", "http", "file"].contains(url.scheme ?? "") { Link("Open preview", destination: url) }
+                        if let link = preview.url, let url = MissionPreview.url(link) { Link("Open preview", destination: url) }
                         DisclosureGroup("Verification") {
                             Text("SHA256: " + preview.sha256).font(.caption2.monospaced()).textSelection(.enabled)
                         }
@@ -343,12 +371,12 @@ struct AnswerInboxView: View {
                     Text(mode == .edit ? "Edit draft — saving requests a new version; it does not approve." : "Reply to the owning session")
                         .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                     TextEditor(text: $draft).frame(minHeight: 90).focused($editorFocused).accessibilityLabel(mode == .edit ? "Edit preview" : "Reply text")
-                    Button(mode == .edit ? "Save edit" : "Send reply") { primary() }.disabled(locked || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(mode == .edit ? "Save edit" : MissionDelivery.limitation(ask, sessions: sessions.snapshot.sessions) == nil ? "Send reply" : "Save reply") { primary() }.disabled(locked || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else if mode == .confirm, let preview = ask.preview, let action = ask.action {
                     Text("Confirm this exact preview and target?").font(.subheadline.bold())
                     Button { send(ask, kind: .approve, answer: action.label, hash: preview.sha256) } label: {
                         Text("Confirm " + action.label).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
-                    }.buttonStyle(InboxActionButtonStyle()).disabled(locked)
+                    }.buttonStyle(InboxActionButtonStyle()).disabled(locked).accessibilityIdentifier("mission-confirm-answer")
                     Button("Cancel") { mode = .read }
                 }
             }
@@ -364,6 +392,14 @@ struct AnswerInboxView: View {
         .id(ask.id)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ask.mission + ": " + ask.question)
+        .accessibilityIdentifier((selected == ask.id ? "mission-selected-card-" : "mission-card-") + ask.id)
+        .accessibilityValue(selected == ask.id ? "Selected" : "Not selected")
+    }
+    private func deliveryNotice(_ ask: InboxAsk) -> String? {
+        if snapshot.outcome(for: ask) == .undelivered {
+            return snapshot.answer(for: ask).flatMap { snapshot.acks[$0.id]?.reason }
+        }
+        return MissionDelivery.limitation(ask, sessions: sessions.snapshot.sessions)
     }
     @ViewBuilder private func replyAndEdit(_ ask: InboxAsk, locked: Bool) -> some View {
         if ask.kind != .info {
@@ -406,6 +442,7 @@ struct AnswerInboxView: View {
     private func begin(_ next: InboxRowMode) {
         guard connection.connected, let ask = current, snapshot.disabledReason(ask, sessions: sessions.snapshot.sessions) == nil else { return }
         if next == .edit && ask.preview?.text == nil { return }
+        keyboardFocused = false
         expanded = ask.id; mode = next; draft = next == .edit ? ask.preview?.text ?? "" : ""; editorFocused = true
     }
     private func primary() {
@@ -418,12 +455,19 @@ struct AnswerInboxView: View {
             if let action = ask.action, let preview = ask.preview { send(ask, kind: .approve, answer: action.label, hash: preview.sha256) }
         case .read:
             switch ask.kind {
-            case .decision: if !draft.isEmpty { send(ask, kind: .answer, answer: draft) }
+            case .decision: if !draft.isEmpty { sendOption(ask) }
             case .reply: begin(.reply)
-            case .approve_outward: expanded = ask.id; previewExpanded = true; mode = .confirm
+            case .approve_outward:
+                if !ask.options.isEmpty { if !draft.isEmpty { sendOption(ask) } }
+                else { expanded = ask.id; previewExpanded = true; mode = .confirm }
             case .info: break
             }
         }
+    }
+    private func sendOption(_ ask: InboxAsk) {
+        guard ask.options.contains(draft) else { return }
+        send(ask, kind: ask.kind == .approve_outward ? .approve : .answer, answer: draft,
+             hash: ask.kind == .approve_outward ? ask.preview?.sha256 : nil)
     }
     private func snooze() {
         guard connection.connected, let ask = current else { return }
@@ -437,8 +481,8 @@ struct AnswerInboxView: View {
         let index = asks.firstIndex { $0.id == ask.id } ?? 0
         let next = Array(asks.dropFirst(index + 1)).first ?? asks.first { $0.id != ask.id }
         Task {
-            if await inbox.send(ask, kind: kind, answer: answer, editedText: edited, shownHash: hash) {
-                if let next { select(next) } else { selected = nil; expanded = nil }
+            if await inbox.send(ask, kind: kind, answer: answer, editedText: edited, shownHash: hash ?? (kind == .approve ? ask.preview?.sha256 : nil)) {
+                if let next { select(next) } else { selected = ask.id; expanded = ask.id }
                 editorFocused = false; keyboardFocused = true
             }
         }
