@@ -216,6 +216,16 @@ final class SevenDayWindowTests: XCTestCase {
         XCTAssertTrue(rows.isEmpty, "no row means no recovery evidence to act on")
     }
 
+    func testOneMalformedAskDoesNotHideTheOthers() throws {
+        let f = try fixture()
+        for id in ["asked", "plain"] {
+            try f.record(id, daysOld: 40, extra: ["postTurnSummary": ["status_category": "needs_input", "needs_action": "Which one?"]])
+        }
+        try f.json(["schema": 2, "updatedAt": "2026-01-01T00:00:00Z", "asks": ["junk", ["id": 5], ["id": "a", "version": 1, "mission": "Sample", "question": "Which?",
+            "kind": "reply", "target": ["session_local_id": "local_asked"], "waiting_on": "user", "state": "open", "updatedAt": "2026-01-01T00:00:00Z"]]],
+            f.home.appendingPathComponent(".claude/pulsar/asks.json"))
+        XCTAssertEqual(Set(AgentMapReader(home: f.home, recency: f.recency).build().requests.map(\.session.id)), ["local_asked"])
+    }
     func testOldRequestsStillShowForAnOpenAskAPinOrARunningProcessOnly() throws {
         let f = try fixture()
         for id in ["asked", "pinned", "running", "plain"] {

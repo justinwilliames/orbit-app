@@ -58,8 +58,12 @@ final class SessionRecency: @unchecked Sendable {
         })
     }
     private static func asks(_ data: Data) -> Set<String>? {
-        guard let document = try? JSONDecoder().decode(InboxDocument.self, from: data), document.schema == 2 else { return nil }
-        return Set(document.asks.filter(\.needsYou).flatMap { [$0.target.session_local_id, $0.target.cli_session_id].compactMap { $0 } })
+        // One malformed ask must not lose the others' sessions.
+        guard let raw = object(data), raw["schema"] as? Int == 2, let rows = raw["asks"] as? [Any] else { return nil }
+        let asks = rows.compactMap { row in
+            (try? JSONSerialization.data(withJSONObject: row)).flatMap { try? JSONDecoder().decode(InboxAsk.self, from: $0) }
+        }
+        return Set(asks.filter(\.needsYou).flatMap { [$0.target.session_local_id, $0.target.cli_session_id].compactMap { $0 } })
     }
 
     /// Re-reads an exception file only when its stamp changed. An unreadable file keeps its last answer.
