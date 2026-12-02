@@ -879,6 +879,7 @@ actor LiveSessions {
         watcher = nil; desktopCache = nil
         auditTask?.cancel(); auditTask = nil
         wireTask?.cancel(); wireTask = nil
+        errorRetry?.cancel(); errorRetry = nil
         uiTask?.cancel(); uiTask = nil; pendingUI = nil
         debounce?.cancel(); expiry?.cancel(); processTask?.cancel(); processTask = nil
         debounce = nil; expiry = nil; expiryDeadline = nil; pendingFileChanges.removeAll()
@@ -948,6 +949,21 @@ actor LiveSessions {
             guard !Task.isCancelled else { return }
             await self?.refreshFromEvent()
         }
+    }
+    private var errorRetry: Task<Void, Never>?
+    private func scheduleErrorRetry() {
+        guard readerError != nil, watcher != nil, errorRetry == nil else { return }
+        errorRetry = Task { [weak self] in
+            do { try await SafeSleep.sleep(.seconds(5)) } catch { return }
+            await self?.retryReadError()
+        }
+    }
+    private func retryReadError() async {
+        errorRetry = nil
+        guard readerError != nil else { return }
+        // A read error must not outlive its cause: reconcile in full, at most every 5 s.
+        desktopCache = nil; metadataDirty = true
+        await refresh(reason: "read_error")
     }
     private func refreshFromEvent() async {
         debounce = nil
@@ -1441,6 +1457,7 @@ actor LiveSessions {
             tails = Dictionary(uniqueKeysWithValues: tails.sorted { $0.value.lastLiveAt > $1.value.lastLiveAt }.prefix(256).map { ($0.key, $0.value) })
         }
         countAudit("refresh_us", by: Int(Date().timeIntervalSince(lastRefreshStart) * 1_000_000))
+        scheduleErrorRetry()
         refreshTimings.append(Date().timeIntervalSince(lastRefreshStart) * 1000)
         if refreshTimings.count > 512 { refreshTimings.removeFirst(refreshTimings.count - 512) }
         refreshing = false

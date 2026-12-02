@@ -61,7 +61,7 @@ struct AgentBar: View {
                 if embedded || expanded {
                     OverlayScrollView { head }
                         .frame(idealHeight: CastStageGeometry.height + 36, maxHeight: CastStageGeometry.height + 36)
-                        .accessibilityLabel("Cast role picker")
+                        .accessibilityLabel("Agents speaking or working")
                     Divider()
                     LaunchFYINotices()
                     transcript

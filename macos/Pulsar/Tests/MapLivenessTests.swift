@@ -63,6 +63,43 @@ final class MapLivenessTests: XCTestCase {
         await engine.stop()
     }
 
+    /// A record caught half-written, then completed with the same size and modification time.
+    func testHalfWrittenRecordRecoversAtTheSameSizeAndTime() async throws {
+        let root = try home()
+        let folder = root.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/a/b")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let record = folder.appendingPathComponent("local_torn.json"), stamp = Date().addingTimeInterval(-30)
+        let whole = try JSONSerialization.data(withJSONObject: ["sessionId": "local_torn", "cliSessionId": UUID().uuidString, "title": "Torn fixture"])
+        func put(_ data: Data) throws {
+            try data.write(to: record)
+            try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: record.path)
+        }
+        try put(whole.prefix(whole.count / 2) + Data(repeating: 32, count: whole.count - whole.count / 2))
+        let engine = LiveSessions(home: root, processProvider: { [] })
+        await engine.start(pollProcesses: false)
+        await engine.refresh()
+        var snapshot = await engine.snapshot()
+        XCTAssertNotNil(snapshot.readerError)
+        // No event is guaranteed for the completing write; the engine must retry by itself.
+        try put(whole)
+        let deadline = Date().addingTimeInterval(15)
+        repeat {
+            try await SafeSleep.sleep(.milliseconds(200)); snapshot = await engine.snapshot()
+        } while snapshot.readerError != nil && Date() < deadline
+        XCTAssertNil(snapshot.readerError)
+        XCTAssertTrue(snapshot.sessions.contains { $0.id == "local_torn" })
+        await engine.stop()
+    }
+
+    func testLonePulsarKeepsItsOrdinarySize() {
+        for size in [CGSize(width: 360, height: 400), CGSize(width: 900, height: 700), CGSize(width: 1500, height: 1000)] {
+            let scene = LiveMapScene(rows: [])
+            let scale = LiveMapTransform.fit(scene: scene, in: CGRect(origin: .zero, size: size)).scale
+            XCTAssertLessThanOrEqual(scale * 56, 56.5)
+            XCTAssertGreaterThan(scale * 56, 30)
+        }
+    }
+
     func testUnreadableRecordNeverFreezesTheMap() {
         var row = LiveSession(id: "work", title: "Work", startedAt: Date(), lastActivityAt: Date())
         row.isRunning = true; row.state = .tool

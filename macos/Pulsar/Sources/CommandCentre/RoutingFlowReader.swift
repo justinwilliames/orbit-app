@@ -196,9 +196,8 @@ actor RoutingFlowReader {
     private struct CachedRecord {
         let modified: Date
         let size: UInt64
+        /// nil: valid JSON kept beside the records (schedules, task lists), not a session.
         let record: Record?
-        /// Valid JSON kept beside the records (schedules, task lists): not a session, not an error.
-        var isOther = false
     }
 
     private let home: URL
@@ -486,6 +485,11 @@ actor RoutingFlowReader {
     /// Desktop records may live under nested scopes and worktrees. Index every
     /// readable session file by its exact sessionId, never by a path/title guess.
     private(set) var liveReadError: String?
+    private func unreadable(_ url: URL) {
+        liveReadError = "Session record unreadable. Showing stale data."
+        if loggedUnreadable.insert(url.lastPathComponent).inserted { NSLog("[SessionReader] unreadable %@", url.lastPathComponent) }
+    }
+    private var loggedUnreadable = Set<String>()
     private func sessionRecords(in root: URL, trustWarmEvents: Bool = false) -> [Record] {
         liveReadError = nil
         var result: [Record] = []
@@ -498,7 +502,7 @@ actor RoutingFlowReader {
         let (touched, cursor) = recordIndex.changes(since: recordCursor)
         recordCursor = cursor
         let trustEvents = touched != nil
-        if trustWarmEvents, trustEvents, touched?.isEmpty == true, Date() < nextRecordExpiry {
+        if trustWarmEvents, trustEvents, touched?.isEmpty == true, Date() < nextRecordExpiry, recordRowsError == nil {
             liveReadError = recordRowsError
             return recordRows
         }
@@ -518,7 +522,7 @@ actor RoutingFlowReader {
                     if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? hit.modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
                     } else { result.append(record) }
-                } else if !hit.isOther { liveReadError = "Session record unreadable. Showing stale data." }
+                }
                 continue
             }
             recordFileChecks += 1
@@ -532,18 +536,19 @@ actor RoutingFlowReader {
                     if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
                     } else { result.append(record) }
-                } else if !hit.isOther { liveReadError = "Session record unreadable. Showing stale data." }
+                }
                 continue
             }
             guard let raw = json(url) else {
-                liveReadError = "Session record unreadable. Showing stale data."
-                records[url.path] = CachedRecord(modified: modified, size: size, record: nil)
+                // Never cache a failed read: a half-written file can be completed at the
+                // same size and time, so only another read can tell.
+                unreadable(url)
+                records[url.path] = nil
                 continue
             }
             guard let id = raw["sessionId"] as? String, !id.isEmpty else {
-                let sessionFile = url.lastPathComponent.hasPrefix("local_")
-                if sessionFile { liveReadError = "Session record unreadable. Showing stale data." }
-                records[url.path] = CachedRecord(modified: modified, size: size, record: nil, isOther: !sessionFile)
+                if url.lastPathComponent.hasPrefix("local_") { unreadable(url); records[url.path] = nil }
+                else { records[url.path] = CachedRecord(modified: modified, size: size, record: nil) }
                 continue
             }
             let summary = raw["postTurnSummary"] as? [String: Any] ?? [:]

@@ -15,6 +15,11 @@ struct CastStageView: View {
     @Namespace private var heads
     private var stage: String { viewModel.playback.stage.category }
     private var presence: CastPresence { viewModel.castPresence(at: presenceTime) }
+    /// Only agents that are speaking, about to speak or working. Never the whole roster.
+    private var shown: [String] {
+        let live = Set(presence.present + presence.queued + (presence.speaker == nil ? [] : [stage]))
+        return DroneRegistry.drones.map(\.category).filter(live.contains)
+    }
     var body: some View {
         VStack(spacing: 4) {
             GeometryReader { geometry in
@@ -22,9 +27,9 @@ struct CastStageView: View {
                 let small: CGFloat = CastStageGeometry.homeSize
                 TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active || reduceMotion || !viewModel.playback.speechAnimationActive || viewModel.playback.audibleCategory == nil)) { clock in
                 let time = clock.date.timeIntervalSinceReferenceDate
+                let shown = self.shown
                 ZStack(alignment: .topLeading) {
-                    ForEach(DroneRegistry.drones, id: \.category) { drone in
-                        let index = CastStageState.homes[drone.category] ?? 0
+                    ForEach(DroneRegistry.drones.filter { shown.contains($0.category) }, id: \.category) { drone in
                         let centre = stage == drone.category
                         let speaking = active && centre && viewModel.playback.speechAnimationActive && viewModel.playback.audibleCategory == drone.category
                         let reacting = viewModel.tapToTalk.reactions[drone.category] ?? 0
@@ -48,36 +53,18 @@ struct CastStageView: View {
                         .scaleEffect(speaking && !reduceMotion ? 1 + Double(viewModel.lipSync.amplitude) * 0.05 + PulsarPulse.pulse(at: time) * 0.015 : 1)
                         .offset(y: speaking && !reduceMotion ? sin(time * 1.1) * 2.5 : 0)
                         .matchedGeometryEffect(id: drone.category, in: heads, properties: .position, isSource: !reduceMotion)
-                        .position(CastStageGeometry.point(category: drone.category, stage: stage, width: width))
+                        .position(CastStageGeometry.point(category: drone.category, stage: stage, width: width, shown: shown))
                         .opacity(centre || presence.present.contains(drone.category) ? 1 : presence.queued.contains(drone.category) ? 0.9 : 0.65)
                         .zIndex(centre ? 2 : 1)
                         .help("\(drone.role) · Hear about recent work")
                         .focused($focusedRole, equals: drone.category)
                         .accessibilityLabel(AgentPresentation.shared.personasEnabled ? drone.name : drone.role)
-                        .accessibilityValue(speaking ? "Speaking" : presence.queued.first == drone.category ? "Next to speak" : centre ? "Last speaker" : "Home slot \(index + 1)")
+                        .accessibilityValue(speaking ? "Speaking" : presence.queued.first == drone.category ? "Next to speak" : centre ? "Last speaker" : "Active")
                         .accessibilityIdentifier("cast-head-" + drone.category)
                     }
-                    ForEach(DroneRegistry.drones, id: \.category) { drone in
-                        let home = CastStageGeometry.home(category: drone.category, width: width)
-                        let selected = stage == drone.category
-                        EventButton(id: "CastStageView.viewmodel_talk_2", surface: "cast") { viewModel.talk(to: drone.category) } label: {
-                            HStack(spacing: 3) {
-                                if selected { Image(systemName: "checkmark.circle.fill") }
-                                Text(drone.role).fixedSize(horizontal: false, vertical: true)
-                            }
-                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                            .multilineTextAlignment(.leading)
-                            .frame(width: max(60, width / 2 - 52), height: 44, alignment: .leading)
-                        }
-                        .buttonStyle(SecondaryButtonStyle(selected: selected))
-                        .position(x: home.x + width / 4 + 6, y: home.y)
-                        .accessibilityLabel(drone.role)
-                        .accessibilityValue(selected ? "Selected" : "Hear about recent work")
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
                     VStack(spacing: 2) {
-                        Text("✓ Selected · " + (AgentPresentation.shared.personasEnabled ? DroneRegistry.speaker(for: stage).name : DroneRegistry.role(for: stage))).font(.system(size: 13, weight: .semibold))
-                        if AgentPresentation.shared.personasEnabled {
+                        Text(!shown.contains(stage) ? "No one is speaking" : AgentPresentation.shared.personasEnabled ? DroneRegistry.speaker(for: stage).name : DroneRegistry.role(for: stage)).font(.system(size: 13, weight: .semibold))
+                        if shown.contains(stage) && AgentPresentation.shared.personasEnabled {
                             Text(DroneRegistry.role(for: stage)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         }
                     }.frame(width: width).position(x: width / 2, y: 150)

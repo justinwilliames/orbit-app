@@ -67,7 +67,7 @@ enum LiveMapGraph {
             else { reason = "inactive" }
             counts[reason, default: 0] += 1
         }
-        LocalEvents.shared.record("map.filter", surface: "map", props: ["counts": counts, "included": rows.count, "excluded": all.count - rows.count])
+        LocalEvents.shared.record("map.filter", surface: "map", props: ["counts": counts, "included": rows.count, "excluded": all.count - rows.count, "ids": Array(rows.keys.sorted().prefix(24))])
         let missionIDs = Dictionary(missions.missions.flatMap { mission in
             (Array(mission.sessionIDs) + mission.liveSessions.map(\.id)).map { ($0, mission.id) }
         }, uniquingKeysWith: { a, b in min(a, b) })
@@ -147,7 +147,8 @@ struct LiveMapTransform: Equatable {
                 if fill > bestOccupancy { bestScale = scale; bestOccupancy = fill }
             } else { high = scale }
         }
-        low = bestScale
+        // Alone, Pulsar keeps its ordinary size instead of filling the map.
+        low = scene.nodes.count == 1 ? min(1, bestScale) : bestScale
         let bounds = scene.centredBounds(scale: low, zoom: 1)
         return Self(scale: low, offset: CGPoint(x: viewport.midX - bounds.midX * low,
                                                y: viewport.midY - bounds.midY * low))

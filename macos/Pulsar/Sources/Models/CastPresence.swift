@@ -47,14 +47,13 @@ struct CastStageState: Equatable {
 enum CastStageGeometry {
     static let headSize: Double = 120
     static let homeSize: Double = 32
-    static let height: Double = 454
-    static func point(category: String, stage: String, width: Double) -> CGPoint {
+    static let height: Double = 224
+    static func point(category: String, stage: String, width: Double, shown: [String]? = nil) -> CGPoint {
         if category == stage { return CGPoint(x: width / 2, y: 68) }
-        return home(category: category, width: width)
-    }
-    static func home(category: String, width: Double) -> CGPoint {
-        let index = CastStageState.homes[category] ?? 0
-        return CGPoint(x: Double(index % 2) * width / 2 + 20, y: 204 + Double(index / 2) * 52)
+        let row = (shown ?? DroneRegistry.drones.map(\.category)).filter { $0 != stage }
+        let spacing = row.count > 1 ? min(44, max(0, width - homeSize - 8) / Double(row.count - 1)) : 0
+        let index = Double(row.firstIndex(of: category) ?? 0)
+        return CGPoint(x: width / 2 + (index - Double(max(0, row.count - 1)) / 2) * spacing, y: 196)
     }
     static func size(category: String, stage: String) -> Double { category == stage ? headSize : homeSize }
     static func easeOut(_ progress: Double) -> Double { 1 - pow(1 - min(1, max(0, progress)), 3) }

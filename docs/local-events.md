@@ -49,7 +49,7 @@ times. The spool is capped at 512 records. `origin: cli` distinguishes CLI actio
 from the app observing persisted state or processing a queued request. The existing
 launcher audit journal is preserved.
 
-`map.filter` counts mutually exclusive first exclusion reasons for each refresh;
+`map.filter` lists up to 24 included session ids and counts mutually exclusive first exclusion reasons for each refresh;
 `map.render` and wheel `map.scroll` are sampled to at most once per second.
 Wheel records use the actual event's inversion and precise-delta flags. Drag pans
 and pinch zooms have separate sampled `map.pan`/`map.zoom` events because those
