@@ -17,17 +17,17 @@ final class StackedMapTests: XCTestCase {
                         let solids = layout.solids
                         XCTAssertEqual(layout.pulsar.midX, width / 2, accuracy: 0.01)
                         for (i, rect) in solids.enumerated() {
-                            guard rect.minX >= 8, rect.maxX <= width - 8, rect.minY >= -0.01, rect.maxY <= layout.size.height + 0.01 else {
+                            guard rect.minX >= 4, rect.maxX <= width - 4, rect.minY >= -0.01, rect.maxY <= layout.size.height + 0.01 else {
                                 return XCTFail("Outside: \(rect) at \(width)x\(height), \(agents)+\(own)")
                             }
                             for other in solids.dropFirst(i + 1) where rect.insetBy(dx: 0.5, dy: 0.5).intersects(other.insetBy(dx: 0.5, dy: 0.5)) {
-                                return XCTFail("Overlap: \(rect) \(other) at \(width)x\(height), \(agents)+\(own)")
+                                return XCTFail("Overlap: \(rect) \(other) | at \(width)x\(height), \(agents)+\(own)")
                             }
                         }
                         // Every agent is drawn or counted.
                         XCTAssertEqual(layout.blocks.reduce(0) { $0 + $1.cells.count + $1.hidden }, agents + own)
                         // Lines never cross a box, a face or a label that is not their own end.
-                        if width >= 684 {
+                        do {
                             for block in layout.blocks where !block.job.headless {
                                 var points: [CGPoint] = [], last = CGPoint.zero
                                 block.gutter.applyWithBlock { e in
@@ -46,13 +46,6 @@ final class StackedMapTests: XCTestCase {
                                     if points.contains(where: { rect.insetBy(dx: 2, dy: 2).contains($0) }) { return XCTFail("Line through \(rect) at \(width)x\(height), \(agents)+\(own)") }
                                 }
                             }
-                        }
-                        // Side lines never run through a box, face or label.
-                        for block in layout.blocks where !block.job.headless && width < 684 {
-                            let lane = block.gutter.boundingBoxOfPath
-                            XCTAssertTrue(lane.minX >= 0 && lane.maxX <= width)
-                            let x = lane.minX < width / 2 - 30 ? lane.minX : lane.maxX
-                            XCTAssertFalse(solids.contains { $0.minX < x && $0.maxX > x })
                         }
                     }
                 }

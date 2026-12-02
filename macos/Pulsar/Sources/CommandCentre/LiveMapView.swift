@@ -76,7 +76,7 @@ struct LiveMapView: View {
             let images = portraits
             let signature = membershipSignature
             ZStack(alignment: .topLeading) {
-                if stacked && !listOnly && !current.isEmpty {
+                if stacked && !listOnly {
                     let top = 48 + bannerHeight
                     StackedMapView(rows: current, byID: byID, portraits: images,
                         size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - 34)), stale: staleHint,
@@ -197,7 +197,6 @@ struct LiveMapView: View {
     private func footer(_ current: [LiveSession], listOnly: Bool) -> some View {
         VStack(spacing: 4) {
             if current.isEmpty && listOnly { Label("Idle", systemImage: "circle").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
-            LiveCapsule(count: current.filter { !$0.isAgent && !isSeat($0) }.count, agents: current.filter(\.isAgent).count)
             // Good data needs no caption. Say something only when the reading is late.
             if staleHint || metadata.staleReason != nil {
                 let freshness = metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel
@@ -208,8 +207,13 @@ struct LiveMapView: View {
     }
     private func topControls(listOnly: Bool) -> some View {
         HStack(spacing: 4) {
-            Text("Live work").font(.caption.bold()).padding(.horizontal, 8)
+            Text("Live map").font(.system(size: 13, weight: .semibold)).padding(.horizontal, 8)
             Spacer(minLength: 0)
+            if !rows.isEmpty {
+                Circle().fill(DesignTokens.success).frame(width: 6, height: 6)
+                Text(plural(rows.filter { !$0.isAgent && !isSeat($0) }.count, "session") + ", " + plural(rows.filter(\.isAgent).count, "agent"))
+                    .font(.system(size: 12)).monospacedDigit().foregroundStyle(DesignTokens.textSecondary).lineLimit(1).padding(.trailing, 6)
+            }
             if listOnly {
                 Text("List view").font(.caption).foregroundStyle(DesignTokens.textSecondary).padding(.horizontal, 8)
             } else {
@@ -324,8 +328,8 @@ struct LiveMapView: View {
     }
     private func updatePresentation(size: CGSize, animated: Bool) {
         listOnly = Self.requiresList(size, topInset: 48 + bannerHeight)
-        // Work is always the one arrangement, at every size; only the idle face uses the canvas.
-        stacked = !rows.isEmpty
+        // Work is always the one arrangement, at every size; idle included, so Pulsar never moves.
+        stacked = true
         if stacked { return }
         let fitted = viewport.fitted(scene: scene, viewport: Self.fitViewport(size, topInset: 48 + bannerHeight))
         viewport.update(fitted: fitted, animated: animated)
