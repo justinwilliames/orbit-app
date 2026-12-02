@@ -1794,6 +1794,15 @@ actor LiveSessions {
         var recovery = row.recoveryEvidence ?? SessionRecoveryEvidence()
         let recoveryStart = auditAppends ? Date() : nil
         recovery.observe(raw, at: timestamp)
+        // An agent woken by a message starts a new turn, even when the record is marked meta.
+        if id.contains("/agent-"), raw["type"] as? String == "user" {
+            let content = (raw["message"] as? [String: Any])?["content"]
+            let parts = content as? [[String: Any]] ?? []
+            let words = content as? String ?? parts.compactMap { $0["text"] as? String }.joined()
+            if !words.isEmpty, !words.hasPrefix("[Request interrupted"), !parts.contains(where: { $0["type"] as? String == "tool_result" }) {
+                recovery.turnEnded = false; recovery.turnStartedAt = timestamp
+            }
+        }
         let presentationStart = auditAppends ? Date() : nil
         if let auditStart, let recoveryStart, let presentationStart {
             appendAudit.decode += recoveryStart.timeIntervalSince(auditStart) * 1000

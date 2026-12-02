@@ -99,6 +99,7 @@ final class MapTruthTests: XCTestCase {
             ("structured", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "content": "Structured output provided successfully"]]]], false),
             ("handback", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "content": "{\"success\":true}"]]]], false),
             ("failed handback", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "is_error": true, "content": "Schema mismatch"]]]], true),
+            ("woken", ["type": "user", "isMeta": true, "message": ["role": "user", "content": [["type": "text", "text": "The coordinator sent a message while you were working: again"]]]], true),
             ("api error", ["type": "assistant", "isApiErrorMessage": true, "message": ["role": "assistant", "content": [["type": "text", "text": "API Error"]]]], false),
             ("ended", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "end_turn", "content": [["type": "text", "text": "Done"]]]], false),
             ("running", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "tool_use", "content": [["type": "tool_use", "id": "t2", "name": "Bash", "input": ["command": "sleep 900"]]]]], true)]
@@ -116,7 +117,9 @@ final class MapTruthTests: XCTestCase {
             try (line(start, quiet)).write(to: root.appendingPathComponent(".claude/projects/fixture/\(id).jsonl"))
             let tool = name == "structured" ? "StructuredOutput" : name.hasSuffix("handback") ? "SubagentHandback" : "Read"
             let call: [String: Any] = ["type": "assistant", "message": ["role": "assistant", "stop_reason": "tool_use", "content": [["type": "tool_use", "id": "t", "name": tool, "input": [:]]]]]
-            try (line(start, quiet) + line(call, quiet.addingTimeInterval(2)) + line(last, quiet.addingTimeInterval(5))).write(to: folder.appendingPathComponent("agent-x1.jsonl"))
+            let ended: [String: Any] = ["type": "assistant", "message": ["role": "assistant", "stop_reason": "end_turn", "content": [["type": "text", "text": "Done"]]]]
+            let before = name == "woken" ? try line(ended, quiet.addingTimeInterval(3)) : Data()
+            try (line(start, quiet) + line(call, quiet.addingTimeInterval(2)) + before + line(last, quiet.addingTimeInterval(5))).write(to: folder.appendingPathComponent("agent-x1.jsonl"))
             var process = try XCTUnwrap(SessionProcess.parse(pid: 42, arguments: ["claude", "--desktop", "--resume", id]))
             process.busy = false
             let engine = LiveSessions(home: root, processProvider: { [process] })
