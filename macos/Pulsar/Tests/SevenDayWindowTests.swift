@@ -202,6 +202,36 @@ final class SevenDayWindowTests: XCTestCase {
         XCTAssertTrue(text.contains("Working"))
     }
 
+    /// The counterpart of SessionLoopRecoveryTests' seat case: no exception, so never inspected.
+    func testATwentySevenDayOldTranscriptThatIsNoExceptionIsNotInspected() async throws {
+        let f = try fixture(), old = f.clock.now - 27 * Fixture.day
+        try f.record("historical", daysOld: 27)
+        try f.transcript("cli-historical", at: old, modified: old)
+        let engine = LiveSessions(home: f.home, reader: f.flow(f.recency))
+        await engine.refresh(now: f.clock.now)
+        let reads = await engine.lastReads, processed = await engine.transcriptFilesProcessed, bytes = await engine.bytesRead
+        XCTAssertEqual(reads, SessionReads.Count())
+        XCTAssertEqual(processed, 0); XCTAssertEqual(bytes, 0)
+        let rows = await engine.snapshot().sessions
+        XCTAssertTrue(rows.isEmpty, "no row means no recovery evidence to act on")
+    }
+
+    func testOldRequestsStillShowForAnOpenAskAPinOrARunningProcessOnly() throws {
+        let f = try fixture()
+        for id in ["asked", "pinned", "running", "plain"] {
+            try f.record(id, daysOld: 40, extra: ["postTurnSummary": ["status_category": "needs_input", "needs_action": "Which one?"]])
+        }
+        try f.json(["preferences": ["epitaxyPrefs": ["starred-local-code-sessions": ["local_pinned"]]]], f.app.appendingPathComponent("claude_desktop_config.json"))
+        try f.json(["schema": 2, "updatedAt": "2026-01-01T00:00:00Z", "asks": [["id": "a", "version": 1, "mission": "Sample", "question": "Which?",
+            "kind": "reply", "target": ["session_local_id": "local_asked"], "waiting_on": "user", "state": "open", "updatedAt": "2026-01-01T00:00:00Z"]]],
+            f.home.appendingPathComponent(".claude/pulsar/asks.json"))
+        let recency = f.recency
+        recency.setRunning(["cli-running"], from: "process")
+        let snapshot = AgentMapReader(home: f.home, recency: recency).build()
+        XCTAssertEqual(Set(snapshot.requests.map(\.session.id)), ["local_asked", "local_pinned", "local_running"])
+        XCTAssertEqual(snapshot.quietNeeds.count, 3)
+    }
+
     func testARewrittenOldRecordOrTouchedOldTranscriptIsNotParsed() async throws {
         let f = try fixture()
         let old = f.clock.now - 30 * Fixture.day
