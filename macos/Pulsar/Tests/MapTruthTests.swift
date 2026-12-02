@@ -66,7 +66,7 @@ final class MapTruthTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: root) }
             let id = UUID().uuidString, folder = root.appendingPathComponent(".claude/projects/fixture/\(id)/subagents")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let quiet = now.addingTimeInterval(-480)
+            let quiet = Date().addingTimeInterval(-480)
             func line(_ raw: [String: Any], _ at: Date) throws -> Data {
                 var raw = raw; raw["timestamp"] = ISO8601DateFormatter().string(from: at)
                 return try JSONSerialization.data(withJSONObject: raw) + Data([10])
