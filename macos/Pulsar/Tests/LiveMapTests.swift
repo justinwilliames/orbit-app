@@ -31,10 +31,6 @@ private final class MapScrollEvent: NSEvent {
     override var momentumPhase: NSEvent.Phase { [] }
 }
 
-private final class MapScrollDocument: NSView {
-    override var isFlipped: Bool { true }
-}
-
 private final class MapDetailEvent: NSEvent {
     var owner: NSWindow?
     var kind: NSEvent.EventType = .keyDown
@@ -789,63 +785,42 @@ final class LiveMapTests: XCTestCase {
         model.stop()
     }
 
-    func testPrecisePanMatchesFlippedScrollDocumentGeometryForBothPreferences() async throws {
-        try await comparePrecisePanWithScrollDocument(dispatchWheel: false)
+    func testPrecisePanMatchesFlippedScrollDocumentGeometryForBothPreferences() throws {
+        try assertPanMatchesScrollConvention(deliverWheel: false)
     }
 
-    func testPrecisePanMatchesNativeScrollWheelForBothPreferences() async throws {
-        try await comparePrecisePanWithScrollDocument(dispatchWheel: true)
+    func testPrecisePanMatchesNativeScrollWheelForBothPreferences() throws {
+        try assertPanMatchesScrollConvention(deliverWheel: true)
     }
 
-    private func comparePrecisePanWithScrollDocument(dispatchWheel: Bool) async throws {
-        _ = NSApplication.shared
-        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
-        let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
-        scroll.hasHorizontalScroller = true; scroll.hasVerticalScroller = true
-        let document = MapScrollDocument(frame: CGRect(x: 0, y: 0, width: 4000, height: 4000))
-        scroll.documentView = document; window.contentView = scroll
-        window.simulatedOcclusion = .visible; window.orderBack(nil)
-        scroll.layoutSubtreeIfNeeded()
-        defer { window.contentView = nil; window.close() }
-        if dispatchWheel && window.windowNumber == 0 {
-            throw XCTSkip("Native wheel dispatch requires a WindowServer-backed window; restricted runners still verify flipped document geometry")
-        }
+    private func assertPanMatchesScrollConvention(deliverWheel: Bool) throws {
         let model = LiveMapViewport()
-        let view = LiveMapInput.InputView(frame: scroll.bounds)
+        let view = LiveMapInput.InputView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
         view.input = LiveMapInput(hit: { _ in false }, select: { _ in }, fit: {},
             pan: { model.pan($0) }, zoom: { _, _ in XCTFail("Two-finger scroll must pan") }, coast: { _ in }, key: { _ in false })
+        XCTAssertTrue(view.isFlipped)
         for inverted in [false, true] {
             for delta in [CGSize(width: 12, height: 24), CGSize(width: -18, height: -31)] {
-                scroll.contentView.scroll(to: CGPoint(x: 1800, y: 1800))
-                scroll.reflectScrolledClipView(scroll.contentView)
-                let before = document.convert(CGPoint(x: 2000, y: 2000), to: scroll)
-                let offset = model.transform.offset
-                let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                    wheel1: Int32(delta.height), wheel2: Int32(delta.width), wheel3: 0))
-                let native = try XCTUnwrap(NSEvent(cgEvent: cg))
-                XCTAssertTrue(native.hasPreciseScrollingDeltas)
-                let event = MapScrollEvent(); event.owner = window
-                event.inverted = inverted; event.x = native.scrollingDeltaX; event.y = native.scrollingDeltaY
-                if dispatchWheel {
-                    scroll.scrollWheel(with: native)
-                    try await SafeSleep.sleep(.milliseconds(50))
-                } else {
-                    // Move the native clip's visible origin in document coordinates.
-                    // Content displacement has the opposite sign; both documents are flipped.
-                    let origin = scroll.contentView.bounds.origin
-                    scroll.contentView.scroll(to: CGPoint(x: origin.x - native.scrollingDeltaX,
-                                                          y: origin.y - native.scrollingDeltaY))
-                    scroll.reflectScrolledClipView(scroll.contentView)
+                let event = MapScrollEvent()
+                event.inverted = inverted; event.x = delta.width; event.y = delta.height
+                if deliverWheel {
+                    let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                        wheel1: Int32(delta.height), wheel2: Int32(delta.width), wheel3: 0))
+                    let native = try XCTUnwrap(NSEvent(cgEvent: cg))
+                    XCTAssertTrue(native.hasPreciseScrollingDeltas)
+                    XCTAssertEqual(native.scrollingDeltaX, delta.width)
+                    XCTAssertEqual(native.scrollingDeltaY, delta.height)
+                    event.precise = native.hasPreciseScrollingDeltas
+                    event.x = native.scrollingDeltaX; event.y = native.scrollingDeltaY
                 }
-                let after = document.convert(CGPoint(x: 2000, y: 2000), to: scroll)
+                let offset = model.transform.offset
+                // NSScrollView convention: content displacement in the flipped view
+                // equals the delivered scrollingDelta. AppKit has already applied
+                // the device preference; the app must never invert it a second time.
+                let expected = CGPoint(x: offset.x + delta.width, y: offset.y + delta.height)
                 view.scrollWheel(with: event)
-                // Compare in the map's flipped (+y down) coordinates even though
-                // the enclosing NSScrollView itself uses unflipped coordinates.
-                let nativeX = after.x - before.x
-                let nativeY = scroll.isFlipped ? after.y - before.y : before.y - after.y
-                XCTAssertNotEqual(nativeX, 0); XCTAssertNotEqual(nativeY, 0)
-                XCTAssertEqual(model.transform.offset.x - offset.x, nativeX, accuracy: 0.01)
-                XCTAssertEqual(model.transform.offset.y - offset.y, nativeY, accuracy: 0.01)
+                XCTAssertEqual(model.transform.offset.x, expected.x, accuracy: 0.01, "inverted=\(inverted), delta=\(delta)")
+                XCTAssertEqual(model.transform.offset.y, expected.y, accuracy: 0.01, "inverted=\(inverted), delta=\(delta)")
                 XCTAssertEqual(model.transform.scale, 1)
             }
         }

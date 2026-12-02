@@ -14,11 +14,16 @@ final class LipSyncEngine {
     private var startTime: TimeInterval = 0
     private var smoothedAmp: Float = 0
     private var lastTickTime: TimeInterval = 0
-    private var timer: Timer?
+    private let timeline: AnimationTimeline
+    private var cancelTicks: (() -> Void)?
     private var paused = false
     private var pauseTime: TimeInterval = 0
 
     let startDelay: TimeInterval = 0
+
+    init(timeline: AnimationTimeline? = nil) {
+        self.timeline = timeline ?? .live
+    }
 
     func start(voiceName: String, envelope: [Float], chunkMs: Int = 50, elapsed: Double = 0, visemes: [SpeechViseme] = []) {
         stop()
@@ -29,14 +34,14 @@ final class LipSyncEngine {
         self.activeVoice = voiceName
         self.smoothedAmp = 0
         self.lastTickTime = 0
-        self.startTime = ProcessInfo.processInfo.systemUptime - elapsed
+        self.startTime = timeline.uptime() - elapsed
         self.isActive = true
         tick()
         if isActive { startTimer() }
     }
 
     func synchronize(elapsed: Double) {
-        startTime = ProcessInfo.processInfo.systemUptime - elapsed
+        startTime = timeline.uptime() - elapsed
     }
 
     func stop() {
@@ -54,14 +59,14 @@ final class LipSyncEngine {
     func pause() {
         guard !paused, !envelope.isEmpty else { return }
         paused = true
-        pauseTime = ProcessInfo.processInfo.systemUptime
+        pauseTime = timeline.uptime()
         stopTimer()
         amplitude = 0
     }
 
     func resume() {
         guard paused, !envelope.isEmpty else { return }
-        let pauseDuration = ProcessInfo.processInfo.systemUptime - pauseTime
+        let pauseDuration = timeline.uptime() - pauseTime
         startTime += pauseDuration
         paused = false
         pauseTime = 0
@@ -72,22 +77,16 @@ final class LipSyncEngine {
     // MARK: - Private
 
     private func startTimer() {
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.tick()
-            }
-        }
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
+        cancelTicks = timeline.schedule(1.0 / 60.0) { [weak self] in self?.tick() }
     }
 
     private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
+        cancelTicks?()
+        cancelTicks = nil
     }
 
     private func tick() {
-        sample(elapsed: ProcessInfo.processInfo.systemUptime - startTime)
+        sample(elapsed: timeline.uptime() - startTime)
     }
 
     /// Deterministic clock seam; production and fixtures sample the same envelope.

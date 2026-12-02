@@ -20,9 +20,12 @@ final class PlaybackState {
     var recentLines: [SpokenLine] = []
     private var receivedSpeechIDs = Set<String>()
     private let spokenHistoryURL: URL
+    private let timeline: AnimationTimeline
 
-    init(spokenHistoryURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pulsar/speech.jsonl")) {
+    init(spokenHistoryURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pulsar/speech.jsonl"),
+         timeline: AnimationTimeline? = nil) {
         self.spokenHistoryURL = spokenHistoryURL
+        self.timeline = timeline ?? .live
     }
 
     func loadSpokenHistory() async {
@@ -94,7 +97,7 @@ final class PlaybackState {
     var channelPaused: [String] = []
 
     private var playbackStartedAt: Date?
-    private var elapsedTimer: Timer?
+    private var cancelElapsedTicks: (() -> Void)?
 
     func updateFromVoiceActive(_ data: VoiceActiveEvent) {
         guard data.test != true, data.muted != true else { return }
@@ -107,20 +110,20 @@ final class PlaybackState {
         if (data.type == "clock" || data.type == "ended"), data.id != currentId { return }
         if data.audioStartedAt != nil {
             audibleCategory = Self.resolvedCategory(data.agent ?? currentAgentCategory)
-            stage.playbackStarted(category: audibleCategory, id: data.id, at: Date())
+            stage.playbackStarted(category: audibleCategory, id: data.id, at: timeline.now())
         }
         if data.type == "clock" {
             guard data.id == currentId else { return }
             elapsed = data.offset ?? elapsed
-            if let audioStart = data.audioStartedAt { elapsed = max(elapsed, Date().timeIntervalSince1970 - audioStart) }
+            if let audioStart = data.audioStartedAt { elapsed = max(elapsed, timeline.now().timeIntervalSince1970 - audioStart) }
             offset = elapsed
-            playbackStartedAt = Date()
+            playbackStartedAt = timeline.now()
             return
         }
         stopTimer()
         if data.type == "idle" || data.type == "ended" {
             // Retain the completed text for transcript history. The stage holds its last speaker.
-            stage.idle(at: Date())
+            stage.idle(at: timeline.now())
             audibleCategory = nil
             isPlaying = false
             currentId = nil
@@ -156,10 +159,10 @@ final class PlaybackState {
             offset = data.offset ?? 0
             elapsed = data.offset ?? 0
             if let audioStart = data.audioStartedAt {
-                elapsed = max(elapsed, Date().timeIntervalSince1970 - audioStart)
+                elapsed = max(elapsed, timeline.now().timeIntervalSince1970 - audioStart)
                 offset = elapsed
                 if ProcessInfo.processInfo.environment["PULSAR_PERF_LOG"] == "1" {
-                    NSLog("[PulsarPerf] text_audio_start_gap_ms=%.2f id=%@ clock=player", (Date().timeIntervalSince1970 - audioStart) * 1000, data.id ?? "")
+                    NSLog("[PulsarPerf] text_audio_start_gap_ms=%.2f id=%@ clock=player", (timeline.now().timeIntervalSince1970 - audioStart) * 1000, data.id ?? "")
                 }
             }
             envelope = data.envelope ?? []; visemes = data.visemes ?? []
@@ -174,29 +177,25 @@ final class PlaybackState {
     }
 
     private func startTimer() {
-        playbackStartedAt = Date()
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tickElapsed()
-            }
+        playbackStartedAt = timeline.now()
+        cancelElapsedTicks = timeline.schedule(1.0 / 30.0) { [weak self] in
+            self?.tickElapsed()
         }
-        elapsedTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func stopTimer() {
-        elapsedTimer?.invalidate()
-        elapsedTimer = nil
+        cancelElapsedTicks?()
+        cancelElapsedTicks = nil
         playbackStartedAt = nil
     }
 
     private func tickElapsed() {
         guard let startedAt = playbackStartedAt, !globalPaused else { return }
         let total = totalDuration ?? duration ?? 0
-        elapsed = min(offset + Date().timeIntervalSince(startedAt), total)
+        elapsed = min(offset + timeline.now().timeIntervalSince(startedAt), total)
         // Bound a lost end event without running an idle animation clock forever.
-        if total > 0, offset + Date().timeIntervalSince(startedAt) > total + 0.5 {
-            stage.idle(at: Date()); audibleCategory = nil; isPlaying = false; stopTimer()
+        if total > 0, offset + timeline.now().timeIntervalSince(startedAt) > total + 0.5 {
+            stage.idle(at: timeline.now()); audibleCategory = nil; isPlaying = false; stopTimer()
         }
     }
 

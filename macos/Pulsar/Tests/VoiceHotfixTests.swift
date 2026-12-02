@@ -39,6 +39,25 @@ private final class VoiceCaptureFixture: PushToTalkRecognizing {
     func cancel() { cancels += 1 }
 }
 
+/// No run-loop timer or wall-time sleep drives the speech fixture.
+@MainActor
+private final class ManualAnimationTimeline {
+    private(set) var now = Date(timeIntervalSince1970: 1_800_000_000)
+    private var ticks: [UUID: @MainActor () -> Void] = [:]
+    var scheduledCount: Int { ticks.count }
+    var timeline: AnimationTimeline {
+        AnimationTimeline(now: { self.now }, uptime: { self.now.timeIntervalSince1970 }, schedule: { _, tick in
+            let id = UUID()
+            self.ticks[id] = tick
+            return { self.ticks.removeValue(forKey: id) }
+        })
+    }
+    func advance(by seconds: TimeInterval) {
+        now.addTimeInterval(seconds)
+        for tick in Array(ticks.values) { tick() }
+    }
+}
+
 @MainActor
 final class VoiceHotfixTests: XCTestCase {
     private func make(_ capture: VoiceCaptureFixture, _ permissions: VoicePermissionFixture) -> PushToTalk {
@@ -387,11 +406,13 @@ final class VoiceHotfixTests: XCTestCase {
         store.reveal(.cast)
         if store.layout.collapsed.contains(.cast) { store.toggleCollapse(.cast) }
         store.expand(.cast)
+        let clock = ManualAnimationTimeline()
         let model = DashboardViewModel()
+        model.lipSync = LipSyncEngine(timeline: clock.timeline)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        model.playback = PlaybackState(spokenHistoryURL: root.appendingPathComponent("speech.jsonl"))
+        model.playback = PlaybackState(spokenHistoryURL: root.appendingPathComponent("speech.jsonl"), timeline: clock.timeline)
         let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 900), styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
         window.simulatedOcclusion = .visible
         let workspace = ModuleWorkspaceView(store: store) { id, visibility in
@@ -403,7 +424,12 @@ final class VoiceHotfixTests: XCTestCase {
         }
         window.contentView = workspace; window.orderBack(nil)
         workspace.frame.size = CGSize(width: 700, height: 900); workspace.refresh()
-        defer { model.lipSync.stop(); window.orderOut(nil); window.contentView = nil; window.close() }
+        defer {
+            if let end = try? speechEvent("ended", id: model.playback.currentId ?? "") {
+                model.applySSEUpdate([.voiceActive(end)])
+            }
+            window.orderOut(nil); window.contentView = nil; window.close()
+        }
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previous = NSApp.accessibilityAttributeValue(enhanced)
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
@@ -416,55 +442,81 @@ final class VoiceHotfixTests: XCTestCase {
                native.perform(selector)?.takeUnretainedValue() as? String == "Speaking" { return true }
             return (object.accessibilityChildren?() ?? []).contains { speaking($0 as AnyObject, depth: depth + 1) }
         }
-        try await SafeSleep.sleep(.milliseconds(100))
+        func waitForSpeaking(_ expected: Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+            let deadline = Date().addingTimeInterval(3)
+            repeat {
+                workspace.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if speaking(workspace) == expected { return }
+                try await SafeSleep.sleep(.milliseconds(1))
+            } while Date() < deadline
+            XCTFail("Expected speaking=\(expected)", file: file, line: line)
+        }
+        workspace.layoutSubtreeIfNeeded()
         let windows = Set(NSApp.windows.map(ObjectIdentifier.init))
         // Feed the same audio-start event as the player's progressing clock.
         // No physical audio device is needed in restricted/headless runners.
         func startSpeech(_ id: String) throws {
             var raw: [String: Any] = ["id": id, "type": "speak", "voice": "fixture", "agent": "pulsar",
-                "text": "Public audio fixture", "duration": 30, "envelope": [0.2, 1, 0.4], "chunk_ms": 1000,
-                "audio_started_at": Date().timeIntervalSince1970]
+                "text": "Public audio fixture", "duration": 30, "envelope": [0, 1, 0.4], "chunk_ms": 1000,
+                "audio_started_at": clock.now.timeIntervalSince1970]
             raw["queued"] = 0
             let event = try JSONDecoder().decode(VoiceActiveEvent.self, from: JSONSerialization.data(withJSONObject: raw))
             model.applySSEUpdate([.voiceActive(event)])
         }
         try startSpeech("visible")
-        try await waitFor { speaking(workspace) }
+        try await waitForSpeaking(true)
         XCTAssertTrue(model.lipSync.isActive)
-        model.lipSync.sample(elapsed: 1.1); XCTAssertGreaterThan(model.lipSync.amplitude, 0)
+        XCTAssertEqual(clock.scheduledCount, 2)
+        let closedFrame = MouthFrames(amplitude: model.lipSync.amplitude).lower
+        XCTAssertEqual(closedFrame, 0)
+        clock.advance(by: 1.1)
+        XCTAssertEqual(model.playback.elapsed, 1.1, accuracy: 0.0001)
+        XCTAssertGreaterThan(MouthFrames(amplitude: model.lipSync.amplitude).lower, closedFrame, "Speaking must advance the portrait's mouth frame")
         XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
 
         window.simulatedMiniaturized = true
         NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
         try startSpeech("minimised")
         let elapsed = model.playback.elapsed
-        try await SafeSleep.sleep(.milliseconds(80))
+        clock.advance(by: 0.25)
         XCTAssertGreaterThan(model.playback.elapsed, elapsed, "The audio playback clock continues while minimised")
-        XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)
+        try await waitForSpeaking(false); XCTAssertTrue(model.playback.isPlaying)
         XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
         window.simulatedMiniaturized = false
         NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
-        try await waitFor { speaking(workspace) }
+        try await waitForSpeaking(true)
 
         store.expand(nil); store.toggleCollapse(.cast)
         try startSpeech("collapsed")
-        try await SafeSleep.sleep(.milliseconds(60))
-        XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)
+        clock.advance(by: 0.25)
+        try await waitForSpeaking(false); XCTAssertTrue(model.playback.isPlaying)
         XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
         store.hide(.cast)
         try startSpeech("removed")
-        try await SafeSleep.sleep(.milliseconds(60))
-        XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)
+        clock.advance(by: 0.25)
+        try await waitForSpeaking(false); XCTAssertTrue(model.playback.isPlaying)
         XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
         store.reveal(.cast)
         if store.layout.collapsed.contains(.cast) { store.toggleCollapse(.cast) }
         store.expand(.cast)
-        try await waitFor { speaking(workspace) }
+        try await waitForSpeaking(true)
+        model.applySSEUpdate([.voiceActive(try speechEvent("ended", id: "removed"))])
+        try await waitForSpeaking(false)
+        XCTAssertFalse(model.playback.speechAnimationActive)
+        XCTAssertFalse(model.lipSync.isActive)
+        XCTAssertEqual(MouthFrames(amplitude: model.lipSync.amplitude).lower, closedFrame)
+        XCTAssertEqual(clock.scheduledCount, 0, "Ending speech must cancel both animation clocks")
+        let stoppedElapsed = model.playback.elapsed
+        clock.advance(by: 2)
+        XCTAssertEqual(model.playback.elapsed, stoppedElapsed)
+        XCTAssertEqual(model.lipSync.amplitude, 0)
+        XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
         window.orderOut(nil)
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         try startSpeech("hidden")
-        try await SafeSleep.sleep(.milliseconds(60))
-        XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)
+        clock.advance(by: 0.25)
+        try await waitForSpeaking(false); XCTAssertTrue(model.playback.isPlaying)
         XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
         XCTAssertFalse(window.isOnAnyScreen)
     }
