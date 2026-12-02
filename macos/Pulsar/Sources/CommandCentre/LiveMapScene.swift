@@ -36,7 +36,8 @@ enum LiveMapGraph {
         }
         func working(_ row: LiveSession) -> Bool {
             guard eligible(row), hasProcess(row) else { return false }
-            if seat(row) && row.isRunning { return true }
+            // Pulsar is already the centre; its own session is a node only while it works.
+            if seat(row) && row.isRunning { return row.processBusy != false }
             if row.parentId != nil { return row.state != .ended && (row.state == .thinking || row.state == .tool || row.isRunning) }
             // The process says whether a turn is running; transcripts only guess.
             if let busy = row.processBusy { return busy }

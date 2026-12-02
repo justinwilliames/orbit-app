@@ -63,7 +63,7 @@ struct LiveMapRenderer {
             var local = context
             local.opacity *= item.opacity * scene.opacity(node.id, at: now)
             if state == .done { local.opacity *= 0.55 }
-            let shape = AvatarShape().path(in: face)
+            let shape = Path(ellipseIn: face)
             local.fill(shape, with: .color(DesignTokens.raised))
             local.drawLayer { faceContext in
                 faceContext.clip(to: shape)
@@ -81,7 +81,7 @@ struct LiveMapRenderer {
             }
             if focused == node.id {
                 let ring = face.insetBy(dx: -6, dy: -6)
-                local.stroke(AvatarShape().path(in: ring), with: .color(DesignTokens.accent), lineWidth: width(ring.width))
+                local.stroke(Path(ellipseIn: ring), with: .color(DesignTokens.accent), lineWidth: width(ring.width))
             }
         }
         // Labels are the final pass, including count chips and mission titles.
@@ -110,8 +110,9 @@ struct LiveMapRenderer {
         let state = row.map(activity) ?? .idle
         if core {
             text(node.title, in: CGRect(x: face.midX - 56 * unit, y: face.maxY + 8 * unit, width: 112 * unit, height: 24 * unit),
-                 font: .system(size: 14 * unit, weight: .semibold), color: DesignTokens.text, context: &context)
-            status(stale ? .stale : (node.title == "Idle" ? .idle : .working), in: CGRect(x: face.midX - 80 * unit, y: face.maxY + 32 * unit, width: 160 * unit, height: 18 * unit), context: &context)
+                 font: .system(size: 14 * unit, weight: .semibold), color: DesignTokens.text, centred: true, context: &context)
+            // "Idle" is already the title; saying it twice, or "Working" beside it, is noise.
+            if stale || node.title != "Idle" { status(stale ? .stale : (node.title == "Idle" ? .idle : .working), in: CGRect(x: face.midX - 80 * unit, y: face.maxY + 32 * unit, width: 160 * unit, height: 18 * unit), centred: true, context: &context) }
         } else if let frame = item.card {
             text(node.title, in: CGRect(x: frame.minX + 64, y: frame.minY + 16, width: 220, height: frame.height - 88),
                  font: .system(size: max(15, 12 * unit), weight: .semibold), color: DesignTokens.text, context: &context)
@@ -126,18 +127,23 @@ struct LiveMapRenderer {
             }
         } else if let label = item.nameFrame {
             text(node.title, in: CGRect(x: label.minX, y: label.minY, width: label.width, height: label.height - 20 * unit), font: .system(size: max(12, 12 * unit), weight: .medium),
-                 color: DesignTokens.text, context: &context)
-            status(state, in: CGRect(x: label.minX, y: label.maxY - 18 * unit, width: label.width, height: 18 * unit), context: &context)
+                 color: DesignTokens.text, centred: item.node.parent != nil, context: &context)
+            status(state, in: CGRect(x: label.minX, y: label.maxY - 18 * unit, width: label.width, height: 18 * unit), centred: item.node.parent != nil, context: &context)
         }
     }
-    private func status(_ state: LiveSession.Activity, in rect: CGRect, context: inout GraphicsContext) {
-        context.draw((Text(Image(systemName: state.symbol)) + Text(" " + state.rawValue)).font(.system(size: 10 / transform.scale, weight: .medium)).foregroundColor(state == .waiting ? DesignTokens.warning : DesignTokens.textSecondary), in: rect)
+    private func status(_ state: LiveSession.Activity, in rect: CGRect, centred: Bool = false, context: inout GraphicsContext) {
+        draw((Text(Image(systemName: state.symbol)) + Text(" " + state.rawValue)).font(.system(size: 10 / transform.scale, weight: .medium)).foregroundColor(state == .waiting ? DesignTokens.warning : DesignTokens.textSecondary), in: rect, centred: centred, context: &context)
     }
     private func activity(_ row: LiveSession) -> LiveSession.Activity {
         row.activity(now: now, stale: stale).resolving(waitingOnYou: waiting.contains(row.id))
     }
-    private func text(_ text: String, in rect: CGRect, font: Font, color: Color, context: inout GraphicsContext) {
-        context.draw(Text(UserFacingText.line(text)).font(font).foregroundColor(color), in: rect)
+    private func text(_ text: String, in rect: CGRect, font: Font, color: Color, centred: Bool = false, context: inout GraphicsContext) {
+        draw(Text(UserFacingText.line(text)).font(font).foregroundColor(color), in: rect, centred: centred, context: &context)
+    }
+    private func draw(_ text: Text, in rect: CGRect, centred: Bool, context: inout GraphicsContext) {
+        guard centred else { context.draw(text, in: rect); return }
+        let resolved = context.resolve(text), size = resolved.measure(in: rect.size)
+        context.draw(resolved, in: CGRect(x: rect.midX - size.width / 2, y: rect.minY, width: size.width, height: min(size.height, rect.height)))
     }
 }
 

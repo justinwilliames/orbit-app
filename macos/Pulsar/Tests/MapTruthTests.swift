@@ -35,6 +35,10 @@ final class MapTruthTests: XCTestCase {
         row.processBusy = false
         XCTAssertEqual(ids([row]), [])
     }
+    func testIdleSeatIsNotASecondPulsar() {
+        XCTAssertEqual(ids([session("seat", busy: false)], seat: "seat"), [])
+        XCTAssertEqual(ids([session("seat", busy: true)], seat: "seat"), ["seat"])
+    }
     func testHistoryRowsNeverAppear() {
         let history = (0..<900).map { LiveSession(id: "old\($0)", title: "Old", startedAt: now, lastActivityAt: now) }
         XCTAssertEqual(ids([session("a", busy: true)] + history), ["a"])

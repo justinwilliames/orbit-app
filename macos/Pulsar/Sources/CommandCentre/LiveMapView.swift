@@ -186,24 +186,14 @@ struct LiveMapView: View {
     private func footer(_ current: [LiveSession], listOnly: Bool) -> some View {
         VStack(spacing: 4) {
             if current.isEmpty && listOnly { Label("Idle", systemImage: "circle").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
-            if staleHint { Text("Stale · showing last update").font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
-            if !listOnly {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { mapLegend }
-                    VStack(alignment: .leading, spacing: 2) { mapLegend }
-                }.font(.system(size: 10)).foregroundStyle(DesignTokens.textSecondary)
-            }
             LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
-            let freshness = metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel
-            Text(UserFacingText.line(freshness)).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
-                .lineLimit(1).truncationMode(.tail).help(UserFacingText.line(freshness))
+            // Good data needs no caption. Say something only when the reading is late.
+            if staleHint || metadata.staleReason != nil {
+                let freshness = metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel
+                Text(UserFacingText.line(freshness)).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                    .lineLimit(1).truncationMode(.tail).help(UserFacingText.line(freshness))
+            }
         }.fixedSize(horizontal: false, vertical: true).padding(.bottom, 8).layoutPriority(1)
-    }
-    @ViewBuilder private var mapLegend: some View {
-        Text("Status").bold()
-        ForEach([LiveSession.Activity.working], id: \.rawValue) { state in
-            Label(state.rawValue, systemImage: state.symbol)
-        }
     }
     private func topControls(listOnly: Bool) -> some View {
         HStack(spacing: 4) {
