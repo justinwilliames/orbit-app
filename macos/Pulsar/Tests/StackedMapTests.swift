@@ -69,7 +69,7 @@ final class StackedMapTests: XCTestCase {
             var row = LiveSession(id: id, title: id, startedAt: now, lastActivityAt: now); row.parentId = parent; return row
         }
         let jobs = StackedMapLayout.jobs([row("seat"), row("seat/agent-1", "seat"), row("job"), row("job/agent-1", "job"), row("job/agent-2", "job/agent-1")]) { $0.id == "seat" }
-        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["seat/agent-1"], headless: true), .init(id: "job", agents: ["job/agent-1", "job/agent-2"])])
+        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["seat/agent-1"], headless: true), .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": 1])])
     }
 
     func testLabelsSitUnderTheirOwnFace() {

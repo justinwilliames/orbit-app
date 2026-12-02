@@ -7,6 +7,8 @@ struct StackedMapLayout: Equatable {
     struct Job: Equatable, Sendable {
         var id: String
         var agents: [String]
+        /// Running agents each of these started, at any depth: counted on its face, never dropped.
+        var nested: [String: Int] = [:]
         /// Agents the Orchestrator started itself hang straight off Pulsar.
         var headless = false
     }
@@ -203,22 +205,26 @@ struct StackedMapLayout: Equatable {
         return result
     }
 
-    /// Every agent belongs to its nearest job on the map, however deeply it is nested.
+    /// Agents sit under their job; the ones another agent started are counted on that agent.
     static func jobs(_ rows: [LiveSession], isSeat: (LiveSession) -> Bool) -> [Job] {
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var agents: [String: [String]] = [:], order: [String] = [], own: [String] = []
+        var agents: [String: [String]] = [:], order: [String] = [], own: [String] = [], nested: [String: Int] = [:]
         for row in rows.sorted(by: { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }) {
             if isSeat(row) { continue }
             if !row.isAgent { order.append(row.id); continue }
-            var parent = row.parentId, seen: Set<String> = [row.id], owner: String?
+            // The outermost running agent above this one, if another agent started it.
+            var top = row, parent = row.parentId, seen: Set<String> = [row.id], owner: String?
             while let id = parent, seen.insert(id).inserted, let step = byID[id] {
                 if isSeat(step) { break }
                 if !step.isAgent { owner = id; break }
-                parent = step.parentId
+                top = step; parent = step.parentId
             }
-            if let owner { agents[owner, default: []].append(row.id) } else { own.append(row.id) }
+            if top.id != row.id { nested[top.id, default: 0] += 1 }
+            else if let owner { agents[owner, default: []].append(row.id) } else { own.append(row.id) }
         }
-        return (own.isEmpty ? [] : [Job(id: LiveMapGraph.centreID, agents: own, headless: true)]) + order.map { Job(id: $0, agents: agents[$0] ?? []) }
+        func counts(_ ids: [String]) -> [String: Int] { Dictionary(uniqueKeysWithValues: ids.compactMap { id in nested[id].map { (id, $0) } }) }
+        return (own.isEmpty ? [] : [Job(id: LiveMapGraph.centreID, agents: own, nested: counts(own), headless: true)])
+            + order.map { Job(id: $0, agents: agents[$0] ?? [], nested: counts(agents[$0] ?? [])) }
     }
 }
 
@@ -268,7 +274,7 @@ struct StackedMapView: View {
                     ForEach(layout.blocks, id: \.job.id) { block in
                         if !block.job.headless, let row = byID[block.job.id] { box(row, block.box) }
                         ForEach(block.cells, id: \.id) { cell in
-                            if let row = byID[cell.id] { agent(row, cell, named: !block.collapsed) }
+                            if let row = byID[cell.id] { agent(row, cell, named: !block.collapsed, nested: block.job.nested[cell.id] ?? 0) }
                         }
                         if let more = block.more {
                             Text(plural(block.job.agents.count, "agent"))
@@ -347,16 +353,23 @@ struct StackedMapView: View {
         }.buttonStyle(StackedNodeStyle()).popover(isPresented: shows(row.id)) { detail(row) }
             .offset(x: frame.minX, y: frame.minY)
     }
-    private func agent(_ row: LiveSession, _ cell: StackedMapLayout.Cell, named: Bool) -> some View {
+    private func agent(_ row: LiveSession, _ cell: StackedMapLayout.Cell, named: Bool, nested: Int) -> some View {
         EventButton(id: "StackedMap.agent", surface: "map") { selected = row.id } label: {
             VStack(spacing: 2) {
                 face(row.castCategory, cell.face, ring: row.hasPendingAttention || row.state == .waiting_on_user ? DesignTokens.warning : track)
+                    .overlay(alignment: .topTrailing) {
+                        if nested > 0 {
+                            Text("+\(nested)").font(.system(size: 11, weight: .semibold)).monospacedDigit().padding(.horizontal, 4)
+                                .background(DesignTokens.raised, in: Capsule()).overlay(Capsule().strokeBorder(track))
+                                .offset(x: 8, y: -4).help(plural(nested, "agent") + " started by this one")
+                        }
+                    }
                 if named {
                     Text(DroneRegistry.speaker(for: row.castCategory).name).font(.system(size: 11, weight: .medium)).lineLimit(1)
                     Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
                 }
             }.frame(width: cell.frame.width - (named ? 6 : 0), height: cell.frame.height, alignment: .top).contentShape(Rectangle())
-        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row)).accessibilityLabel(LiveMapGraph.title(row) + ". " + words(row))
+        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row)).accessibilityLabel(LiveMapGraph.title(row) + ". " + words(row) + (nested > 0 ? ". " + plural(nested, "agent") + " started by this one" : ""))
             .opacity(row.quietLabel(now: Date()) == nil ? 1 : 0.55)
             .popover(isPresented: shows(row.id)) { detail(row) }
             .offset(x: cell.frame.minX + (named ? 3 : 0), y: cell.frame.minY)
