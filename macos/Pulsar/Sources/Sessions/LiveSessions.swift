@@ -45,6 +45,9 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var startedAt: Date
     var lastActivityAt: Date
     var lastTurnEndedAt: Date? = nil
+    /// The process's own busy/idle word and any shell it still runs; nil without a record.
+    var processBusy: Bool? = nil
+    var processHasShell = false
     var taskBrief: String? = nil
     var externalWorker: Bool? = nil
     var isArchived = false
@@ -647,6 +650,7 @@ actor LiveSessions {
                 || row.title != old.title || row.parentId != old.parentId || row.mission != old.mission
                 || row.account != old.account || row.modelRoute != old.modelRoute || row.startedAt != old.startedAt
                 || row.live != old.live || row.isRunning != old.isRunning || row.cliPID != old.cliPID
+                || row.processBusy != old.processBusy || row.processHasShell != old.processHasShell
                 || row.isHeadless != old.isHeadless || row.remoteControl != old.remoteControl
                 || row.recoverySeat != old.recoverySeat || row.isArchived != old.isArchived
                 || row.isExcluded != old.isExcluded || row.isRetired != old.isRetired
@@ -864,6 +868,7 @@ actor LiveSessions {
          home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"),
          home.appendingPathComponent(".claude/command-centre.json"),
          home.appendingPathComponent(".claude/pulsar/session-requests"),
+         home.appendingPathComponent(".claude/sessions"),
          home.appendingPathComponent("Library/Application Support/Pulsar/accounts"),
          ClaudeAccounts(home: home).file]
     }
@@ -932,6 +937,12 @@ actor LiveSessions {
         }
         guard !paths.isEmpty else { countAudit("ignored_event"); return }
         countAudit("file_event", by: paths.count)
+        let registry = home.appendingPathComponent(".claude/sessions").path + "/"
+        if paths.contains(where: { $0.hasPrefix(registry) && $0.hasSuffix(".json") }) {
+            // A turn started or ended. Read it now instead of at the next process poll.
+            metadataDirty = true
+            Task { await SessionProcessProbe.shared.invalidate() }
+        }
         eventObservedAt = eventObservedAt ?? Date()
         if pendingFileChanges.count + paths.count > 4096 {
             pendingFileChanges = Set(watchRoots.map(\.path))
@@ -951,8 +962,9 @@ actor LiveSessions {
         }
     }
     private var errorRetry: Task<Void, Never>?
+    private var recordsPending = false
     private func scheduleErrorRetry() {
-        guard readerError != nil, watcher != nil, errorRetry == nil else { return }
+        guard readerError != nil || recordsPending, watcher != nil, errorRetry == nil else { return }
         errorRetry = Task { [weak self] in
             do { try await SafeSleep.sleep(.seconds(5)) } catch { return }
             await self?.retryReadError()
@@ -960,7 +972,7 @@ actor LiveSessions {
     }
     private func retryReadError() async {
         errorRetry = nil
-        guard readerError != nil else { return }
+        guard readerError != nil || recordsPending else { return }
         // A read error must not outlive its cause: reconcile in full, at most every 5 s.
         desktopCache = nil; metadataDirty = true
         await refresh(reason: "read_error")
@@ -1153,7 +1165,8 @@ actor LiveSessions {
                 let generation = desktopGeneration
                 records = await reader.desktopRecords(trustEvents: watcher != nil)
                 readerError = await reader.liveReadError
-                if watcher != nil, readerError == nil, generation == desktopGeneration {
+                recordsPending = await reader.hasUnreadable
+                if watcher != nil, readerError == nil, !recordsPending, generation == desktopGeneration {
                     desktopCache = (generation, records)
                 }
             }
@@ -1248,7 +1261,10 @@ actor LiveSessions {
                 return process.fallbackID
             }
             let previousProcesses = managedProcessIDs
-            for id in managedProcessIDs { sessions[id]?.isRunning = false; sessions[id]?.cliPID = nil }
+            for id in managedProcessIDs {
+                sessions[id]?.isRunning = false; sessions[id]?.cliPID = nil
+                sessions[id]?.processBusy = nil; sessions[id]?.processHasShell = false
+            }
             managedProcessIDs.removeAll(keepingCapacity: true)
             processTitles.removeAll(keepingCapacity: true)
             processSessionTitles.removeAll(keepingCapacity: true)
@@ -1265,6 +1281,7 @@ actor LiveSessions {
                 row.title = knownTitle(for: id) ?? (process.kind == .codex ? "Codex exec" : "Claude CLI")
                 row.isRunning = true
                 row.cliPID = process.pid
+                row.processBusy = process.busy; row.processHasShell = process.hasShell
                 row.recoverySeat = process.seat ?? row.recoverySeat
                 row.remoteControl = row.remoteControl || process.remoteControl
                 row.isHeadless = desktopTitles[id] == nil && process.headless
@@ -1761,7 +1778,14 @@ actor LiveSessions {
             }
         } else {
             row.state = .thinking; row.tool = nil; row.pendingToolCall = nil; row.status = "Thinking"
-            if let outcome = blocks.last(where: { $0["type"] as? String == "tool_result" }) {
+            let spoken = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
+            let finished = blocks.contains { $0["type"] as? String == "tool_result" && $0["content"] as? String == "Structured output provided successfully" }
+            if spoken.hasPrefix("[Request interrupted by user") || (finished && id.contains("/agent-")) {
+                // Cancelled, or delivered its result: nothing follows in this transcript.
+                row.state = id.contains("/agent-") ? .ended : .idle
+                row.status = finished ? "Done" : "Stopped"
+            }
+            else if let outcome = blocks.last(where: { $0["type"] as? String == "tool_result" }) {
                 let text = outcome["content"] as? String ?? ""
                 row.status = outcome["is_error"] as? Bool == true ? "Tool reported an error" : SessionStatusSentence.make(tool: nil, assistant: text)
             }

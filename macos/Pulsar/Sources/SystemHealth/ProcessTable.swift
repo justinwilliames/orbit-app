@@ -51,6 +51,14 @@ enum ProcessTable {
         }
         return result.values.sorted { $0.pid < $1.pid }
     }
+    static func hasShellChild(of pid: Int32) -> Bool {
+        var pids = [Int32](repeating: 0, count: 128)
+        let count = pids.withUnsafeMutableBytes { proc_listchildpids(pid, $0.baseAddress, Int32($0.count)) }
+        guard count > 0 else { return false }
+        return pids.prefix(Int(count)).contains { child in
+            child > 0 && read(pid: child, identityOnly: true).map { ["zsh", "bash", "sh"].contains($0.name) } == true
+        }
+    }
     static func read(pid: Int32, agentUsageOnly: Bool = false, identityOnly: Bool = false) -> ProcessReading? {
         var info = proc_bsdinfo()
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout.size(ofValue: info))) == MemoryLayout.size(ofValue: info) else { return nil }

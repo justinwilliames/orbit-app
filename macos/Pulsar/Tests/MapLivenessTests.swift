@@ -77,11 +77,16 @@ final class MapLivenessTests: XCTestCase {
             XCTAssertNil(snapshot.readerError, "pass \(pass)")
             XCTAssertTrue(snapshot.sessions.contains { $0.id == "local_listed" })
         }
-        // A session file holding a list is still a failed read.
+        // A session file holding a list is a failed read of that row only.
+        await engine.indexFilesChanged([folder.appendingPathComponent("local_bad.json").path])
         try Data("[]".utf8).write(to: folder.appendingPathComponent("local_bad.json"))
-        await engine.indexFilesChanged([folder.appendingPathComponent("local_bad.json").path]); await engine.refresh()
-        let failed = await engine.snapshot()
-        XCTAssertNotNil(failed.readerError)
+        // A good record torn mid-write keeps its last row.
+        try Data("{".utf8).write(to: folder.appendingPathComponent("local_listed.json"))
+        await engine.indexFilesChanged(["local_bad.json", "local_listed.json"].map { folder.appendingPathComponent($0).path })
+        await engine.refresh()
+        let torn = await engine.snapshot()
+        XCTAssertNil(torn.readerError)
+        XCTAssertEqual(torn.sessions.first { $0.id == "local_listed" }?.title, "Listed fixture")
         await engine.stop()
     }
 

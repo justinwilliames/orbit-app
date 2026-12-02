@@ -486,10 +486,15 @@ actor RoutingFlowReader {
     /// readable session file by its exact sessionId, never by a path/title guess.
     private(set) var liveReadError: String?
     private func unreadable(_ url: URL) {
-        liveReadError = "Session record unreadable. Showing stale data."
+        unreadablePaths.insert(url.path)
+        if let record = records[url.path]?.record { lastGood[url.path] = record }
         if loggedUnreadable.insert(url.lastPathComponent).inserted { NSLog("[SessionReader] unreadable %@", url.lastPathComponent) }
     }
     private var loggedUnreadable = Set<String>()
+    /// Files to read again soon, and the last good row each one had.
+    private(set) var unreadablePaths = Set<String>()
+    private var lastGood: [String: Record] = [:]
+    var hasUnreadable: Bool { !unreadablePaths.isEmpty }
     private func sessionRecords(in root: URL, trustWarmEvents: Bool = false) -> [Record] {
         liveReadError = nil
         var result: [Record] = []
@@ -502,11 +507,12 @@ actor RoutingFlowReader {
         let (touched, cursor) = recordIndex.changes(since: recordCursor)
         recordCursor = cursor
         let trustEvents = touched != nil
-        if trustWarmEvents, trustEvents, touched?.isEmpty == true, Date() < nextRecordExpiry, recordRowsError == nil {
+        if trustWarmEvents, trustEvents, touched?.isEmpty == true, Date() < nextRecordExpiry, recordRowsError == nil, unreadablePaths.isEmpty {
             liveReadError = recordRowsError
             return recordRows
         }
         nextRecordExpiry = .distantFuture
+        unreadablePaths.removeAll(keepingCapacity: true)
         for url in urls {
             guard !Task.isCancelled else { return result }
             paths.insert(url.path)
@@ -549,11 +555,13 @@ actor RoutingFlowReader {
                 // Never cache a failed read: a half-written file can be completed at the
                 // same size and time, so only another read can tell.
                 unreadable(url)
+                // One bad file costs its own row nothing it already had.
+                if let last = lastGood[url.path] { result.append(last) }
                 records[url.path] = nil
                 continue
             }
             guard let id = raw["sessionId"] as? String, !id.isEmpty else {
-                if url.lastPathComponent.hasPrefix("local_") { unreadable(url); records[url.path] = nil }
+                if url.lastPathComponent.hasPrefix("local_") { unreadable(url); if let last = lastGood[url.path] { result.append(last) }; records[url.path] = nil }
                 else { records[url.path] = CachedRecord(modified: modified, size: size, record: nil) }
                 continue
             }
@@ -599,6 +607,9 @@ actor RoutingFlowReader {
         }
         recordIndex.forget(expiredPaths)
         records.retain(keys: paths.subtracting(expiredPaths))
+        lastGood = lastGood.filter { unreadablePaths.contains($0.key) }
+        // A fault in the reader itself, not one file: nothing at all could be read.
+        if result.isEmpty && !unreadablePaths.isEmpty { liveReadError = "Session records unreadable. Showing last known work." }
         recordRowsError = liveReadError
         if recordRows != result { recordRows = result; recordsVersion &+= 1 }
         return recordRows
