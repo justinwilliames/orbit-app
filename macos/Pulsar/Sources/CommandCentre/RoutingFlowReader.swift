@@ -540,6 +540,12 @@ actor RoutingFlowReader {
                 continue
             }
             guard let raw = json(url) else {
+                // Any other valid JSON kept here (a list, say) is not a session record.
+                if !url.lastPathComponent.hasPrefix("local_"), let data = try? Data(contentsOf: url),
+                   (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) != nil {
+                    records[url.path] = CachedRecord(modified: modified, size: size, record: nil)
+                    continue
+                }
                 // Never cache a failed read: a half-written file can be completed at the
                 // same size and time, so only another read can tell.
                 unreadable(url)

@@ -63,6 +63,28 @@ final class MapLivenessTests: XCTestCase {
         await engine.stop()
     }
 
+    func testJSONListBesideRecordsIsNotAReadError() async throws {
+        let root = try home()
+        let folder = root.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/a/b")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"[{"name":"one"},{"name":"two"}]"#.utf8).write(to: folder.appendingPathComponent("mod-commands.json"))
+        try JSONSerialization.data(withJSONObject: ["sessionId": "local_listed", "title": "Listed fixture"])
+            .write(to: folder.appendingPathComponent("local_listed.json"))
+        let engine = LiveSessions(home: root, processProvider: { [] })
+        for pass in 0..<3 {
+            await engine.refresh()
+            let snapshot = await engine.snapshot()
+            XCTAssertNil(snapshot.readerError, "pass \(pass)")
+            XCTAssertTrue(snapshot.sessions.contains { $0.id == "local_listed" })
+        }
+        // A session file holding a list is still a failed read.
+        try Data("[]".utf8).write(to: folder.appendingPathComponent("local_bad.json"))
+        await engine.indexFilesChanged([folder.appendingPathComponent("local_bad.json").path]); await engine.refresh()
+        let failed = await engine.snapshot()
+        XCTAssertNotNil(failed.readerError)
+        await engine.stop()
+    }
+
     /// A record caught half-written, then completed with the same size and modification time.
     func testHalfWrittenRecordRecoversAtTheSameSizeAndTime() async throws {
         let root = try home()
