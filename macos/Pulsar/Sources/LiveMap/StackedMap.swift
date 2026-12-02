@@ -38,7 +38,7 @@ struct StackedMapView: View {
     var body: some View {
         let layout = cache.layout(StackedMapLayout.jobs(rows, isSeat: isSeat), size)
         let places = Dictionary(layout.items.map { ($0.id, $0.place) }, uniquingKeysWith: { first, _ in first })
-        let quiet = Set(rows.filter { $0.quietLabel(now: Date()) != nil }.map(\.id))
+        let quiet = Set(rows.filter { !busy($0) }.map(\.id))
         ScrollViewReader { scroll in
             VStack(spacing: 0) {
             ScrollView(.vertical) {
@@ -149,7 +149,7 @@ EllipticalGradient(colors: [dark ? tint.opacity(0.06) : DesignTokens.raised.opac
         return own.isEmpty || own == "Thinking" || own == "Agent" ? label : own
     }
     private func box(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
-        let quiet = row.quietLabel(now: Date()) != nil, frame = item.node.frame
+        let quiet = !busy(row), frame = item.node.frame
         return EventButton(id: "StackedMap.job", surface: "map") { selected = row.id } label: {
             ZStack(alignment: .topLeading) {
                 ZStack {
@@ -164,11 +164,13 @@ EllipticalGradient(colors: [dark ? tint.opacity(0.06) : DesignTokens.raised.opac
                 }.frame(width: item.words.width, height: item.words.height, alignment: item.above ? .top : .bottom)
                     .offset(x: item.words.minX - frame.minX, y: item.words.minY - frame.minY)
             }.frame(width: frame.width, height: frame.height, alignment: .topLeading).contentShape(Rectangle())
-        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row)).opacity(quiet ? 0.6 : 1).popover(isPresented: shows(row.id)) { detail(row) }
+        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row)).opacity(row.quietLabel(now: Date()) == nil ? 1 : 0.6).popover(isPresented: shows(row.id)) { detail(row) }
             .offset(x: frame.minX, y: frame.minY)
     }
+    /// Working now, by the same rule as the words under the name.
+    private func busy(_ row: LiveSession) -> Bool { row.activity(now: Date(), stale: stale) == .working && row.quietLabel(now: Date()) == nil }
     private func ring(_ row: LiveSession) -> Color {
-        row.hasPendingAttention || row.state == .waiting_on_user ? DesignTokens.warning : row.quietLabel(now: Date()) == nil ? tint.opacity(0.75) : track
+        row.hasPendingAttention || row.state == .waiting_on_user ? DesignTokens.warning : busy(row) ? tint.opacity(0.75) : track
     }
     private func count(_ hidden: Int) -> some View {
         Text("+\(hidden)").font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(DesignTokens.textSecondary)
