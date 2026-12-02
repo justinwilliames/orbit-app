@@ -123,3 +123,28 @@ struct MapEvents {
         return events
     }
 }
+
+/// One reading of the work, as the map was drawn from it.
+struct MapReading: Equatable {
+    /// Every row, ended ones too; nil until loaded.
+    var rows: [LiveSession]?
+    var hops: [RoutingHop]?
+    var seats: Set<String> = []
+    /// The reader is late or failing: whatever it says next is a baseline.
+    var failed = false
+    var visible = false
+    /// Moves about once a minute while the reader is healthy, so a quiet minute is not a gap.
+    var readAt: Date?
+}
+
+/// Keeps the reducer and its recent events between readings. Only `read` ever changes it.
+final class MapFeed {
+    private var reducer = MapEvents()
+    private var recent: [MapEvent] = []
+    func read(_ reading: MapReading, geometry: MapGeometry, now: Date) -> [MapEvent] {
+        guard reading.visible, !reading.failed else { reducer.reset(); recent = []; return recent }
+        recent = recent.filter { now.timeIntervalSince($0.at) < MapEvents.freshness }
+            + reducer.reduce(rows: reading.rows, hops: reading.hops, geometry: geometry, seats: reading.seats, now: now)
+        return recent
+    }
+}

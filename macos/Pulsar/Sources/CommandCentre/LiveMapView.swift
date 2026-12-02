@@ -27,6 +27,7 @@ struct LiveMapView: View {
     @StateObject private var routes: LiveMapRoutes
     @State private var rows: [LiveSession] = []
     @State private var rowsByID: [String: LiveSession] = [:]
+    @State private var reading = MapReading()
     @State private var membershipSignature: [String] = []
     @FocusState private var searchFocus: Bool
     init(flow: RoutingFlowSnapshot, metadata: AgentMapSnapshot, missions: MissionBoard = MissionBoard(),
@@ -43,8 +44,11 @@ struct LiveMapView: View {
         let missions: MissionBoard
         let inbox: InboxSnapshot
         let visible: Bool
+        let failed: Bool
+        let readAt: Date?
     }
     private func refreshRows() {
+        defer { refreshReading() }
         // Resolve attention once per input change, rather than once per session/frame.
         let needs = inbox.snapshot.needsYou
         let locals = Set(needs.compactMap { $0.target.session_local_id })
@@ -58,6 +62,15 @@ struct LiveMapView: View {
         }
         let signature = LiveMapScene.signature(next, missions: missions)
         if membershipSignature != signature { membershipSignature = signature }
+    }
+    /// Set with the rows, so a start is read against the map it is drawn on.
+    private func refreshReading() {
+        let sessions = live.snapshot.sessions
+        let next = MapReading(rows: sessions.isEmpty && live.updatedAt == nil ? nil : sessions,
+            hops: flow == RoutingFlowSnapshot() ? nil : flow.hops,
+            seats: Set(sessions.filter(isSeat).map(\.id) + [flow.team?.id, flow.seat?.id].compactMap { $0 }),
+            failed: live.readerError != nil, visible: visible, readAt: live.updatedAt)
+        if reading != next { reading = next }
     }
     private var portraits: [String: Image] {
         Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in
@@ -86,7 +99,7 @@ struct LiveMapView: View {
                         zoomKey: { event in
                             let find = event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "f"
                             return find ? key(event, size: proxy.size) : false
-                        })
+                        }, reading: reading)
                         .frame(width: proxy.size.width, alignment: .top)
                         .padding(.top, top)
                 } else if !listOnly || current.isEmpty {
@@ -177,7 +190,8 @@ struct LiveMapView: View {
                 guard !stacked else { return }
                 await routes.update(scene: scene, key: routeKey)
             }
-            .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, inbox: inbox.snapshot, visible: visible)) {
+            .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, inbox: inbox.snapshot, visible: visible,
+                                 failed: live.readerError != nil, readAt: live.updatedAt)) {
                 refreshRows()
                 guard visible else { return }
                 // Expire at the exact working boundary even without another disk event.

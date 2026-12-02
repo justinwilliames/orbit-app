@@ -17,6 +17,12 @@ struct StackedMapView: View {
     /// The strip under the map that holds the zoom controls, so they never sit on the work.
     static let controlsHeight: CGFloat = 34
     @StateObject private var zoom = MapZoomModel()
+    /// What was last read, handed over with the rows drawn from it.
+    var reading = MapReading()
+    /// Node id of whoever is speaking.
+    var speaker: String?
+    @State private var feed = MapFeed()
+    @State private var events: [MapEvent] = []
     @State private var cache = Cache()
     @State private var selected: String?
 
@@ -50,6 +56,17 @@ struct StackedMapView: View {
                     return zoomKey(event)
                 }) { drawing(layout) }
             .frame(width: size.width, height: size.height)
+            .overlay {
+                // Over the stage, not scaled by it: SwiftUI's scale turns a hosted layer upside down
+                // and blurs its shapes. It takes the same viewport and moves with the map.
+                MapMotionLayer(geometry: layout.geometry, viewport: zoom.state.updated(geometry: layout.geometry, size: size).viewport,
+                    events: events, speaker: speaker, visible: reading.visible, reduceMotion: reduceMotion)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .onChange(of: reading, initial: true) { _, next in
+                let recent = feed.read(next, geometry: layout.geometry, now: Date())
+                if recent != events { events = recent }
+            }
             // The map's one keyboard and background-click surface, as in the idle map.
             .background(LiveMapInput(hit: { _ in false }, select: { _ in selected = nil }, fit: {}, pan: { _ in }, zoom: { _, _ in },
                 coast: { _ in }, key: key, focusChanged: { _ in }).accessibilityHidden(true))

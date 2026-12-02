@@ -229,4 +229,52 @@ final class StackedMapTests: XCTestCase {
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
         XCTAssertEqual(descendants(host, MapZoomSurface.SurfaceView.self).first?.surface?.enabled, false)
     }
+
+    @MainActor func testARealStartPulsesOnceOnItsOwnLineAndAQuietMapHoldsNothing() async throws {
+        let store = LiveSessionStore()
+        let (window, host) = try await mount(store, size: CGSize(width: 423, height: 560))
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        func settle(_ milliseconds: Int) async throws { for _ in 0..<(milliseconds / 30) { try await SafeSleep.sleep(.milliseconds(30)); host.layoutSubtreeIfNeeded() } }
+        let motion = try XCTUnwrap(descendants(host, MapMotionSurface.self).first)
+        var job = row("job"); job.startedAt = Date().addingTimeInterval(-30)
+        store.apply(.init(sessions: [job])); try await settle(300)
+        XCTAssertEqual(motion.pulsesStarted, 0, "What was there at first is not news")
+        let agent = row("job/agent-1", "job")
+        store.apply(.init(sessions: [job, agent])); try await settle(300)
+        XCTAssertEqual(motion.pulsesStarted, 1)
+        XCTAssertEqual(motion.travellingEdges, [MapGeometry.edgeID("job", "job/agent-1")])
+        let model = try XCTUnwrap(descendants(host, MapZoomSurface.SurfaceView.self).first?.surface?.model), surface = try XCTUnwrap(model.controls?.window?.contentView)
+        // The drawing lies on the map at fit and zoomed.
+        for zoomed in [false, true] {
+            if zoomed { model.zoom(by: 2, at: CGPoint(x: 150, y: 200)); try await settle(200) }
+            let zoom = try XCTUnwrap(descendants(host, MapZoomSurface.SurfaceView.self).first)
+            let point = try XCTUnwrap(model.state.geometry.nodes.first { $0.id == "job" }).centre
+            let wanted = zoom.convert(point.applying(model.viewport.transform), to: nil)
+            let content = try XCTUnwrap(motion.layer?.sublayers?.first?.sublayers?.first), root = try XCTUnwrap(surface.layer)
+            let drawn = root.convert(point, from: content)
+            let top = root.contentsAreFlipped() ? drawn.y : root.bounds.height - drawn.y
+            XCTAssertEqual(drawn.x, wanted.x, accuracy: 0.6, "zoomed \(zoomed)")
+            XCTAssertEqual(top, window.contentView!.bounds.height - wanted.y, accuracy: 0.6, "zoomed \(zoomed)")
+        }
+        try await settle(2400)
+        XCTAssertEqual(motion.transientLayerCount, 0); XCTAssertEqual(motion.animationCount, 0)
+        var done = agent; done.state = .ended; done.status = "Done"
+        store.apply(.init(sessions: [job, done])); try await settle(300)
+        XCTAssertEqual(motion.pulsesStarted, 2, "The hand-back runs up the line it left on")
+        try await settle(2400)
+        XCTAssertEqual(motion.transientLayerCount, 0)
+        // A failing reader proves nothing: its next reading is a baseline.
+        store.apply(.init(sessions: [job], readerError: "Late")); try await settle(200)
+        store.apply(.init(sessions: [job, row("job/agent-2", "job")])); try await settle(300)
+        XCTAssertEqual(motion.pulsesStarted, 2)
+    }
+    @MainActor func testAHiddenMapReadsNothing() {
+        let feed = MapFeed(), now = Date()
+        let layout = StackedMapLayout.make(jobs: [.init(id: "job", agents: ["job/agent-1"])], size: CGSize(width: 423, height: 486))
+        var job = row("job"); job.startedAt = now.addingTimeInterval(-30)
+        var agent = row("job/agent-1", "job"); agent.startedAt = now.addingTimeInterval(1)
+        XCTAssertEqual(feed.read(MapReading(rows: [job], hops: [], visible: true), geometry: layout.geometry, now: now), [])
+        XCTAssertEqual(feed.read(MapReading(rows: [job, agent], hops: [], visible: false), geometry: layout.geometry, now: now.addingTimeInterval(1)), [])
+        XCTAssertEqual(feed.read(MapReading(rows: [job, agent], hops: [], visible: true), geometry: layout.geometry, now: now.addingTimeInterval(2)), [], "A baseline again")
+    }
 }
