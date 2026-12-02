@@ -2,80 +2,175 @@ import XCTest
 @testable import Pulsar
 
 final class StackedMapTests: XCTestCase {
-    private func jobs(_ agents: Int, own: Int = 0) -> [StackedMapLayout.Job] {
-        let count = max(1, min(5, agents / 4 + 1))
+    private typealias Job = StackedMapLayout.Job
+    private func jobs(_ agents: Int, own: Int = 0, nested: Bool = false, count: Int? = nil) -> [Job] {
+        let count = count ?? max(1, min(5, agents / 4 + 1))
         let ids = (0..<agents).map { "a\($0)" }
-        return (own > 0 ? [.init(id: "pulsar", agents: (0..<own).map { "o\($0)" }, headless: true)] : [])
-            + (0..<count).map { j in .init(id: "j\(j)", agents: ids.enumerated().filter { $0.offset % count == j }.map(\.element)) }
+        func tree(_ direct: [String]) -> [String: [String]] {
+            guard nested, let first = direct.first else { return [:] }
+            // Layer 2 and layer 3 together, and one starter with more than can be drawn.
+            var map = [first: [first + ".1", first + ".2"], first + ".1": [first + ".1.1"]]
+            if direct.count > 1 { map[direct[1]] = (0..<4).map { direct[1] + ".\($0)" }; map[direct[1] + ".0"] = (0..<3).map { direct[1] + ".0.\($0)" } }
+            return map
+        }
+        func job(_ id: String, _ direct: [String], headless: Bool = false) -> Job { Job(id: id, agents: direct, nested: tree(direct), headless: headless) }
+        return (own > 0 ? [job(MapGeometry.pulsarID, (0..<own).map { "o\($0)" }, headless: true)] : [])
+            + (0..<count).map { j in job("j\(j)", ids.enumerated().filter { $0.offset % count == j }.map(\.element)) }
+    }
+    private func check(_ layout: StackedMapLayout, _ jobs: [Job], _ note: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        func fail(_ text: String) -> Bool { XCTFail(text + " at " + note, file: file, line: line); return false }
+        let map = layout.geometry, solids = layout.solids, words = layout.items.filter { !$0.words.isEmpty }
+        let bounds = CGRect(origin: .zero, size: map.size).insetBy(dx: 3.99, dy: -0.01)
+        for (i, rect) in solids.enumerated() {
+            if !bounds.contains(rect) { return fail("Outside: \(rect)") }
+            for other in solids.dropFirst(i + 1) where rect.insetBy(dx: 0.5, dy: 0.5).intersects(other.insetBy(dx: 0.5, dy: 0.5)) { return fail("Overlap: \(rect) \(other)") }
+        }
+        // Every agent is drawn once or counted once.
+        let agents = map.nodes.filter { $0.kind == .agent }, total = jobs.reduce(0) { $0 + $1.total }
+        if Set(map.nodes.map(\.id)).count != map.nodes.count { return fail("Drawn twice") }
+        if agents.count + map.nodes.reduce(0, { $0 + $1.hiddenAgents }) != total { return fail("Lost an agent") }
+        if map.nodes != layout.items.map(\.node) { return fail("Drawn nodes differ from the geometry") }
+        // Started by an agent: under that agent, never under the job.
+        for job in jobs { for (starter, kids) in job.nested { for kid in kids { if let node = agents.first(where: { $0.id == kid }), node.parent != starter { return fail("Flattened \(kid)") } } } }
+        let byID = Dictionary(uniqueKeysWithValues: map.nodes.map { ($0.id, $0) })
+        if map.edges.count != map.nodes.count - 1 { return fail("A node without its line") }
+        for edge in map.edges {
+            if edge.id != MapGeometry.edgeID(edge.from, edge.to) || byID[edge.to]?.parent != edge.from { return fail("Edge \(edge.id)") }
+            let points = MapLayoutPath.points(edge.path, 60)
+            guard let first = points.first, let last = points.last, let from = byID[edge.from], let to = byID[edge.to] else { return fail("Edge \(edge.id) has no ends") }
+            if abs(hypot(last.x - to.centre.x, last.y - to.centre.y) - to.radius) > 1 { return fail("Edge \(edge.id) misses its child") }
+            if !from.frame.insetBy(dx: -9, dy: -9).contains(first) { return fail("Edge \(edge.id) starts away from its parent") }
+            for (id, rect) in map.nodes.map({ ($0.id, $0.frame) }) + layout.mores.map({ ("more", $0.frame) }) where id != edge.from && id != edge.to {
+                if points.contains(where: { rect.insetBy(dx: 0.5, dy: 0.5).contains($0) }) { return fail("\(edge.id) through \(id) \(rect)") }
+            }
+            for item in words where points.contains(where: { item.words.insetBy(dx: 1, dy: 1).contains($0) }) { return fail("\(edge.id) through the words of \(item.id)") }
+        }
+        return true
     }
     func testNothingOverlapsOrLeavesThePanelAtAnyWidthOrCount() {
-        for width in stride(from: 360.0, through: 1512, by: 3) {
-            for height in [300.0, 486, 860] {
+        for width in stride(from: 360.0, through: 1512, by: 12) {
+            for height in [300.0, 380, 438, 478, 600, 748, 900] {
                 for agents in [0, 1, 4, 7, 15, 25] {
-                    for own in [0, 3, 9] {
-                        let layout = StackedMapLayout.make(jobs: jobs(agents, own: own), size: CGSize(width: width, height: height))
-                        let solids = layout.solids
-                        XCTAssertEqual(layout.pulsar.midX, width / 2, accuracy: 0.01)
-                        for (i, rect) in solids.enumerated() {
-                            guard rect.minX >= 4, rect.maxX <= width - 4, rect.minY >= -0.01, rect.maxY <= layout.size.height + 0.01 else {
-                                return XCTFail("Outside: \(rect) at \(width)x\(height), \(agents)+\(own)")
-                            }
-                            for other in solids.dropFirst(i + 1) where rect.insetBy(dx: 0.5, dy: 0.5).intersects(other.insetBy(dx: 0.5, dy: 0.5)) {
-                                return XCTFail("Overlap: \(rect) \(other) | at \(width)x\(height), \(agents)+\(own)")
-                            }
-                        }
-                        // Every agent is drawn or counted.
-                        XCTAssertEqual(layout.blocks.reduce(0) { $0 + $1.cells.count + $1.hidden }, agents + own)
-                        // Lines never cross a box, a face or a label that is not their own end.
-                        do {
-                            for block in layout.blocks where !block.job.headless {
-                                var points: [CGPoint] = [], last = CGPoint.zero
-                                block.gutter.applyWithBlock { e in
-                                    let p = e.pointee.points
-                                    func add(_ f: (CGFloat) -> CGPoint) { for k in 1...24 { points.append(f(CGFloat(k) / 24)) } }
-                                    let from = last
-                                    switch e.pointee.type {
-                                    case .moveToPoint: last = p[0]
-                                    case .addLineToPoint: let to = p[0]; add { t in CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t) }; last = to
-                                    case .addQuadCurveToPoint: let c = p[0], to = p[1]; add { t in let u = 1 - t; return CGPoint(x: u*u*from.x + 2*u*t*c.x + t*t*to.x, y: u*u*from.y + 2*u*t*c.y + t*t*to.y) }; last = to
-                                    case .addCurveToPoint: let a = p[0], b = p[1], to = p[2]; add { t in let u = 1 - t; return CGPoint(x: u*u*u*from.x + 3*u*u*t*a.x + 3*u*t*t*b.x + t*t*t*to.x, y: u*u*u*from.y + 3*u*u*t*a.y + 3*u*t*t*b.y + t*t*t*to.y) }; last = to
-                                    default: break
-                                    }
-                                }
-                                for rect in solids where rect != block.box && rect != layout.pulsar {
-                                    if points.contains(where: { rect.insetBy(dx: 2, dy: 2).contains($0) }) { return XCTFail("Line through \(rect) at \(width)x\(height), \(agents)+\(own)") }
-                                }
-                            }
-                        }
+                    for (own, nested) in [(0, false), (0, true), (3, true), (9, false)] {
+                        let set = jobs(agents, own: own, nested: nested)
+                        let layout = StackedMapLayout.make(jobs: set, size: CGSize(width: width, height: height))
+                        XCTAssertEqual(layout.geometry.nodes[0].centre.x, width / 2, accuracy: 0.01)
+                        guard check(layout, set, "\(width)x\(height), \(agents)+\(own) nested \(nested)") else { return }
                     }
                 }
             }
         }
     }
+    func testManyJobsStillFitAroundPulsar() {
+        for width in [360.0, 423, 599, 760, 999, 1000, 1512] {
+            for height in [300.0, 478, 900] { for count in 1...20 {
+                let set = jobs(25, own: 2, nested: true, count: count)
+                guard check(.make(jobs: set, size: CGSize(width: width, height: height)), set, "\(width)x\(height), \(count) jobs") else { return }
+            } }
+        }
+    }
+    func testOneComingOrGoingMovesNobodyElse() {
+        // Measured from Pulsar, which the view keeps centred.
+        // A face promoted out of a stack, or put into one, is the one that comes or goes.
+        func moves(_ a: StackedMapLayout, _ b: StackedMapLayout) -> [(String, CGFloat)] {
+            let from = a.geometry.nodes[0].centre, to = b.geometry.nodes[0].centre, old = Dictionary(uniqueKeysWithValues: a.geometry.nodes.map { ($0.id, $0.centre) })
+            return b.items.filter { item in (b.bare || item.style != .small) && a.items.contains { $0.id == item.id && $0.style == item.style } }.map(\.node).compactMap { n in old[n.id].map { (n.id, hypot(n.centre.x - to.x - $0.x + from.x, n.centre.y - to.y - $0.y + from.y)) } }
+        }
+        var worstAgent: CGFloat = 0, worstJob: CGFloat = 0, worstBystander: CGFloat = 0
+        for size in [CGSize(width: 360, height: 300), CGSize(width: 1512, height: 380), CGSize(width: 360, height: 438), CGSize(width: 423, height: 478), CGSize(width: 599, height: 618), CGSize(width: 760, height: 738), CGSize(width: 1512, height: 818)] {
+            for count in [1, 2, 3, 4] { for agents in [1, 4, 7] {
+                let set = jobs(agents, count: count), base = StackedMapLayout.make(jobs: set, size: size)
+                for (j, job) in set.enumerated() {
+                    // An agent arrives. Its own job may stack its last seat; nobody else moves.
+                    var more = set; more[j].agents.append("new")
+                    let grown = StackedMapLayout.make(jobs: more, size: size, seats: base.seats)
+                    XCTAssertTrue(check(grown, more, "grown"))
+                    for (id, d) in moves(base, grown) {
+                        if job.agents.contains(id) { worstAgent = max(worstAgent, d) } else { worstBystander = max(worstBystander, d) }
+                    }
+                    // Each agent leaves in turn.
+                    for gone in job.agents {
+                        var fewer = set; fewer[j].agents.removeAll { $0 == gone }
+                        let left = StackedMapLayout.make(jobs: fewer, size: size, seats: base.seats)
+                        XCTAssertTrue(check(left, fewer, "left"))
+                        for (id, d) in moves(base, left) { if job.agents.contains(id) { worstAgent = max(worstAgent, d) } else { worstBystander = max(worstBystander, d) } }
+                    }
+                    // The job leaves.
+                    var without = set; without.remove(at: j)
+                    let quiet = StackedMapLayout.make(jobs: without, size: size, seats: base.seats)
+                    XCTAssertTrue(check(quiet, without, "quiet"))
+                    for (id, d) in moves(base, quiet) where id.hasPrefix("j") { worstJob = max(worstJob, d) }
+                }
+                // An agent starts one of its own, and Pulsar starts one himself.
+                var deeper = set; if let first = deeper[0].agents.first { deeper[0].nested[first] = ["kid"] }
+                deeper.insert(Job(id: MapGeometry.pulsarID, agents: ["own"], headless: true), at: 0)
+                let deep = StackedMapLayout.make(jobs: deeper, size: size, seats: base.seats)
+                XCTAssertTrue(check(deep, deeper, "deeper"))
+                for (_, d) in moves(base, deep) { worstBystander = max(worstBystander, d) }
+                // A job arrives while its neighbours have cells to spare.
+                let more = set + [Job(id: "new", agents: [])]
+                if more.count <= 4 {
+                    let wider = StackedMapLayout.make(jobs: more, size: size, seats: base.seats)
+                    XCTAssertTrue(check(wider, more, "wider"))
+                    for (id, d) in moves(base, wider) where id.hasPrefix("j") { worstJob = max(worstJob, d) }
+                }
+            } }
+        }
+        // The one step that does re-space the map: a fifth job needs a second row in two columns.
+        for size in [CGSize(width: 423, height: 478), CGSize(width: 760, height: 738)] {
+            let four = jobs(4, count: 4), base = StackedMapLayout.make(jobs: four, size: size), five = four + [Job(id: "new", agents: [])]
+            let next = StackedMapLayout.make(jobs: five, size: size, seats: base.seats)
+            XCTAssertTrue(check(next, five, "fifth"))
+            let step = moves(base, next).filter { $0.0.hasPrefix("j") }.map(\.1).max() ?? 0
+            print("STACKED_STABILITY fifth_job_at_\(Int(size.width)) jobs=\(step)")
+            XCTAssertLessThan(step, 60)
+        }
+        print("STACKED_STABILITY jobs=\(worstJob) bystanders=\(worstBystander) same_job_agents=\(worstAgent)")
+        XCTAssertLessThan(worstJob, 0.01); XCTAssertLessThan(worstBystander, 0.01)
+        XCTAssertLessThan(worstAgent, 0.01)
+    }
+    func testFewAgentsKeepNoStraightRows() {
+        for size in [CGSize(width: 360, height: 438), CGSize(width: 423, height: 478), CGSize(width: 599, height: 618), CGSize(width: 760, height: 738), CGSize(width: 1512, height: 818)] {
+            for agents in [2, 4, 7] {
+                let layout = StackedMapLayout.make(jobs: jobs(agents), size: size)
+                let dots = layout.geometry.nodes.filter { $0.kind == .job }.map(\.centre.y)
+                XCTAssertEqual(Set(dots.map { ($0 * 10).rounded() }).count, dots.count)
+                for job in Set(layout.geometry.nodes.filter { $0.kind == .job }.map(\.id)) {
+                    let faces = layout.items.filter { $0.node.parent == job && $0.style == .agent }.map(\.node.centre.y)
+                    XCTAssertEqual(Set(faces.map { ($0 * 10).rounded() }).count, faces.count, "\(size) \(job) \(faces)")
+                }
+            }
+        }
+    }
     func testLayoutIsCheapAndOnlyRecomputedOnChange() {
-        let cache = StackedMapView.Cache(), set = jobs(25, own: 3)
-        let start = ProcessInfo.processInfo.systemUptime
-        for _ in 0..<1000 { _ = StackedMapLayout.make(jobs: set, size: CGSize(width: 423, height: 486)) }
-        let each = (ProcessInfo.processInfo.systemUptime - start)
-        print("STACKED_LAYOUT ms=\(each)")
-        XCTAssertLessThan(each, 5, "milliseconds per layout, debug build")
+        let cache = StackedMapView.Cache(), set = jobs(25, own: 3, nested: true)
+        for size in [CGSize(width: 423, height: 486), CGSize(width: 1512, height: 818)] {
+            let start = ProcessInfo.processInfo.systemUptime
+            for _ in 0..<1000 { _ = StackedMapLayout.make(jobs: set, size: size) }
+            let each = (ProcessInfo.processInfo.systemUptime - start)
+            print("STACKED_LAYOUT width=\(size.width) ms=\(each)")
+            XCTAssertLessThan(each, 5, "milliseconds per layout, debug build")
+        }
         for _ in 0..<50 { _ = cache.layout(set, CGSize(width: 423, height: 486)) }
         XCTAssertEqual(cache.computations, 1)
         _ = cache.layout(set, CGSize(width: 424, height: 486)); XCTAssertEqual(cache.computations, 2)
     }
-    func testSeatIsTheCentreAndNestedAgentsJoinTheirJob() {
+    func testSeatIsTheCentreAndNestedAgentsStayWithTheirStarter() {
         let now = Date()
         func row(_ id: String, _ parent: String? = nil) -> LiveSession {
             var row = LiveSession(id: id, title: id, startedAt: now, lastActivityAt: now); row.parentId = parent; return row
         }
-        let jobs = StackedMapLayout.jobs([row("seat"), row("seat/agent-1", "seat"), row("job"), row("job/agent-1", "job"), row("job/agent-2", "job/agent-1")]) { $0.id == "seat" }
-        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["seat/agent-1"], headless: true), .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": 1])])
+        let jobs = StackedMapLayout.jobs([row("seat"), row("seat/agent-1", "seat"), row("job"), row("job/agent-1", "job"), row("job/agent-2", "job/agent-1"), row("job/agent-3", "job/agent-2"),
+                                          row("x/agent-1", "x/agent-2"), row("x/agent-2", "x/agent-1")]) { $0.id == "seat" }
+        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["seat/agent-1", "x/agent-1", "x/agent-2"], headless: true),
+                              .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": ["job/agent-2"], "job/agent-2": ["job/agent-3"]])])
+        XCTAssertEqual(jobs.reduce(0) { $0 + $1.total }, 6)
     }
-
-    func testLabelsSitUnderTheirOwnFace() {
-        for width in [423.0, 760, 1512] {
-            for block in StackedMapLayout.make(jobs: jobs(7), size: CGSize(width: width, height: 700)).blocks {
-                for cell in block.cells { XCTAssertEqual(cell.face.midX, cell.frame.midX, accuracy: 0.01); XCTAssertEqual(cell.face.minY, cell.frame.minY, accuracy: 2.01) }
+    func testLabelsSitOnTheirOwnFace() {
+        for width in [360.0, 423, 760, 1512] {
+            for item in StackedMapLayout.make(jobs: jobs(7, nested: true), size: CGSize(width: width, height: 700)).items where !item.words.isEmpty {
+                XCTAssertEqual(item.node.centre.x, item.words.midX, accuracy: 0.01)
+                XCTAssertLessThan(min(abs(item.words.minY - item.node.centre.y), abs(item.words.maxY - item.node.centre.y)) - item.node.radius, 12)
             }
         }
     }
