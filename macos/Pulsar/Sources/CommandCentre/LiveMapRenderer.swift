@@ -19,6 +19,7 @@ struct LiveMapRenderer {
     let speaking: String?
     let amplitude: CGFloat
     var zoom: CGFloat = 3
+    var routedEdges: [LiveMapScene.Edge]? = nil
     enum Layer: Int, CaseIterable { case edges, cards, heads, labels }
     static let drawOrder = Layer.allCases
     func draw(context: inout GraphicsContext, size: CGSize) {
@@ -35,7 +36,7 @@ struct LiveMapRenderer {
         }
         // Explicit painter order: every connector below every card, then ALL heads,
         // then ALL labels. No later session card can cover an earlier agent.
-        for edge in display.edges where edge.visible(in: world, stroke: width(LiveMapScene.satelliteSize)) {
+        for edge in (routedEdges ?? display.edges) where edge.visible(in: world, stroke: width(LiveMapScene.satelliteSize)) {
             context.stroke(edge.path, with: .color(DesignTokens.textSecondary),
                            lineWidth: width(LiveMapScene.satelliteSize))
         }
@@ -117,8 +118,7 @@ struct LiveMapRenderer {
                 let pill = CGRect(x: frame.minX + 16, y: frame.maxY - 32, width: min(frame.width - 32, (state == .waiting ? 132 : 80) * unit), height: 20 * unit)
                 context.fill(Path(roundedRect: pill, cornerRadius: 8), with: .color(state == .waiting ? DesignTokens.warningTint : DesignTokens.fill))
                 status(state, in: pill, context: &context)
-                let duration = row.state == .ended ? max(0, row.lastActivityAt.timeIntervalSince(row.startedAt)) : max(0, now.timeIntervalSince(row.startedAt))
-                let age = state == .stale ? SessionActivityPresentation(activity: state, lastActivityAt: row.lastActivityAt).timeLabel(now: now) : "\(Int(duration / 60))m"
+                let age = RelativeAge.label(since: row.lastActivityAt, now: now)
                 text(age, in: CGRect(x: pill.maxX + 8, y: pill.minY, width: max(1, frame.maxX - pill.maxX - 24), height: 20), font: .system(size: 11), color: DesignTokens.textSecondary, context: &context)
             }
         } else if let label = item.nameFrame {
@@ -141,11 +141,13 @@ struct LiveMapRenderer {
 struct LiveCapsule: View {
     let count: Int
     let agents: Int
+    var label: String { "\(count) sessions · \(agents) agents" }
     var body: some View {
-        Text("\(count) sessions · \(agents) agents").font(.system(size: 10, weight: .bold)).monospacedDigit()
+        Text(label).lineLimit(1).truncationMode(.tail)
+            .fixedSize(horizontal: false, vertical: true).font(.system(size: 10, weight: .bold)).monospacedDigit()
             .foregroundStyle(DesignTokens.success).padding(.horizontal, 8).padding(.vertical, 4)
             .background(DesignTokens.successTint, in: Capsule())
-            .accessibilityLabel("\(count) sessions · \(agents) agents")
+            .help(label).accessibilityLabel(label)
     }
 }
 

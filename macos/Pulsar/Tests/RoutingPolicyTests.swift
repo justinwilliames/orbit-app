@@ -12,6 +12,8 @@ private struct FakeRoutingProviders: RoutingProviderDiscovering {
 }
 
 final class RoutingPolicyTests: XCTestCase {
+    // Bundled-policy expectations must never load an approved policy from the user's home.
+    private let policyHome = FileManager.default.temporaryDirectory.appendingPathComponent("routing-policy-fixture-" + UUID().uuidString)
     private var claude: ProviderHealth { .init(id: .claude, available: true, status: "Connected") }
     private var full: [ProviderHealth] { [claude,
         .init(id: .codex, available: true, status: "Connected", models: ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"]),
@@ -19,7 +21,7 @@ final class RoutingPolicyTests: XCTestCase {
         .init(id: .lmstudio, available: true, status: "Ready", models: ["local-text"])] }
 
     func testEveryKindWithAllProvidersAndClaudeOnly() throws {
-        let policy = try RoutingPolicy.bundled()
+        let policy = try RoutingPolicy.bundled(home: policyHome)
         for kind in RoutingTaskKind.allCases {
             let route = try policy.resolve(kind: kind, providers: full)
             let expected: String
@@ -45,7 +47,7 @@ final class RoutingPolicyTests: XCTestCase {
     }
 
     func testFitBeatsQuotaAndExhaustionFallsBackWithoutLocalOrFable() throws {
-        let policy = try RoutingPolicy.bundled()
+        let policy = try RoutingPolicy.bundled(home: policyHome)
         var health = full
         health[0].remaining = 0.01; health[1].remaining = 1
         XCTAssertEqual(try policy.resolve(kind: .architecture, providers: health).provider, .claude)
@@ -60,7 +62,7 @@ final class RoutingPolicyTests: XCTestCase {
     }
 
     func testUsageBreaksOnlyEqualFitTiesAndUnknownIsUsable() throws {
-        let policy = try RoutingPolicy.bundled()
+        let policy = try RoutingPolicy.bundled(home: policyHome)
         var health = full
         health[0].remaining = 0.2; health[2].remaining = 0.1; health[3].remaining = 0.8
         XCTAssertEqual(try policy.resolve(kind: .summary, providers: health).provider, .lmstudio)
@@ -74,7 +76,7 @@ final class RoutingPolicyTests: XCTestCase {
     }
 
     func testLocalNeverServesOutwardEvenUnderMislabelOrExhaustion() throws {
-        let policy = try RoutingPolicy.bundled()
+        let policy = try RoutingPolicy.bundled(home: policyHome)
         for kind in RoutingTaskKind.allCases {
             XCTAssertEqual(try policy.resolve(kind: kind, providers: full, outward: true).provider, .claude)
         }
@@ -86,7 +88,7 @@ final class RoutingPolicyTests: XCTestCase {
     }
 
     func testFableRequiresExplicitRequestAndFallsBackWhenMeterEmpty() throws {
-        let policy = try RoutingPolicy.bundled()
+        let policy = try RoutingPolicy.bundled(home: policyHome)
         XCTAssertEqual(try policy.resolve(kind: .reasoning, providers: full, explicitModel: "fable").model, "claude-fable-5-1")
         var health = full; health[0].modelRemaining = ["claude-fable-5-1": 0]
         XCTAssertEqual(try policy.resolve(kind: .reasoning, providers: health, explicitModel: "fable").model, "claude-opus-5-5")
@@ -94,7 +96,7 @@ final class RoutingPolicyTests: XCTestCase {
     }
 
     func testSixQuestionTriageAndFreshLargeWindow() throws {
-        let policy = try RoutingPolicy.bundled()
+        let policy = try RoutingPolicy.bundled(home: policyHome)
         XCTAssertFalse(DelegationTriage().delegate)
         for triage in [DelegationTriage(independentUnits: 2), .init(expectedContextFraction: 0.31),
                        .init(needsFreshWindow: true), .init(parallelUnits: 2), .init(requiredReadTokens: 150_001),
@@ -113,7 +115,7 @@ final class RoutingPolicyTests: XCTestCase {
         let discovery = ProviderDiscovery(home: home, path: "", http: FakeRoutingHTTP(), ossModel: nil)
         let health = await discovery.discover(claude: ClaudeCLIStatus(loggedIn: true))
         XCTAssertEqual(health.filter(\.available).map(\.id), [.claude])
-        let policy = try RoutingPolicy.bundled()
+        let policy = try RoutingPolicy.bundled(home: policyHome)
         for kind in RoutingTaskKind.allCases { XCTAssertEqual(try policy.resolve(kind: kind, providers: health).provider, .claude) }
     }
 
@@ -136,7 +138,7 @@ final class RoutingPolicyTests: XCTestCase {
         XCTAssertNil(discovery.codexUsageLeft())
     }
     func testSwiftAndOfflinePolicyAgreeForEveryKind() async throws {
-        let policy = try RoutingPolicy.bundled()
+        let policy = try RoutingPolicy.bundled(home: policyHome)
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let encoder = JSONEncoder()
@@ -159,7 +161,8 @@ final class RoutingPolicyTests: XCTestCase {
         print(json.dumps([m.resolve(c['kind'],c['providers']) for c in json.load(open(sys.argv[2]))]))
         """
         let result = await ClaudeProcessRunner().run(executable: URL(fileURLWithPath: "/usr/bin/python3"),
-            arguments: ["-B", "-c", script, repo.appendingPathComponent("scripts/pulsar-routing.py").path, input.path], cwd: nil, timeout: 10)
+            arguments: ["-B", "-c", script, repo.appendingPathComponent("scripts/pulsar-routing.py").path, input.path], cwd: nil, timeout: 10,
+            environment: ["HOME": policyHome.path, "TMPDIR": FileManager.default.temporaryDirectory.path])
         XCTAssertEqual(result.status, 0, result.output)
         let actual = try JSONDecoder().decode([ModelRoute].self, from: Data(result.output.utf8))
         XCTAssertEqual(actual, expected)
@@ -214,7 +217,7 @@ extension RoutingPolicyTests {
         try Data("malformed".utf8).write(to: cache)
         let malformed = await discovery.codexHealth()
         XCTAssertEqual(malformed.models, [])
-        XCTAssertEqual(try RoutingPolicy.bundled().resolve(kind: .coding, providers: [claude, malformed]).provider, .claude)
+        XCTAssertEqual(try RoutingPolicy.bundled(home: policyHome).resolve(kind: .coding, providers: [claude, malformed]).provider, .claude)
     }
 }
 

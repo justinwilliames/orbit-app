@@ -7,13 +7,327 @@ private final class MapMagnifyEvent: NSEvent {
     override var magnification: CGFloat { 0.5 }
 }
 
+private final class MapDetailEvent: NSEvent {
+    var owner: NSWindow?
+    var kind: NSEvent.EventType = .keyDown
+    var code: UInt16 = 0
+    var point = CGPoint.zero
+    override var window: NSWindow? { owner }
+    override var type: NSEvent.EventType { kind }
+    override var keyCode: UInt16 { code }
+    override var locationInWindow: CGPoint { point }
+    override var charactersIgnoringModifiers: String? { "" }
+    override var modifierFlags: NSEvent.ModifierFlags { [] }
+}
+
 @MainActor
 final class LiveMapTests: XCTestCase {
+    func testRelativeAgesAtEveryUnitBoundaryAndSharedSessionLabels() {
+        let cases: [(Double, String)] = [
+            (-1, "just now"), (0, "just now"), (59.999, "just now"), (60, "1m ago"),
+            (240, "4m ago"), (3599.999, "59m ago"), (3600, "1h ago"),
+            (86400, "24h ago"), (38 * 3600, "38h ago"), (172799.999, "47h ago"),
+            (172800, "2d ago"), (34 * 86400 - 0.001, "33d ago"), (34 * 86400, "34d ago")
+        ]
+        for (seconds, expected) in cases {
+            let date = now.addingTimeInterval(-seconds)
+            XCTAssertEqual(RelativeAge.label(since: date, now: now), expected, "age=\(seconds)")
+            var session = row("age"); session.lastActivityAt = date
+            XCTAssertEqual(session.updatedLabel(now: now), "updated " + expected)
+            XCTAssertEqual(SessionActivityPresentation(activity: .working, lastActivityAt: date).timeLabel(now: now), "updated " + expected)
+            XCTAssertEqual(SessionActivityPresentation(activity: .stale, lastActivityAt: date).timeLabel(now: now), "last seen " + expected)
+        }
+        for minutes in [1379.0, 2303, 2561, 48800] {
+            let date = now.addingTimeInterval(-minutes * 60)
+            XCTAssertFalse(RelativeAge.label(since: date, now: now).contains("\(Int(minutes))m"))
+        }
+        XCTAssertEqual(SessionActivityPresentation(activity: .stale, lastActivityAt: nil).timeLabel(now: now), "last seen time unknown")
+        var ask = CompactMapFixture.ask(now: now)
+        for (seconds, expected) in cases where seconds.rounded() == seconds {
+            ask.since = ISO8601DateFormatter().string(from: now.addingTimeInterval(-seconds))
+            XCTAssertEqual(ask.age(now: now), expected)
+        }
+    }
+
+    func testDetailLayoutStaysInsideItsModuleAtEdgesAndWithBanner() {
+        for size in [CGSize(width: 680, height: 360), CGSize(width: 1440, height: 900), CGSize(width: 530, height: 280)] {
+            for inset: CGFloat in [48, 104] {
+                for point in [CGPoint.zero, CGPoint(x: size.width, y: size.height), CGPoint(x: -1000, y: 2000)] {
+                    let frame = LiveMapDetailLayout.frame(anchor: CGRect(origin: point, size: CGSize(width: 40, height: 40)), container: size, topInset: inset)
+                    XCTAssertTrue(CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8).contains(frame), "\(frame) in \(size)")
+                    XCTAssertGreaterThanOrEqual(frame.minY, inset)
+                }
+            }
+        }
+    }
+
+    func testCompactListUsesActiveMembershipAndOpensSessionWithoutDetails() async throws {
+        guard UISnapshotMode.enabled else { throw XCTSkip("Use isolated UI snapshot mode") }
+        _ = NSApplication.shared
+        let now = Date(), snapshot = CompactMapFixture.snapshot(now: now)
+        LiveSessionStore.shared.installUISnapshot(snapshot)
+        let attention = InboxSnapshot(asks: [CompactMapFixture.ask(now: now)])
+        AnswerInbox.shared.installUISnapshot(attention)
+        defer { LiveSessionStore.shared.installUISnapshot(.init()); AnswerInbox.shared.installUISnapshot(.init()) }
+        let members = LiveMapGraph.rows(flow: .init(), live: snapshot, missions: .init(), at: now)
+        XCTAssertEqual(members.filter { $0.parentId == nil }.count, 31)
+        XCTAssertEqual(members.filter { $0.parentId != nil }.count, 2)
+        var opened: [String] = []
+        let node = AgentNode(id: "sample-00", title: "Sample task 00", depth: 0, role: .orchestrator, region: nil,
+            state: .running, detail: "Testing", openPRs: 0, lastActivityAt: now.timeIntervalSince1970 * 1000, children: [])
+        let metadata = AgentMapSnapshot(sections: [.init(id: "samples", name: "Samples", roots: [node])])
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 530, height: 320), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView.frameSized(rootView: LiveMapView(flow: .init(), metadata: metadata, visible: true, open: { opened.append($0.id) }))
+        window.simulatedOcclusion = .visible
+        window.contentView = host; window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        try await settleMap(window)
+        let text = UISnapshotHarness.visibleText(in: window)
+        XCTAssertTrue(text.contains("sample task 00"), text)
+        XCTAssertTrue(text.contains("31 sessions · 2 agents"), text)
+        XCTAssertFalse(text.contains("waiting on you"), text)
+        XCTAssertFalse(text.contains("stale sample"), text)
+        XCTAssertFalse(text.contains("agent details"), text)
+        XCTAssertTrue(mapDescendants(host).compactMap { $0 as? ModuleDetailDismissal.Probe }.isEmpty)
+        let button = try XCTUnwrap(mapAX(host).first { ($0.accessibilityLabel?() ?? "").contains("Sample task 00") && $0.accessibilityRole?() == .button })
+        XCTAssertTrue(button.accessibilityPerformPress?() == true)
+        try await settleMap(window)
+        XCTAssertEqual(opened, ["sample-00"])
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"))
+        XCTAssertEqual(AnswerInbox.shared.snapshot.needsYou.count, 1, "Waiting work remains in Needs you")
+        let scroll = try XCTUnwrap(mapDescendants(host).compactMap { $0 as? NSScrollView }.first)
+        scroll.documentView?.scroll(.init(x: 0, y: 10000))
+        try await settleMap(window)
+        let bottom = UISnapshotHarness.visibleText(in: window)
+        XCTAssertFalse(bottom.contains("stale sample"), bottom)
+        XCTAssertFalse(bottom.contains("waiting on you"), bottom)
+        // Actual wall-clock expiry without another published reader snapshot.
+        var expiring = snapshot.sessions[0]; expiring.lastActivityAt = Date().addingTimeInterval(-89.8)
+        LiveSessionStore.shared.installUISnapshot(.init(sessions: [expiring]))
+        try await SafeSleep.sleep(.milliseconds(450))
+        try await settleMap(window)
+        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("no active sessions"))
+    }
+
+    func testGraphDetailsDismissAndNeverSurviveCompactOrListMode() async throws {
+        guard UISnapshotMode.enabled else { throw XCTSkip("Use isolated UI snapshot mode") }
+        _ = NSApplication.shared
+        var sample = row("sample"); sample.lastActivityAt = Date()
+        sample.status = String(repeating: "Sample status with enough detail to require internal scrolling. ", count: 40)
+        LiveSessionStore.shared.installUISnapshot(.init(sessions: [sample]))
+        AnswerInbox.shared.installUISnapshot(.init())
+        defer { LiveSessionStore.shared.installUISnapshot(.init()) }
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView.frameSized(rootView: LiveMapView(flow: .init(), metadata: .init(), visible: true, open: { _ in }))
+        window.simulatedOcclusion = .visible
+        window.contentView = host; window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        try await settleMap(window)
+        func event(_ code: UInt16) throws -> NSEvent {
+            let event = MapDetailEvent(); event.owner = window; event.code = code
+            return event
+        }
+        func show() async throws -> ModuleDetailDismissal.Probe {
+            let input = try XCTUnwrap(mapDescendants(host).compactMap { $0 as? LiveMapInput.InputView }.first)
+            XCTAssertTrue(input.input?.key(try event(48)) == true)
+            XCTAssertTrue(input.input?.key(try event(36)) == true)
+            try await settleMap(window)
+            let probe = try XCTUnwrap(mapDescendants(host).compactMap { $0 as? ModuleDetailDismissal.Probe }.first,
+                "Expected a mounted inline detail dismissal probe")
+            XCTAssertTrue(host.bounds.contains(probe.convert(probe.bounds, to: host)))
+            XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("close agent details"))
+            return probe
+        }
+        let first = try await show()
+        XCTAssertNil(first.handle(try event(53)), "Esc also works when focus is inside detail controls")
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"))
+        let second = try await show()
+        let inside = second.convert(CGPoint(x: second.bounds.midX, y: second.bounds.midY), to: nil)
+        func click(_ location: CGPoint) throws -> NSEvent {
+            let event = MapDetailEvent(); event.owner = window; event.kind = .leftMouseDown; event.point = location
+            return event
+        }
+        XCTAssertNotNil(second.handle(try click(inside)))
+        try await settleMap(window)
+        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("agent details"))
+        XCTAssertNotNil(second.handle(try click(CGPoint(x: 2, y: 2))), "Outside click must reach its destination")
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"))
+        _ = try await show()
+        let close = try XCTUnwrap(mapAX(host).first { $0.accessibilityLabel?() == "Close agent details" })
+        XCTAssertTrue(close.accessibilityPerformPress?() == true)
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"))
+        _ = try await show()
+        window.setContentSize(CGSize(width: 530, height: 320))
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"))
+        window.setContentSize(CGSize(width: 900, height: 500))
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"), "No surprise detail after re-expanding")
+        _ = try await show()
+        let list = try XCTUnwrap(mapAX(host).first { $0.accessibilityLabel?() == "List" })
+        XCTAssertTrue(list.accessibilityPerformPress?() == true)
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"))
+        let hide = try XCTUnwrap(mapAX(host).first { $0.accessibilityLabel?() == "Hide list" })
+        XCTAssertTrue(hide.accessibilityPerformPress?() == true)
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"), "Closing the list must not resurrect details")
+        _ = try await show()
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"))
+        _ = try await show()
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        try await settleMap(window)
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("agent details"), "Clicking outside the app dismisses details too")
+    }
+
+    func testCountChipFitsNarrowColumnAndExposesFullTextOnHover() async throws {
+        _ = NSApplication.shared
+        for width: CGFloat in [100, 260, 530] {
+            let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 32), styleMask: [.borderless], backing: .buffered, defer: false)
+            let host = NSHostingView.frameSized(rootView: LiveCapsule(count: 31, agents: 50))
+            window.simulatedOcclusion = .visible
+            window.contentView = host; window.orderFront(nil)
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
+            try await settleMap(window)
+            let chip = try XCTUnwrap(mapAX(host).first { $0.accessibilityHelp?() == "31 sessions · 50 agents" }, "width=\(width) text=" + UISnapshotHarness.visibleText(in: window) + " Labels: " + mapAX(host).map { $0.accessibilityLabel?() ?? "nil" }.joined(separator: ","))
+            XCTAssertEqual(chip.accessibilityHelp?(), "31 sessions · 50 agents")
+            let frame = try XCTUnwrap(chip.accessibilityFrame?())
+            XCTAssertTrue(window.frame.contains(frame), "Chip must not wrap or clip vertically: \(frame)")
+        }
+    }
+
+    private func mapDescendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(mapDescendants) }
+    private func settleMap(_ window: OffscreenTestWindow) async throws {
+        try await SafeSleep.sleep(.milliseconds(120))
+        window.contentView?.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+    }
+    private func mapAX(_ root: AnyObject) -> [AnyObject] {
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        func walk(_ object: AnyObject, _ depth: Int) -> [AnyObject] {
+            guard depth < 40 else { return [] }
+            return [object] + (object.accessibilityChildren?() ?? []).flatMap { walk($0 as AnyObject, depth + 1) }
+        }
+        return walk(root, 0)
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private func row(_ id: String, parent: String? = nil, mission: String? = nil, title: String? = nil) -> LiveSession {
         LiveSession(id: id, parentId: parent, mission: mission, title: title ?? "Session \(id)", state: .tool,
             status: "Reviewing the changes", startedAt: now.addingTimeInterval(-300), lastActivityAt: now, isRunning: true, live: true)
     }
+    private func fixtureLive(_ flow: RoutingFlowSnapshot) -> LiveSessionsSnapshot {
+        .init(sessions: flow.sources.values.map { source in
+            LiveSession(id: source.id, parentId: source.parentID, title: source.label, state: .tool,
+                startedAt: Date(), lastActivityAt: Date(), isRunning: true, live: true)
+        })
+    }
+    func testWorkingMembershipUsesProcessAndInjectedClock() {
+        var idle = row("idle"); idle.state = .idle
+        var waiting = row("waiting"); waiting.state = .waiting_on_user
+        var ended = row("ended"); ended.state = .ended
+        var dead = row("dead"); dead.isRunning = false
+        var old = row("old"); old.lastActivityAt = now.addingTimeInterval(-90)
+        var child = row("child", parent: "working"); child.isRunning = false
+        var orphan = row("orphan", parent: "missing"); orphan.isRunning = false
+        var retired = row("retired"); retired.isRetired = true
+        let snapshot = LiveSessionsSnapshot(sessions: [row("working"), child, idle, waiting, ended, dead, old, orphan, retired])
+        func ids(_ at: Date) -> Set<String> {
+            Set(LiveMapGraph.rows(flow: .init(), live: snapshot, missions: .init(), at: at).map(\.id))
+        }
+        XCTAssertEqual(ids(now), ["working", "child"])
+        XCTAssertEqual(ids(now.addingTimeInterval(89.999)), ["working", "child"])
+        XCTAssertTrue(ids(now.addingTimeInterval(90)).isEmpty)
+        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: snapshot, missions: .init(), waiting: ["working"], at: now).isEmpty)
+        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: .init(sessions: snapshot.sessions, readerError: "stale"), missions: .init(), at: now).isEmpty)
+    }
+
+    func testStartsWithinOneReaderRefreshAndExpiresWithInjectedClock() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let process = try XCTUnwrap(SessionProcess.parse(pid: 4242, arguments: ["claude", "--resume", "clock-fixture"]))
+        let engine = LiveSessions(home: root, processProvider: { [process] })
+        await engine.refreshAndWait(now: now)
+        let idle = await engine.snapshot()
+        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: idle, missions: .init(), at: now).isEmpty)
+        await engine.hook("PreToolUse", body: ["session_id": "clock-fixture", "tool_name": "Read"], now: now)
+        let working = await engine.snapshot()
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: working, missions: .init(), at: now).count, 1)
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: working, missions: .init(), at: now.addingTimeInterval(89.999)).count, 1)
+        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: working, missions: .init(), at: now.addingTimeInterval(90)).isEmpty)
+        await engine.hook("Stop", body: ["session_id": "clock-fixture"], now: now.addingTimeInterval(1))
+        let stopped = await engine.snapshot()
+        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: stopped, missions: .init(), at: now.addingTimeInterval(1)).isEmpty)
+        await engine.stop()
+    }
+
+    func testRoutingBudgetAndObstacleCapFallBackToStraightLines() {
+        let source = CGRect(x: 0, y: 0, width: 20, height: 20), target = source.offsetBy(dx: 500, dy: 0)
+        let fallback = LiveMapScene.straight(from: source, to: target, clearance: 3)
+        XCTAssertEqual(LiveMapScene.route(from: source, to: target, avoiding: [], clearance: 3, deadline: 0, clock: { 1 }), fallback)
+        let dense = (0..<100).map { source.offsetBy(dx: CGFloat($0 + 1) * 4, dy: 0) }
+        XCTAssertEqual(LiveMapScene.route(from: source, to: target, avoiding: dense, clearance: 3, deadline: 10, clock: { 1 }), fallback)
+        var tick = 0.0
+        let expired = LiveMapScene.route(from: source, to: target, avoiding: dense, clearance: 3, deadline: 1.004, clock: { tick += 0.0001; return 1 + tick })
+        XCTAssertEqual(expired, fallback)
+        XCTAssertLessThan(tick, 0.004)
+    }
+
+    func testRouteCacheAndBodyNeverInvokeRouterOnMainThread() async throws {
+        guard UISnapshotMode.enabled else { throw XCTSkip("Use isolated UI snapshot mode") }
+        let calls = MapRoutingCounter()
+        let cache = LiveMapRouteCache { layout in
+            calls.record()
+            return layout.links.map { LiveMapScene.Edge(child: $0.child, points: LiveMapScene.straight(from: $0.source.rect, to: $0.target.rect, clearance: layout.clearance)) }
+        }
+        let scene = LiveMapScene(rows: [row("sample")])
+        let layout = LiveMapRouteLayout(display: scene.presentation(scale: 1, zoom: 1), scale: 1, zoom: 1, size: CGSize(width: 1440, height: 900))
+        _ = await cache.routes(for: layout)
+        _ = await cache.routes(for: layout)
+        XCTAssertEqual(calls.count, 1, "Unchanged layouts must hit the cache")
+        _ = NSApplication.shared
+        var working = row("visible"); working.title = "Visible sample"; working.lastActivityAt = Date()
+        var idle = working; idle.id = "idle"; idle.title = "Hidden idle sample"; idle.state = .idle
+        var waiting = working; waiting.id = "waiting"; waiting.title = "Hidden waiting sample"; waiting.state = .waiting_on_user
+        LiveSessionStore.shared.installUISnapshot(.init(sessions: [working, idle, waiting]))
+        AnswerInbox.shared.installUISnapshot(.init())
+        defer { LiveSessionStore.shared.installUISnapshot(.init()) }
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView.frameSized(rootView: LiveMapView(flow: .init(), metadata: .init(), visible: true, open: { _ in }, routeCache: cache))
+        window.contentView = host; window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        try await SafeSleep.sleep(.milliseconds(300))
+        host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+        let prepared = calls.count
+        for _ in 0..<20 {
+            // Re-evaluate the actual body and Canvas; no routing task key changes.
+            host.rootView = LiveMapView(flow: .init(), metadata: .init(), visible: true, open: { _ in }, routeCache: cache)
+            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+        }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let input = try XCTUnwrap(descendants(host).compactMap { $0 as? LiveMapInput.InputView }.first)
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        XCTAssertTrue(input.input?.key(enter) == true, "Exercise the inline detail's presentation lookup too")
+        host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+        try await SafeSleep.sleep(.milliseconds(100))
+        XCTAssertEqual(calls.count, prepared)
+        XCTAssertFalse(calls.ranOnMain)
+        let text = UISnapshotHarness.visibleText(in: window)
+        XCTAssertTrue(text.contains("visible sample"), text)
+        XCTAssertFalse(text.contains("hidden idle sample"), text)
+        XCTAssertFalse(text.contains("hidden waiting sample"), text)
+        XCTAssertFalse(text.contains("today"), text)
+        XCTAssertFalse(text.contains("replay"), text)
+    }
+
     func testListViewportFillsSpaceAndExplainsOverflow() async throws {
         _ = NSApplication.shared
         for height: CGFloat in [280, 500] {
@@ -121,11 +435,11 @@ final class LiveMapTests: XCTestCase {
         XCTAssertTrue(middle.counts.isEmpty)
     }
 
-    func testEveryEdgeSegmentAvoidsEveryHeadAndCardAtThreeZoomLevels() async throws {
+    func testGeometryHasStraightPlaceholdersAndReadableNodesAtThreeZoomLevels() async throws {
         for fixture in ["1", "3", "8x3", "3x5"] {
             let metadata = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_CC_FIXTURE": fixture]))
             let flow = await CommandCentreFixture.flow(metadata, environment: [:])
-            let scene = LiveMapScene(rows: LiveMapGraph.rows(flow: flow, live: .init(), missions: .init()))
+            let scene = LiveMapScene(rows: LiveMapGraph.rows(flow: flow, live: fixtureLive(flow), missions: .init()))
             for size in [CGSize(width: 1280, height: 800), CGSize(width: 680, height: 480)] {
                 let fit = LiveMapTransform.fit(scene.bounds, in: CGRect(origin: .zero, size: size))
                 for zoom in [CGFloat(0.5), 1.5, 3] {
@@ -139,13 +453,7 @@ final class LiveMapTests: XCTestCase {
                             if case .line = element { renderedSegments += 1 }
                         }
                         XCTAssertEqual(renderedSegments, edge.points.count - 1, "The actual Path must draw every routed segment")
-                        for (a, b) in zip(edge.points, edge.points.dropFirst()) {
-                            for item in display.nodes {
-                                let outline = LiveMapScene.keyline(size: item.face.width, scale: fit.scale * zoom) / 2
-                                let bounds = item.bounds.insetBy(dx: -outline, dy: -outline)
-                                XCTAssertFalse(LiveMapScene.segment(a, b, intersects: bounds), "\(fixture) zoom=\(zoom) edge=\(edge.child) crosses \(item.node.id)")
-                            }
-                        }
+                        XCTAssertEqual(edge.points.count, 2, "Presentation provides straight placeholders only")
                     }
                     let labels = display.nodes.compactMap(\.nameFrame)
                     for (index, label) in labels.enumerated() {
@@ -186,25 +494,25 @@ final class LiveMapTests: XCTestCase {
         XCTAssertFalse(source.contains(points.first!)); XCTAssertFalse(target.contains(points.last!))
     }
 
-    func testReaderAndLiveUnionIncludesUnlinkedWorkAndExcludesSeats() {
+    func testLiveProcessEvidenceExcludesMetadataOnlyRowsSeatsAndStaleSnapshots() {
         let flow = RoutingFlowSnapshot(team: SessionSource(id: "seat", title: "Seat"), sources: [
-            "unlinked": SessionSource(id: "unlinked", title: "Unlinked", lastActivityAt: now),
+            "unlinked": SessionSource(id: "unlinked", title: "Unlinked", isRunning: true, lastActivityAt: now),
             "seat": SessionSource(id: "seat", title: "Seat", isRunning: true),
             "scheduled": SessionSource(id: "scheduled", title: "Scheduled", isRunning: true, isScheduled: true)])
         let rows = LiveMapGraph.rows(flow: flow, live: LiveSessionsSnapshot(sessions: [row("hook"), row("seat")]), missions: MissionBoard(), at: now)
-        XCTAssertEqual(Set(rows.map(\.id)), ["unlinked", "hook"])
+        XCTAssertEqual(Set(rows.map(\.id)), ["hook"])
         XCTAssertTrue(LiveMapGraph.rows(flow: flow, live: .init(), missions: .init(), at: now.addingTimeInterval(600)).isEmpty)
         var retained = row("unlinked"); retained.isRunning = false; retained.lastActivityAt = now.addingTimeInterval(-14 * 60)
         let failed = LiveSessionsSnapshot(sessions: [retained], readerError: "Reader unavailable")
         let lastKnown = LiveMapGraph.rows(flow: flow, live: failed, missions: .init(), at: now)
-        XCTAssertEqual(lastKnown.first { $0.id == retained.id }?.lastActivityAt, retained.lastActivityAt, "Stale metadata must override the reader's active-set fallback")
+        XCTAssertTrue(lastKnown.isEmpty)
         XCTAssertEqual(SessionActivityPresentation(activity: .stale, lastActivityAt: retained.lastActivityAt).timeLabel(now: now), "last seen 14m ago")
     }
     func testFixturesHaveOneCentreNoCapsAndNoOverlaps() async throws {
         for fixture in ["1", "3", "8x3"] {
             let metadata = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_CC_FIXTURE": fixture]))
             let flow = await CommandCentreFixture.flow(metadata, environment: [:])
-            let rows = LiveMapGraph.rows(flow: flow, live: .init(), missions: .init())
+            let rows = LiveMapGraph.rows(flow: flow, live: fixtureLive(flow), missions: .init())
             let scene = LiveMapScene(rows: rows)
             XCTAssertEqual(scene.nodes.count, metadata.requestNodes.count + 1)
             XCTAssertEqual(scene.nodes.filter { $0.category == "pulsar" }.count, 1)
@@ -280,10 +588,10 @@ final class LiveMapTests: XCTestCase {
         for fixture in ["1", "3", "8x3", "3x5"] {
             let metadata = try XCTUnwrap(CommandCentreFixture.snapshot(environment: ["PULSAR_CC_FIXTURE": fixture]))
             let flow = await CommandCentreFixture.flow(metadata, environment: [:])
-            let scene = LiveMapScene(rows: LiveMapGraph.rows(flow: flow, live: .init(), missions: .init()))
+            let scene = LiveMapScene(rows: LiveMapGraph.rows(flow: flow, live: fixtureLive(flow), missions: .init()))
             let size = CGSize(width: 1280, height: 800)
-            let available = LiveMapView.fitViewport(size, today: false)
-            let clip = LiveMapView.graphViewport(size, today: false)
+            let available = LiveMapView.fitViewport(size)
+            let clip = LiveMapView.graphViewport(size)
             let model = LiveMapViewport()
             model.fit(scene: scene, viewport: available, animated: false)
             let display = scene.presentation(scale: model.transform.scale, zoom: model.zoom)
@@ -309,15 +617,15 @@ final class LiveMapTests: XCTestCase {
     func testMapActivityClockExpiresAndStaticMapsNeverPollFrames() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let working = LiveSession(id: "working", title: "Working", state: .tool, startedAt: now, lastActivityAt: now.addingTimeInterval(-89))
-        let deadline = LiveMapActivity.deadline(rows: [working], waiting: [], stale: false, speaking: false, replay: false, now: now)
+        let deadline = LiveMapActivity.deadline(rows: [working], waiting: [], stale: false, speaking: false, now: now)
         XCTAssertEqual(deadline, now.addingTimeInterval(1))
         let frames = Array(VisibilityTimelineSchedule(active: true, interval: 1.0 / 12, until: deadline).entries(from: now, mode: .normal))
         XCTAssertLessThanOrEqual(frames.count, 14)
         XCTAssertEqual(frames.last, deadline)
-        for (rows, waiting, stale, replay) in [([LiveSession](), Set<String>(), false, false), ([working], ["working"], false, false), ([working], [], true, false), ([working], [], false, true)] {
-            XCTAssertEqual(LiveMapActivity.deadline(rows: rows, waiting: waiting, stale: stale, speaking: false, replay: replay, now: now), now)
+        for (rows, waiting, stale) in [([LiveSession](), Set<String>(), false), ([working], ["working"], false), ([working], [], true)] {
+            XCTAssertEqual(LiveMapActivity.deadline(rows: rows, waiting: waiting, stale: stale, speaking: false, now: now), now)
         }
-        XCTAssertEqual(LiveMapActivity.deadline(rows: [working], waiting: [], stale: false, speaking: false, replay: false, now: deadline), deadline)
+        XCTAssertEqual(LiveMapActivity.deadline(rows: [working], waiting: [], stale: false, speaking: false, now: deadline), deadline)
     }
 
     func testPanZoomCursorAnchorLimitsAndAutoFit() {
@@ -383,33 +691,12 @@ final class LiveMapTests: XCTestCase {
         model.stop()
     }
 
-    func testHistoryIncrementalJSONLReplayAndSummary() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let index = LiveMapHistory(root: root)
-        var a = row("a")
-        await index.record(.init(sessions: [a]), now: now)
-        await index.record(.init(sessions: [a]), now: now)
-        let firstRead = await index.read(now: now)
-        XCTAssertEqual(firstRead.count, 1)
-        a.status = "Waiting for your review"; a.state = .waiting_on_user; a.lastActivityAt = now.addingTimeInterval(10)
-        await index.record(.init(sessions: [a, row("b", parent: "a")]), now: now.addingTimeInterval(10))
-        let events = await index.read(now: now.addingTimeInterval(10))
-        XCTAssertEqual(LiveMapHistory.rows(events, at: now).first { $0.id == "a" }?.status, "Reviewing the changes")
-        XCTAssertEqual(LiveMapHistory.rows(events, at: now.addingTimeInterval(10)).first { $0.id == "a" }?.state, .waiting_on_user)
-        let reopened = LiveMapHistory(root: root)
-        let disk = await reopened.read(now: now.addingTimeInterval(10))
-        XCTAssertEqual(events, disk)
-        let summary = LiveMapHistory.summary(events, now: now.addingTimeInterval(10))
-        XCTAssertEqual(summary.sessions, 1); XCTAssertEqual(summary.agents, 1); XCTAssertEqual(summary.peak, 2)
-        let nextDay = await reopened.read(now: now.addingTimeInterval(86400))
-        XCTAssertTrue(nextDay.isEmpty)
-    }
     func testFakeJSONLUpdatesTheSelectedAgentWithoutChangingLayout() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let engine = LiveSessions(home: root, processProvider: { [] })
         let id = UUID().uuidString
+        let process = try XCTUnwrap(SessionProcess.parse(pid: 4242, arguments: ["claude", "--resume", id]))
+        let engine = LiveSessions(home: root, processProvider: { [process] })
         let url = root.appendingPathComponent(".claude/projects/fixture/\(id).jsonl")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         func append(_ raw: [String: Any]) throws {
@@ -444,13 +731,6 @@ final class LiveMapTests: XCTestCase {
             XCTAssertNotEqual(category, "pulsar")
         }
     }
-    func testTodayPeakDoesNotCountIdleGapsAsConcurrentWork() {
-        var a = row("a"), b = row("b")
-        a.lastActivityAt = now.addingTimeInterval(-3600)
-        b.lastActivityAt = now
-        let events = [LiveMapHistory.Event(at: a.lastActivityAt, row: a), LiveMapHistory.Event(at: now, row: b)]
-        XCTAssertEqual(LiveMapHistory.summary(events, now: now).peak, 1)
-    }
     func testStateThresholdsAndWordBoundaryStatus() {
         var a = row("a"); a.isRunning = false
         XCTAssertEqual(a.activity(now: now.addingTimeInterval(89)), .working)
@@ -470,25 +750,13 @@ final class LiveMapTests: XCTestCase {
             for glyph in ["terminal", "chevron.left.forwardslash.chevron.right", "openai", "codex-logo"] { XCTAssertFalse(source.lowercased().contains(glyph), file) }
             XCTAssertTrue(source.contains("castCategory") || source.contains("node.category"))
         }
+        XCTAssertFalse(view.contains("LiveMapScene.route("))
+        XCTAssertFalse(renderer.contains("LiveMapScene.route("))
+        let sceneSource = try String(contentsOf: sources.appendingPathComponent("CommandCentre/LiveMapScene.swift"), encoding: .utf8)
+        let presentationCode = sceneSource.components(separatedBy: "func presentation(")[1].components(separatedBy: "func visibleBounds(")[0]
+        XCTAssertFalse(presentationCode.contains("Self.route("))
         XCTAssertTrue(renderer.contains("scene.presentation(scale:"))
         XCTAssertTrue(view.contains("@State private var selected: String?"))
-    }
-    func testTodayIndexOpensWithinOneSecondAndReplayUsesBinarySearch() async {
-        let index = LiveMapHistory()
-        for step in 0..<20 {
-            let stamp = now.addingTimeInterval(Double(step))
-            let rows = (0..<200).map { value -> LiveSession in
-                var current = row("s-\(value)"); current.lastActivityAt = stamp; current.status = "Reading section \(step)"; return current
-            }
-            await index.record(.init(sessions: rows), now: stamp)
-        }
-        let began = Date(), events = await index.read(now: now.addingTimeInterval(20))
-        let timeline = LiveMapTimeline(events: events, now: now.addingTimeInterval(20))
-        XCTAssertEqual(timeline.rows(at: now.addingTimeInterval(10)).count, 200)
-        XCTAssertEqual(timeline.rows(at: now.addingTimeInterval(10)).first?.status, "Reading section 10")
-        let elapsed = Date().timeIntervalSince(began)
-        print("LIVE_MAP_TODAY_OPEN events=4000 sessions=200 ms=\(elapsed * 1000)")
-        XCTAssertLessThan(elapsed, 1)
     }
     func testNoControlBypassesTheSharedHoverStyle() throws {
         let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
@@ -529,5 +797,45 @@ final class LiveMapTests: XCTestCase {
         print("LIVE_MAP_FRAME_CPU nodes=200 frames=120 layout_ms=\(layoutMs) p95_ms=\(p95) max_ms=\(times.last!) budget_ms=16.67 (layout/culling/hit-test; rendered fixture measured separately by snapshot harness)")
         XCTAssertLessThan(p95, 16.67)
         XCTAssertEqual(scene.nodes.count, 201)
+    }
+}
+
+private final class MapRoutingCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var total = 0
+    private var main = false
+    func record() { lock.lock(); defer { lock.unlock() }; total += 1; main = main || Thread.isMainThread }
+    var count: Int { lock.lock(); defer { lock.unlock() }; return total }
+    var ranOnMain: Bool { lock.lock(); defer { lock.unlock() }; return main }
+}
+
+/// Public fixture shared by compact UI assertions and offscreen screenshot proof.
+enum CompactMapFixture {
+    static func snapshot(now: Date) -> LiveSessionsSnapshot {
+        var rows = (0..<31).map { index in
+            LiveSession(id: String(format: "sample-%02d", index), title: String(format: "Sample task %02d", index),
+                state: .tool, status: "Checking the sample changes", startedAt: now.addingTimeInterval(-240),
+                lastActivityAt: now.addingTimeInterval(-10), isRunning: true, live: true)
+        }
+        for index in 0..<2 {
+            var child = rows[index]; child.id += "/agent-sample"; child.parentId = rows[index].id
+            child.droneCategory = index == 0 ? "nova" : "sentinel"; child.isRunning = false
+            rows.append(child)
+        }
+        for minutes in [48800, 2561, 2303, 1379] {
+            var stale = rows[0]; stale.id = "stale-\(minutes)"; stale.title = "Stale sample \(minutes)"
+            stale.state = .waiting_on_user; stale.lastActivityAt = now.addingTimeInterval(-Double(minutes) * 60)
+            rows.append(stale)
+        }
+        var staleWork = rows[0]; staleWork.id = "stale-work"; staleWork.title = "Stale sample work"
+        staleWork.lastActivityAt = now.addingTimeInterval(-90); rows.append(staleWork)
+        var idle = rows[0]; idle.id = "idle"; idle.title = "Idle sample"; idle.state = .idle; rows.append(idle)
+        return .init(sessions: rows)
+    }
+    static func ask(now: Date) -> InboxAsk {
+        InboxAsk(id: "sample-wait", version: 1, mission: "Sample review", question: "Review the sample?", kind: .decision,
+            options: ["Continue", "Revise"], target: .init(session_local_id: "stale-48800"), waiting_on: "user",
+            since: ISO8601DateFormatter().string(from: now.addingTimeInterval(-48800 * 60)), state: .open,
+            updatedAt: ISO8601DateFormatter().string(from: now))
     }
 }

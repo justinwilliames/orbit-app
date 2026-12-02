@@ -8,7 +8,6 @@ struct LiveMapView: View {
     let visible: Bool
     var open: (AgentNode) -> Void
     var viewModel: DashboardViewModel? = nil
-    var historyIndex = LiveMapHistory()
     @WindowObservedObject private var live = LiveSessionStore.shared
     @WindowObservedObject private var inbox = AnswerInbox.shared
     @StateObject private var viewport = LiveMapViewport()
@@ -16,23 +15,43 @@ struct LiveMapView: View {
     @State private var scene = LiveMapScene(rows: [])
     @State private var selected: String?
     @State private var bannerHeight: CGFloat = 0
-    @State private var detailSize = CGSize(width: 296, height: 220)
     @State private var focused: String?
     @State private var inputFocused = false
     @State private var showsList = false
     @State private var searching = false
     @State private var query = ""
-    @State private var today = false
-    @State private var timeline = LiveMapTimeline(events: [])
-    @State private var historyEvents: [LiveMapHistory.Event] = []
-    @State private var cursor = Date().timeIntervalSince1970
-    @State private var playing = false
-    @State private var speed = 60.0
+    @StateObject private var routes: LiveMapRoutes
+    @State private var rows: [LiveSession] = []
+    @State private var rowsByID: [String: LiveSession] = [:]
+    @State private var membershipSignature: [String] = []
     @FocusState private var searchFocus: Bool
-    private var rows: [LiveSession] {
-        let current = today ? LiveSessionsSnapshot(sessions: timeline.rows(at: Date(timeIntervalSince1970: cursor))) : live.snapshot
-        return LiveMapGraph.rows(flow: today ? RoutingFlowSnapshot() : flow, live: current, missions: missions, today: today,
-                                 at: today ? Date(timeIntervalSince1970: cursor) : Date())
+    init(flow: RoutingFlowSnapshot, metadata: AgentMapSnapshot, missions: MissionBoard = MissionBoard(),
+         visible: Bool, open: @escaping (AgentNode) -> Void, viewModel: DashboardViewModel? = nil,
+         routeCache: LiveMapRouteCache = LiveMapRouteCache()) {
+        self.flow = flow; self.metadata = metadata; self.missions = missions
+        self.visible = visible; self.open = open; self.viewModel = viewModel
+        _routes = StateObject(wrappedValue: LiveMapRoutes(cache: routeCache))
+    }
+    private struct Membership: Equatable {
+        let flow: RoutingFlowSnapshot
+        let live: LiveSessionsSnapshot
+        let missions: MissionBoard
+        let inbox: InboxSnapshot
+        let visible: Bool
+    }
+    private func refreshRows() {
+        // Resolve attention once per input change, rather than once per session/frame.
+        let needs = inbox.snapshot.needsYou
+        let locals = Set(needs.compactMap { $0.target.session_local_id })
+        let cli = Set(needs.compactMap { $0.target.cli_session_id })
+        let waiting = Set(live.snapshot.sessions.filter { locals.contains($0.id) || cli.contains($0.cliSessionId ?? $0.id) }.map(\.id))
+        let next = LiveMapGraph.rows(flow: flow, live: live.snapshot, missions: missions, waiting: waiting)
+        if rows != next {
+            rows = next
+            rowsByID = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0) })
+        }
+        let signature = LiveMapScene.signature(next, missions: missions)
+        if membershipSignature != signature { membershipSignature = signature }
     }
     private var portraits: [String: Image] {
         Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in
@@ -44,23 +63,24 @@ struct LiveMapView: View {
     }
     var body: some View {
         GeometryReader { proxy in
-            let available = Self.fitViewport(proxy.size, today: today, topInset: 48 + bannerHeight)
+            let available = Self.fitViewport(proxy.size, topInset: 48 + bannerHeight)
+            let routeKey = LiveMapRouteKey(signature: scene.signature, scale: viewport.transform.scale, zoom: viewport.zoom, size: proxy.size)
             let listOnly = Self.requiresList(proxy.size)
             let current = rows
-            let byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
+            let byID = rowsByID
             let images = portraits
-            let signature = LiveMapScene.signature(current, missions: missions)
+            let signature = membershipSignature
             ZStack(alignment: .topLeading) {
-                if !listOnly {
+                if !listOnly && !current.isEmpty {
                 LiveMapCanvas(scene: scene, rows: byID, portraits: images, transform: viewport.transform,
-                    selected: selected, focused: inputFocused ? focused : nil, stale: live.readerError != nil || metadata.staleReason != nil,
-                    waiting: Set(current.filter { inbox.snapshot.waiting(local: $0.id, cli: $0.cliSessionId ?? $0.id) }.map(\.id)),
-                    visible: visible, replayDate: today ? Date(timeIntervalSince1970: cursor) : nil,
+                    selected: selected, focused: inputFocused ? focused : nil, stale: live.readerError != nil,
+                    waiting: [],
+                    visible: visible, routedEdges: routes.edges(for: routeKey),
                     viewModel: viewModel, zoom: viewport.zoom)
-                .clipShape(Path(Self.graphViewport(proxy.size, today: today, topInset: 48 + bannerHeight)))
+                .clipShape(Path(Self.graphViewport(proxy.size, topInset: 48 + bannerHeight)))
                 .accessibilityLabel("Live map. \(current.filter { $0.parentId == nil }.count) sessions · \(current.filter { $0.parentId != nil }.count) agents. Use Tab to move between agents and Enter for details.")
                 .accessibilityChildren {
-                    ForEach(scene.nodes) { node in
+                    ForEach(scene.nodes.filter { $0.id == LiveMapGraph.centreID || byID[$0.id] != nil }) { node in
                         Button { selected = node.id } label: {
                             Text(node.title + ". " + (byID[node.id]?.status ?? "Coordinating live work"))
                         }.buttonStyle(GhostButtonStyle())
@@ -86,7 +106,7 @@ struct LiveMapView: View {
                     }.padding(.horizontal, 8).padding(.top, bannerHeight)
                 } else if showsList { list(current).frame(width: min(304, max(160, proxy.size.width - 64)), height: max(80, min(400, proxy.size.height - 104)))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, 48 + bannerHeight).padding(.trailing, 8) }
-                if let id = selected, let node = scene.nodes.first(where: { $0.id == id }) {
+                if !listOnly && !showsList, let id = selected, let node = scene.nodes.first(where: { $0.id == id }), id == LiveMapGraph.centreID || byID[id] != nil {
                     detail(node, row: byID[id] ?? (id == LiveMapGraph.centreID ? live.snapshot.sessions.first { $0.id == flow.team?.id } : nil), size: proxy.size)
                 }
                 if !listOnly {
@@ -96,30 +116,37 @@ struct LiveMapView: View {
             }
             .background(DesignTokens.surfaceAlt).clipped()
             .onAppear { rebuild(current, viewport: available, animated: false) }
-            .onChange(of: signature) { _, _ in rebuild(current, viewport: available, animated: visible && !reduceMotion) }
-            .onChange(of: today) { _, _ in cursor = Date().timeIntervalSince1970; playing = false; selected = nil; viewport.resumeAutoFit(); rebuild(rows, viewport: available, animated: false) }
+            .onChange(of: signature) { _, _ in rebuild(current, viewport: available, animated: false) }
             .onChange(of: bannerHeight) { _, _ in viewport.update(scene: scene, viewport: available, animated: false) }
-            .onChange(of: proxy.size) { _, _ in viewport.update(scene: scene, viewport: available, animated: false) }
+            .onChange(of: proxy.size) { _, _ in
+                if listOnly { selected = nil; searching = false }
+                viewport.update(scene: scene, viewport: available, animated: false)
+            }
+            .onChange(of: showsList) { _, _ in selected = nil }
+            .onChange(of: searching) { _, value in if value { selected = nil } }
             .onChange(of: query) { _, _ in
                 if let node = scene.nodes.first(where: { !query.isEmpty && $0.title.localizedCaseInsensitiveContains(query) }) {
-                    viewport.jump(to: node, scene: scene, viewport: available); selected = node.id
+                    viewport.jump(to: node, scene: scene, viewport: available); focused = node.id
                 }
             }
-            .onChange(of: live.snapshot) { _, value in Task { await updateHistory(value) } }
-            .task { await updateHistory(live.snapshot) }
-            .task(id: playing && today && visible) {
-                guard playing && today && visible else { return }
-                var previous = Date()
-                while !Task.isCancelled {
-                    do { try await SafeSleep.sleep(.milliseconds(83)) } catch { return }
-                    let now = Date()
-                    cursor = min(now.timeIntervalSince1970, cursor + speed * now.timeIntervalSince(previous))
-                    previous = now
-                    if cursor >= now.timeIntervalSince1970 - 0.1 { playing = false; return }
+            .task(id: routeKey) {
+                await routes.update(scene: scene, key: routeKey)
+            }
+            .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, inbox: inbox.snapshot, visible: visible)) {
+                refreshRows()
+                guard visible else { return }
+                // Expire at the exact working boundary even without another disk event.
+                for expiry in Set(rows.map { $0.lastActivityAt.addingTimeInterval(90) }).sorted() {
+                    let remaining = expiry.timeIntervalSinceNow
+                    guard !Task.isCancelled else { return }
+                    if remaining > 0 {
+                        do { try await SafeSleep.sleep(.milliseconds(Int64(ceil(remaining * 1000)))) } catch { return }
+                        refreshRows()
+                    }
                 }
             }
-            .onDisappear { viewport.stop() }
-            .onChange(of: visible) { _, value in if !value { viewport.stop(); playing = false } }
+            .onDisappear { viewport.stop(); selected = nil }
+            .onChange(of: visible) { _, value in if !value { viewport.stop(); selected = nil } }
         }
         .overlay(alignment: .top) {
             if let error = live.readerError {
@@ -135,31 +162,28 @@ struct LiveMapView: View {
     }
     private func footer(_ current: [LiveSession], listOnly: Bool) -> some View {
         VStack(spacing: 4) {
-            if current.isEmpty { Text(today ? "No recorded activity today" : "No live work").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if current.isEmpty { Text("No active sessions. The map will appear when work starts.").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
             if !listOnly {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) { mapLegend }
                     VStack(alignment: .leading, spacing: 2) { mapLegend }
                 }.font(.system(size: 10)).foregroundStyle(DesignTokens.textSecondary)
             }
-            if today { todayControls }
-            else {
-                LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
-                Text((metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
-            }
-        }
+            LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
+            let freshness = metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel
+            Text(freshness).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                .lineLimit(1).truncationMode(.tail).help(freshness)
+        }.fixedSize(horizontal: false, vertical: true).padding(.bottom, 8).layoutPriority(1)
     }
     @ViewBuilder private var mapLegend: some View {
         Text("Status").bold()
-        ForEach([LiveSession.Activity.working, .waiting, .idle, .done, .stale], id: \.rawValue) { state in
+        ForEach([LiveSession.Activity.working], id: \.rawValue) { state in
             Label(state.rawValue, systemImage: state.symbol)
         }
     }
     private func topControls(listOnly: Bool) -> some View {
         HStack(spacing: 4) {
-            Picker("Time range", selection: $today) { Text("Live").tag(false); Text("Today").tag(true) }
-                .pickerStyle(.segmented).frame(width: 128).labelsHidden()
-                
+            Text("Live work").font(.caption.bold()).padding(.horizontal, 8)
             Spacer(minLength: 0)
             if listOnly {
                 Text("List view").font(.caption).foregroundStyle(DesignTokens.textSecondary).padding(.horizontal, 8)
@@ -180,24 +204,31 @@ struct LiveMapView: View {
     private func detail(_ node: LiveMapScene.Node, row: LiveSession?, size: CGSize) -> some View {
         let face = scene.presentation(scale: viewport.transform.scale, zoom: viewport.zoom).nodes.first { $0.node.id == node.id }?.face ?? node.face
         let anchor = viewport.transform.screen(face)
-        let width = min(296, max(180, size.width - 24))
-        let right = anchor.maxX + width / 2 + 16
-        let preferred = right + width / 2 < size.width ? right : anchor.minX - width / 2 - 16
-        let x = min(size.width - width / 2 - 8, max(width / 2 + 8, preferred))
-        let halfHeight = min(detailSize.height, size.height - 72) / 2
-        let y = min(size.height - halfHeight - 8, max(48 + halfHeight, anchor.midY))
+        let frame = LiveMapDetailLayout.frame(anchor: anchor, container: size, topInset: 48 + bannerHeight)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) { FaceView(category: node.category, size: 32); Text(node.title).font(.headline).fixedSize(horizontal: false, vertical: true) }
-            Text(row?.status ?? "Coordinating live work").font(.callout).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
-            if let row { LiveMapStateLabel(activity: row.activity(now: today ? Date(timeIntervalSince1970: cursor) : Date(), stale: live.readerError != nil || metadata.staleReason != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id))) }
-            if let row { age(row) }
+            HStack(alignment: .top, spacing: 8) {
+                FaceView(category: node.category, size: 32)
+                Text(node.title).font(.headline).lineLimit(2).help(node.title)
+                Spacer(minLength: 0)
+                Button { selected = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(GhostButtonStyle()).accessibilityLabel("Close agent details").help("Close (Esc)")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(row?.status ?? "Coordinating live work").font(.callout)
+                        .foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    if let row {
+                        LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil))
+                        age(row)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
             Button("Open session") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
-        }.padding(16).frame(width: width, alignment: .leading)
+        }.padding(16).frame(width: frame.width, height: frame.height, alignment: .topLeading)
             .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DesignTokens.border))
-            .background(GeometryReader { geometry in Color.clear.preference(key: LiveMapDetailSize.self, value: geometry.size) })
-            .onPreferenceChange(LiveMapDetailSize.self) { detailSize = $0 }
-            .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 12, y: 4).position(x: x, y: y)
+            .background(ModuleDetailDismissal { selected = nil })
+            .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4, y: 2).position(x: frame.midX, y: frame.midY)
             .accessibilityElement(children: .contain).accessibilityLabel("Agent details")
     }
     private func openSession(_ row: LiveSession?) {
@@ -208,24 +239,24 @@ struct LiveMapView: View {
         LiveMapListViewport {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(rows.sorted { $0.sortRank == $1.sortRank ? $0.id < $1.id : $0.sortRank < $1.sortRank }) { row in
-                    Button { selected = row.id } label: {
+                    Button { openSession(row) } label: {
                         HStack(spacing: 8) {
                             FaceView(category: row.castCategory, size: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(LiveMapGraph.title(row)).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
-                                LiveMapStateLabel(activity: row.activity(now: today ? Date(timeIntervalSince1970: cursor) : Date(), stale: live.readerError != nil || metadata.staleReason != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id)))
+                                LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id)))
                                 age(row)
                             }
                         }.padding(.leading, row.parentId == nil ? 0 : 16).frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(GhostButtonStyle())
+                    }.buttonStyle(GhostButtonStyle()).accessibilityHint("Open session")
                 }
             }.padding(8)
         }
     }
     private func age(_ row: LiveSession) -> some View {
-        MinuteTimelineText(active: visible && !today) { tick in
-            let now = today ? Date(timeIntervalSince1970: cursor) : tick
-            return SessionActivityPresentation(activity: row.activity(now: now, stale: live.readerError != nil || metadata.staleReason != nil),
+        MinuteTimelineText(active: visible) { tick in
+            let now = tick
+            return SessionActivityPresentation(activity: row.activity(now: now, stale: live.readerError != nil),
                 lastActivityAt: row.lastActivityAt).timeLabel(now: now)
         }.font(.caption2).foregroundStyle(DesignTokens.textSecondary)
     }
@@ -233,27 +264,16 @@ struct LiveMapView: View {
         TextField("Find a session", text: $query).textFieldStyle(.roundedBorder).focused($searchFocus)
             .frame(maxWidth: 240).onSubmit { searching = false; searchFocus = false }
     }
-    private var todayControls: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Button { playing.toggle() } label: { Image(systemName: playing ? "pause.fill" : "play.fill") }.buttonStyle(GhostButtonStyle()).accessibilityLabel(playing ? "Pause replay" : "Play replay")
-                Slider(value: $cursor, in: Calendar.current.startOfDay(for: Date()).timeIntervalSince1970...max(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 + 1, Date().timeIntervalSince1970)).accessibilityLabel("Activity time")
-                Text(Date(timeIntervalSince1970: cursor).formatted(date: .omitted, time: .shortened)).font(.caption2).monospacedDigit()
-                Picker("Replay speed", selection: $speed) { Text("1×").tag(1.0); Text("60×").tag(60.0); Text("300×").tag(300.0) }.labelsHidden().frame(width: 68)
-            }
-            Text(timeline.summary.label).font(.caption2).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
-        }.padding(8).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).padding(.bottom, 8)
-    }
     static func requiresList(_ size: CGSize) -> Bool { size.width < 680 || size.height < 360 }
-    static func graphViewport(_ size: CGSize, today: Bool, topInset: CGFloat = 48) -> CGRect {
-        CGRect(x: 56, y: topInset, width: max(1, size.width - 64), height: max(1, size.height - (today ? 128 : 100) - topInset))
+    static func graphViewport(_ size: CGSize, topInset: CGFloat = 48) -> CGRect {
+        CGRect(x: 56, y: topInset, width: max(1, size.width - 64), height: max(1, size.height - 100 - topInset))
     }
-    static func fitViewport(_ size: CGSize, today: Bool, topInset: CGFloat = 48) -> CGRect {
+    static func fitViewport(_ size: CGSize, topInset: CGFloat = 48) -> CGRect {
         // Target ten percent of the whole module, while respecting control
         // reservations in shorter hosts. Expand back out because Fit applies 0.8.
         let target = CGRect(origin: .zero, size: size).insetBy(dx: size.width * 0.1, dy: size.height * 0.1)
-            .intersection(graphViewport(size, today: today, topInset: topInset))
-        guard !target.isNull, target.width > 0, target.height > 0 else { return graphViewport(size, today: today, topInset: topInset) }
+            .intersection(graphViewport(size, topInset: topInset))
+        guard !target.isNull, target.width > 0, target.height > 0 else { return graphViewport(size, topInset: topInset) }
         return target.insetBy(dx: -target.width / 8, dy: -target.height / 8)
     }
     private func fit(_ available: CGRect) { selected = nil; viewport.fit(scene: scene, viewport: available, animated: visible && !reduceMotion) }
@@ -261,12 +281,6 @@ struct LiveMapView: View {
         scene = LiveMapScene(rows: current, missions: missions)
         if selected != LiveMapGraph.centreID && !current.contains(where: { $0.id == selected }) { selected = nil }
         viewport.update(scene: scene, viewport: rect, animated: animated)
-    }
-    private func updateHistory(_ value: LiveSessionsSnapshot) async {
-        let index = historyIndex
-        let annotated = LiveMapGraph.rows(flow: .init(), live: value, missions: missions, today: true)
-        await index.record(LiveSessionsSnapshot(sessions: annotated)); let events = await index.read()
-        if historyEvents != events { historyEvents = events; timeline = LiveMapTimeline(events: events) }
     }
     private func key(_ event: NSEvent, viewport rect: CGRect) -> Bool {
         let text = event.charactersIgnoringModifiers ?? ""
@@ -295,11 +309,6 @@ struct LiveMapStateLabel: View {
     }
 }
 
-private struct LiveMapDetailSize: PreferenceKey {
-    static var defaultValue = CGSize.zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
-}
-
 /// Only this leaf reads lip-sync samples. Static/hidden maps schedule no frame clock;
 /// minute ticks refresh duration labels without rebuilding the workspace or geometry.
 private struct LiveMapCanvas: View {
@@ -312,7 +321,7 @@ private struct LiveMapCanvas: View {
     let stale: Bool
     let waiting: Set<String>
     let visible: Bool
-    let replayDate: Date?
+    let routedEdges: [LiveMapScene.Edge]?
     let viewModel: DashboardViewModel?
     let zoom: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -321,18 +330,18 @@ private struct LiveMapCanvas: View {
         let now = Date()
         let speaking = viewModel?.playback.isPlaying == true
         let deadline = LiveMapActivity.deadline(rows: Array(rows.values), waiting: waiting,
-            stale: stale, speaking: speaking, replay: replayDate != nil, now: now)
-        let active = visible && !reduceMotion && deadline > now
+            stale: stale, speaking: speaking, now: now)
+        let active = visible && !reduceMotion && speaking && deadline > now
         TimelineView(VisibilityTimelineSchedule(active: visible, interval: 60)) { minute in
             TimelineView(VisibilityTimelineSchedule(active: active, interval: 1.0 / 12, until: deadline)) { clock in
                     Canvas { context, size in
                         LiveMapRenderer(scene: scene, rows: rows, portraits: portraits, transform: transform,
                             selected: selected, focused: focused, stale: stale,
                             waiting: waiting,
-                            now: replayDate ?? (active ? clock.date : minute.date),
+                            now: active ? clock.date : minute.date,
                             time: clock.date.timeIntervalSinceReferenceDate, animate: active && clock.date < deadline,
                             speaking: viewModel?.playback.isPlaying == true ? viewModel?.playback.currentAgentCategory : nil,
-                            amplitude: CGFloat(viewModel?.lipSync.amplitude ?? 0), zoom: zoom).draw(context: &context, size: size)
+                            amplitude: CGFloat(viewModel?.lipSync.amplitude ?? 0), zoom: zoom, routedEdges: routedEdges).draw(context: &context, size: size)
                     }
             }
         }
@@ -341,9 +350,9 @@ private struct LiveMapCanvas: View {
 
 enum LiveMapActivity {
     static func deadline(rows: [LiveSession], waiting: Set<String>, stale: Bool,
-                         speaking: Bool, replay: Bool, now: Date) -> Date {
+                         speaking: Bool, now: Date) -> Date {
         if speaking { return .distantFuture }
-        guard !stale && !replay else { return now }
+        guard !stale else { return now }
         return rows.filter { !waiting.contains($0.id) && $0.activity(now: now) == .working }
             .map { $0.lastActivityAt.addingTimeInterval(90) }.max() ?? now
     }

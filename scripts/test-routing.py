@@ -15,6 +15,14 @@ spec.loader.exec_module(routing)
 
 
 class RoutingTests(unittest.TestCase):
+    def setUp(self):
+        # Assert bundled defaults independently of the user's approved policy.
+        home = tempfile.TemporaryDirectory(prefix='routing-policy-fixture-')
+        self.addCleanup(home.cleanup)
+        patcher = patch.object(routing.Path, 'home', return_value=Path(home.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_every_kind_claude_only_and_optional_providers(self):
         claude = dict(id='claude', available=True)
         full = [claude, dict(id='codex', available=True), dict(id='ollama', available=True, models=['local'])]

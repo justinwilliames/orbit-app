@@ -33,7 +33,7 @@ final class LiveMapViewport: ObservableObject {
     func jump(to node: LiveMapScene.Node, scene: LiveMapScene, viewport: CGRect) {
         var destination = transform
         destination.scale = max(fitScale, min(fitScale * 3, 1))
-        let item = scene.presentation(scale: destination.scale, zoom: destination.scale / max(0.0001, fitScale), routing: false).nodes.first { $0.node.id == node.id }
+        let item = scene.presentation(scale: destination.scale, zoom: destination.scale / max(0.0001, fitScale)).nodes.first { $0.node.id == node.id }
         let anchor = item.map { CGPoint(x: $0.bounds.midX, y: $0.bounds.midY) } ?? node.centre
         destination.offset = CGPoint(x: viewport.midX - anchor.x * destination.scale, y: viewport.midY - anchor.y * destination.scale)
         destination.userAdjusted = true

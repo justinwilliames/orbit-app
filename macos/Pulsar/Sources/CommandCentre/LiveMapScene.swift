@@ -1,27 +1,31 @@
 import AppKit
 import SwiftUI
 
-/// Map membership is the union of the active reader set and shared hook/transcript feed.
-/// Routing hops, sidebar sections and lineage never gate membership.
+/// Map membership uses current work and live process evidence, never recent history.
 enum LiveMapGraph {
     static let centreID = "pulsar-orchestrator"
     static func rows(flow: RoutingFlowSnapshot, live: LiveSessionsSnapshot, missions: MissionBoard,
-                     today: Bool = false, at now: Date = Date(), calendar: Calendar = .current) -> [LiveSession] {
+                     waiting: Set<String> = [], at now: Date = Date()) -> [LiveSession] {
+        guard live.readerError == nil else { return [] }
         let seats = Set([flow.seat?.id, flow.team?.id].compactMap { $0 })
-        var rows: [String: LiveSession] = [:]
-        for source in flow.sources.values where !source.excludedFromFlow && !seats.contains(source.id) {
-            guard source.isActive(now: now), source.isReadable else { continue }
-            rows[source.id] = LiveSession(id: source.id, parentId: source.parentID,
-                title: SessionTitle.plain(source.title ?? source.label), droneCategory: source.droneCategory,
-                state: source.activity == .waiting ? .waiting_on_user : source.isRunning ? .thinking : .idle,
-                status: source.status ?? source.activity.rawValue,
-                startedAt: source.lastActivityAt ?? now, lastActivityAt: source.lastActivityAt ?? now,
-                isRunning: source.isRunning, live: true)
+        let all = Dictionary(live.sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        func working(_ row: LiveSession) -> Bool {
+            !row.isExcluded && !row.isArchived && !row.isRetired && !row.hasPendingAttention && !waiting.contains(row.id)
+                && (row.state == .thinking || row.state == .tool)
+                && now.timeIntervalSince(row.lastActivityAt) >= -0.001 && now.timeIntervalSince(row.lastActivityAt) < 90
         }
-        for row in live.sessions where !row.isExcluded && !row.isArchived && !seats.contains(row.id) {
-            if today ? row.lastActivityAt >= calendar.startOfDay(for: now) && row.startedAt <= now : (row.isLive(at: now) || live.readerError != nil) {
-                rows[row.id] = row
+        func hasProcess(_ row: LiveSession) -> Bool {
+            var current = row, seen = Set<String>()
+            while seen.insert(current.id).inserted {
+                if current.isRunning { return true }
+                guard let parent = current.parentId, let owner = all[parent], working(owner) else { return false }
+                current = owner
             }
+            return false
+        }
+        var rows = all.filter { id, row in
+            !seats.contains(id) && working(row) && hasProcess(row)
+                && flow.sources[id].map { !$0.excludedFromFlow && !$0.isRetired && !$0.isTucked && !$0.isSuperseded } != false
         }
         let missionIDs = Dictionary(missions.missions.flatMap { mission in
             (Array(mission.sessionIDs) + mission.liveSessions.map(\.id)).map { ($0, mission.id) }
@@ -31,7 +35,6 @@ enum LiveMapGraph {
             row.mission = row.mission ?? missionIDs[id] ?? row.cliSessionId.flatMap { missionIDs[$0] }
             rows[id] = row
         }
-        // Child missions inherit exact parent links, including multiple generations.
         for _ in 0..<rows.count {
             var changed = false
             for id in rows.keys.sorted() where rows[id]?.mission == nil {
@@ -131,7 +134,7 @@ struct LiveMapScene {
             return result
         }
     }
-    struct Edge {
+    struct Edge: Sendable {
         let child: String
         let points: [CGPoint]
         func visible(in rect: CGRect, stroke: CGFloat) -> Bool {
@@ -168,7 +171,6 @@ struct LiveMapScene {
         var zoom: CGFloat = -1
         var value: Presentation?
     }
-    private let presentationCache = PresentationCache()
     private let geometryCache = PresentationCache()
     struct Sector { let id: String; let title: String; let start: Double; let sweep: Double; let count: Int; let members: Set<String> }
     struct DisplaySector { let id: String; let title: String; let frame: CGRect; let heading: CGRect }
@@ -301,10 +303,8 @@ struct LiveMapScene {
 
     /// All input methods share aggregation and geometry. At overview scale, complete
     /// families collapse into a count on their parent; visible children stay named.
-    func presentation(scale: CGFloat, zoom: CGFloat, routing: Bool = true) -> Presentation {
-        if !routing, presentationCache.scale == scale, presentationCache.zoom == zoom,
-           let value = presentationCache.value { return value }
-        let cache = routing ? presentationCache : geometryCache
+    func presentation(scale: CGFloat, zoom: CGFloat) -> Presentation {
+        let cache = geometryCache
         if cache.scale == scale, cache.zoom == zoom, let value = cache.value { return value }
         // Collapse whole families deliberately. Every individually painted agent has
         // its canonical position, readable name and parent route, even during zoom.
@@ -428,22 +428,13 @@ struct LiveMapScene {
             }
             placed.append(frame)
         }
-        var labels = displayed.compactMap(\.nameFrame) + counts.map(\.frame)
-        if let core = displayed.first(where: { $0.node.id == LiveMapGraph.centreID }) {
-            labels.append(CGRect(x: core.face.midX - 112 * unit, y: core.face.maxY + 8 * unit, width: 224 * unit, height: 44 * unit))
-        }
-        let obstacles = displayed.map { item -> CGRect in
-            let width = Self.keyline(size: item.face.width, scale: scale)
-            return item.bounds.insetBy(dx: -width / 2, dy: -width / 2)
-        } + labels
+        // Geometry always supplies cheap straight links. Routing is exclusively an
+        // asynchronous cache operation; drawing, hit tests and detail anchors cannot route.
         let positions = Dictionary(uniqueKeysWithValues: displayed.map { ($0.node.id, $0) })
-        var routes: [Edge] = []
-        for item in displayed where routing && item.node.id != LiveMapGraph.centreID && !item.stacked {
-            guard let owner = positions[item.node.parent ?? LiveMapGraph.centreID] else { continue }
-            let source = obstacles[displayed.firstIndex { $0.node.id == owner.node.id }!]
-            let target = obstacles[displayed.firstIndex { $0.node.id == item.node.id }!]
-            routes.append(Edge(child: item.node.id, points: Self.route(from: source, to: target,
-                avoiding: obstacles, clearance: Self.keyline(size: Self.satelliteSize, scale: scale) + 1 / scale)))
+        let routes = displayed.compactMap { item -> Edge? in
+            guard item.node.id != LiveMapGraph.centreID,
+                  let owner = positions[item.node.parent ?? LiveMapGraph.centreID] else { return nil }
+            return Edge(child: item.node.id, points: Self.straight(from: owner.bounds, to: item.bounds, clearance: 1 / scale))
         }
         let value = Presentation(nodes: displayed, edges: routes, counts: counts, expansion: expansion)
         cache.scale = scale; cache.zoom = zoom; cache.value = value
@@ -451,7 +442,7 @@ struct LiveMapScene {
     }
 
     func visibleBounds(scale: CGFloat, zoom: CGFloat) -> CGRect {
-        let display = presentation(scale: scale, zoom: zoom, routing: false)
+        let display = presentation(scale: scale, zoom: zoom)
         var frames = display.nodes.flatMap { item in [item.bounds] + (item.nameFrame.map { [$0] } ?? []) }
         frames += display.counts.map(\.frame)
         let unit = 1 / scale
@@ -476,74 +467,77 @@ struct LiveMapScene {
         return true
     }
 
-    /// Prefer a direct border-to-border link. If blocked, try shared orthogonal
-    /// channels beside obstacle bounds. Every returned segment is obstacle-free.
-    static func route(from source: CGRect, to target: CGRect, avoiding obstacles: [CGRect], clearance: CGFloat) -> [CGPoint] {
-        let a = CGPoint(x: source.midX, y: source.midY), b = CGPoint(x: target.midX, y: target.midY)
+    static func straight(from source: CGRect, to target: CGRect, clearance: CGFloat) -> [CGPoint] {
         func port(_ rect: CGRect, toward p: CGPoint) -> CGPoint {
             let c = CGPoint(x: rect.midX, y: rect.midY), dx = p.x - c.x, dy = p.y - c.y
+            guard abs(dx) + abs(dy) > 0.000001 else { return c }
             let t = min(abs(dx) < 0.000001 ? .infinity : (rect.width / 2 + clearance) / abs(dx),
                         abs(dy) < 0.000001 ? .infinity : (rect.height / 2 + clearance) / abs(dy))
             return CGPoint(x: c.x + dx * t, y: c.y + dy * t)
         }
+        return [port(source, toward: CGPoint(x: target.midX, y: target.midY)),
+                port(target, toward: CGPoint(x: source.midX, y: source.midY))]
+    }
+
+    /// Bounded orthogonal routing. Bounding-box filtering precedes exact segment
+    /// intersection; dense or expired routes keep their straight-line placeholder.
+    static func route(from source: CGRect, to target: CGRect, avoiding obstacles: [CGRect], clearance: CGFloat,
+                      deadline: TimeInterval = ProcessInfo.processInfo.systemUptime + 0.004,
+                      clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) -> [CGPoint] {
+        let fallback = straight(from: source, to: target, clearance: clearance)
+        let expires = min(deadline, clock() + 0.0005)
+        guard !Task.isCancelled, clock() < expires else { return fallback }
+        let a = CGPoint(x: source.midX, y: source.midY), b = CGPoint(x: target.midX, y: target.midY)
+        let corridor = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            .insetBy(dx: -clearance * 4, dy: -clearance * 4)
+        var nearby: [CGRect] = []
+        var considered = Set<Int>()
+        for (index, rect) in obstacles.enumerated() {
+            guard !Task.isCancelled, clock() < expires else { return fallback }
+            if rect.intersects(corridor) {
+                guard nearby.count < 32 else { return fallback }
+                nearby.append(rect); considered.insert(index)
+            }
+        }
         func candidate(_ via: [CGPoint]) -> [CGPoint]? {
-            let points = [port(source, toward: via.first ?? b)] + via + [port(target, toward: via.last ?? a)]
+            guard clock() < expires else { return nil }
+            let first = via.first ?? b, last = via.last ?? a
+            let points = [straight(from: source, to: CGRect(x: first.x, y: first.y, width: 0, height: 0), clearance: clearance)[0]]
+                + via + [straight(from: target, to: CGRect(x: last.x, y: last.y, width: 0, height: 0), clearance: clearance)[0]]
             for (p, q) in zip(points, points.dropFirst()) {
-                if obstacles.contains(where: { segment(p, q, intersects: $0) }) { return nil }
+                let box = CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(p.x - q.x), height: abs(p.y - q.y)).insetBy(dx: -0.001, dy: -0.001)
+                // Check all intersecting boxes, even outside the direct corridor,
+                // but bound work by the deadline. Far boxes never reach segment().
+                for (index, rect) in obstacles.enumerated() {
+                    guard clock() < expires else { return nil }
+                    guard rect.intersects(box) else { continue }
+                    if !considered.contains(index) {
+                        guard considered.count < 32 else { return nil }
+                        considered.insert(index)
+                    }
+                    guard clock() < expires else { return nil }
+                    if segment(p, q, intersects: rect) { return nil }
+                }
             }
             return points
         }
         if let direct = candidate([]) { return direct }
-        var best: [CGPoint]?, length = CGFloat.infinity
-        func consider(_ via: [CGPoint]) {
-            guard let points = candidate(via) else { return }
-            let distance = zip(points, points.dropFirst()).reduce(CGFloat(0)) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
-            if distance < length { best = points; length = distance }
-        }
-        consider([CGPoint(x: a.x, y: b.y)]); consider([CGPoint(x: b.x, y: a.y)])
-        for rect in obstacles {
+        if let bend = candidate([CGPoint(x: a.x, y: b.y)]) { return bend }
+        if let bend = candidate([CGPoint(x: b.x, y: a.y)]) { return bend }
+        for rect in nearby {
+            guard !Task.isCancelled, clock() < expires else { return fallback }
             for x in [rect.minX - clearance, rect.maxX + clearance] {
-                consider([CGPoint(x: x, y: a.y), CGPoint(x: x, y: b.y)])
+                if let path = candidate([CGPoint(x: x, y: a.y), CGPoint(x: x, y: b.y)]) { return path }
             }
             for y in [rect.minY - clearance, rect.maxY + clearance] {
-                consider([CGPoint(x: a.x, y: y), CGPoint(x: b.x, y: y)])
+                if let path = candidate([CGPoint(x: a.x, y: y), CGPoint(x: b.x, y: y)]) { return path }
             }
         }
-        if let best { return best }
-        // Rare dense cases: a visibility graph of obstacle corners finds a safe
-        // multi-bend route instead of painting through a head or dropping a link.
-        let corners = obstacles.flatMap { rect -> [CGPoint] in
-            let r = rect.insetBy(dx: -clearance, dy: -clearance)
-            return [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
-                    CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)]
-        }.filter { p in !obstacles.contains { $0.contains(p) } }
-        let starts = [CGPoint(x: source.minX - clearance, y: a.y), CGPoint(x: source.maxX + clearance, y: a.y),
-                      CGPoint(x: a.x, y: source.minY - clearance), CGPoint(x: a.x, y: source.maxY + clearance)]
-        let ends = [CGPoint(x: target.minX - clearance, y: b.y), CGPoint(x: target.maxX + clearance, y: b.y),
-                    CGPoint(x: b.x, y: target.minY - clearance), CGPoint(x: b.x, y: target.maxY + clearance)]
-        let vertices = starts + ends + corners
-        var distances = Array(repeating: CGFloat.infinity, count: vertices.count)
-        var previous = Array(repeating: -1, count: vertices.count), visited = Set<Int>()
-        for i in 0..<4 where !obstacles.contains(where: { $0.contains(vertices[i]) }) { distances[i] = 0 }
-        while let u = vertices.indices.filter({ !visited.contains($0) && distances[$0].isFinite }).min(by: { distances[$0] < distances[$1] }) {
-            if (4..<8).contains(u) {
-                var path: [CGPoint] = [], cursor = u
-                while cursor >= 0 { path.append(vertices[cursor]); cursor = previous[cursor] }
-                return path.reversed()
-            }
-            visited.insert(u)
-            for v in vertices.indices where !visited.contains(v) {
-                let distance = distances[u] + hypot(vertices[v].x - vertices[u].x, vertices[v].y - vertices[u].y)
-                if distance >= distances[v] { continue }
-                if obstacles.contains(where: { segment(vertices[u], vertices[v], intersects: $0) }) { continue }
-                distances[v] = distance; previous[v] = u
-            }
-        }
-        return [] // No visible route exists (e.g. deliberately overlapping stack bounds).
+        return fallback
     }
 
     func hit(_ point: CGPoint, scale: CGFloat = 1, zoom: CGFloat = 3) -> Node? {
-        presentation(scale: scale, zoom: zoom, routing: false).nodes.reversed().first { $0.bounds.contains(point) }?.node
+        presentation(scale: scale, zoom: zoom).nodes.reversed().first { $0.bounds.contains(point) }?.node
     }
     func visible(in world: CGRect) -> [Node] { nodes.filter { $0.frame.intersects(world) } }
 }

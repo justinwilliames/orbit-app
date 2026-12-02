@@ -42,8 +42,7 @@ struct InboxAsk: Codable, Identifiable, Hashable, Sendable {
     var needsYou: Bool { state == .open && AskOwner.isUser(waiting_on) && kind != .info }
     func age(now: Date) -> String {
         guard let date = MissionParser.date(since) else { return "time unknown" }
-        let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
-        return minutes < 1 ? "just now" : minutes < 60 ? "\(minutes)m" : minutes < 1440 ? "\(minutes / 60)h" : "\(minutes / 1440)d"
+        return RelativeAge.label(since: date, now: now)
     }
 }
 

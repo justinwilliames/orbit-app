@@ -66,8 +66,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         id.contains("/agent-") ? DroneRegistry.speaker(for: castCategory).name : SessionTitle.display(title)
     }
     func updatedLabel(now: Date) -> String {
-        let minutes = max(0, Int(now.timeIntervalSince(lastActivityAt) / 60))
-        return minutes == 0 ? "updated just now" : "updated \(minutes)m ago"
+        "updated " + RelativeAge.label(since: lastActivityAt, now: now)
     }
     var sortRank: Int {
         if state == .waiting_on_user { return 0 }
@@ -120,8 +119,7 @@ struct SessionActivityPresentation {
     var lastActivityAt: Date?
     func timeLabel(now: Date) -> String {
         guard let lastActivityAt else { return "last seen time unknown" }
-        let minutes = max(0, Int(now.timeIntervalSince(lastActivityAt) / 60))
-        return (activity == .stale ? "last seen " : "updated ") + "\(minutes)m ago"
+        return (activity == .stale ? "last seen " : "updated ") + RelativeAge.label(since: lastActivityAt, now: now)
     }
 }
 

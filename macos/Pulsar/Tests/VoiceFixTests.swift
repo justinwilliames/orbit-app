@@ -116,8 +116,10 @@ final class VoiceFixTests: XCTestCase {
     func testCastColourContrast() throws {
         func luminance(_ c: NSColor) -> Double {
             let rgb = c.usingColorSpace(.sRGB)!
-            let v = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { Double($0) }
-                .map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            let components: [Double] = [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
+            let v: [Double] = components.map { value -> Double in
+                value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
             return v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722
         }
         for name in [NSAppearance.Name.aqua, .darkAqua] {

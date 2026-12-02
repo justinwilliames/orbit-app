@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The routing reader owns membership; session metadata only enriches its cards.
+/// The live reader owns working membership; routing metadata enriches the map.
 struct RoutingFlowView: View {
     @ObservedObject var connection: ClaudeConnection = .shared
     private let reader = RoutingFlowReader.shared
@@ -19,7 +19,7 @@ struct RoutingFlowView: View {
         ClaudeConnectionGate(connection: connection, feature: .commandCentre) { connectedContent }
     }
     private var connectedContent: some View {
-        LiveMapView(flow: snapshot.includingDrones(store.snapshot), metadata: store.snapshot, missions: store.missions, visible: visible, open: open, viewModel: viewModel, historyIndex: UISnapshotMode.enabled ? LiveMapHistory() : LiveMapHistory.shared)
+        LiveMapView(flow: snapshot.includingDrones(store.snapshot), metadata: store.snapshot, missions: store.missions, visible: visible, open: open, viewModel: viewModel)
         .background(FlowWindowVisibility { windowVisible = $0; store.windowVisibilityChanged($0) })
         .onAppear { mounted = true }
         .onDisappear { mounted = false }

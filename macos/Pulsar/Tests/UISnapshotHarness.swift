@@ -938,6 +938,73 @@ final class UISnapshotHarness: XCTestCase {
         dispose(window)
     }
 
+    func testCompactMapHotfixProof() async throws {
+        guard UISnapshotMode.enabled, let path = ProcessInfo.processInfo.environment["PULSAR_COMPACT_MAP_PROOF"] else {
+            throw XCTSkip("Opt-in compact map screenshots")
+        }
+        destination = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        let now = Date()
+        LiveSessionStore.shared.installUISnapshot(CompactMapFixture.snapshot(now: now))
+        AnswerInbox.shared.installUISnapshot(.init(asks: [CompactMapFixture.ask(now: now)]))
+        defer { LiveSessionStore.shared.installUISnapshot(.init()); AnswerInbox.shared.installUISnapshot(.init()) }
+        for isDark in [false, true] {
+            dark = isDark
+            for width: CGFloat in [530, 260] {
+                let size = CGSize(width: width, height: 320)
+                let window = try await mount(LiveMapView(flow: .init(), metadata: .init(), visible: true, open: { _ in }), size: size)
+                let text = Self.visibleText(in: window)
+                XCTAssertTrue(text.contains("sample task 00"), text)
+                XCTAssertTrue(text.contains("31 sessions · 2 agents"), text)
+                for absent in ["stale sample", "waiting on you", "agent details"] { XCTAssertFalse(text.contains(absent), text) }
+                try await capture(window, surface: "compact-map", size: size,
+                    fixture: "31 working sessions + two in-process sub-agents; four old waiting rows (48800/2561/2303/1379m), expired work and idle rows excluded; actual shipping compact list")
+                dispose(window)
+            }
+        }
+        let inventory = """
+        # Compact map hotfix proof
+
+        Shipping LiveMapView, release configuration, transparent OffscreenTestWindow.
+        530pt matches the reported column (approximately x100–630). 260pt additionally
+        tests a narrower column. All captures are 320pt high. Public fixtures only.
+        Input: 31 working sessions, two working sub-agents, four old waiting sessions,
+        expired working and idle sessions. Output: 31 sessions · 2 agents; no detail
+        panel, stale or waiting rows. The count chip and freshness footer remain inside
+        the module. Separate native tests exercise clicks, Esc, close and resizing.
+
+        - [Light, reported width](compact-map-light-530.png)
+        - [Dark, reported width](compact-map-dark-530.png)
+        - [Light, extra narrow](compact-map-light-260.png)
+        - [Dark, extra narrow](compact-map-dark-260.png)
+        """
+        try inventory.write(to: destination.appendingPathComponent("COMPACT-INDEX.md"), atomically: true, encoding: .utf8)
+    }
+
+    func testMapHotfixProof() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_MAP_HOTFIX_PROOF"] else { throw XCTSkip("Opt-in hotfix screenshots") }
+        destination = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))
+        defer { LiveSessionStore.shared.installUISnapshot(.init()) }
+        for isDark in [false, true] {
+            dark = isDark
+            let store = try makeStore(fixture: "3", missions: true)
+            var seed = LiveSessionStore.shared.snapshot
+            if !seed.sessions.isEmpty { seed.sessions[0].state = .waiting_on_user }
+            LiveSessionStore.shared.installUISnapshot(seed)
+            let flow = await CommandCentreFixture.flow(store.snapshot, environment: [:])
+            let size = CGSize(width: 1440, height: 900)
+            let window = try await mount(LiveMapView(flow: flow, metadata: store.snapshot, missions: store.missions, visible: true, open: { _ in }), size: size)
+            try await capture(window, surface: "hotfix-map", size: size, fixture: "Public three-session fixture; one waiting; shipping map")
+            dispose(window)
+        }
+        let inventory = "# Map hotfix screenshots\n\nCaptured the shipping map in transparent OffscreenTestWindow at 1440 × 900. Public fixture: three sessions, one waiting, and working sub-agents.\n\n- [Light](hotfix-map-light-1440.png)\n- [Dark](hotfix-map-dark-1440.png)\n"
+        try inventory.write(to: destination.appendingPathComponent("INDEX.md"), atomically: true, encoding: .utf8)
+    }
+
     /// Map review matrix does not need WebKit services or any real accounts.
     func testLiveMapNativeProof() async throws {
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
@@ -1460,7 +1527,7 @@ final class UISnapshotHarness: XCTestCase {
         for (page, rect) in pages { page.draw(in: rect) }
         NSGraphicsContext.restoreGraphicsState()
         try assertNonBlank(bitmap, label: surface)
-        let data = try cappedPNG(bitmap, keepSize: Int(size.width) == 1280 || surface.hasPrefix("map-theme-") || surface.hasPrefix("modules-preset-") || surface.hasPrefix("system-health"))
+        let data = try cappedPNG(bitmap, keepSize: surface == "hotfix-map" || Int(size.width) == 1280 || surface.hasPrefix("map-theme-") || surface.hasPrefix("modules-preset-") || surface.hasPrefix("system-health"))
         let name = "\(surface)-\(appearance)-\(Int(size.width)).png"
         try data.write(to: destination.appendingPathComponent(name), options: .atomic)
         let decoded = try XCTUnwrap(NSBitmapImageRep(data: data))

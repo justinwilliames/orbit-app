@@ -1,132 +1,99 @@
-# Live map review
+# Live map
 
-The Live map module uses one Canvas scene in its compact and expanded hosts.
-Membership is the union of RoutingFlowReader's active set and LiveSessions; no routing
-hop, sidebar section, family link or status sentence is required. Existing transcript
-freshness and duplicate-record discovery are retained.
+The expanded module uses one native Canvas; compact mode presents a native list.
+Both use the same membership from LiveSessions: a thinking/tool signal under 90 seconds old plus a live process.
+In-process sub-agents may use their working parent's process evidence. Idle,
+waiting, finished, retired, archived, excluded and stale rows are absent. Inbox
+attention remains in Needs you. An empty map explains that work will appear when
+it starts. There is no historical map mode or activity index.
 
-- Live means under ten minutes, with the reader's explicit running exception. Working
-  uses the shared 90-second threshold. Inbox attention resolves to Waiting on you.
-- A single Orchestrator face anchors mission sectors. Schema-v2 asks link through
-  target session IDs; legacy asks-log missions remain supported. Angular area follows
-  member count. Every member is retained, including orphan children and deep trees.
-- Layout and connector paths are cached by membership/title/mission identity. Rendering
-  culls the viewport. Modules below 680 points wide or 360 points high use the readable list. Parent cards are 300 points wide and grow for full titles; children
-  use 30-point portraits on separate parent rings. All Canvas keylines use 8% of the
-  head diameter/tile short dimension, with a one-screen-pixel minimum.
-- Fit targets 10% padding around the whole module, using displayed LOD bounds and reserving control space in shorter hosts. The zoom
-  dock is relative to Fit (0.5–3×). Pan and cursor-centred zoom suspend auto-fit. Fit and
-  empty-space double click restore it. The same transform drives drawing and hit tests.
-- The graph is clipped outside the controls/footer. LIVE stays in the reserved footer, so pan and zoom cannot paint connectors behind it. Activity uses a finite 12 fps clock until the last working deadline; idle ages tick once per minute, and hidden hosts schedule no frames. Fit and hit tests use a geometry cache without preparing connector routes.
-- Tab selects agents, Enter opens one inline detail, Esc dismisses, +/− zoom and Cmd-F
-  searches/jumps. Open session is explicit. Accessibility children are semantic elements
-  only; agents do not create individual rendered SwiftUI views.
-- Today consumes a local metadata JSONL index, incrementally by byte cursor. Replay uses
-  binary searches per session. No transcript bodies are retained. The index starts with
-  the shared feed's known records and retains subsequent observed activity; it cannot
-  reconstruct historical sub-agents already discarded before this version first ran.
+`LiveMapScene.presentation` prepares geometry and straight border-to-border links
+only. Drawing, hit testing and inline details cannot invoke the router.
+`LiveMapRoutes` requests immutable numeric layouts from `LiveMapRouteCache`, an
+actor running outside the main thread. Layout equality/hash includes displayed
+nodes and positions, obstacles, clearance, viewport size and zoom bucket. Eight
+layouts are retained. Repeated body evaluations and panning reuse the paths.
+Cancelled requests cannot publish outdated paths; a changed layout draws straight
+links while its routes are pending.
 
-## Validation
+Routing shares a 4 ms deadline across the whole layout, with a 0.5 ms ceiling per
+route. Bounding boxes reject distant obstacles before exact segment intersection.
+At most 32 intersecting obstacles are considered. Dense, blocked or expired routes
+fall back to straight links. There is no visibility-graph search.
 
-Run the normal suite from `macos/Pulsar`:
+Working membership expires at its 90-second deadline even without a new disk
+write. Only speech schedules the map's animation clock; ordinary working sessions
+are static. Age labels update once per minute. Native pan, zoom, search,
+inline details and the compact list remain available.
 
+Compact and manually opened list rows use the same filtered membership as the
+canvas and open their session directly. They never select a floating detail.
+Switching into either list mode, hiding the module or changing to compact size
+clears selection. Search focuses a match; it does not open details. Graph details
+require a click or Enter, include a close button, and dismiss on Escape or a click
+outside (including another module), window focus loss or app deactivation.
+They are inline, bounded by the module below
+its controls/banner, with an internally scrolling status area. No popover window
+or hover detail is created.
+
+`RelativeAge` is shared by session rows, map cards/details/list, the inbox and
+workload ages: just now below 60 seconds, whole minutes below an hour, whole hours
+below 48 hours (including 38h), then whole days. Future timestamps clamp to just
+now. The count chip is one line, truncates at the tail, and exposes its full label
+on hover and to accessibility. The compact footer reserves its intrinsic height;
+its freshness line also truncates with full hover text.
+
+## Verification
+
+Use two jobs for Swift builds and tests:
+
+```sh
+swift test --build-system native --disable-sandbox --jobs 2
+swift build -c release --build-system native --disable-sandbox --jobs 2 \
+  -Xswiftc -Xfrontend -Xswiftc -warn-long-expression-type-checking=300
 ```
-CLANG_MODULE_CACHE_PATH=$PWD/.build/clang-cache swift test --build-system native --disable-sandbox
-```
 
-Then `bash scripts/test-integration-parity.sh` from the repository root.
+`LiveMapTests` covers active membership and injected-clock expiry, a first work
+signal after one reader refresh, cache reuse, budget/cap fallbacks, geometry,
+input and the rendered absence of inactive rows and historical controls. Set
+`PULSAR_UI_SNAPSHOTS` to a temporary directory for the isolated UI/counter test.
+The injected routing counter verifies repeated body evaluation does not reroute
+and that routing never executes on the main thread.
 
-Native map review (no WebKit helpers, real accounts or speech):
+`MainWindowPerformanceTests.testMapAtInstalledScale` creates 830 public desktop
+records on disk, 30 synthetic live processes and 50 working sub-agents. It opens
+the shipping map in a 1440 × 900 OffscreenTestWindow, refreshes the real reader,
+measures main-thread CPU during ten seconds of live updates, and measures 120 pan
+frames, including main-thread layout/display servicing. A full-window bitmap is
+exported after each serviced frame and its separate p95 is also reported. It
+asserts CPU below 5% and frame-servicing p95 below 16.7 ms. Set
+`PULSAR_MAP_PERF_REPORT` to save its numerical report. CPU frame timings do not
+measure GPU/compositor execution or physical display scan-out. Synchronous
+full-window bitmap export includes unchanged native controls and is not the frame
+servicing gate.
 
-```
-PULSAR_UI_SNAPSHOT_SURFACE=map PULSAR_MAP_REVIEW_BEFORE=1 \
-PULSAR_SWIFTPM_DISABLE_SANDBOX=1 CLANG_MODULE_CACHE_PATH=$PWD/macos/Pulsar/.build/clang-cache \
-scripts/ui-snapshots.sh <before-dir>
+`UISnapshotHarness.testMapHotfixProof` captures the shipping map at 1440 × 900 in
+light and dark. Set `PULSAR_UI_SNAPSHOTS` for isolation and
+`PULSAR_MAP_HOTFIX_PROOF` to the destination directory. All captures use public
+fixtures and OffscreenTestWindow; they never cover the user's desktop. Run the
+same fixture on the original sources for a true before capture.
 
-PULSAR_UI_SNAPSHOT_SURFACE=map PULSAR_SWIFTPM_DISABLE_SANDBOX=1 \
-CLANG_MODULE_CACHE_PATH=$PWD/macos/Pulsar/.build/clang-cache \
-scripts/ui-snapshots.sh <after-dir>
-```
+The existing map fixture and zoom capture matrix remain available through
+`scripts/ui-snapshots.sh`. Integration checks are `scripts/run-tests.sh` and
+`scripts/test-integration-parity.sh`. No installation or commit is part of testing.
 
-`LiveMapBaselineFixture` freezes the pre-lane renderer for the same public fixtures.
-The earlier full-harness baseline also captured assembled native modules; WebKit-backed
-captures were explicitly omitted when this host could not launch helper services.
+## Compact regression proof
 
-Proving matrix under each `live-map/` directory:
+`LiveMapTests` also checks relative-age boundaries (60s, 1h, 48h and 34d), shared
+session/inbox output, detail placement at module edges with a reader banner,
+close/Escape/inside/outside clicks, mode changes, compact session opening,
+wall-clock expiry, and count-chip bounds/help at 100, 260 and 530pt.
+Use `PULSAR_UI_SNAPSHOTS` for the isolated rendered tests. All waits use SafeSleep.
 
-- `map-1-{light,dark}-{1280,280}.png`
-- `map-3-{light,dark}-{1280,280}.png`
-- `map-8x3-{light,dark}-{1280,280}.png`
-
-The unit fixture reports layout/culling/hit-test CPU frame time at 200 nodes and the
-Today index opening time. These are CPU measurements, not proof of GPU/compositor
-60 fps on every Mac. Use the rendered fixture benchmark and Instruments for that gate.
-No app installation or commit is part of this review.
-
-## Review result (1 December)
-
-Before captures: `<before-dir>/live-map/INDEX.md` (12 PNGs).
-After captures: `<after-dir>/live-map/INDEX.md` (14 PNGs), including
-`map-3-detail-light-1280.png` and `map-3-detail-dark-1280.png` driven by native Tab/Enter.
-The map-only path passes in release configuration. All windows use OffscreenTestWindow.
-
-The inspected 1280 captures retain the entire graph, full names at title/card LOD and
-pinned List/Fit controls. Compact 8×3 uses face/dot LOD to prevent name collisions;
-semantic names, search and inline details remain available. The callout anchors to the
-actual LOD portrait, sharing geometry with painting and hit testing.
-
-The 200-node, 60-frame offscreen redraw + raster readback report is at
-`<after-dir>/live-map/frame-times.txt`: p95 2.79 ms, maximum 13.60 ms
-in the last complete review run, against a 16.67 ms CPU frame budget. This includes a
-transaction yield and forces a bitmap readback; it is not a physical-display GPU trace.
-The 4,000-event Today index fixture opens in a few milliseconds; historical coverage is
-limited to metadata available to the shared feed and events retained by the local index.
-
-Settings checks now mint verification results only after rechecking the service/files/
-permissions, sort needed actions first and collapse fresh completed rows behind Details.
-Unknown results never display a completed tick; results older than 24 hours require Re-check.
-Tests exercise counts, ordering and freshness without contacting a daemon or account.
-
-Implementation files:
-
-- `macos/Pulsar/Sources/CommandCentre/LiveMapScene.swift`: membership, mission layout, LOD face geometry, fit transforms and hit testing.
-- `LiveMapRenderer.swift`, `LiveMapView.swift`, `LiveMapViewport.swift`: one Canvas, native input, pan/zoom, search and inline detail.
-- `LiveMapHistory.swift`: append cursor, replay index, durations and peak live windows, excluding idle gaps.
-- `RoutingFlowView.swift`, `CommandCentreConstellation.swift`, `CommandCentreView.swift`, `ModuleWorkspace.swift`: retained module integration and keyboard routing.
-- `AgentBar.swift`, `Components.swift`, `Missions.swift`, `Sessions/LiveSessions.swift`: shared patterns, controls, schema-v2 mission links and word-safe status shortening.
-- `SetupVerification.swift`, `SetupView.swift`: real-result verification rows.
-- `Tests/LiveMapTests.swift`: 15 new map/history/verification/control-policy tests; `UISnapshotHarness.swift` and `LiveMapBaselineFixture.swift`: review matrix and frame timing.
-- `Package.swift`: registers the new test sources. Existing conflicting portrait/transcript/width expectations were updated in the compatibility tests.
-
-Final normal test recipe: **350 tests, 22 skipped, zero failures**. Integration parity and
-`git diff --check` pass. The previously landed RoutingFlowReader activity/deduplication
-fix and its tests remain intact. Changes are left uncommitted and are not installed.
-
-## Owner map acceptance (wave C lane 5b)
-
-Relative zoom 0.5× Fit collapses each family into at most three overlapping heads;
-only this lowest LOD (through 0.65×) shows a count of the remaining agents. From
-0.65× to 1.3×, heads fan around their parent; at 1.3× and above every sub-agent is
-on its named ring and no count chip remains. Scroll, pinch, slider and keyboard
-share the animated viewport destination, with immediate updates under Reduce Motion.
-Pan retains the prepared geometry; a scale/LOD change refreshes the cached presentation.
-
-The single Canvas paints edges, all cards, all heads/stacks, then labels. Paths are
-polylines between tile/portrait borders, detouring through clear channels (with a
-corner visibility graph fallback). Head outlines and link thickness are included
-in route clearance. Painting, native hit tests, inline anchors and acceptance tests
-share the same presentation. Measured name rectangles avoid heads, cards and names.
-
-`LiveMapTests` checks proportional/minimum keylines at three scales, three-level
-stack/ring/label geometry, max-zoom count removal, reverse folding, animation positions,
-native scroll/pinch and absolute slider updates. Every routed AND emitted Path
-segment is checked, with the 1/3/8×3/3×5 fixtures at 1280×800 and 280×480.
-Axis-aligned connector culling and a deliberately blocked route have explicit tests.
-
-`UISnapshotHarness.testLiveMapZoomAcceptanceProof` captures the shipping Canvas at
-0.5×/1.5×/3× Fit, anchored on Session 1, using the public 3×5 fixture (so the lowest
-LOD demonstrates a +2 count). Run through the normal snapshot script with
-`PULSAR_UI_SNAPSHOT_SURFACE=map`. The six files are written directly to the output
-root as `map-zoom-{1,2,3}-{light,dark}.png`; the normal 14-file fixture/detail matrix
-and rendered frame report remain under `live-map/`. Before-5b captures were rendered
-before changing shipping sources and retained separately in `wave-C/before-5b/`.
+`UISnapshotHarness.testCompactMapHotfixProof` captures the actual compact view in
+light/dark at 530 × 320 (the reported column width) and 260 × 320. Set
+`PULSAR_COMPACT_MAP_PROOF` to the output directory as well as
+`PULSAR_UI_SNAPSHOTS`. The public fixture supplies 31 active sessions, two working
+in-process sub-agents, four old waiting rows at 48800/2561/2303/1379 minutes, an
+expired working row and an idle row. Only active membership is rendered. All
+windows are transparent OffscreenTestWindow; no installed app is launched.

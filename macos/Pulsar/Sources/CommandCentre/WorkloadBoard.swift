@@ -265,11 +265,7 @@ struct WorkloadInspector: View {
 }
 
 private func relativeTime(_ ms: Double) -> String {
-    let minutes = max(0, (Date().timeIntervalSince1970 * 1000 - ms) / 60_000)
-    if minutes < 1 { return "just now" }
-    if minutes < 60 { return "\(Int(minutes))m ago" }
-    if minutes < 1440 { return "\(Int(minutes / 60))h ago" }
-    return "\(Int(minutes / 1440))d ago"
+    RelativeAge.label(since: Date(timeIntervalSince1970: ms / 1000))
 }
 
 private struct CardFocus: ViewModifier {

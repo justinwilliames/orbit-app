@@ -135,6 +135,101 @@ final class MainWindowPerformanceTests: XCTestCase {
         }
     }
 
+    func testMapAtInstalledScale() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["PULSAR_MAP_PERF_CHILD"] == "1" else {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("map-scale-\(UUID())")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let log = directory.appendingPathComponent("result.log")
+            FileManager.default.createFile(atPath: log.path, contents: nil)
+            let output = try FileHandle(forWritingTo: log)
+            defer { try? output.close() }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.arguments = ["xctest", "-XCTest", "PulsarTests.MainWindowPerformanceTests/testMapAtInstalledScale", Bundle(for: Self.self).bundlePath]
+            process.environment = env.merging(["PULSAR_MAP_PERF_CHILD": "1", "PULSAR_UI_SNAPSHOTS": directory.path, "PULSAR_STORAGE": directory.path]) { _, new in new }
+            process.standardOutput = output; process.standardError = output
+            try process.run()
+            let deadline = Date().addingTimeInterval(120)
+            while process.isRunning && Date() < deadline { try await SafeSleep.sleep(.milliseconds(100)) }
+            if process.isRunning { process.terminate(); XCTFail("Map scale harness timed out") }
+            let result = try String(contentsOf: log, encoding: .utf8)
+            print(result)
+            if !process.isRunning { XCTAssertEqual(process.terminationStatus, 0, result) }
+            XCTAssertTrue(result.contains("MAP_HOTFIX_PERF"), result)
+            return
+        }
+        _ = NSApplication.shared
+        let root = UISnapshotMode.isolatedHome
+        let records = root.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/fixture")
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
+        let now = Date()
+        var processes: [SessionProcess] = []
+        for index in 0..<830 {
+            let id = "local_scale-\(index)"
+            let record: [String: Any] = ["sessionId": id, "cliSessionId": "scale-\(index)", "title": "Sample task \(index)", "lastActivityAt": now.timeIntervalSince1970 * 1000]
+            try JSONSerialization.data(withJSONObject: record).write(to: records.appendingPathComponent("\(id).json"))
+            if index < 30 { processes.append(try XCTUnwrap(SessionProcess.parse(pid: 20_000 + index, arguments: ["claude", "--resume", "scale-\(index)"]))) }
+        }
+        let running = processes
+        let engine = LiveSessions(home: root, processProvider: { running })
+        await engine.refreshAndWait(now: now)
+        for index in 0..<30 { await engine.hook("PreToolUse", body: ["session_id": "scale-\(index)", "tool_name": "Read"], now: now) }
+        for index in 0..<50 { await engine.hook("SubagentStart", body: ["session_id": "scale-\(index % 30)", "agent_id": "sample-\(index)", "description": "Check sample \(index)"], now: now) }
+        let snapshot = await engine.snapshot()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: records.path).count, 830)
+        let rows = LiveMapGraph.rows(flow: .init(), live: snapshot, missions: .init(), at: now)
+        XCTAssertEqual(rows.filter { $0.parentId == nil }.count, 30)
+        XCTAssertEqual(rows.filter { $0.parentId != nil }.count, 50)
+        LiveSessionStore.shared.installUISnapshot(snapshot)
+        AnswerInbox.shared.installUISnapshot(.init())
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.simulatedOcclusion = .visible
+        let host = NSHostingView.frameSized(rootView: LiveMapView(flow: .init(), metadata: .init(), visible: true, open: { _ in }))
+        window.contentView = host; window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil; window.close(); LiveSessionStore.shared.installUISnapshot(.init()) }
+        try await SafeSleep.sleep(.seconds(2))
+        host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+        let cpuStart = try mainThreadCPU(), wallStart = ProcessInfo.processInfo.systemUptime
+        // Exercise the real on-disk reader and publish fresh live work throughout.
+        for tick in 0..<100 {
+            if tick % 50 == 0 { await engine.refreshAndWait() }
+            if tick % 5 == 0 {
+                await engine.hook("PreToolUse", body: ["session_id": "scale-0", "tool_name": "Read"], now: Date())
+                LiveSessionStore.shared.installUISnapshot(await engine.snapshot())
+            }
+            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            try await SafeSleep.sleep(.milliseconds(100))
+        }
+        let cpu = (try mainThreadCPU() - cpuStart) / (ProcessInfo.processInfo.systemUptime - wallStart) * 100
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let input = try XCTUnwrap(descendants(host).compactMap { $0 as? LiveMapInput.InputView }.first)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        var frames: [Double] = [], readbacks: [Double] = []
+        for _ in 0..<120 {
+            let start = CACurrentMediaTime()
+            input.input?.pan(CGSize(width: 1, height: 0))
+            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            frames.append((CACurrentMediaTime() - start) * 1000)
+            // Export redraws the entire native window into a synchronous bitmap,
+            // including unchanged controls. Keep that cost separate from a frame's
+            // layout/display servicing, while still forcing real raster output.
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            readbacks.append((CACurrentMediaTime() - start) * 1000)
+            try await SafeSleep.sleep(.milliseconds(17))
+        }
+        frames.sort(); readbacks.sort()
+        let readbackP95 = readbacks[Int(Double(readbacks.count - 1) * 0.95)]
+        let p95 = frames[Int(Double(frames.count - 1) * 0.95)]
+        let report = "MAP_HOTFIX_PERF disk=830 live=30 agents=50 visible=1440x900 main_thread_cpu_percent=\(cpu) pan_frames=120 frame_servicing_p95_ms=\(p95) frame_servicing_max_ms=\(frames.last!) full_window_bitmap_p95_ms=\(readbackP95)\n"
+        print(report)
+        if let path = env["PULSAR_MAP_PERF_REPORT"] { try report.write(toFile: path, atomically: true, encoding: .utf8) }
+        XCTAssertLessThan(cpu, 5)
+        XCTAssertLessThan(p95, 16.7)
+        await engine.stop()
+    }
+
     private func mainThreadCPU() throws -> Double {
         XCTAssertTrue(Thread.isMainThread)
         let thread = mach_thread_self()
