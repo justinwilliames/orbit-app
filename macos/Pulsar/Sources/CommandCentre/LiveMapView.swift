@@ -76,7 +76,7 @@ struct LiveMapView: View {
             let images = portraits
             let signature = membershipSignature
             ZStack(alignment: .topLeading) {
-                if stacked && !listOnly && !current.isEmpty {
+                if stacked && !listOnly {
                     let top = 48 + bannerHeight
                     StackedMapView(rows: current, byID: byID, portraits: images,
                         size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - 34)), stale: staleHint,
@@ -324,8 +324,8 @@ struct LiveMapView: View {
     }
     private func updatePresentation(size: CGSize, animated: Bool) {
         listOnly = Self.requiresList(size, topInset: 48 + bannerHeight)
-        // Work is always the one arrangement, at every size; only the idle face uses the canvas.
-        stacked = !rows.isEmpty
+        // Work is always the one arrangement, at every size; idle included, so Pulsar never moves.
+        stacked = true
         if stacked { return }
         let fitted = viewport.fitted(scene: scene, viewport: Self.fitViewport(size, topInset: 48 + bannerHeight))
         viewport.update(fitted: fitted, animated: animated)

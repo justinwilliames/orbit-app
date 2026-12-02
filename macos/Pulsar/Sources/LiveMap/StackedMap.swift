@@ -81,7 +81,7 @@ struct StackedMapLayout: Equatable {
         func cells(_ job: Job, centre: CGFloat, top rowTop: CGFloat, room inner: CGFloat, collapsed: Bool) -> ([Cell], CGRect?, Int) {
             if collapsed {
                 let shown = min(max(1, Int((inner / 2 - 64) / 17)), job.agents.count), hidden = job.agents.count - shown
-                let left = centre - CGFloat(shown) * 17
+                let left = centre - CGFloat(shown) * 17 + 2
                 let faces = job.agents.prefix(shown).enumerated().map { i, id in
                     CGRect(x: left + CGFloat(i) * 34, y: rowTop + 2, width: 30, height: 30)
                 }
@@ -202,7 +202,7 @@ struct StackedMapLayout: Equatable {
             if collapsed {
                 let room = max(1, Int((inner / 2 - 64) / 17)), shown = min(room, job.agents.count)
                 hidden = job.agents.count - shown
-                let label: CGFloat = 64, left = midX - CGFloat(shown) * 17
+                let label: CGFloat = 64, left = midX - CGFloat(shown) * 17 + 2
                 for (i, id) in job.agents.prefix(shown).enumerated() {
                     let face = CGRect(x: left + CGFloat(i) * 34, y: rowTop + 2, width: 30, height: 30)
                     cells.append(Cell(id: id, frame: face, face: face))
@@ -289,6 +289,7 @@ struct StackedMapView: View {
     var body: some View {
         let layout = cache.layout(StackedMapLayout.jobs(rows, isSeat: isSeat), size)
         ScrollViewReader { scroll in
+            VStack(spacing: 0) {
             ScrollView(.vertical) {
                 ZStack(alignment: .topLeading) {
                     ForEach(layout.blocks, id: \.job.id) { block in
@@ -311,19 +312,17 @@ struct StackedMapView: View {
             }
             .scrollIndicators(layout.size.height > size.height + 1 ? .automatic : .hidden)
             .scrollBounceBehavior(.basedOnSize)
-            .overlay(alignment: .bottom) {
-                if layout.size.height > size.height + 1 {
-                    Image(systemName: "chevron.compact.down").font(.system(size: 16, weight: .semibold)).foregroundStyle(DesignTokens.textSecondary)
-                        .frame(maxWidth: .infinity).frame(height: 22)
-                        .background(LinearGradient(colors: [DesignTokens.surfaceAlt.opacity(0), DesignTokens.surfaceAlt], startPoint: .top, endPoint: .bottom))
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
             .onAppear {
                 scroll.scrollTo("pulsar", anchor: .center)
                 LocalEvents.shared.record("map.render", surface: "map", props: ["nodes": rows.count + 1], sampleEvery: 1)
             }
             .onChange(of: layout) { old, new in if old.size.height != new.size.height { scroll.scrollTo("pulsar", anchor: .center) } }
+            if layout.size.height > size.height + 1 {
+                // Its own strip, so the cue never sits on a face.
+                Image(systemName: "chevron.compact.down").font(.system(size: 14, weight: .semibold)).foregroundStyle(DesignTokens.textSecondary)
+                    .frame(maxWidth: .infinity).frame(height: 16).accessibilityHidden(true)
+            }
+            }
         }
         // The map's one keyboard and background-click surface, as in the idle map.
         .background(LiveMapInput(hit: { _ in false }, select: { _ in selected = nil }, fit: {}, pan: { _ in }, zoom: { _, _ in },
@@ -343,6 +342,7 @@ struct StackedMapView: View {
             face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: droneColor(for: "pulsar"))
             Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             if jobs > 0 { Text("Orchestrating " + plural(jobs, "job")).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
+            else if rows.isEmpty { Text("Idle").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
         }.frame(width: frame.width, height: frame.height, alignment: .top).offset(x: frame.minX, y: frame.minY)
     }
     private func words(_ row: LiveSession) -> String {
