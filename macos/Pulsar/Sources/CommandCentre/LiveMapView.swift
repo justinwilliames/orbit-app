@@ -21,6 +21,7 @@ struct LiveMapView: View {
     @State private var inputFocused = false
     @State private var showsList = false
     @State private var listOnly = false
+    @State private var stacked = false
     @State private var searching = false
     @State private var query = ""
     @StateObject private var routes: LiveMapRoutes
@@ -75,7 +76,15 @@ struct LiveMapView: View {
             let images = portraits
             let signature = membershipSignature
             ZStack(alignment: .topLeading) {
-                if !listOnly || current.isEmpty {
+                if stacked && !listOnly && !current.isEmpty {
+                    let top = 40 + bannerHeight
+                    StackedMapView(rows: current, byID: byID, portraits: images,
+                        size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - 34)), stale: staleHint,
+                        isSeat: { $0.id == flow.team?.id || $0.id == flow.seat?.id || $0.recoverySeat?.lowercased() == "orchestrator" },
+                        ask: { openSession($0) })
+                        .frame(width: proxy.size.width, height: max(120, proxy.size.height - top - 34))
+                        .padding(.top, top)
+                } else if !listOnly || current.isEmpty {
                 LiveMapCanvas(scene: scene, rows: byID, portraits: images, transform: viewport.transform,
                     selected: selected, focused: inputFocused ? focused : nil, stale: staleHint,
                     waiting: [],
@@ -109,7 +118,7 @@ struct LiveMapView: View {
                 if !listOnly {
                     topControls(listOnly: false).padding(8).padding(.top, bannerHeight)
                 }
-                if !listOnly { zoomControls(available).padding(.leading, 8).frame(maxHeight: .infinity, alignment: .center) }
+                if !listOnly && !(stacked && !current.isEmpty) { zoomControls(available).padding(.leading, 8).frame(maxHeight: .infinity, alignment: .center) }
                 if searching { searchPanel(available).padding(.top, 48 + bannerHeight).padding(.leading, 56) }
                 if listOnly {
                     VStack(spacing: 8) {
@@ -120,12 +129,13 @@ struct LiveMapView: View {
                     }.padding(.horizontal, 8).padding(.top, bannerHeight)
                 } else if showsList { list(current).frame(width: min(304, max(160, proxy.size.width - 64)), height: max(80, min(400, proxy.size.height - 104)))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, 48 + bannerHeight).padding(.trailing, 8) }
-                if !listOnly && !showsList, let id = selected, let node = scene.nodes.first(where: { $0.id == id }), id == LiveMapGraph.centreID || byID[id] != nil {
+                if !listOnly && !showsList && !stacked, let id = selected, let node = scene.nodes.first(where: { $0.id == id }), id == LiveMapGraph.centreID || byID[id] != nil {
                     detail(node, row: byID[id] ?? (id == LiveMapGraph.centreID ? live.snapshot.sessions.first { $0.id == flow.team?.id } : nil), size: proxy.size)
                 }
                 if !listOnly {
                     VStack { Spacer(minLength: 0); footer(current, listOnly: false) }
-                        .padding(.leading, 56).padding(.trailing, 8)
+                        .padding(.leading, stacked && !current.isEmpty ? 8 : 56).padding(.trailing, 8)
+                        .frame(maxWidth: stacked && !current.isEmpty ? .infinity : nil)
                 }
             }
             .background(DesignTokens.surfaceAlt).clipped()
@@ -281,8 +291,7 @@ struct LiveMapView: View {
         TextField("Find a session", text: $query).textFieldStyle(.roundedBorder).focused($searchFocus)
             .frame(maxWidth: 240).onSubmit { searching = false; searchFocus = false }
     }
-    /// Side-panel widths. Map focus is wider and always keeps the graph.
-    static let narrowPanel: CGFloat = 460
+    static let stackedWidth: CGFloat = 600
     static func requiresList(_ size: CGSize, topInset: CGFloat = 48) -> Bool {
         // Reserve usable space for controls and readable heads. Dense scenes stay
         // pannable: centred, minimum-size labels may extend beyond a fitted host.
@@ -310,12 +319,13 @@ struct LiveMapView: View {
         updatePresentation(size: size, animated: animated)
     }
     private func updatePresentation(size: CGSize, animated: Bool) {
+        listOnly = Self.requiresList(size, topInset: 48 + bannerHeight)
+        // Below this width the wide graph cannot hold work beside a centred Pulsar.
+        guard size.width >= Self.stackedWidth else { stacked = true; return }
         let fitted = viewport.fitted(scene: scene, viewport: Self.fitViewport(size, topInset: 48 + bannerHeight))
-        // The fit search found no scale at which the work fits beside a centred Pulsar:
-        // a cut-off map says less than the list.
-        let unfit = size.width < Self.narrowPanel && scene.nodes.count > 1 && fitted.scale < 0.01
-        listOnly = Self.requiresList(size, topInset: 48 + bannerHeight) || unfit
-        if unfit { return }
+        // The fit search found no scale at all: the stacked arrangement always has one.
+        stacked = scene.nodes.count > 1 && fitted.scale < 0.01
+        if stacked { return }
         viewport.update(fitted: fitted, animated: animated)
     }
     private func key(_ event: NSEvent, size: CGSize) -> Bool {
