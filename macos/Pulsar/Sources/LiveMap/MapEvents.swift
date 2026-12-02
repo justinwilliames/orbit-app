@@ -17,8 +17,8 @@ import Foundation
 /// - Progress inside a turn, and a job ending a turn: neither is a message to anyone drawn here.
 /// - Job to job messages that bypass the command seats.
 struct MapEvents {
-    /// Readings further apart than this are not consecutive.
-    static let gap: TimeInterval = 90
+    /// How long a line is remembered after it stops being drawn.
+    private static let lineMemory: TimeInterval = 90
     /// Older evidence is history, however late it was read.
     static let freshness: TimeInterval = 60
     private static let memory: TimeInterval = 900
@@ -31,17 +31,20 @@ struct MapEvents {
     /// The last drawn edge into each node: a finished agent can leave the map in the same reading.
     private var lastEdges: [String: (edge: MapGeometry.Edge, at: Date)] = [:]
 
-    /// Call when the reader is stale or the map was not being fed. The next reading is a baseline.
+    /// Call when the reader fails or the map was hidden. The next reading is a baseline. Silence is
+    /// not a reason: the reader speaks only when something changed, so the last reading still held.
     mutating func reset() { self = MapEvents() }
 
-    /// Call on every reading, with every row (ended ones too: an end is only seen on its row).
+    /// Call on every change, with every row (ended ones too: an end is only seen on its row).
     /// `rows` or `hops` is nil until its reader has loaded. `seats` are the command seats' row ids.
     mutating func reduce(rows: [LiveSession]?, hops: [RoutingHop]?, geometry: MapGeometry,
                          seats: Set<String> = [], now: Date) -> [MapEvent] {
-        if let lastRead, now.timeIntervalSince(lastRead) > Self.gap || now < lastRead { reset() }
+        if let lastRead, now < lastRead { reset() }
+        // Measured from the reading before: what was drawn until now was drawn all the while.
+        let linesSince = (lastRead ?? now).addingTimeInterval(-Self.lineMemory)
         lastRead = now
         for edge in geometry.edges { lastEdges[edge.to] = (edge, now) }
-        lastEdges = lastEdges.filter { now.timeIntervalSince($0.value.at) < Self.gap }
+        lastEdges = lastEdges.filter { $0.value.at > linesSince }
         var events: [MapEvent] = []
         func emit(_ id: String, _ edge: MapGeometry.Edge, _ kind: MapEvent.Kind, _ at: Date, to emitted: inout [String: Date]) {
             guard emitted[id] == nil else { return }
@@ -133,8 +136,6 @@ struct MapReading: Equatable {
     /// The reader is late or failing: whatever it says next is a baseline.
     var failed = false
     var visible = false
-    /// Moves about once a minute while the reader is healthy, so a quiet minute is not a gap.
-    var readAt: Date?
 }
 
 /// Keeps the reducer and its recent events between readings. Only `read` ever changes it.

@@ -128,15 +128,33 @@ final class MapMotionTests: XCTestCase {
         XCTAssertEqual(got.map(\.kind), [.started])
     }
 
-    func testNothingAfterAGapOrReset() {
+    func testNothingAfterAReset() {
         let rows = [row("job"), row(agent, parent: "job", started: 115, state: .thinking)]
         let hops = [hop("late", .incoming, "job", at: 118)]
         var events = MapEvents()
         _ = events.reduce(rows: [row("job")], hops: [], geometry: small, now: t0)
+        events.reset()
         XCTAssertEqual(events.reduce(rows: rows, hops: hops, geometry: small, now: t0.addingTimeInterval(120)), [])
         XCTAssertEqual(events.reduce(rows: rows, hops: hops, geometry: small, now: t0.addingTimeInterval(123)), [])
-        events.reset()
-        XCTAssertEqual(events.reduce(rows: rows, hops: hops, geometry: small, now: t0.addingTimeInterval(126)), [])
+    }
+
+    /// The reader speaks only when something changes, so an hour of silence is an hour of no news.
+    func testARealStartAfterALongQuietStillPlays() {
+        let quiet: TimeInterval = 3600
+        var events = MapEvents()
+        _ = events.reduce(rows: [row("job")], hops: [], geometry: small, now: t0)
+        let fresh = [row("job"), row(agent, parent: "job", started: quiet - 2)]
+        XCTAssertEqual(events.reduce(rows: fresh, hops: [hop("up", .incoming, "job", at: quiet - 1)], geometry: small, now: t0.addingTimeInterval(quiet)).map(\.id),
+            ["hop:up", "start:" + agent])
+        // And the hand-back after another, from an agent that leaves the map with it.
+        let done = [row("job"), row(agent, parent: "job", started: quiet - 2, state: .ended, status: "Done")]
+        XCTAssertEqual(events.reduce(rows: done, hops: [], geometry: geometry([(pulsar, "job")]), now: t0.addingTimeInterval(2 * quiet)).map(\.kind), [.result, .finished])
+    }
+    func testOldStartsReadLateAfterAQuietAreHistory() {
+        var events = MapEvents()
+        _ = events.reduce(rows: [row("job")], hops: [], geometry: small, now: t0)
+        let rows = [row("job"), row(agent, parent: "job", started: 1000)]
+        XCTAssertEqual(events.reduce(rows: rows, hops: [hop("old", .out, "job", at: 1000)], geometry: small, now: t0.addingTimeInterval(3600)), [])
     }
 
     func testUnknownEdgesAreDropped() {

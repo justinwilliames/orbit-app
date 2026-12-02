@@ -45,7 +45,7 @@ struct LiveMapView: View {
         let inbox: InboxSnapshot
         let visible: Bool
         let failed: Bool
-        let readAt: Date?
+        let loaded: Bool
     }
     private func refreshRows() {
         defer { refreshReading() }
@@ -69,7 +69,7 @@ struct LiveMapView: View {
         let next = MapReading(rows: sessions.isEmpty && live.updatedAt == nil ? nil : sessions,
             hops: flow == RoutingFlowSnapshot() ? nil : flow.hops,
             seats: Set(sessions.filter(isSeat).map(\.id) + [flow.team?.id, flow.seat?.id].compactMap { $0 }),
-            failed: live.readerError != nil, visible: visible, readAt: live.updatedAt)
+            failed: live.readerError != nil, visible: visible)
         if reading != next { reading = next }
     }
     private var portraits: [String: Image] {
@@ -191,7 +191,7 @@ struct LiveMapView: View {
                 await routes.update(scene: scene, key: routeKey)
             }
             .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, inbox: inbox.snapshot, visible: visible,
-                                 failed: live.readerError != nil, readAt: live.updatedAt)) {
+                                 failed: live.readerError != nil, loaded: live.updatedAt != nil)) {
                 refreshRows()
                 guard visible else { return }
                 // Expire at the exact working boundary even without another disk event.
