@@ -66,11 +66,10 @@ struct LiveMapView: View {
     /// Set with the rows, so a start is read against the map it is drawn on.
     private func refreshReading() {
         let sessions = live.snapshot.sessions
-        let next = MapReading(rows: sessions.isEmpty && live.updatedAt == nil ? nil : sessions,
+        reading = MapReading(rows: sessions.isEmpty && live.updatedAt == nil ? nil : sessions,
             hops: flow == RoutingFlowSnapshot() ? nil : flow.hops,
             seats: Set(sessions.filter(isSeat).map(\.id) + [flow.team?.id, flow.seat?.id].compactMap { $0 }),
-            failed: live.readerError != nil, visible: visible)
-        if reading != next { reading = next }
+            failed: live.readerError != nil, visible: visible, stamp: reading.stamp + 1)
     }
     private var portraits: [String: Image] {
         Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in
@@ -99,7 +98,8 @@ struct LiveMapView: View {
                         zoomKey: { event in
                             let find = event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "f"
                             return find ? key(event, size: proxy.size) : false
-                        }, reading: reading)
+                        }, reading: reading, metadata: metadata, flow: flow)
+                        .equatable()
                         .frame(width: proxy.size.width, alignment: .top)
                         .padding(.top, top)
                 } else if !listOnly || current.isEmpty {

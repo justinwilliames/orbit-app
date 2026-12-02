@@ -136,16 +136,23 @@ struct MapReading: Equatable {
     /// The reader is late or failing: whatever it says next is a baseline.
     var failed = false
     var visible = false
+    /// Moves with every reading, so telling two apart never compares hundreds of rows.
+    var stamp = 0
+    static func == (a: Self, b: Self) -> Bool { a.stamp == b.stamp && a.failed == b.failed && a.visible == b.visible }
 }
 
 /// Keeps the reducer and its recent events between readings. Only `read` ever changes it.
 final class MapFeed {
     private var reducer = MapEvents()
     private var recent: [MapEvent] = []
+    /// Everything drawn so far. Only these, and rows with a starter, can ever have an event.
+    private var drawn: Set<String> = []
     func read(_ reading: MapReading, geometry: MapGeometry, now: Date) -> [MapEvent] {
-        guard reading.visible, !reading.failed else { reducer.reset(); recent = []; return recent }
+        guard reading.visible, !reading.failed else { reducer.reset(); recent = []; drawn = []; return recent }
+        for node in geometry.nodes { drawn.insert(node.id) }
+        let rows = reading.rows?.filter { $0.parentId != nil || drawn.contains($0.id) }
         recent = recent.filter { now.timeIntervalSince($0.at) < MapEvents.freshness }
-            + reducer.reduce(rows: reading.rows, hops: reading.hops, geometry: geometry, seats: reading.seats, now: now)
+            + reducer.reduce(rows: rows, hops: reading.hops, geometry: geometry, seats: reading.seats, now: now)
         return recent
     }
 }
