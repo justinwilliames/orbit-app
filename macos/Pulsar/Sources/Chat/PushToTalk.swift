@@ -6,6 +6,13 @@ protocol PushToTalkRecognizing: AnyObject {
     func start() async throws
     func finish() async throws -> String
     func cancel()
+    var inputLevelChanged: ((Float) -> Void)? { get set }
+    var failureOccurred: ((Error) -> Void)? { get set }
+}
+
+extension PushToTalkRecognizing {
+    var inputLevelChanged: ((Float) -> Void)? { get { nil } set {} }
+    var failureOccurred: ((Error) -> Void)? { get { nil } set {} }
 }
 
 /// All side effects are injected; tests never open a microphone, account or speaker.
@@ -14,6 +21,13 @@ final class PushToTalk: ObservableObject {
     enum State: Equatable { case idle, preparing, listening, finishing }
     @Published private(set) var state: State = .idle
     @Published private(set) var notice: String?
+    @Published var showsHelp = false
+    @Published private(set) var permissionNeeded = false
+    @Published private(set) var permissionDenied = false
+    @Published private(set) var requestingPermission = false
+    @Published private(set) var inputLevel: Float = 0
+    @Published private(set) var meetingMuted = false
+    private let permissions: any VoicePermissionProviding
     var isListening: Bool { state == .listening }
     private let recognizer: any PushToTalkRecognizing
     private let route: (String, @escaping (String) -> Void) async -> String?
@@ -23,56 +37,114 @@ final class PushToTalk: ObservableObject {
     private var held = false
     private var replied = Set<UUID>()
 
-    init(recognizer: any PushToTalkRecognizing,
+    init(recognizer: any PushToTalkRecognizing, permissions: any VoicePermissionProviding,
          route: @escaping (String, @escaping (String) -> Void) async -> String?,
          enqueue: @escaping (String) -> Void) {
-        self.recognizer = recognizer; self.route = route; self.enqueue = enqueue
+        self.recognizer = recognizer; self.permissions = permissions; self.route = route; self.enqueue = enqueue
+        recognizer.failureOccurred = { [weak self] error in
+            guard let self, self.state == .listening else { return }
+            self.cancel(); self.notice = error.localizedDescription; self.showsHelp = true
+        }
+        recognizer.inputLevelChanged = { [weak self] level in
+            guard let self, self.state == .listening else { return }
+            self.inputLevel = max(0, min(1, level))
+        }
+    }
+    func toggle() {
+        if state == .listening || state == .preparing { release() } else { press() }
+    }
+    func setMeetingMuted(_ muted: Bool) {
+        meetingMuted = muted
+        if muted { cancel(); notice = "Muted: meeting" }
+        else if notice == "Muted: meeting" { notice = nil }
+    }
+    private func checkPermissions() -> Bool {
+        let microphone = permissions.microphone, speech = permissions.speech
+        NSLog("[VoiceInput] permissions microphone=%@ speech=%@", String(describing: microphone), String(describing: speech))
+        // A microphone that has never been requested is absent from its Settings
+        // pane. Offer the real request first even if speech was denied earlier.
+        permissionDenied = microphone == .denied || (microphone == .granted && speech == .denied)
+        permissionNeeded = microphone != .granted || speech != .granted
+        if permissionNeeded {
+            notice = permissionDenied
+                ? "Enable Microphone and Speech Recognition for Pulsar in System Settings → Privacy & Security, then try Voice again."
+                : "Voice uses your microphone and on-device speech recognition to turn speech into text. Audio is never saved."
+            showsHelp = true
+        }
+        return !permissionNeeded
+    }
+    func allowMicrophone() {
+        guard !requestingPermission, !meetingMuted else { return }
+        requestingPermission = true
+        task = Task { [weak self] in
+            guard let self else { return }
+            if self.permissions.microphone == .notDetermined { await self.permissions.requestMicrophone() }
+            if self.permissions.microphone == .granted, self.permissions.speech == .notDetermined {
+                await self.permissions.requestSpeech()
+            }
+            self.requestingPermission = false
+            guard !Task.isCancelled, !self.meetingMuted else { return }
+            if self.checkPermissions() { self.showsHelp = false; self.press() }
+        }
+    }
+    func openPermissionSettings() {
+        permissions.openSettings(forSpeech: permissions.microphone == .granted)
     }
     func press() {
-        guard state == .idle else { return }
+        NSLog("[VoiceInput] press state=%@ meetingMuted=%d", String(describing: state), meetingMuted)
+        guard !meetingMuted else { notice = "Muted: meeting"; showsHelp = true; return }
+        guard state == .idle, !requestingPermission else { return }
+        guard checkPermissions() else { return }
+        showsHelp = false
         held = true; generation = UUID(); let token = generation
         state = .preparing; notice = "Uses your microphone to turn speech into text on this Mac. Audio is never saved."
         task = Task { [weak self] in
             guard let self else { return }
             do {
                 try await self.recognizer.start()
-                guard self.generation == token, self.held, !Task.isCancelled else {
-                    self.recognizer.cancel(); if self.generation == token { self.state = .idle }; return
+                guard self.generation == token else { return }
+                guard self.held, !Task.isCancelled else {
+                    self.recognizer.cancel(); self.state = .idle; return
                 }
                 self.state = .listening; self.notice = nil
+                NSLog("[VoiceInput] listening")
             } catch {
                 guard self.generation == token else { return }
                 self.recognizer.cancel(); self.state = .idle
-                self.notice = error.localizedDescription
+                self.notice = error.localizedDescription; self.showsHelp = true
             }
         }
     }
     func release() {
         guard held else { return }; held = false
         if state == .preparing {
-            // Wait for the permission/start operation to unwind before another capture.
-            task?.cancel(); recognizer.cancel(); return
+            generation = UUID()
+            task?.cancel(); recognizer.cancel(); state = .idle; inputLevel = 0; return
         }
         guard state == .listening else { return }
-        state = .finishing; let token = generation
+        state = .finishing; inputLevel = 0; let token = generation
+        NSLog("[VoiceInput] processing")
         task = Task { [weak self] in
             guard let self else { return }
             do {
                 let text = try await self.recognizer.finish().trimmingCharacters(in: .whitespacesAndNewlines)
                 guard token == self.generation, !Task.isCancelled else { return }
-                guard !text.isEmpty else { self.state = .idle; self.notice = "No speech recognised."; return }
-                self.notice = await self.route(text) { [weak self] reply in
+                guard !text.isEmpty else { self.state = .idle; self.notice = "No speech recognised. Check your microphone and try again."; self.showsHelp = true; return }
+                let notice = await self.route(text) { [weak self] reply in
                     guard let self, !self.replied.contains(token) else { return }
                     self.replied.insert(token)
                     let summary = Self.summary(reply)
                     if !summary.isEmpty { self.enqueue(summary) }
                 }
-                self.state = .idle
-            } catch { self.recognizer.cancel(); self.state = .idle; self.notice = error.localizedDescription }
+                guard token == self.generation, !Task.isCancelled else { return }
+                self.notice = notice; self.showsHelp = notice != nil; self.state = .idle
+            } catch {
+                guard token == self.generation else { return }
+                self.recognizer.cancel(); self.state = .idle; self.notice = error.localizedDescription; self.showsHelp = true }
         }
     }
     func cancel() {
-        held = false; generation = UUID(); task?.cancel(); recognizer.cancel(); state = .idle
+        held = false; generation = UUID(); task?.cancel(); recognizer.cancel(); state = .idle; inputLevel = 0; requestingPermission = false
     }
     /// An extractive summary: first prose sentence, one line, at most 200 Characters.
     static func summary(_ reply: String) -> String {

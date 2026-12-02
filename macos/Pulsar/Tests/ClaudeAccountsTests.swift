@@ -161,7 +161,7 @@ final class ClaudeAccountsTests: XCTestCase {
     @MainActor
     func testNativeLimitKeepsAccountAndWaitsForResetWithoutQueueOrReconnect() throws {
         let transport = AccountChatTransport()
-        let model = NativeChatModel(transport: transport, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        let model = NativeChatModel(transport: transport, accounts: ClaudeAccounts(home: try home()), resolve: { URL(fileURLWithPath: "/fixture/claude") })
         let work = ClaudeAccount("work")!
         model.changeAccount(work)
         model.draft = "Check routing"; model.sendDraft()

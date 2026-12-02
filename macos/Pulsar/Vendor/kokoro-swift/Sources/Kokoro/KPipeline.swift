@@ -16,11 +16,17 @@ public enum InferenceBackend {
 }
 
 public final class KPipeline {
+    public struct TimedPhoneme: Sendable {
+        public let phoneme: String
+        public let start: Double
+        public let end: Double
+    }
     public struct Result: Sendable {
         public let graphemes: String
         public let phonemes: String
         public let audio: [Float]
         public let sampleRate: Int
+        public let phonemeTimings: [TimedPhoneme]
     }
 
     public let backend: InferenceBackend
@@ -186,6 +192,7 @@ public final class KPipeline {
         let normalizedPhonemes = phonemes.trimmingCharacters(in: .whitespacesAndNewlines)
         let chunks = Self.chunkPhonemes(normalizedPhonemes, limit: backend.maxPhonemeCount)
         var audio: [Float] = []
+        var phonemeTimings: [TimedPhoneme] = []
 
         for chunk in chunks where !chunk.isEmpty {
             let output: KModel.Output
@@ -197,6 +204,16 @@ public final class KPipeline {
                 let style = try CoreMLVoiceAdapter.styleVector(from: voices, voice: voice, phonemeCount: chunk.count)
                 output = try model.forward(phonemes: chunk, refS: style, speed: speed)
             }
+            // predDur includes the boundary tokens used by both inference backends.
+            // Scale cumulative durations to this chunk's actual sample count.
+            let vocab: [String: Int]
+            switch backend {
+            case .mlx(let model): vocab = model.vocab
+            case .coremlSegmented(let model): vocab = model.vocab
+            }
+            phonemeTimings += Self.alignPhonemes(chunk, vocab: vocab, durations: output.predDur,
+                sampleCount: output.audio.count, sampleRate: sampleRate,
+                offset: Double(audio.count) / Double(sampleRate))
             audio.append(contentsOf: output.audio)
         }
 
@@ -204,8 +221,30 @@ public final class KPipeline {
             graphemes: graphemes,
             phonemes: normalizedPhonemes,
             audio: audio,
-            sampleRate: sampleRate
+            sampleRate: sampleRate,
+            phonemeTimings: phonemeTimings
         )
+    }
+
+    /// Both backends return one duration per token, including two boundary tokens.
+    public static func alignPhonemes(_ phonemes: String, vocab: [String: Int], durations: [Int],
+                                     sampleCount: Int, sampleRate: Int, offset: Double = 0) -> [TimedPhoneme] {
+        let symbols = [""] + phonemes.compactMap { vocab[String($0)] == nil ? nil : String($0) } + [""]
+        let frames = durations.reduce(0, +)
+        guard symbols.count == durations.count, frames > 0, durations.allSatisfy({ $0 >= 0 }),
+              sampleRate > 0, sampleCount > 0, offset.isFinite else { return [] }
+        let secondsPerFrame = Double(sampleCount) / Double(sampleRate) / Double(frames)
+        var cursor = 0
+        var result: [TimedPhoneme] = []
+        for (symbol, duration) in zip(symbols, durations) {
+            let end = cursor + duration
+            if !symbol.isEmpty, duration > 0 {
+                result.append(TimedPhoneme(phoneme: symbol, start: offset + Double(cursor) * secondsPerFrame,
+                    end: offset + Double(end) * secondsPerFrame))
+            }
+            cursor = end
+        }
+        return result
     }
 
     private func resolveG2P() throws -> G2P {

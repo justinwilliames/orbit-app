@@ -176,18 +176,25 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             if name == "state" { retryCount = 0 }
             if let key = event.coalescingKey { pending.removeAll { $0.coalescingKey == key } }
             pending.append(event)
-            scheduleDelivery()
+            switch event {
+            case .voiceActive, .pause:
+                // Audio clocks cannot wait behind the 250ms state coalescer.
+                // Flush preceding events too, preserving wire order.
+                delivery?.cancel(); delivery = nil
+                deliverPending()
+            default: scheduleDelivery()
+            }
         }
+    }
+    private func deliverPending() {
+        let events = pending, status = pendingStatus
+        pending.removeAll(keepingCapacity: true); pendingStatus = nil; delivery = nil
+        let update = onUpdate
+        DispatchQueue.main.async { update(events, status) }
     }
     private func scheduleDelivery() {
         guard delivery == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            let events = self.pending, status = self.pendingStatus
-            self.pending.removeAll(keepingCapacity: true); self.pendingStatus = nil; self.delivery = nil
-            let update = self.onUpdate
-            DispatchQueue.main.async { update(events, status) }
-        }
+        let work = DispatchWorkItem { [weak self] in self?.deliverPending() }
         delivery = work
         queue.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
     }

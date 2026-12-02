@@ -105,14 +105,20 @@ final class DashboardViewModel {
         let previousQueuedCount = playback.queuedCount
         let previousCurrentId = playback.currentId
         playback.updateFromVoiceActive(event)
-        if event.type == "clock" { lipSync.synchronize(elapsed: playback.elapsed); return }
         if event.test == true || event.muted == true { return }
+        if event.type == "clock" {
+            guard event.id == playback.currentId else { return }
+            if playback.speechAnimationActive && !lipSync.isActive, let voice = playback.currentVoice {
+                lipSync.start(voiceName: voice, envelope: playback.envelope, chunkMs: playback.chunkMs, elapsed: playback.elapsed, visemes: playback.visemes)
+            } else { lipSync.synchronize(elapsed: playback.elapsed) }
+            return
+        }
 
-        if playback.isPlaying, let voice = event.voice {
+        if playback.speechAnimationActive, let voice = event.voice {
             lipSync.start(
                 voiceName: voice,
                 envelope: event.envelope ?? [],
-                chunkMs: event.chunkMs ?? 50, elapsed: playback.elapsed
+                chunkMs: event.chunkMs ?? 50, elapsed: playback.elapsed, visemes: playback.visemes
             )
         } else {
             lipSync.stop()

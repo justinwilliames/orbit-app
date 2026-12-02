@@ -39,7 +39,7 @@ struct AgentBar: View {
     }
     static func clampedWidth(_ width: Double) -> Double { min(420, max(260, width)) }
     private var category: String {
-        Self.speakerCategory(isSpeaking: viewModel.playback.isPlaying, agent: viewModel.playback.currentAgentCategory, last: viewModel.playback.stage.category)
+        Self.speakerCategory(isSpeaking: viewModel.playback.speechAnimationActive, agent: viewModel.playback.currentAgentCategory, last: viewModel.playback.stage.category)
     }
     private var color: Color { droneColor(for: category) }
     private var speakerName: String { category == "command-centre" ? "Command Centre" : DroneRegistry.speaker(for: category).name }
@@ -124,7 +124,7 @@ struct AgentBar: View {
                             }.foregroundStyle(DesignTokens.textSecondary)
                         }
                         HStack(alignment: .top, spacing: 8) {
-                            DroneFace(category: line.category, size: 24)
+                            AgentBarPortrait(viewModel: viewModel, category: line.category, visible: windowVisible && moduleVisible && line.id == viewModel.playback.currentId, size: 24)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     Text(sessions.title(sessionRef: line.sessionRef, fallback: line.sessionTitle) ?? DroneRegistry.speaker(for: line.category).name)
@@ -133,7 +133,7 @@ struct AgentBar: View {
                                         .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                 }
                                 if let status = line.status { Text(status).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
-                                Text(viewModel.playback.isPlaying && line.id == viewModel.playback.currentId
+                                Text(viewModel.playback.speechAnimationActive && line.id == viewModel.playback.currentId
                                      ? viewModel.playback.revealedText : line.text)
                                     .font(.system(size: 13)).textSelection(.enabled)
                             }
@@ -261,8 +261,8 @@ struct AgentBar: View {
 
     private var rail: some View {
         VStack(spacing: 10) {
-            DroneFace(category: category, size: 32)
-                .modifier(AgentBarPulse(active: windowVisible && moduleVisible && viewModel.playback.isPlaying, reduceMotion: reduceMotion))
+            AgentBarPortrait(viewModel: viewModel, category: category, visible: windowVisible && moduleVisible, size: 32)
+                .modifier(AgentBarPulse(active: windowVisible && moduleVisible && viewModel.playback.speechAnimationActive, reduceMotion: reduceMotion))
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
                 Button { SessionLink.open(row.openSessionId) } label: {
                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
@@ -290,11 +290,12 @@ private struct AgentBarPortrait: View {
     let viewModel: DashboardViewModel
     let category: String
     let visible: Bool
+    var size: CGFloat = 56
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        FaceView(category: category, size: 56,
-            amplitude: visible && viewModel.playback.isPlaying && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-            portraitManager: viewModel.portraitManager, animated: visible && viewModel.playback.isPlaying)
+        FaceView(category: category, size: size,
+            amplitude: visible && viewModel.playback.speechAnimationActive && !reduceMotion ? viewModel.lipSync.amplitude : 0,
+            portraitManager: viewModel.portraitManager, animated: visible && viewModel.playback.speechAnimationActive)
     }
 }
 

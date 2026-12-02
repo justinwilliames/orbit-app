@@ -20,13 +20,13 @@ struct CastStageView: View {
             GeometryReader { geometry in
                 let width = geometry.size.width
                 let small: CGFloat = CastStageGeometry.homeSize
-                TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active || reduceMotion || !viewModel.playback.isPlaying || viewModel.playback.audibleCategory == nil)) { clock in
+                TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active || reduceMotion || !viewModel.playback.speechAnimationActive || viewModel.playback.audibleCategory == nil)) { clock in
                 let time = clock.date.timeIntervalSinceReferenceDate
                 ZStack(alignment: .topLeading) {
                     ForEach(DroneRegistry.drones, id: \.category) { drone in
                         let index = CastStageState.homes[drone.category] ?? 0
                         let centre = stage == drone.category
-                        let speaking = active && centre && viewModel.playback.isPlaying && viewModel.playback.audibleCategory == drone.category
+                        let speaking = active && centre && viewModel.playback.speechAnimationActive && viewModel.playback.audibleCategory == drone.category
                         let reacting = viewModel.tapToTalk.reactions[drone.category] ?? 0
                         let tint = drone.color
                         Button { viewModel.talk(to: drone.category) } label: {
@@ -84,8 +84,8 @@ struct CastStageView: View {
                 }
                 .id(reduceMotion ? stage : "cast")
                 .transition(.opacity)
-                .animation(active && viewModel.playback.isPlaying && !reduceMotion ? .smooth(duration: 0.25, extraBounce: 0) : nil, value: stage)
-                }.animation(active && viewModel.playback.isPlaying && reduceMotion ? .easeOut(duration: 0.2) : nil, value: stage)
+                .animation(active && viewModel.playback.speechAnimationActive && !reduceMotion ? .smooth(duration: 0.25, extraBounce: 0) : nil, value: stage)
+                }.animation(active && viewModel.playback.speechAnimationActive && reduceMotion ? .easeOut(duration: 0.2) : nil, value: stage)
             }.frame(height: CastStageGeometry.height)
             if let next = presence.queued.first {
                 Text("Next: " + DroneRegistry.speaker(for: next).name).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)

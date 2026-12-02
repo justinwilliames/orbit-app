@@ -1317,8 +1317,10 @@ actor AudioQueueActor {
         }
 
         let fileDuration = await audioDuration(url: audioURL)
-        let chunkMs = 50
-        let envelope = await Task.detached { extractEnvelope(url: audioURL, chunkMs: chunkMs) }.value
+        let chunkMs = 16
+        let (envelope, visemes) = await Task.detached {
+            (extractEnvelope(url: audioURL, chunkMs: chunkMs), SpeechAudioMetadata.read(from: audioURL))
+        }.value
         // The two probes above are the only awaits between the entry-mute gate
         // and the player, so they are also the only window in which a mute can
         // land on a line that has already passed that gate. Re-check, and hold —
@@ -1337,8 +1339,10 @@ actor AudioQueueActor {
             // otherwise it's silently cut off at ~3 rows regardless of any UI fix.
             "text": entry.fullText.isEmpty ? entry.text : entry.fullText,
             "duration": effectiveDuration as Any,
+            "total_duration": fileDuration as Any,
             "envelope": envelope,
             "chunk_ms": chunkMs,
+            "visemes": visemes.map { ["start": $0.start, "end": $0.end, "aperture": Double($0.aperture)] },
             "queued": queue.count,
             "channel": entry.channel as Any,
             "priority": entry.priority,
@@ -1407,6 +1411,10 @@ actor AudioQueueActor {
         }
         player?.stop()
         currentPlayer = nil
+        // Stop speech motion even when the next queued line is still synthesising.
+        // The stage retains the last face; only the playback animation stops.
+        await broadcaster.broadcast(event: "voice_active", json: jsonString([
+            "id": entry.id, "type": "ended", "queued": queue.count]))
 
         // Retain a per-history-item copy keyed by entry id BEFORE temp cleanup,
         // so /history/replay works for EVERY played line — not just the

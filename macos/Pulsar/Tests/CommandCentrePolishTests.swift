@@ -708,7 +708,7 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
         XCTAssertTrue(strip.contains("CastStageView(viewModel: viewModel"))
         let face = try String(contentsOf: sources.deletingLastPathComponent().appendingPathComponent("Views/Shared/FaceView.swift"), encoding: .utf8)
-        XCTAssertTrue(face.contains("CommandCentreMark(size: size)"))
+        XCTAssertTrue(face.contains("CommandCentreMark(size: size, animated: animated)"))
         for source in [shell, strip] {
             XCTAssertTrue(source.contains("== .commandCentre"))
         }

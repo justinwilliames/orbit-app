@@ -85,8 +85,8 @@ final class LiveUpdatePerformanceTests: XCTestCase {
         client.receive(packet("history_update", "{\"id\":\"speech-1\",\"voice\":\"fixture\",\"text\":\"Café\",\"timestamp\":1}"))
         client.receive(packet("state", "malformed"))
         try await SafeSleep.sleep(.milliseconds(400))
-        XCTAssertEqual(deliveries.count, 1)
-        let events = try XCTUnwrap(deliveries.first).1
+        XCTAssertEqual(deliveries.count, 3)
+        let events = deliveries.flatMap { $0.1 }
         XCTAssertEqual(events.count, 4)
         guard case .drones(let drones) = events[0], case .voiceActive(let speak) = events[1],
               case .voiceActive(let idle) = events[2], case .history(let history, _) = events[3] else {
@@ -97,8 +97,8 @@ final class LiveUpdatePerformanceTests: XCTestCase {
         XCTAssertEqual(idle.type, "idle"); XCTAssertEqual(history.id, "speech-1")
         client.receive(packet("drones_in_flight", "{\"drones\":{}}"))
         try await SafeSleep.sleep(.milliseconds(400))
-        XCTAssertEqual(deliveries.count, 2)
-        if deliveries.count == 2 { XCTAssertGreaterThanOrEqual(deliveries[1].0.timeIntervalSince(deliveries[0].0), 0.25) }
+        XCTAssertEqual(deliveries.count, 4)
+        if deliveries.count == 4 { XCTAssertGreaterThanOrEqual(deliveries[3].0.timeIntervalSince(deliveries[2].0), 0.25) }
     }
 
     func testRepeatedDronePayloadDoesNotRefreshMap() throws {
