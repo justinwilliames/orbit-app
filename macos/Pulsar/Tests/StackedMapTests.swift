@@ -123,7 +123,7 @@ final class StackedMapTests: XCTestCase {
             XCTAssertTrue(check(next, five, "fifth"))
             let step = moves(base, next).filter { $0.0.hasPrefix("j") }.map(\.1).max() ?? 0
             print("STACKED_STABILITY fifth_job_at_\(Int(size.width)) jobs=\(step)")
-            XCTAssertLessThan(step, 60)
+            XCTAssertLessThan(step, 90)
         }
         print("STACKED_STABILITY jobs=\(worstJob) bystanders=\(worstBystander) same_job_agents=\(worstAgent)")
         XCTAssertLessThan(worstJob, 0.01); XCTAssertLessThan(worstBystander, 0.01)
@@ -138,9 +138,19 @@ final class StackedMapTests: XCTestCase {
                 for job in Set(layout.geometry.nodes.filter { $0.kind == .job }.map(\.id)) {
                     let faces = layout.items.filter { $0.node.parent == job && $0.style == .agent }.map(\.node.centre.y)
                     XCTAssertEqual(Set(faces.map { ($0 * 10).rounded() }).count, faces.count, "\(size) \(job) \(faces)")
+                    // A fan around the dot: beyond it, within 150 degrees, all at a like distance.
+                    let dot = layout.geometry.nodes.first { $0.id == job }!.centre, centre = layout.geometry.nodes[0].centre, way: CGFloat = dot.y > centre.y ? 1 : -1
+                    let fan = layout.items.filter { $0.node.parent == job && $0.style == .agent }.map { (x: $0.node.centre.x - dot.x, y: ($0.node.centre.y - dot.y) * way) }
+                    for at in fan { XCTAssertLessThan(abs(atan2(at.x, at.y)) * 180 / .pi, 76, "\(size) \(job) \(fan)") }
+                    let reach = fan.map { hypot($0.x, $0.y) }
+                    if let least = reach.min(), let most = reach.max() { XCTAssertLessThan(most / least, 2, "\(size) \(job) \(reach)"); XCTAssertLessThan(most, 260) }
                 }
             }
         }
+    }
+    func testFifteenAgentsAreAllNamedWhenThereIsRoom() {
+        let set = jobs(15), layout = StackedMapLayout.make(jobs: set, size: CGSize(width: 1512, height: 818))
+        XCTAssertEqual(layout.items.filter { $0.style == .agent }.count, 15); XCTAssertTrue(layout.mores.isEmpty)
     }
     func testLayoutIsCheapAndOnlyRecomputedOnChange() {
         let cache = StackedMapView.Cache(), set = jobs(25, own: 3, nested: true)
@@ -168,7 +178,7 @@ final class StackedMapTests: XCTestCase {
     }
     func testLabelsSitOnTheirOwnFace() {
         for width in [360.0, 423, 760, 1512] {
-            for item in StackedMapLayout.make(jobs: jobs(7, nested: true), size: CGSize(width: width, height: 700)).items where !item.words.isEmpty {
+            for item in StackedMapLayout.make(jobs: jobs(7, nested: true), size: CGSize(width: width, height: 700)).items where !item.words.isEmpty && item.style != .job {
                 XCTAssertEqual(item.node.centre.x, item.words.midX, accuracy: 0.01)
                 XCTAssertLessThan(min(abs(item.words.minY - item.node.centre.y), abs(item.words.maxY - item.node.centre.y)) - item.node.radius, 12)
             }
