@@ -193,13 +193,13 @@ struct SystemHealthView: View {
                 Spacer(minLength: 0)
             }
             Text("CPU \(SystemHealthFormat.percent(process.cpu)) · \(SystemHealthFormat.bytes(process.reading.footprint)) footprint").font(.caption)
-            Label(process.runaway ? "Runaway · needs review" : "Within runaway limits", systemImage: process.runaway ? "exclamationmark.triangle.fill" : "checkmark.circle")
+            Label(process.runaway ? "Using a lot of CPU or memory" : "Normal use", systemImage: process.runaway ? "exclamationmark.triangle.fill" : "checkmark.circle")
                 .font(.caption).foregroundStyle(process.runaway ? DesignTokens.warning : DesignTokens.textSecondary)
             HStack {
                 if let session = process.session {
                     EventButton(id: "SystemHealthView.ask_orchestrator", surface: "systemHealth", "Ask Orchestrator") {
                         SessionLink.ask(title: LiveSessionStore.shared.snapshot.sessions.first { $0.id == session || $0.cliSessionId == session }?.displayTitle ?? process.reading.name,
-                            status: process.runaway ? "Process needs review" : "Process within limits")
+                            status: process.runaway ? "Using a lot of CPU or memory" : "Normal CPU and memory use")
                     }
                 }
                 else { Text("Session unknown").font(.caption).foregroundStyle(DesignTokens.textSecondary) }

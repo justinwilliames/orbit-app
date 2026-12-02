@@ -49,7 +49,19 @@ class NeedsCLI(unittest.TestCase):
         document = json.loads(original)
         document['asks'][0]['version'] = '2'
         self.path.write_text(json.dumps(document))
-        self.run_cli('list', ok=False)
+        listed = self.run_cli('list')
+        self.assertEqual(listed['asks'], [])
+        self.assertEqual(listed['invalid'][0]['id'], 'sample')
+
+    def test_one_bad_row_never_blocks_the_rest(self):
+        bad = dict(self.add('old'), kind='approve_outward')
+        self.path.write_text(json.dumps({'schema': 2, 'asks': [bad, 'junk']}))
+        self.add('new')
+        listed = self.run_cli('list')
+        self.assertEqual([a['id'] for a in listed['asks']], ['new'])
+        self.assertEqual(len(listed['invalid']), 2)
+        self.assertEqual(json.loads(self.path.read_text())['asks'][:2], [bad, 'junk'])
+        self.assertEqual(self.run_cli('resolve', '--id', 'old')['state'], 'done')
 
     def test_existing_inline_previews_survive_new_pushes(self):
         row = self.add()

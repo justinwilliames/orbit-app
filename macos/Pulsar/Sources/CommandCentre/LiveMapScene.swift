@@ -16,9 +16,11 @@ enum LiveMapGraph {
         }
         func eligible(_ row: LiveSession) -> Bool {
             if seat(row) && row.isRunning { return true }
-            return !row.isExcluded && !row.isArchived && !row.isRetired && !row.hasPendingAttention
+            // A running process with a background job is working even while a reply waits.
+            let background = row.isRunning && row.recoveryEvidence?.backgroundJobs.isEmpty == false
+            return !row.isExcluded && !row.isArchived && !row.isRetired
                 && row.recoveryEvidence?.exited != true && row.recoveryEvidence?.intentionallyStopped != true
-                && row.state != .waiting_on_user && !waiting.contains(row.id)
+                && (background || (!row.hasPendingAttention && row.state != .waiting_on_user && !waiting.contains(row.id)))
                 && flow.sources[row.id].map { !$0.excludedFromFlow && !$0.isRetired && !$0.isTucked && !$0.isSuperseded } != false
         }
         func hasProcess(_ row: LiveSession) -> Bool {
@@ -697,11 +699,14 @@ struct LiveMapFetchState {
     private(set) var lastSnapshot: LiveSessionsSnapshot?
     private(set) var unhealthySince: Date?
     mutating func receive(_ snapshot: LiveSessionsSnapshot, at now: Date) -> LiveSessionsSnapshot? {
-        if snapshot.readerError != nil || (snapshot.sessions.isEmpty && lastSnapshot?.sessions.isEmpty == false) {
+        // One unreadable input must not freeze the map: draw what was read and show the
+        // stale hint. Only an empty result during a failure keeps the last known state.
+        if snapshot.sessions.isEmpty && (snapshot.readerError != nil || lastSnapshot?.sessions.isEmpty == false) {
             if unhealthySince == nil { unhealthySince = now }
             return nil
         }
-        unhealthySince = nil
+        if snapshot.readerError == nil { unhealthySince = nil }
+        else if unhealthySince == nil { unhealthySince = now }
         lastSnapshot = snapshot
         return snapshot
     }

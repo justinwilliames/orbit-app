@@ -26,6 +26,15 @@ struct SessionRecoveryEvidence: Codable, Hashable, Sendable {
     var permissionMode: String?
     var loop: SessionLoopEvidence?
 
+    /// The small, rarely changing part the map needs; transcript evidence stays on the actor.
+    var presentation: Self? {
+        var value = Self()
+        if !backgroundJobs.isEmpty { value.backgroundJobs = ["background"] }
+        value.exited = exited; value.intentionallyStopped = intentionallyStopped; value.turnEnded = turnEnded
+        for name in ["Agent", "Task", "Monitor"] where toolNames.values.contains(name) { value.toolNames[name] = name }
+        return value == Self() ? nil : value
+    }
+
     static let eligibilitySetting = "sessionRecovery.eligibilityMinutes"
     static var eligibilityWindow: TimeInterval {
         let minutes = UserDefaults.standard.object(forKey: eligibilitySetting) as? Double ?? 60

@@ -248,7 +248,7 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     /// Reuse the prepared hierarchy instead of rebuilding it for every UI delivery.
     init(presentationOf source: Self) {
         func light(_ value: LiveSession) -> LiveSession {
-            var row = value; row.recoveryEvidence = nil; return row
+            var row = value; row.recoveryEvidence = value.recoveryEvidence?.presentation; return row
         }
         sessions = source.sessions.map(light)
         orderedLiveRows = source.orderedLiveRows.map(light)
@@ -1260,8 +1260,10 @@ actor LiveSessions {
                 return (process.pid, id)
             })
             for process in processes where process.kind == .codex {
-                guard let pid = process.ownerPID, let parent = processOwners[pid], let id = processOwners[process.pid] else { continue }
-                sessions[id]?.parentId = parent
+                guard let id = processOwners[process.pid] else { continue }
+                if let pid = process.ownerPID, let parent = processOwners[pid] { sessions[id]?.parentId = parent }
+                // A detached run (its shell exited) is still work while its process lives.
+                else if process.prompt == nil { continue }
                 sessions[id]?.externalWorker = true
                 sessions[id]?.state = .tool
                 if let prompt = process.prompt {

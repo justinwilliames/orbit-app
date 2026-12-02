@@ -197,6 +197,8 @@ actor RoutingFlowReader {
         let modified: Date
         let size: UInt64
         let record: Record?
+        /// Valid JSON kept beside the records (schedules, task lists): not a session, not an error.
+        var isOther = false
     }
 
     private let home: URL
@@ -516,7 +518,7 @@ actor RoutingFlowReader {
                     if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? hit.modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
                     } else { result.append(record) }
-                } else { liveReadError = "Session record unreadable. Showing stale data." }
+                } else if !hit.isOther { liveReadError = "Session record unreadable. Showing stale data." }
                 continue
             }
             recordFileChecks += 1
@@ -530,12 +532,18 @@ actor RoutingFlowReader {
                     if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
                     } else { result.append(record) }
-                } else { liveReadError = "Session record unreadable. Showing stale data." }
+                } else if !hit.isOther { liveReadError = "Session record unreadable. Showing stale data." }
                 continue
             }
-            guard let raw = json(url), let id = raw["sessionId"] as? String, !id.isEmpty else {
+            guard let raw = json(url) else {
                 liveReadError = "Session record unreadable. Showing stale data."
                 records[url.path] = CachedRecord(modified: modified, size: size, record: nil)
+                continue
+            }
+            guard let id = raw["sessionId"] as? String, !id.isEmpty else {
+                let sessionFile = url.lastPathComponent.hasPrefix("local_")
+                if sessionFile { liveReadError = "Session record unreadable. Showing stale data." }
+                records[url.path] = CachedRecord(modified: modified, size: size, record: nil, isOther: !sessionFile)
                 continue
             }
             let summary = raw["postTurnSummary"] as? [String: Any] ?? [:]

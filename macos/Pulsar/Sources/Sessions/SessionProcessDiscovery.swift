@@ -27,7 +27,7 @@ struct SessionProcess: Equatable, Sendable {
         let command = arguments.dropFirst().first ?? ""
         if ["--help", "-h", "--version", "-v"].contains(command) { return nil }
         if kind == .claude, ["auth", "doctor", "install", "update", "mcp", "plugin"].contains(command) { return nil }
-        if kind == .codex, ["app-server", "mcp-server", "login", "logout"].contains(command) { return nil }
+        if kind == .codex, ["app-server", "exec-server", "mcp-server", "login", "logout"].contains(Self.codexCommand(arguments) ?? "") { return nil }
         func flag(_ names: [String]) -> String? {
             for (index, argument) in arguments.enumerated() {
                 if names.contains(argument), arguments.indices.contains(index + 1), !arguments[index + 1].hasPrefix("-") { return arguments[index + 1] }
@@ -51,6 +51,17 @@ struct SessionProcess: Equatable, Sendable {
             remoteControl: arguments.contains(where: { $0 == "--remote-control" || $0.hasPrefix("--remote-control=") || $0 == "--rc" || $0 == "remote-control" || $0 == "rc" }))
         parsed.prompt = prompt
         return parsed
+    }
+    /// The subcommand, past any leading options such as `-c key=value`.
+    static func codexCommand(_ arguments: [String]) -> String? {
+        let values: Set<String> = ["-m", "--model", "-C", "--cd", "-c", "--config", "-s", "--sandbox", "-a", "--ask-for-approval", "--profile", "-p", "-i", "--image"]
+        var skip = false
+        for argument in arguments.dropFirst() {
+            if skip { skip = false; continue }
+            if values.contains(argument) { skip = true; continue }
+            if !argument.hasPrefix("-") { return argument }
+        }
+        return nil
     }
     static func codexPrompt(_ arguments: [String]) -> String? {
         let values: Set<String> = ["-m", "--model", "-C", "--cd", "-c", "--config", "-s", "--sandbox", "-a", "--ask-for-approval", "--output-last-message", "-o", "--image", "-i", "--profile", "-p", "--color"]
