@@ -47,6 +47,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var lastTurnEndedAt: Date? = nil
     /// The process's own busy/idle word; nil without a registry record.
     var processBusy: Bool? = nil
+    /// Not mid-turn, but a command it started is making progress.
+    var runsCommand = false
     var taskBrief: String? = nil
     var externalWorker: Bool? = nil
     var isArchived = false
@@ -108,12 +110,16 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     func activity(now: Date, stale: Bool = false) -> Activity {
         if stale { return .stale }
         // Mid-turn by the process's own word, however long the transcript is silent.
-        if processBusy == true && state != .waiting_on_user { return .working }
+        if (processBusy == true || runsCommand) && state != .waiting_on_user { return .working }
         if state == .ended { return .done }
         if state == .waiting_on_user { return .waiting }
         return now.timeIntervalSince(lastActivityAt) < 90 && (state == .thinking || state == .tool || isRunning) ? .working : .idle
     }
 
+    /// The map's word for this row. A command left running is not the agent working.
+    func mapLabel(_ activity: Activity) -> String {
+        runsCommand && processBusy != true && activity == .working ? "Running a command" : activity.rawValue
+    }
     static let liveWindow: TimeInterval = 600
 
     func isLive(at now: Date) -> Bool {
@@ -657,7 +663,7 @@ actor LiveSessions {
                 || row.title != old.title || row.parentId != old.parentId || row.mission != old.mission
                 || row.account != old.account || row.modelRoute != old.modelRoute || row.startedAt != old.startedAt
                 || row.live != old.live || row.isRunning != old.isRunning || row.cliPID != old.cliPID
-                || row.processBusy != old.processBusy
+                || row.processBusy != old.processBusy || row.runsCommand != old.runsCommand
                 || row.isHeadless != old.isHeadless || row.remoteControl != old.remoteControl
                 || row.recoverySeat != old.recoverySeat || row.isArchived != old.isArchived
                 || row.isExcluded != old.isExcluded || row.isRetired != old.isRetired
@@ -1289,7 +1295,7 @@ actor LiveSessions {
             let previousProcesses = managedProcessIDs
             for id in managedProcessIDs {
                 sessions[id]?.isRunning = false; sessions[id]?.cliPID = nil
-                sessions[id]?.processBusy = nil
+                sessions[id]?.processBusy = nil; sessions[id]?.runsCommand = false
             }
             managedProcessIDs.removeAll(keepingCapacity: true)
             processTitles.removeAll(keepingCapacity: true)
@@ -1307,7 +1313,7 @@ actor LiveSessions {
                 row.title = knownTitle(for: id) ?? (process.kind == .codex ? "Codex exec" : "Claude CLI")
                 row.isRunning = true
                 row.cliPID = process.pid
-                row.processBusy = process.busy
+                row.processBusy = process.busy; row.runsCommand = process.runsCommand
                 row.recoverySeat = process.seat ?? row.recoverySeat
                 row.remoteControl = row.remoteControl || process.remoteControl
                 row.isHeadless = desktopTitles[id] == nil && process.headless

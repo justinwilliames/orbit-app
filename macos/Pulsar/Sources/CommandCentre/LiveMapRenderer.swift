@@ -97,7 +97,7 @@ struct LiveMapRenderer {
             var context = context
             context.opacity *= scene.opacity(count.owner, at: now)
             context.fill(Path(roundedRect: count.frame, cornerRadius: count.frame.height / 2), with: .color(DesignTokens.raised))
-            text("+" + plural(count.hidden, "agent"), in: count.frame, font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, context: &context)
+            text("+" + plural(count.hidden, "agent"), in: count.frame.insetBy(dx: 0, dy: max(0, (count.frame.height - 13 / transform.scale) / 2)), font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, centred: true, context: &context)
         }
     }
     private func width(_ size: CGFloat) -> CGFloat { LiveMapScene.keyline(size: size, scale: transform.scale) }
@@ -121,18 +121,18 @@ struct LiveMapRenderer {
                      font: .system(size: 12), color: DesignTokens.textSecondary, context: &context)
                 let pill = CGRect(x: frame.minX + 16, y: frame.maxY - 32, width: min(frame.width - 32, (state == .waiting ? 132 : 80) * unit), height: 20 * unit)
                 context.fill(Path(roundedRect: pill, cornerRadius: 8), with: .color(state == .waiting ? DesignTokens.warningTint : DesignTokens.fill))
-                status(state, in: pill, context: &context)
+                status(state, in: pill, label: row.mapLabel(state), context: &context)
                 let age = RelativeAge.label(since: row.lastActivityAt, now: now)
                 text(age, in: CGRect(x: pill.maxX + 8, y: pill.minY, width: max(1, frame.maxX - pill.maxX - 24), height: 20), font: .system(size: 11), color: DesignTokens.textSecondary, context: &context)
             }
         } else if let label = item.nameFrame {
             text(node.title, in: CGRect(x: label.minX, y: label.minY, width: label.width, height: label.height - 20 * unit), font: .system(size: max(12, 12 * unit), weight: .medium),
                  color: DesignTokens.text, centred: item.node.parent != nil, context: &context)
-            status(state, in: CGRect(x: label.minX, y: label.maxY - 18 * unit, width: label.width, height: 18 * unit), centred: item.node.parent != nil, context: &context)
+            status(state, in: CGRect(x: label.minX, y: label.maxY - 18 * unit, width: label.width, height: 18 * unit), label: row?.mapLabel(state), centred: item.node.parent != nil, context: &context)
         }
     }
-    private func status(_ state: LiveSession.Activity, in rect: CGRect, centred: Bool = false, context: inout GraphicsContext) {
-        draw((Text(Image(systemName: state.symbol)) + Text(" " + state.rawValue)).font(.system(size: 10 / transform.scale, weight: .medium)).foregroundColor(state == .waiting ? DesignTokens.warning : DesignTokens.textSecondary), in: rect, centred: centred, context: &context)
+    private func status(_ state: LiveSession.Activity, in rect: CGRect, label: String? = nil, centred: Bool = false, context: inout GraphicsContext) {
+        draw((Text(Image(systemName: state.symbol)) + Text(" " + (label ?? state.rawValue))).font(.system(size: 10 / transform.scale, weight: .medium)).foregroundColor(state == .waiting ? DesignTokens.warning : DesignTokens.textSecondary), in: rect, centred: centred, context: &context)
     }
     private func activity(_ row: LiveSession) -> LiveSession.Activity {
         row.activity(now: now, stale: stale).resolving(waitingOnYou: waiting.contains(row.id))

@@ -17,7 +17,7 @@ enum LiveMapGraph {
         func eligible(_ row: LiveSession) -> Bool {
             if seat(row) && row.isRunning { return true }
             // A routine or tucked session that is mid-turn is running work like any other.
-            if row.processBusy == true { return !row.isArchived }
+            if row.processBusy == true || row.runsCommand { return !row.isArchived }
             // A running process with a background job is working even while a reply waits.
             let background = row.isRunning && row.processBusy == nil && row.recoveryEvidence?.backgroundJobs.isEmpty == false
             return !row.isExcluded && !row.isArchived && !row.isRetired
@@ -37,10 +37,10 @@ enum LiveMapGraph {
         func working(_ row: LiveSession) -> Bool {
             guard eligible(row), hasProcess(row) else { return false }
             // Pulsar is already the centre; its own session is a node only while it works.
-            if seat(row) && row.isRunning { return row.processBusy != false }
+            if seat(row) && row.isRunning { return row.processBusy != false || row.runsCommand }
             if row.parentId != nil { return row.state != .ended && (row.state == .thinking || row.state == .tool || row.isRunning) }
             // The process says whether a turn is running; transcripts only guess.
-            if let busy = row.processBusy { return busy }
+            if let busy = row.processBusy { return busy || row.runsCommand }
             let evidence = row.recoveryEvidence
             let background = evidence.map { !$0.backgroundJobs.isEmpty || $0.toolNames.values.contains { ["Agent", "Task", "Monitor"].contains($0) } } == true
             let midTurn = row.state == .thinking || row.state == .tool || evidence?.midTurn == true

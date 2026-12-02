@@ -232,7 +232,7 @@ struct LiveMapView: View {
                     Text(UserFacingText.line(row?.status ?? "Coordinating live work")).font(.callout)
                         .foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                     if let row {
-                        LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil))
+                        LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil), label: row.mapLabel(row.activity(now: Date(), stale: live.readerError != nil)))
                         age(row)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -261,7 +261,7 @@ struct LiveMapView: View {
                             FaceView(category: row.castCategory, size: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(UserFacingText.line(LiveMapGraph.title(row))).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
-                                LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id)))
+                                LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id)), label: row.mapLabel(row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id))))
                                 age(row)
                             }
                         }.padding(.leading, row.parentId == nil ? 0 : 16).frame(maxWidth: .infinity, alignment: .leading)
@@ -346,9 +346,10 @@ struct LiveMapView: View {
 /// Shared LiveSession labels and the inbox's amber attention component.
 struct LiveMapStateLabel: View {
     let activity: LiveSession.Activity
+    var label: String? = nil
     var body: some View {
         if activity == .waiting { WaitingOnYou() }
-        else { Label(activity.rawValue, systemImage: activity.symbol).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
+        else { Label(label ?? activity.rawValue, systemImage: activity.symbol).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
     }
 }
 

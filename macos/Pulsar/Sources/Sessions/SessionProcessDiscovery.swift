@@ -20,6 +20,8 @@ struct SessionProcess: Equatable, Sendable {
     /// Claude's own word for this process: true while a turn runs, false when idle or
     /// waiting, nil when its registry record does not say.
     var busy: Bool? = nil
+    /// Idle, but a shell it started is still doing something.
+    var runsCommand = false
     var fallbackID: String { "cli-\(kind.rawValue)-\(pid)" }
 
     static func parse(pid: Int, arguments: [String], environment: [String: String] = [:]) -> SessionProcess? {
@@ -97,6 +99,7 @@ struct SessionProcess: Equatable, Sendable {
 actor SessionProcessProbe {
     static let shared = SessionProcessProbe()
     private var lastScan = Date.distantPast
+    private var shellProgress = ShellProgress()
     private var cached: [SessionProcess] = []
     private var argumentCache: [Int: (identity: String, process: SessionProcess)] = [:]
     private struct RegistryStamp: Equatable {
@@ -251,6 +254,13 @@ actor SessionProcessProbe {
             }
             return process
         }
+        var shellPIDs = Set<Int32>()
+        for index in cached.indices where cached[index].kind == .claude && cached[index].busy == false {
+            let shells = ShellProgress.shells(of: Int32(cached[index].pid))
+            shellPIDs.formUnion(shells.map(\.pid))
+            cached[index].runsCommand = shellProgress.update(shells, now: Date())
+        }
+        shellProgress.forget(except: shellPIDs)
         let parents = Dictionary(uniqueKeysWithValues: listing.map { ($0.pid, $0.parent) })
         cached = Self.attachingWorkers(cached, parents: parents)
         lastScan = Date()
