@@ -415,7 +415,7 @@ final class AgentMapReader: @unchecked Sendable {
             key = "\(a)/\(o)"
         }
         guard let key else {
-            return AgentMapSnapshot(error: "No Claude Code sessions found. Open the Claude desktop app and start a Code session.")
+            return AgentMapSnapshot(error: "No Claude Code sessions found. Finish Claude Code setup to connect your Orchestrator.")
         }
         let slot = scopes[key] as? [String: Any] ?? [:]
 

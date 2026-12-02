@@ -50,7 +50,7 @@ SAY="$SCRIPT_DIR/say.sh"
 # session named in ~/.claude/command-centre.json (chiefOfStaffSessionId), or any
 # session started with PULSAR_SEAT=orchestrator (for example a headless CLI seat).
 ORCH_FILE="$(cd "$SCRIPT_DIR/.." && pwd)/ORCHESTRATOR.md"
-ORCH_NOTE=""
+ORCH_NOTE="Sub-agent-first: the Orchestrator delegates by default as its own sub-agents with the Agent tool; use worktree isolation when work ends in a branch or PR. Pulsar-spawn is only for a long-lived owner the user approves once (a build or all-day campaign). To start a session, always use pulsar-spawn (~/.claude/skills/pulsar/scripts/pulsar-spawn). Never start_session over Remote Control, never a raw claude -p. Never tell the user to go to another session to type, approve or check anything; bring previews, questions and results back into the Orchestrator chat. Live outward steps (sends, CRM writes) happen in the Orchestrator own session on the user direct ask there."
 if [ -r "$ORCH_FILE" ]; then
   _seat="$(/usr/bin/jq -r '.chiefOfStaffSessionId // ""' "$HOME/.claude/command-centre.json" 2>/dev/null || true)"
   _seat="${_seat#local_}"
@@ -58,7 +58,7 @@ if [ -r "$ORCH_FILE" ]; then
   _ref="${_ref#local_}"
   if [ "${PULSAR_SEAT:-}" = "orchestrator" ] || { [ -n "$_seat" ] && [ "$_seat" = "$_ref" ]; }; then
     _version="$(grep -m1 '^Version:' "$ORCH_FILE" 2>/dev/null | sed 's/^Version: *//' || true)"
-    ORCH_NOTE="You are the Pulsar Orchestrator seat. Read ${ORCH_FILE} (version ${_version:-unknown}) now, and again after every compaction, and follow it. Its rules override your defaults; the user's explicit instructions override it."
+    ORCH_NOTE="$ORCH_NOTE You are the Pulsar Orchestrator seat. Read ${ORCH_FILE} (version ${_version:-unknown}) now, and again after every compaction, and follow it. Its rules override your defaults; the user's explicit instructions override it."
   fi
 fi
 # Emit the collected context (Orchestrator note, then any voice directive) and stop.

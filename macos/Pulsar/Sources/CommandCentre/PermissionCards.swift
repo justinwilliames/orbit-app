@@ -12,7 +12,7 @@ struct PermissionCard: View {
             Text(prompt.name).font(.headline).fixedSize(horizontal: false, vertical: true)
             if prompt.state == "timeout" {
                 Label("Permission expired", systemImage: "clock.badge.exclamationmark").font(.subheadline.bold())
-                Text("No access was granted. Ask the session to request permission again.")
+                Text("No access was granted. Ask Orchestrator to request permission again.")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
             } else if prompt.state == "waiting" { WaitingOnYou() }
             Text("Session: " + prompt.session).font(.caption).textSelection(.enabled)
@@ -43,8 +43,8 @@ struct PermissionCard: View {
                     Text("This request cannot be saved as an exact rule.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 }
             }
-            Button("Open session") { SessionLink.open(prompt.session) }
-                .font(.caption).buttonStyle(GhostButtonStyle()).disabled(!SessionLink.canOpen(prompt.session))
+            Button("Ask Orchestrator") { SessionLink.ask(title: prompt.name, status: prompt.command.isEmpty ? prompt.tool : prompt.command, sessionID: prompt.session) }
+                .font(.caption).buttonStyle(GhostButtonStyle())
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))

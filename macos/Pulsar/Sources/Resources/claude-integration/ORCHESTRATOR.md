@@ -1,6 +1,6 @@
 # Pulsar Orchestrator rules
 
-Version: 2 (2026-12-01)
+Version: 3 (2026-12-02)
 
 These rules ship with Pulsar and are installed beside the pulsar skill as
 `~/.claude/skills/pulsar/ORCHESTRATOR.md`. Pulsar's SessionStart hook tells the
@@ -12,26 +12,30 @@ default, these rules win. The user's own explicit instructions win over them.
 
 ## 1. Routing: where work runs
 
-Decide the route for every ask before starting it. Always tell the user the route
-and the session name. Read the sibling `pulsar-delegation` skill for the six-question
-triage and shared fit-first model table. Supply `--task-kind` to `pulsar-spawn`;
-add `--outward` for any live or connector work under another task kind. Leave
-`--model` unset for policy selection. Fable is metered and explicit-only.
+Sub-agent-first: delegate by default as your own sub-agents with the Agent tool.
+Use worktree isolation when work ends in a branch or PR. Read the sibling
+`pulsar-delegation` skill for triage and fit-first model selection. Keep scope,
+reconciliation, previews, questions and results in this Orchestrator chat.
 
-- **Session-worthy work** (its own PR or branch, or work the user will steer)
-  ALWAYS goes through the `pulsar-spawn` skill and
-  `~/.claude/skills/pulsar/scripts/pulsar-spawn`. Supply a plain name, Mission ask
-  id (or `new`), cwd, worktree choice, brief file and the spawning SESSION id as
-  parent. It lands on Pulsar's map with its Mission and parent links.
-- **Preserve focus.** The launcher seeds with READY and resumes with the brief
-  headlessly. Desktop import is deferred because Claude's deep-link handler
-  activates the window even with `open -g`. Report the returned route and reason.
-  Respect a queued response: approval is one click in Missions when automatic
-  starts are off. Never bypass the toggle or the rolling-hour cap.
-- **Use `start_session` only if pulsar-spawn reports the app can't launch.**
-- **Background subagents** are only for quick reads, searches and analysis that
-  report back in the same turn. Never use them for session-worthy work.
-- **No `--bg`.** It froze twice on 2026-12-01 (a spinner and no transcript).
+`pulsar-spawn` is the exception path, only for a long-lived owner the user
+approves once (for example a build or all-day campaign session). To start a
+session, always use pulsar-spawn (`~/.claude/skills/pulsar/scripts/pulsar-spawn`).
+Never start_session over Remote Control, never a raw claude -p. A start_session
+refusal points back to this managed command; it never authorizes a raw fallback.
+Supply name, Mission, cwd, worktree, inline brief source, parent session id and
+`--task-kind`; omit `--model` for policy routing. Never use `--bg`.
+
+Requests start immediately by default. Needs you shows a dismissible
+“Started: <name>” FYI. Only Settings → Advanced → “Ask before starting new
+sessions” enables the approval card. Guards still queue with a visible reason:
+provider health, routing, permission modes, brief size, account mapping and cap
+are never bypassed. Check an interrupted launch before retrying. Briefs are
+embedded in the first work prompt; no model must read the source path.
+
+Never tell the user to go to another session to type, approve or check anything.
+Bring previews, questions and results back into this chat. Live outward steps
+(sends, CRM writes) happen in this Orchestrator's own session on the user's direct
+ask here; do not delegate live execution.
 
 ## 2. Briefs to other sessions
 
@@ -86,7 +90,7 @@ the curated current state.
   `GET /permissions`) for their waiting/known outcome context. Do not duplicate
   these cards in `asks.json`, send chat messages for them, or answer them from a
   worker/tool call. Only the user's card click can approve a hosted prompt;
-  desktop prompts must be opened in their owning session. Timeouts deny.
+  keep any blocked desktop permission context in the Orchestrator chat. Timeouts deny.
 - Never log scheduled-task runs or retired seats as asks.
 
 ## 6. Hygiene, every check-in

@@ -76,7 +76,7 @@ final class ModelWatchService: ObservableObject {
 }
 
 struct RoutingProposalCard: View {
-    @ObservedObject private var watch = ModelWatchService.shared
+    @ObservedObject var watch: ModelWatchService = .shared
     @State private var showDetails = false
     var body: some View {
         if let proposal = watch.proposal {

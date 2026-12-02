@@ -60,6 +60,16 @@ struct ModelRoute: Codable, Hashable, Sendable {
 }
 
 struct RoutingPolicy: Codable, Sendable {
+    /// Retained through reviewed model changes, including approved legacy policies.
+    struct DelegationRules: Codable, Equatable, Sendable {
+        var `default`: String
+        var worktreeIsolation: String
+        var sessionException: String
+        var launcher: String
+        var forbidden: [String]
+        var userChat: String
+        var liveOutward: String
+    }
     struct Model: Codable, Sendable {
         var provider: ModelProvider; var model: String; var label: String; var effort: String
         var explicitOnly: Bool?; var largeContext: Bool?
@@ -73,6 +83,7 @@ struct RoutingPolicy: Codable, Sendable {
     var provenance: String? = nil
     var models: [String: Model]
     var tasks: [String: TaskRule]
+    var delegation: DelegationRules? = nil
 
     static func bundled(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> Self {
         let approved = home.appendingPathComponent(".claude/pulsar/delegation/policy.json")

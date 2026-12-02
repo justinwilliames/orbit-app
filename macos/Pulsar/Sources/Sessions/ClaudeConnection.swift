@@ -135,16 +135,16 @@ struct ClaudeConnectionGate<Content: View>: View {
 
 struct SessionLauncherSettings: View {
     @ObservedObject private var service = SessionLauncherService.shared
-    @AppStorage("sessionLauncher.enabled") private var enabled = false
+    @AppStorage("sessionLauncher.askBeforeStarting") private var askBeforeStarting = false
     @AppStorage("sessionLauncher.hourlyCap") private var cap = 5
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             StallRecoverySettings()
-            Toggle("Let the Orchestrator start sessions automatically", isOn: $enabled)
-            Text("Standing approval for the Orchestrator to start sessions without asking each time. Starts are capped and every request and outcome is logged.")
+            Toggle("Ask before starting new sessions", isOn: $askBeforeStarting)
+            Text("Off by default. Approved long-lived owners start immediately; provider, permission and session-cap guards always apply. When on, each new request waits in Needs you.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             if let error = service.error { Text(error).font(.caption).textSelection(.enabled) }
-            Stepper("Auto-starts per rolling hour: \(cap)", value: $cap, in: 1...100)
+            Stepper("Session starts per rolling hour: \(cap)", value: $cap, in: 1...100)
         }
     }
 }
@@ -156,7 +156,7 @@ struct StallRecoverySettings: View {
             Toggle("Recover stalled sessions automatically", isOn: $enabled)
             Text("Allows continuation prompts and spinning checks on your account.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             DisclosureGroup("Recovery details") {
-            Text("Off by default. Recovery only acts on a live CLI process. Closed sessions require you to open and resume them. Evidence must be within the last 60 minutes; spinning requires repeated failures, reversals, polling or repeated reads. When enabled, Pulsar sends continuation prompts on your account to the same session, using its permission mode. It also sends compact transcript summaries (up to 4 KB) to Haiku on your account to confirm spinning before a course correction. With recovery off or confirmation unavailable, spinning produces detection cards only. Nudges are limited to one per session per 20 minutes; Stop it requires your click. Permission prompts always need you. Recovery waits 20 minutes without transcript or process progress, and stops after repeated failures.")
+            Text("Off by default. Recovery only acts on a live CLI process. For closed sessions, Ask Orchestrator to review the work and arrange its continuation. Evidence must be within the last 60 minutes; spinning requires repeated failures, reversals, polling or repeated reads. When enabled, Pulsar sends continuation prompts on your account to the same session, using its permission mode. It also sends compact transcript summaries (up to 4 KB) to Haiku on your account to confirm spinning before a course correction. With recovery off or confirmation unavailable, spinning produces detection cards only. Nudges are limited to one per session per 20 minutes; Stop it requires your click. Permission prompts always need you. Recovery waits 20 minutes without transcript or process progress, and stops after repeated failures.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             }.font(.caption)
         }

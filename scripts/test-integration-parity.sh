@@ -51,14 +51,60 @@ grep -q 'ORCHESTRATOR.md' "$CLAUDE_PAYLOAD/scripts/session-start-voice.sh"
 
 # Session spawning ships through Setup byte for byte; this payload is Claude-specific.
 cmp "$REPO_ROOT/scripts/install-hooks.sh" "$CLAUDE_PAYLOAD/scripts/install-hooks.sh"
-for name in pulsar-spawn pulsar-permissions pulsar-permissions.py uninstall-hooks.sh; do
+for name in pulsar-spawn spawn-guard.sh pulsar-permissions pulsar-permissions.py uninstall-hooks.sh; do
   cmp "$REPO_ROOT/scripts/$name" "$CLAUDE_PAYLOAD/scripts/$name"
   test -x "$CLAUDE_PAYLOAD/scripts/$name"
   grep -q "\"$name\"" "$installer"
 done
 cmp "$REPO_ROOT/pulsar-spawn/SKILL.md" "$CLAUDE_PAYLOAD/skills/pulsar-spawn/SKILL.md"
-grep -q '^Version: 2 ' "$REPO_ROOT/ORCHESTRATOR.md"
+grep -q '^Version: 3 ' "$REPO_ROOT/ORCHESTRATOR.md"
 grep -q 'lsregister -f' "$REPO_ROOT/scripts/install-pulsar-app.sh"
+
+# Shell install/uninstall obey the same ownership rule as Setup: a neighboring
+# vendor script or a matching basename is never evidence of Pulsar ownership.
+PULSAR_PARITY_REPO="$REPO_ROOT" python3 <<'PY_STATUSLINE'
+import copy, json, os, shutil, subprocess, tempfile
+from pathlib import Path
+
+repo = Path(os.environ['PULSAR_PARITY_REPO'])
+with tempfile.TemporaryDirectory(prefix='pulsar-hook-ownership-') as temporary:
+    home = Path(temporary)
+    scripts = home / '.claude/skills/pulsar/scripts'
+    scripts.mkdir(parents=True)
+    for name in ('install-hooks.sh', 'uninstall-hooks.sh', 'runtime-python.sh',
+                 'stop-hook.sh', 'session-start-voice.sh', 'chime.sh', 'turn-start.sh',
+                 'subagent-start.sh', 'subagent-stop.sh', 'statusline.sh', 'spawn-guard.sh', 'live-hook.sh'):
+        shutil.copy2(repo / 'scripts' / name, scripts / name)
+    # Generic third-party commands are fixture data; none are executed.
+    foreign = {
+        'PreToolUse': [
+            {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/generic/vendor/spawn-guard.sh'}]},
+            {'matcher': 'Agent', 'hooks': [{'type': 'command', 'command': '/generic/vendor/live-hook.sh'}]},
+        ],
+        'Stop': [{'matcher': '', 'hooks': [
+            {'type': 'command', 'command': '/generic/vendor/stop-hook.sh'},
+            {'type': 'command', 'command': '/generic/vendor/chime.sh'},
+        ]}],
+    }
+    settings = home / '.claude/settings.json'
+    environment = dict(os.environ, HOME=str(home), CLAUDE_SETTINGS=str(settings))
+    for command in (str(scripts / 'vendor-status.sh'), '/generic/vendor/statusline.sh',
+                    str(scripts / 'statusline-chain.sh')):
+        statusline = {'type': 'command', 'command': command, 'padding': 7, 'vendor': 'generic'}
+        original = {'hooks': copy.deepcopy(foreign), 'statusLine': statusline}
+        settings.write_text(json.dumps(original))
+        for _ in range(2):
+            subprocess.run(['bash', str(scripts / 'install-hooks.sh')], env=environment,
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            installed = json.loads(settings.read_text())
+            assert installed['statusLine'] == statusline, command
+            for event, groups in foreign.items():
+                assert installed['hooks'][event][:len(groups)] == groups, event
+        subprocess.run(['bash', str(scripts / 'uninstall-hooks.sh')], env=environment,
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert json.loads(settings.read_text()) == original, command
+print('Shell ownership: neighboring/basename status lines and ordered foreign hooks preserved.')
+PY_STATUSLINE
 
 PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/test-routing.py"
 

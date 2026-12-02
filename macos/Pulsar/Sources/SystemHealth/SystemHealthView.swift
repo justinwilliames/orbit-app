@@ -1,14 +1,42 @@
 import AppKit
 import SwiftUI
 
+enum HealthReviewSection: String, CaseIterable {
+    case cpu = "CPU", memory = "Memory", gpu = "GPU"
+    init(alert: String) {
+        let text = alert.lowercased()
+        self = text.contains("gpu") ? .gpu : text.contains("memory") || text.contains("footprint") || text.contains("swap") ? .memory : .cpu
+    }
+    var metricKey: String {
+        switch self { case .cpu: return "pulsarCPU"; case .memory: return "footprint"; case .gpu: return "pulsarGPU" }
+    }
+}
+
 @MainActor
 final class SystemHealthModel: ObservableObject {
     static let shared = SystemHealthModel()
     @Published var snapshot = HealthSnapshot()
     @Published var stopError: String?
+    @Published var reviewSheet = false
+    @Published private(set) var reviewSection: HealthReviewSection?
+    @Published private(set) var reviewRequest = UUID()
+    private var reviewTask: Task<Void, Never>?
     private var configuredMode: HealthSamplingMode?
     private let sampler: SystemHealthSampler
     init(sampler: SystemHealthSampler = .shared) { self.sampler = sampler }
+    /// Synchronous feedback precedes layout/scrolling; a missing or tiny host gets a sheet.
+    func review(_ alert: String, store: ModuleLayoutStore = .shared) {
+        reviewTask?.cancel()
+        reviewSection = HealthReviewSection(alert: alert)
+        reviewRequest = UUID()
+        reviewSheet = !store.reveal(.systemHealth)
+        let request = reviewRequest
+        reviewTask = Task { [weak self] in
+            do { try await SafeSleep.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            guard let self, self.reviewRequest == request else { return }
+            self.reviewSection = nil
+        }
+    }
     func configure(windowOpen: Bool, moduleVisible: Bool) {
         guard !UISnapshotMode.enabled else { return }
         let mode: HealthSamplingMode = windowOpen ? (moduleVisible ? .visible : .hidden) : .stopped
@@ -43,6 +71,7 @@ struct SystemHealthView: View {
     var embedded = false
     private var snapshot: HealthSnapshot { model.snapshot }
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if !embedded { HStack {
@@ -98,6 +127,9 @@ struct SystemHealthView: View {
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onChange(of: model.reviewRequest) { _, _ in scrollToReview(proxy) }
+        .onAppear { scrollToReview(proxy) }
+        }
         .background(DesignTokens.surface)
         .background(HealthWindowOpen { value in windowOpen = value; configure() })
         .background(FlowWindowVisibility { value in windowVisible = value; configure() })
@@ -109,6 +141,10 @@ struct SystemHealthView: View {
             Button("Cancel", role: .cancel) { pendingStop = nil }
             Button("Stop process", role: .destructive) { if let process = pendingStop { model.stop(process) }; pendingStop = nil }
         } message: { Text("Sends a termination request to this process. Unsaved work may be lost.") }
+    }
+    private func scrollToReview(_ proxy: ScrollViewProxy) {
+        guard let section = model.reviewSection else { return }
+        DispatchQueue.main.async { proxy.scrollTo(section.metricKey, anchor: .center) }
     }
     private func configure() { if !fixture { model.configure(windowOpen: windowOpen, moduleVisible: moduleVisible && windowVisible) } }
     private func section<Content: View>(_ title: String, subtitle: String, @ViewBuilder content: () -> Content) -> some View {
@@ -123,11 +159,16 @@ struct SystemHealthView: View {
     }
     private func tiles(_ metrics: [HealthMetric]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
-            ForEach(metrics) { metric in HealthMetricTile(metric: metric, now: snapshot.time) }
+            ForEach(metrics) { metric in
+                HealthMetricTile(metric: metric, now: snapshot.time)
+                    .id(metric.key ?? metric.title)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+                        model.reviewSection?.metricKey == metric.key ? DesignTokens.warning : .clear, lineWidth: 3))
+            }
         }
     }
     private func metric(_ title: String, key: String?, value: Double?, limit: Double, bytes: Bool = false, pressure: Bool = false) -> HealthMetric {
-        HealthMetric(title: title, value: value, limit: limit, bytes: bytes, pressure: pressure,
+        HealthMetric(title: title, value: value, limit: limit, bytes: bytes, pressure: pressure, key: key,
             points: key.flatMap { snapshot.history[$0]?.points(now: snapshot.time) } ?? [])
     }
     private func processRow(_ process: HealthProcess) -> some View {
@@ -141,7 +182,12 @@ struct SystemHealthView: View {
             Label(process.runaway ? "Runaway · needs review" : "Within runaway limits", systemImage: process.runaway ? "exclamationmark.triangle.fill" : "checkmark.circle")
                 .font(.caption).foregroundStyle(process.runaway ? DesignTokens.warning : DesignTokens.textSecondary)
             HStack {
-                if let session = process.session { Button("Show session") { model.showSession(session) } }
+                if let session = process.session {
+                    Button("Ask Orchestrator") {
+                        SessionLink.ask(title: sessions.snapshot.sessions.first { $0.id == session || $0.cliSessionId == session }?.displayTitle ?? process.reading.name,
+                            status: process.runaway ? "Process needs review" : "Process within limits")
+                    }
+                }
                 else { Text("Session unknown").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
                 Spacer(minLength: 0)
                 if fixture { Text("Stopping unavailable in this preview").font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
@@ -157,6 +203,7 @@ struct HealthMetric: Identifiable {
     var limit: Double
     var bytes = false
     var pressure = false
+    var key: String? = nil
     var points: [HealthPoint] = []
     var id: String { title }
     func formatted(_ value: Double?) -> String {

@@ -168,7 +168,7 @@ struct WorkloadActionRow: View {
                     .accessibilityLabel("Sent to Orchestrator")
                 Spacer(minLength: 0)
             } else {
-                Button("Chat") { SessionLink.chat(item.context) }
+                Button("Ask Orchestrator") { SessionLink.chat(item.context) }
                     .accessibilityLabel("Reply in chat about " + item.node.title)
                 if let action = item.action {
                     Button("Accept") { confirmation.request(.accept(action)) }
@@ -235,7 +235,7 @@ struct WorkloadInspector: View {
                     if let link = item.need?.link {
                         Link("Open source report", destination: link).buttonStyle(SecondaryButtonStyle())
                     }
-                    Button("Open in Pulsar") { SessionLink.open(item.node) }.buttonStyle(SecondaryButtonStyle())
+                    Button("Ask Orchestrator") { SessionLink.open(item.node) }.buttonStyle(SecondaryButtonStyle())
                     if item.allRequests.isEmpty { WorkloadActionRow(item: item, store: store, confirmation: store.confirmation) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }

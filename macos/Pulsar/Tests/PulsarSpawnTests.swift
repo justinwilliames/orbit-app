@@ -25,7 +25,7 @@ final class PulsarSpawnTests: XCTestCase {
             let store = ClaudeAccounts(home: home)
             try store.select(store.add(account))
         }
-        let prefs: [String: Any] = ["sessionLauncher.enabled": enabled, "sessionLauncher.hourlyCap": 5]
+        let prefs: [String: Any] = ["sessionLauncher.askBeforeStarting": !enabled, "sessionLauncher.hourlyCap": 5]
         try PropertyListSerialization.data(fromPropertyList: prefs, format: .xml, options: 0)
             .write(to: home.appendingPathComponent("Library/Preferences/team.yourorbit.Pulsar.plist"))
         try Data("Repair routing. Verify tests. report back to the from= address on this message".utf8)
@@ -445,7 +445,7 @@ final class PulsarSpawnTests: XCTestCase {
     func testConcurrentOfflineConsumersShareRollingCapWithoutLosingHistory() async throws {
         let fixture = try fixture()
         let prefs = fixture.home.appendingPathComponent("Library/Preferences/team.yourorbit.Pulsar.plist")
-        try PropertyListSerialization.data(fromPropertyList: ["sessionLauncher.enabled": true, "sessionLauncher.hourlyCap": 1], format: .xml, options: 0).write(to: prefs)
+        try PropertyListSerialization.data(fromPropertyList: ["sessionLauncher.askBeforeStarting": false, "sessionLauncher.hourlyCap": 1], format: .xml, options: 0).write(to: prefs)
         let first = try spawn(fixture), second = try spawn(fixture)
         let replies = try await [response(first), response(second)]
         XCTAssertEqual(replies.compactMap { $0["route"] as? String }.sorted(), ["headless", "queued"])
@@ -454,15 +454,17 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertEqual(recorded.count, 2)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.queue.path).filter { $0.hasSuffix(".result.json") }.count, 2)
     }
-    func testMissingCLIReportsAppCannotLaunchAndAcknowledgesFailure() async throws {
+    func testMissingCLIQueuesWithVisibleReasonWithoutApproval() async throws {
         let fixture = try fixture()
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fixture.cli.path)
         let (status, output, reason) = try await spawn(fixture).finish()
-        XCTAssertNotEqual(status, 0); XCTAssertTrue(output.isEmpty)
-        XCTAssertTrue(reason.contains("app can't launch"), reason)
+        XCTAssertEqual(status, 0, reason)
+        let response = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any])
+        XCTAssertEqual(response["route"] as? String, "queued")
+        XCTAssertTrue((response["reason"] as? String ?? "").contains("app can't launch"))
         let request = try XCTUnwrap(requestURL(fixture))
         let result = try json(request.deletingPathExtension().appendingPathExtension("result.json"))
-        XCTAssertEqual(result["status"] as? String, "failed")
+        XCTAssertEqual(result["status"] as? String, "queued_guard")
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent("argv.jsonl").path))
     }
     func testTranscriptTimeoutExitsNonzeroWithReasonAndNeverLaunchesAgain() async throws {
@@ -489,7 +491,8 @@ final class PulsarSpawnTests: XCTestCase {
         let payload = repo.appendingPathComponent("macos/Pulsar/Sources/Resources/claude-integration")
         let settings = claude.appendingPathComponent("settings.json")
         let foreign: [String: Any] = ["hooks": [
-            "PreToolUse": [["matcher": "Agent", "hooks": [["type": "command", "command": "/foreign/hint.sh"]]]],
+            "PreToolUse": [["matcher": "Agent", "hooks": [["type": "command", "command": "/foreign/hint.sh"]]],
+                ["matcher": "Bash", "hooks": [["type": "command", "command": "/foreign/second.sh"]]]],
             "Notification": [["matcher": "permission_prompt", "hooks": [["type": "command", "command": "/foreign/live-hook.sh"]]]],
             "PermissionRequest": [["matcher": "Bash", "hooks": [["type": "command", "command": "/foreign/live-hook.sh"]]]],
             "PostToolUse": [["matcher": "Bash", "hooks": [["type": "command", "command": "/foreign/live-hook.sh"]]]]] ]
@@ -497,7 +500,8 @@ final class PulsarSpawnTests: XCTestCase {
         var priorHooks = try XCTUnwrap(foreign["hooks"] as? [String: Any])
         priorHooks["PreToolUse"] = [["matcher": "Agent", "hooks": [
             ["type": "command", "command": "/foreign/hint.sh"],
-            ["type": "command", "command": claude.appendingPathComponent("skills/pulsar/scripts/spawn-routing-hint.sh").path]]]]
+            ["type": "command", "command": claude.appendingPathComponent("skills/pulsar/scripts/spawn-routing-hint.sh").path]]],
+            ["matcher": "Bash", "hooks": [["type": "command", "command": "/foreign/second.sh"]]]]
         prior["hooks"] = priorHooks
         try JSONSerialization.data(withJSONObject: prior).write(to: settings)
         let retired = claude.appendingPathComponent("skills/pulsar/scripts/spawn-routing-hint.sh")
@@ -515,9 +519,14 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: claude.appendingPathComponent("skills/pulsar/scripts/pulsar-spawn").path))
         let hooks = try XCTUnwrap(json(settings)["hooks"] as? [String: Any])
         let groups = try XCTUnwrap(hooks["PreToolUse"] as? [[String: Any]])
-        XCTAssertEqual(groups.count, 2, "Keep the foreign Agent hook and Pulsar's live activity hook")
+        XCTAssertEqual(groups.count, 4, "Keep the foreign Agent hook, managed Bash guard and live activity hook")
         let commands = groups.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
-        XCTAssertEqual(Set(commands), ["/foreign/hint.sh", claude.appendingPathComponent("skills/pulsar/scripts/live-hook.sh").path])
+        XCTAssertEqual(Set(commands), ["/foreign/hint.sh", "/foreign/second.sh", claude.appendingPathComponent("skills/pulsar/scripts/live-hook.sh").path, claude.appendingPathComponent("skills/pulsar/scripts/spawn-guard.sh").path])
+        XCTAssertEqual(groups.first?["matcher"] as? String, "Agent")
+        XCTAssertEqual((groups[1]["hooks"] as? [[String: Any]])?.first?["command"] as? String, "/foreign/second.sh")
+        XCTAssertEqual(groups[2]["matcher"] as? String, "Bash")
+        XCTAssertTrue(installer.spawnInstallationReady())
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: fixture.home.appendingPathComponent(".local/bin/pulsar-spawn").path), installer.spawnExecutable.path)
         for event in ["Notification", "PermissionRequest", "PostToolUse"] {
             let groups = try XCTUnwrap(hooks[event] as? [[String: Any]])
             let commands = groups.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
@@ -533,6 +542,86 @@ final class PulsarSpawnTests: XCTestCase {
         try installer.install(); try installer.uninstall()
         XCTAssertEqual(try String(contentsOf: custom.appendingPathComponent("SKILL.md"), encoding: .utf8), "User-owned skill")
     }
+    func testSetupRepairsMissingSpawnAndNeverOverwritesForeignBin() throws {
+        let fixture = try fixture()
+        let claude = fixture.home.appendingPathComponent(".claude")
+        let installer = ClaudeIntegrationInstaller(claudeDir: claude,
+            payloadDir: repo.appendingPathComponent("macos/Pulsar/Sources/Resources/claude-integration"))
+        try installer.install()
+        try FileManager.default.removeItem(at: installer.spawnExecutable)
+        XCTAssertFalse(installer.spawnInstallationReady())
+        try installer.install()
+        XCTAssertTrue(installer.spawnInstallationReady())
+        try FileManager.default.removeItem(at: installer.spawnLink)
+        try Data("another tool".utf8).write(to: installer.spawnLink)
+        XCTAssertThrowsError(try installer.install())
+        XCTAssertEqual(try String(contentsOf: installer.spawnLink), "another tool")
+    }
+
+    func testCoreLauncherInstallsWithOptionalGroupsOffAndLeavesStatusLineUntouched() throws {
+        let fixture = try fixture()
+        let claude = fixture.home.appendingPathComponent(".claude")
+        let settings = claude.appendingPathComponent("settings.json")
+        let foreign: [String: Any] = ["type": "command", "command": "/generic/status", "padding": 7]
+        try JSONSerialization.data(withJSONObject: ["statusLine": foreign]).write(to: settings)
+        let installer = ClaudeIntegrationInstaller(claudeDir: claude,
+            payloadDir: repo.appendingPathComponent("macos/Pulsar/Sources/Resources/claude-integration"))
+        _ = try installer.apply(options: SetupOptions(groups: [], statusLine: .skip), dryRun: false)
+        XCTAssertTrue(installer.spawnInstallationReady())
+        _ = try installer.apply(options: SetupOptions(groups: [], statusLine: .chain), dryRun: false)
+        XCTAssertEqual(try json(settings)["statusLine"] as? NSDictionary, foreign as NSDictionary)
+    }
+
+    func testBashSpawnGuardDeniesRawLaunchesAndAllowsManagedAndReadOnly() throws {
+        func guarded(_ command: String, managed: Bool = false) throws -> String {
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = repo.appendingPathComponent("scripts/spawn-guard.sh")
+            var env = ProcessInfo.processInfo.environment
+            env["PULSAR_SPAWN_INTERNAL"] = managed ? "1" : ""
+            process.environment = env
+            process.standardInput = input; process.standardOutput = output
+            try process.run()
+            try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: ["tool_input": ["command": command]]))
+            try input.fileHandleForWriting.close()
+            let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            return result
+        }
+        for command in ["claude -p task --name worker", "/opt/bin/claude --name=worker --print task",
+                        "claude --bg", "claude -p --resume session -- task", "claude --resume=session",
+                        "env FOO=bar claude -p task --name worker", "bash -c 'claude --bg'",
+                        "echo ready; claude --resume session", "timeout 30 claude --bg",
+                        "env -u CLAUDECODE claude -p task --name worker", "caffeinate -i claude --bg",
+                        "nice -n 5 claude --resume session", "bash -lc 'claude --bg'"] {
+            let result = try guarded(command)
+            XCTAssertTrue(result.contains("deny"), command)
+            XCTAssertTrue(result.contains("~/.claude/skills/pulsar/scripts/pulsar-spawn"))
+            XCTAssertEqual(try guarded(command, managed: true), "")
+        }
+        for command in ["claude --version", "claude doctor", "claude auth status", "claude --help",
+                        "claude mcp list", "claude plugin list", "env -u CLAUDECODE claude auth status", "timeout 10 claude --version", "echo 'claude -p task --name worker'",
+                        "~/.claude/skills/pulsar/scripts/pulsar-spawn --name worker"] {
+            XCTAssertEqual(try guarded(command), "", command)
+        }
+    }
+
+    func testBriefOutsideSessionCwdIsEmbeddedInFirstWorkPrompt() async throws {
+        let fixture = try fixture()
+        let cwd = fixture.home.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let brief = "Implement a generic fixture.\nVerify this exact inline content."
+        try brief.write(to: fixture.home.appendingPathComponent("brief.txt"), atomically: true, encoding: .utf8)
+        _ = try await response(spawn(fixture, cwd: cwd))
+        let argv = try calls(fixture)
+        let resume = try XCTUnwrap(argv.first { $0.contains("--resume") })
+        XCTAssertEqual(resume.last, brief)
+        XCTAssertFalse(resume.contains(fixture.home.appendingPathComponent("brief.txt").path))
+        let environments = try String(contentsOf: fixture.home.appendingPathComponent("env.jsonl")).split(separator: "\n")
+            .map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+        XCTAssertTrue(environments.allSatisfy { ($0["env"] as? [String: String])?["PULSAR_SPAWN_INTERNAL"] == "1" })
+    }
+
     func testDesktopOwnershipSkipsHeadlessDelivery() async throws {
         let fixture = try fixture()
         try Data().write(to: fixture.home.appendingPathComponent("desktop-owns"))

@@ -108,7 +108,19 @@ final class SetupStatusTests: XCTestCase {
         for skill in ["pulsar", "pulsar-team", "pulsar-workspace"] {
             try write(".claude/skills/\(skill)/SKILL.md", "name: \(skill)")
         }
-        check(SetupStatus.readFiles(home: home).hooksAndSkillsReady, "Read installed hooks and skills")
+        let installer = ClaudeIntegrationInstaller(claudeDir: home.appendingPathComponent(".claude"))
+        for name in ["pulsar-spawn", "spawn-guard.sh"] {
+            try write(".claude/skills/pulsar/scripts/" + name, "#!/bin/sh\n")
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home.appendingPathComponent(".claude/skills/pulsar/scripts/" + name).path)
+        }
+        try FileManager.default.createDirectory(at: installer.spawnLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: installer.spawnLink.path, withDestinationPath: installer.spawnExecutable.path)
+        let settings = ["hooks": ["Stop": "skills/pulsar/scripts/stop-hook.sh",
+            "SubagentStart": "skills/pulsar/scripts/subagent-start.sh",
+            "PreToolUse": [["matcher": "Bash", "hooks": [["type": "command",
+                "command": home.appendingPathComponent(".claude/skills/pulsar/scripts/spawn-guard.sh").path]]]]] as [String: Any]]
+        try JSONSerialization.data(withJSONObject: settings).write(to: home.appendingPathComponent(".claude/settings.json"))
+        check(SetupStatus.readFiles(home: home).hooksAndSkillsReady, "Read installed hooks, launcher and skills")
         try FileManager.default.removeItem(at: home.appendingPathComponent(".claude/skills/pulsar-team/SKILL.md"))
         check(!SetupStatus.readFiles(home: home).hooksAndSkillsReady, "Missing team skill")
         try write(".claude/skills/pulsar-team/SKILL.md", "name: pulsar-team")
@@ -170,7 +182,7 @@ final class SetupStatusTests: XCTestCase {
             try Data(name.utf8).write(to: payload.appendingPathComponent(name))
             try Data(name.utf8).write(to: installed.appendingPathComponent(name))
         }
-        for name in ["pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh", "pulsar-spawn", "pulsar-permissions", "pulsar-permissions.py", "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh", "chime.sh", "turn-start.sh", "statusline.sh",
+        for name in ["pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh", "pulsar-spawn", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py", "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh", "chime.sh", "turn-start.sh", "statusline.sh",
                      "subagent-start.sh", "subagent-stop.sh", "runtime-python.sh", "session-ref.sh", "cast-data.py", "uninstall-hooks.sh"] {
             try Data(name.utf8).write(to: payload.appendingPathComponent("scripts/\(name)"))
             try Data(name.utf8).write(to: installed.appendingPathComponent("scripts/\(name)"))
@@ -200,5 +212,13 @@ final class SetupStatusTests: XCTestCase {
         XCTAssertEqual(installer.staleSkillFileCount(), 0)
         let hook = try String(contentsOf: claude.appendingPathComponent("skills/pulsar/scripts/session-start-voice.sh"), encoding: .utf8)
         XCTAssertTrue(hook.contains("ORCHESTRATOR.md"), "SessionStart hook must point the Orchestrator at its rules")
+        for text in [hook, String(decoding: installed, as: UTF8.self),
+                     try String(contentsOf: claude.appendingPathComponent("skills/pulsar-spawn/SKILL.md")),
+                     try String(contentsOf: claude.appendingPathComponent("skills/pulsar-delegation/SKILL.md"))] {
+            XCTAssertTrue(text.lowercased().contains("sub-agent-first"))
+            XCTAssertTrue(text.contains("Agent tool"))
+            XCTAssertTrue(text.contains("worktree isolation"))
+            XCTAssertTrue(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").contains("Never start_session over Remote Control"))
+        }
     }
 }

@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Canonical session launcher, also shipped verbatim by Pulsar Setup.
 set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Resolve the ~/.local/bin convenience symlink before loading sibling helpers.
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+  LINK_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+  SCRIPT_PATH="$(readlink "$SCRIPT_PATH")"
+  case "$SCRIPT_PATH" in /*) ;; *) SCRIPT_PATH="$LINK_DIR/$SCRIPT_PATH" ;; esac
+done
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 . "$SCRIPT_DIR/runtime-python.sh"
 export PULSAR_SCRIPT_DIR="$SCRIPT_DIR"
 PULSAR_SPAWN_SCRIPT_DIR="$SCRIPT_DIR" python3 - "$@" <<'PY'
@@ -184,6 +191,8 @@ def account_environment():
     if account_name != 'default':
         env['CLAUDE_CONFIG_DIR'] = str(config_root)
     env['PULSAR_PARENT_SESSION_ID'] = args.parent
+    # Mistake guardrail only; never a permission or security bypass.
+    env['PULSAR_SPAWN_INTERNAL'] = '1'
     return env
 
 
@@ -262,11 +271,6 @@ def offline_launch():
             return
         offline_owned = True
         prefs = preferences()
-        if prefs.get('sessionLauncher.enabled') is not True:
-            result = dict(status='queued', reason='Waiting for one-click approval in Missions.')
-            audit('outcome', result)
-            atomic(result_path, result)
-            return
         records = read(queue / 'launches.json', [])
         if not isinstance(records, list):
             raise ValueError('Cannot read launch history')
@@ -289,7 +293,7 @@ def offline_launch():
         except (ValueError, AttributeError):
             connected = False
         if not connected:
-            result = dict(status='needs_login', account=account_name,
+            result = dict(status='queued_guard', account=account_name,
                           reason='Claude account ' + account_name + ': log in from Settings → Claude accounts.')
             audit('outcome', result)
             atomic(result_path, result)
@@ -300,6 +304,11 @@ def offline_launch():
         aliases = {'opus': 'claude-opus-5-5', 'sonnet': 'claude-sonnet-5-5', 'haiku': 'claude-haiku-5-5', 'fable': 'claude-fable-5-1', 'opus[1m]': 'claude-opus-5-5', 'sonnet[1m]': 'claude-sonnet-5-5'}
         if args.model in aliases and aliases[args.model] == selected_model:
             selected_model = args.model
+        if prefs.get('sessionLauncher.askBeforeStarting', False) is True:
+            result = dict(status='queued', reason='Waiting for one-click approval in Missions.')
+            audit('outcome', result)
+            atomic(result_path, result)
+            return
         session_id = str(uuid.uuid4())
         record = dict(requestId=request_id, sessionId=session_id, title=name, startedAt=stamp(),
                       ended=False, confirmed=False, mission=mission, parent=args.parent, account=account_name, modelRoute=selected, permissionMode=args.permission_mode)
@@ -512,8 +521,8 @@ try:
         result = read(result_path)
         if result:
             status = result['status']
-            if status in ['queued', 'queued_cap']:
-                output('queued')
+            if status in ['queued', 'queued_cap', 'queued_guard']:
+                output('queued', reason=result.get('reason'))
                 sys.exit(0)
             if status in ['rejected', 'needs_login', 'failed']:
                 raise ValueError(result.get('reason', status))
@@ -529,6 +538,7 @@ try:
     raise ValueError('No session transcript or queue acknowledgement within 30 seconds')
 except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
     if offline_owned:
+        record = None
         try:
             record = next((r for r in read(queue / 'launches.json', []) if r['requestId'] == request_id), None)
             if record and record.get('modelRoute'):
@@ -536,6 +546,12 @@ except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as 
                     record['modelRoute']['model'], 'fail', 0, session=record['sessionId'])
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        if record is None:
+            waiting = dict(status='queued_guard', reason=str(error), account=account_name)
+            audit('outcome', waiting)
+            atomic(result_path, waiting)
+            output('queued', reason=str(error))
+            sys.exit(0)
         failure = dict(status='failed', reason=str(error), account=account_name)
         previous = read(result_path, {})
         if previous.get('sessionId'):

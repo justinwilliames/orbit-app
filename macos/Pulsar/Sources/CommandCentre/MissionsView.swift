@@ -17,23 +17,9 @@ struct ProgramsBoard: View {
     var waitingRequest = 0
     var initialAskID: String?
     var showCompleted = false
-    @ObservedObject private var launcher = SessionLauncherService.shared
     var body: some View {
         Group {
             VStack(alignment: .leading, spacing: 0) {
-                // Sessions waiting for one click because automatic starts are off.
-                ForEach(launcher.queued, id: \.id) { request in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(SessionTitle.plain(request.title)).pulsarText(.body)
-                            Text("Pending: \(request.taskKind?.rawValue ?? "reasoning") route checked after approval").font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
-                            if let triage = request.triage { Text(triage.summary).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
-                        }
-                        AccountNameTag(name: request.account)
-                        Spacer()
-                        Button("Start session") { Task { await launcher.approve(request.id) } }.disabled(!connection.connected)
-                    }.padding(.horizontal, 20).padding(.vertical, 6)
-                }
                 AnswerInboxView(waitingRequest: waitingRequest, initialAskID: initialAskID, showCompleted: showCompleted)
             }
         }

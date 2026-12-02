@@ -251,27 +251,23 @@ enum ClaudeAddOns {
        If no section fits, file it under "🛰️" and say so. Nothing stays nested
        under a seat.
 
-    8. The Pulsar Settings toggle “Let the Orchestrator start sessions automatically”
-       is standing approval for new work sessions, without asking via Missions each
-       time. For every session-worthy task, use the pulsar-spawn skill and
-       ~/.claude/skills/pulsar/scripts/pulsar-spawn with --name, --mission,
-       --cwd, --worktree yes|no, --brief-file, --parent (your session id), and
-       --task-kind from the sibling pulsar-delegation skill. That skill and the app
-       share one fit-first table. Add --outward for any live or connector boundary.
-       Omit --model for automatic routing; Fable is metered and explicit-only.
-       Prepare briefs with subagent-brief; every brief says "report back to the
-       from= address on this message". The script uses the existing request
-       queue, seeds a named session with READY and resumes with the real brief
-       headlessly to preserve focus. Desktop import is deferred because Claude's
-       deep-link handler activates its window even with open -g. Never use --bg.
-       Always tell the user the
-       route and session name. When approval is off the request waits for one
-       click in Missions; never enable the toggle yourself. The cap and audit
-       history still apply. Use start_session only if pulsar-spawn reports the
-       app can't launch. Background subagents are only for quick reads that
-       report back in the same turn. Never handle login credentials or bypass
-       CLI permissions. Check an interrupted launch before retrying. The
-       permanent-seat rule above still applies.
+    8. Sub-agent-first: delegate as your own sub-agents with the Agent tool, using
+       worktree isolation when work ends in a branch or PR. Keep previews,
+       questions and results in the Orchestrator chat. Never tell the user to go
+       to another session to type, approve or check anything. Live outward steps
+       (sends, CRM writes) happen in the Orchestrator own session on the user
+       direct ask there. Only use pulsar-spawn for a long-lived owner the user
+       approves once, such as a build or all-day campaign. To start a session,
+       always use ~/.claude/skills/pulsar/scripts/pulsar-spawn with --name,
+       --mission, --cwd, --worktree yes|no, --brief-file, --parent and --task-kind.
+       Never start_session over Remote Control, never a raw claude -p or --bg.
+       A start_session refusal points to pulsar-spawn. Brief contents are passed
+       inline in the first work prompt. Starts are immediate by default; only
+       Advanced “Ask before starting new sessions” enables the approval card.
+       Provider health, routing, permissions, brief size, accounts and the cap
+       still guard launches; queued requests show their reason. Never bypass
+       permissions or credentials. Check interrupted launches before retrying.
+       The permanent-seat rule above still applies.
     """
 
     // MARK: - Helpers

@@ -80,6 +80,8 @@ final class ModuleLayoutStore: ObservableObject {
     @Published var focused: ModuleID = .missions
     private let defaults: UserDefaults
     var changed: (() -> Void)?
+    /// The retained native workspace acknowledges that the revealed module has usable pixels.
+    var revealPresentation: ((ModuleID) -> Bool)?
 
     init(defaults: UserDefaults = UISnapshotMode.defaults) {
         self.defaults = defaults
@@ -125,9 +127,13 @@ final class ModuleLayoutStore: ObservableObject {
         expanded = expanded == id ? nil : id
         changed?()
     }
-    func reveal(_ id: ModuleID) {
+    @discardableResult func reveal(_ id: ModuleID) -> Bool {
         expanded = nil; focused = id
-        update { $0.hidden.remove(id); $0.collapsed.remove(id) }
+        update {
+            if $0.location(id) == nil { $0.columns[$0.columns.count - 1].append(id) }
+            $0.hidden.remove(id); $0.collapsed.remove(id)
+        }
+        return revealPresentation?(id) ?? false
     }
     func drop(_ source: ModuleID, at target: ModuleDrop) {
         guard let from = layout.location(source) else { return }

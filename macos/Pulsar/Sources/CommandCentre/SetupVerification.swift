@@ -4,13 +4,14 @@ import SwiftUI
 
 struct SetupVerification: Equatable, Identifiable {
     enum Check: String, CaseIterable, Identifiable {
-        case claude, hooks, skills, voice, daemon, codex, seats, notifications, microphone, team, slack
+        case claude, hooks, spawn, skills, voice, daemon, codex, seats, notifications, microphone, team, slack
         var id: String { rawValue }
         var title: String {
             switch self {
             case .claude: return "Claude Code"
             case .hooks: return "Session hooks"
             case .skills: return "Agent skills"
+            case .spawn: return "Managed session launcher"
             case .voice: return "Voice model (Kokoro)"
             case .daemon: return "Local service"
             case .codex: return "Codex integration"
@@ -89,6 +90,14 @@ struct SetupVerificationView: View {
     @ViewBuilder private func actions(_ id: SetupVerification.Check) -> some View {
         switch id {
         case .claude: ClaudeConnectionView()
+        case .spawn:
+            Button("Repair session launcher") {
+                Task {
+                    do { try ClaudeIntegrationInstaller().install(); await check() }
+                    catch { actionError = error.localizedDescription }
+                }
+            }
+                .disabled(setup.busy).buttonStyle(PrimaryButtonStyle())
         case .hooks, .skills:
             Button("Review installation") { setup.makePreview(); details.insert(id) }.buttonStyle(SecondaryButtonStyle())
             if let preview = setup.preview {
@@ -133,6 +142,7 @@ struct SetupVerificationView: View {
         }
         let checkedAt = Date()
         let values: [SetupVerification.Check: Bool] = [.claude: status.claudeReady, .hooks: status.hooksAndSkillsReady,
+            .spawn: fixture ? true : ClaudeIntegrationInstaller().spawnInstallationReady(),
             .skills: status.integrationReady, .voice: voice, .daemon: daemon, .codex: codex, .seats: status.seatsReady,
             .notifications: status.notificationsGranted, .microphone: status.microphoneGranted, .team: status.teamSignedIn, .slack: status.slackSignedIn]
         rows = SetupVerification.Check.allCases.map { id in

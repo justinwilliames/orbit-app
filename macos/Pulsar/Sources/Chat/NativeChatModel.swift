@@ -175,7 +175,7 @@ final class NativeChatModel: ObservableObject {
 
     func receive(_ data: Data) {
         do { for object in try decoder.append(data) { consume(object) } }
-        catch { fail("Claude sent an invalid or oversized stream. The session can be resumed.") }
+        catch { fail("Claude sent an invalid or oversized stream. Try again in Orchestrator.") }
     }
     func receiveTranscript(_ data: Data) {
         do {

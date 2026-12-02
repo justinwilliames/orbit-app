@@ -22,7 +22,7 @@ struct SessionLaunchRequest: Codable, Sendable {
 }
 
 struct SessionLaunchResult: Codable, Equatable, Sendable {
-    enum Status: String, Codable { case launching, started, completed, queued, queued_cap, needs_login, rejected, failed }
+    enum Status: String, Codable { case launching, started, completed, queued, queued_cap, queued_guard, needs_login, rejected, failed }
     struct Open: Codable, Equatable, Sendable { var attach: String; var desktop: String }
     var status: Status
     var sessionId: String?
@@ -33,6 +33,16 @@ struct SessionLaunchResult: Codable, Equatable, Sendable {
     var account: String? = nil
     var output: String? = nil
     var modelRoute: ModelRoute? = nil
+}
+
+struct SessionLaunchQueueEntry: Identifiable, Sendable {
+    var request: SessionLaunchRequest
+    var result: SessionLaunchResult
+    var parentTitle: String? = nil
+    var id: String { request.id }
+    var needsApproval: Bool { result.status == .queued }
+    var parentLabel: String { parentTitle ?? request.parent ?? request.requested_by }
+    var firstLine: String { (request.brief ?? "").split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? "" }
 }
 
 struct LaunchedSession: Codable, Sendable {
@@ -286,7 +296,7 @@ actor SessionLauncher {
     }
 
     /// A queued request can be approved once in Missions without enabling automatic starts.
-    func processPending(enabled: Bool, hourlyCap: Int = 5, retryLogin: Bool = false, now: Date? = nil, approvedRequestID: String? = nil) async {
+    func processPending(enabled: Bool = true, hourlyCap: Int = 5, retryLogin: Bool = false, now: Date? = nil, approvedRequestID: String? = nil) async {
         guard !processing else { return }; processing = true
         defer { processing = false }
         do {
@@ -297,13 +307,19 @@ actor SessionLauncher {
             defer { Darwin.close(lockFD) }
             guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { return }
             defer { flock(lockFD, LOCK_UN) }
+            let approvalsURL = directory.appendingPathComponent(".approvals.json")
+            var approvals = read([String].self, at: approvalsURL) ?? []
+            if let approvedRequestID, Self.safeID(approvedRequestID), !approvals.contains(approvedRequestID) {
+                approvals.append(approvedRequestID)
+                try write(approvals, to: approvalsURL)
+            }
             var launches: [LaunchedSession] = []
             if FileManager.default.fileExists(atPath: registryURL.path) {
                 guard let saved = read([LaunchedSession].self, at: registryURL) else { throw Invalid("Cannot read launch history. Repair launches.json before starting sessions.") }
                 launches = saved
             }
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && !$0.lastPathComponent.hasSuffix(".cli.log.exit.json") && $0.lastPathComponent != "launches.json" }
+                .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && !$0.lastPathComponent.hasSuffix(".cli.log.exit.json") && $0.lastPathComponent != "launches.json" && !$0.lastPathComponent.hasPrefix(".") }
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
             let fixedTime = now
             for file in files {
@@ -333,7 +349,7 @@ actor SessionLauncher {
                     }
                     continue
                 }
-                if let previous, previous.status != .queued && previous.status != .queued_cap && !(previous.status == .needs_login && retryLogin) { continue }
+                if let previous, previous.status != .queued && previous.status != .queued_cap && previous.status != .queued_guard && !(previous.status == .needs_login && retryLogin) { continue }
                 var request: SessionLaunchRequest?, brief = ""
                 var attemptedLaunch = false
                 do {
@@ -348,41 +364,32 @@ actor SessionLauncher {
                     // Pin even a legacy/manual request before it waits for approval or login.
                     validated.account = account.name
                     var environment = account.environment(home: home)
+                    environment["PULSAR_SPAWN_INTERNAL"] = "1"
                     if let parent = validated.parent { environment["PULSAR_PARENT_SESSION_ID"] = parent }
                     request = validated
                     brief = validated.brief ?? ""
                     brief = try validate(validated, filename: id)
+                    // Snapshot legacy briefPath requests now: the model receives text, never a sandbox-external path.
+                    validated.brief = brief
+                    validated.briefPath = nil
                     try write(validated, to: file)
                     if validated.mission == "new" { validated.mission = id }
                     request = validated
                     validated.cwd = URL(fileURLWithPath: validated.cwd).resolvingSymlinksInPath().path
                     if previous == nil { try log(event: "request", id: id, request: request, brief: brief, result: nil, now: now) }
                     let result: SessionLaunchResult
-                    let automatic = await standingApproval?() ?? enabled
-                    let stillApproved = id == approvedRequestID || automatic
-                    if !stillApproved {
-                        result = SessionLaunchResult(status: .queued, reason: "Waiting for one-click approval in Missions.")
+                    let atCap = launches.filter { now.timeIntervalSince($0.startedAt) < 3600 }.count >= max(1, hourlyCap)
+                    if atCap {
+                        result = SessionLaunchResult(status: .queued_cap, reason: "Rolling-hour cap reached. Pulsar will retry automatically.")
                     } else {
-                        let atCap = launches.filter { now.timeIntervalSince($0.startedAt) < 3600 }.count >= max(1, hourlyCap)
-                        var auth: ClaudeCLIStatus?
-                        if !atCap {
-                            let checked = await cli.status(account: account, now: now)
-                            auth = checked
-                            if account == (try ClaudeAccounts(home: home).orchestrator()) { await connectionChanged(checked) }
-                        }
-                        let automaticApproval = await standingApproval?() ?? enabled
-                        let approvedAfterCheck = id == approvedRequestID || automaticApproval
-                        if !approvedAfterCheck {
-                            result = SessionLaunchResult(status: .queued, reason: "Waiting for one-click approval in Missions.")
-                        } else if atCap {
-                            result = SessionLaunchResult(status: .queued_cap, reason: "Rolling-hour cap reached. Pulsar will retry automatically.")
-                        } else if auth?.loggedIn != true || auth?.path == nil {
-                            result = SessionLaunchResult(status: .needs_login, reason: auth?.reason ?? "Connect Claude Code in Settings.")
-
+                        let auth = await cli.status(account: account, now: now)
+                        if account == (try ClaudeAccounts(home: home).orchestrator()) { await connectionChanged(auth) }
+                        if !auth.loggedIn || auth.path == nil {
+                            result = SessionLaunchResult(status: .needs_login, reason: auth.reason ?? "Connect Claude Code in Settings.")
                         } else {
-                            guard let executable = cli.resolver.resolveBundled() ?? auth?.path else { throw Invalid("Connect Claude Code before starting sessions.") }
+                            guard let executable = cli.resolver.resolveBundled() ?? auth.path else { throw Invalid("Connect Claude Code before starting sessions.") }
                             let policy = try RoutingPolicy.bundled(home: home)
-                            let health = await providers?.discover(claude: auth!) ?? [ProviderHealth(id: .claude,
+                            let health = await providers?.discover(claude: auth) ?? [ProviderHealth(id: .claude,
                                 available: true, status: "Connected", executable: executable.path)]
                             let selected = try policy.resolve(kind: validated.taskKind ?? .reasoning,
                                 triage: validated.triage ?? .init(), providers: health,
@@ -394,14 +401,25 @@ actor SessionLauncher {
                                let alias = policy.models[explicit.replacingOccurrences(of: "[1m]", with: "")], alias.model == selected.model {
                                 validated.model = explicit
                             }
-                            let stillAutomatic = await standingApproval?() ?? enabled
-                            guard id == approvedRequestID || stillAutomatic else { throw Invalid("Session approval was revoked before launch.") }
                             let workingDirectory = URL(fileURLWithPath: validated.cwd).resolvingSymlinksInPath()
                             var isDirectory: ObjCBool = false
                             guard insideHome(workingDirectory), FileManager.default.fileExists(atPath: workingDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
                                 throw Invalid("cwd changed or moved outside your home before launch.")
                             }
                             let allowedTools = try projectAllowedTools(cwd: workingDirectory)
+                            if selected.provider != .claude {
+                                let worker = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-worker.py")
+                                guard FileManager.default.isExecutableFile(atPath: worker.path) else { throw Invalid("Run Pulsar Setup to install the model worker.") }
+                            }
+                            let stillAutomatic = await standingApproval?() ?? enabled
+                            guard approvals.contains(id) || stillAutomatic else {
+                                let waiting = SessionLaunchResult(status: .queued, reason: "Waiting for approval in Needs you.")
+                                if previous != waiting {
+                                    try log(event: "outcome", id: id, request: request, brief: brief, result: waiting, now: now)
+                                    try write(waiting, to: resultURL)
+                                }
+                                continue
+                            }
                             let sessionID = UUID().uuidString.lowercased()
                             // Persist an intent BEFORE spawning. A crash cannot cause the same request to start twice.
                             let intent = SessionLaunchResult(status: .launching, sessionId: sessionID,
@@ -537,28 +555,37 @@ actor SessionLauncher {
                         try? RoutingLearning.append(RoutingOutcome(at: Date(), kind: request?.outward == true ? .outward : (request?.taskKind ?? .reasoning),
                             model: route.model, outcome: .fail, minutes: max(0, Date().timeIntervalSince(record.startedAt) / 60), session: record.sessionId), home: home)
                     }
-                    let result = SessionLaunchResult(status: attemptedLaunch ? .failed : .rejected,
+                    let result = SessionLaunchResult(status: attemptedLaunch ? .failed : .queued_guard,
                         sessionId: launches.first { $0.requestId == id }?.sessionId, reason: error.localizedDescription, account: request?.account)
                     if previous == nil { try log(event: "request", id: id, request: request, brief: brief, result: nil, now: now) }
-                    try log(event: "outcome", id: id, request: request, brief: brief, result: result, now: now)
-                    try write(result, to: resultURL)
+                    if previous != result {
+                        try log(event: "outcome", id: id, request: request, brief: brief, result: result, now: now)
+                        try write(result, to: resultURL)
+                    }
                 }
             }
             lastError = nil
         } catch { lastError = error.localizedDescription }
     }
 
-    func queuedRequests() -> [SessionLaunchRequest] {
+    func queueEntries() -> [SessionLaunchQueueEntry] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && !$0.lastPathComponent.hasSuffix(".cli.log.exit.json") && $0.lastPathComponent != "launches.json" }
+        return files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") && !$0.lastPathComponent.hasSuffix(".cli.log.exit.json") && $0.lastPathComponent != "launches.json" && !$0.lastPathComponent.hasPrefix(".") }
             .compactMap { file in
                 let id = file.deletingPathExtension().lastPathComponent
                 guard let result = read(SessionLaunchResult.self, at: directory.appendingPathComponent(id + ".result.json")),
-                      (result.status == .queued || result.status == .queued_cap),
-                      let request = read(SessionLaunchRequest.self, at: file),
-                      (try? validate(request, filename: id)) != nil else { return nil }
-                return request
+                      [.queued, .queued_cap, .queued_guard, .needs_login].contains(result.status),
+                      let request = read(SessionLaunchRequest.self, at: file) else { return nil }
+                return SessionLaunchQueueEntry(request: request, result: result)
             }.sorted { $0.id < $1.id }
+    }
+
+    func queuedRequests() -> [SessionLaunchRequest] { queueEntries().map(\.request) }
+
+    func startedNotices(now: Date = Date()) -> [LaunchedSession] {
+        (read([LaunchedSession].self, at: registryURL) ?? []).filter {
+            $0.confirmed && now.timeIntervalSince($0.startedAt) < 86_400
+        }.sorted { $0.startedAt > $1.startedAt }
     }
 
     func stop(sessionID: String) async -> String? {
@@ -597,37 +624,62 @@ final class SessionLauncherService: ObservableObject {
     static let shared = SessionLauncherService()
     @Published private(set) var error: String?
     @Published private(set) var queued: [SessionLaunchRequest] = []
+    @Published private(set) var entries: [SessionLaunchQueueEntry] = []
+    @Published private(set) var notices: [LaunchedSession] = []
+    static let approvalSetting = "sessionLauncher.askBeforeStarting"
+    static func automaticStarts(defaults: UserDefaults = .standard) -> Bool {
+        !defaults.bool(forKey: approvalSetting)
+    }
     let launcher: SessionLauncher
     private var task: Task<Void, Never>?
-    init() {
-        launcher = SessionLauncher(providers: ProviderDiscovery(), standingApproval: {
-            await MainActor.run { UserDefaults.standard.bool(forKey: "sessionLauncher.enabled") }
+    private let snapshotMode: Bool
+    init(snapshotMode: Bool = UISnapshotMode.enabled, snapshotHome: URL = UISnapshotMode.isolatedHome) {
+        self.snapshotMode = snapshotMode
+        let home = snapshotMode ? snapshotHome : FileManager.default.homeDirectoryForCurrentUser
+        launcher = SessionLauncher(home: home, providers: ProviderDiscovery(home: home), standingApproval: {
+            await MainActor.run { SessionLauncherService.automaticStarts() }
         }, started: { record in await LiveSessions.shared.recordLaunched(record) },
             connectionChanged: { status in await ClaudeConnection.shared.accept(status) })
     }
     func start() {
-        guard task == nil else { return }
+        guard !snapshotMode, task == nil else { return }
         task = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
                 let defaults = UserDefaults.standard
-                await launcher.processPending(enabled: defaults.bool(forKey: "sessionLauncher.enabled"),
+                await launcher.processPending(enabled: Self.automaticStarts(defaults: defaults),
                     hourlyCap: defaults.object(forKey: "sessionLauncher.hourlyCap") as? Int ?? 5,
                     retryLogin: ClaudeConnection.shared.connected)
                 error = await launcher.lastError
-                queued = await launcher.queuedRequests()
+                await refreshRows()
                 do { try await SafeSleep.sleep(nanoseconds: 2_000_000_000) } catch { return }
             }
         }
     }
     func approve(_ id: String) async {
-        await launcher.processPending(enabled: UserDefaults.standard.bool(forKey: "sessionLauncher.enabled"),
+        guard !snapshotMode else { return }
+        await launcher.processPending(enabled: SessionLauncherService.automaticStarts(),
             hourlyCap: UserDefaults.standard.object(forKey: "sessionLauncher.hourlyCap") as? Int ?? 5,
             retryLogin: true, approvedRequestID: id)
-        queued = await launcher.queuedRequests()
+        await refreshRows()
         error = await launcher.lastError
     }
+    func refreshRows() async {
+        guard !snapshotMode else { return }
+        entries = await launcher.queueEntries()
+        queued = entries.map(\.request)
+        let dismissed = Set(UISnapshotMode.defaults.stringArray(forKey: "sessionLauncher.dismissedStarts") ?? [])
+        notices = await launcher.startedNotices().filter { !dismissed.contains($0.requestId) }
+    }
+    func dismissStarted(_ id: String) {
+        if snapshotMode { notices.removeAll { $0.requestId == id }; return }
+        var dismissed = Set(UISnapshotMode.defaults.stringArray(forKey: "sessionLauncher.dismissedStarts") ?? [])
+        dismissed.insert(id)
+        UISnapshotMode.defaults.set(Array(dismissed).sorted(), forKey: "sessionLauncher.dismissedStarts")
+        notices.removeAll { $0.requestId == id }
+    }
     func stop(_ row: LiveSession) async -> String? {
+        guard !snapshotMode else { return "Session controls are unavailable in snapshots." }
         guard row.modelRoute.map({ $0.provider != .claude }) == true || ClaudeConnection.shared.connected else {
             return "Connect Claude Code to stop this session."
         }

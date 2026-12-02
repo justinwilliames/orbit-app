@@ -25,6 +25,7 @@ private struct FakeOverflow: OverflowSource {
 }
 private actor RoutingRunner: ClaudeCLIRunning {
     var environments: [[String: String]] = []
+    var argumentLists: [[String]] = []
     var limited = false
     var method = "oauth"
     var limitedDelivery = false
@@ -32,6 +33,7 @@ private actor RoutingRunner: ClaudeCLIRunning {
     func configure(limited: Bool = false, method: String = "oauth") { self.limited = limited; self.method = method }
     func run(executable: URL, arguments: [String], cwd: URL?, timeout: TimeInterval, environment: [String: String]) async -> ClaudeCLIOutput {
         environments.append(environment)
+        argumentLists.append(arguments)
         if arguments == ["auth", "status"] {
             return .init(status: 0, output: "{\"loggedIn\":true,\"authMethod\":\"\(method)\",\"email\":\"user@example.test\",\"subscriptionType\":\"Pro\",\"usageStatus\":\"available\"}")
         }
@@ -47,6 +49,7 @@ private actor RoutingRunner: ClaudeCLIRunning {
     }
     func start(executable: URL, arguments: [String], cwd: URL, log: URL, environment: [String: String]) async -> ClaudeCLIOutput {
         environments.append(environment)
+        argumentLists.append(arguments)
         if limitedDelivery { try? Data("{\"type\":\"result\",\"is_error\":true,\"result\":\"Usage limit reached\"}\n".utf8).write(to: log) }
         return .init(status: 0, output: "", pid: Int32.max)
     }
@@ -133,11 +136,16 @@ final class AccountRoutingTests: XCTestCase {
         try request(home, cwd: folder)
         let launcher = SessionLauncher(home: home, cli: cli)
         await launcher.processPending(enabled: false)
+        XCTAssertEqual(try result(home).status, .queued)
+        let preflight = await runner.argumentLists
+        XCTAssertTrue(preflight.allSatisfy { $0 == ["auth", "status"] || $0 == ["--version"] }, "Waiting for approval may inspect provider health, but must not start work")
         try store.map("~/code/client-project", to: personal)
         await launcher.processPending(enabled: true)
         XCTAssertEqual(try result(home).account, work.name); XCTAssertEqual(try result(home).status, .started)
         let environments = await runner.environments
-        XCTAssertEqual(environments.count, 4)
+        let arguments = await runner.argumentLists
+        XCTAssertEqual(arguments.filter { $0.contains("--session-id") }.count, 1)
+        XCTAssertEqual(arguments.filter { $0.contains("--resume") }.count, 1)
         XCTAssertTrue(environments.allSatisfy { $0["CLAUDE_CONFIG_DIR"] == work.configDirectory(home: home)!.path })
         XCTAssertEqual(try store.orchestrator(), personal)
     }

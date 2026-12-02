@@ -318,7 +318,7 @@ final class WorkloadRemovalTests: XCTestCase {
         XCTAssertTrue(sender.activity.entries.contains { $0.kind == "Remove" })
     }
 
-    func testNoToastOrUndoInViewTreeAndHistoryRemains() throws {
+    func testRemovalHasNoToastOrUndoWhileDraftFeedbackAndHistoryRemain() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/CommandCentre")
         for file in ["CommandCentreView.swift", "WorkloadBoard.swift", "ActionActivity.swift", "OrchestratorSender.swift"] {
             let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
@@ -338,7 +338,13 @@ final class WorkloadRemovalTests: XCTestCase {
         XCTAssertTrue(board.contains(".onKeyPress(.escape) { confirmation.cancel()"))
         XCTAssertTrue(board.contains("Button(\"Bring back\")"))
         let panel = try String(contentsOf: sources.appendingPathComponent("ChiefOfStaffPanel.swift"), encoding: .utf8)
-        XCTAssertFalse(panel.contains("if let notice = model.pasteNotice"))
+        // Ask Orchestrator's clipboard fallback needs visible draft feedback.
+        // Removal stays silent and keeps its existing history/fallback behavior.
+        XCTAssertTrue(panel.contains("if let notice = model.pasteNotice"))
+        XCTAssertTrue(panel.contains("accessibilityIdentifier(\"orchestrator-draft-notice\")"))
+        for removed in ["ActionToast", "RemovalStatusBanner", "showToast", "Undo", "undoable"] {
+            XCTAssertFalse(panel.contains(removed), "\(removed) in ChiefOfStaffPanel.swift")
+        }
     }
 
 }

@@ -63,6 +63,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private(set) var documentGeneration = 0
 
     func openSession(_ url: URL) {
+        guard SessionLink.developerActions() else { return }
         Task {
             do { try await ComposerCoordinator.shared.acquire() } catch { return }
             defer { ComposerCoordinator.shared.release() }
@@ -73,6 +74,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             viewingSession = true
         }
     }
+    func dismissPasteNotice() { pasteNotice = nil }
+
     private func reportNavigationNotice(_ message: String) {
         pasteNotice = message
         ActionActivity.shared.record(kind: "Chat", title: "Orchestrator", outcome: message)
@@ -164,9 +167,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 
     func pasteContextIfReady() {
-        guard !loading, let context = pendingContext, let webView,
-              let window = webView.window, window.isKeyWindow,
-              window.makeFirstResponder(webView) else { return }
+        guard !loading, let context = pendingContext, let webView else { return }
+        _ = webView.window?.makeFirstResponder(webView)
         pendingContext = nil
         let activityID = chatActivityID
         let title = chatTitle
@@ -177,19 +179,15 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else {
                 self.copiedFallback(context: context, id: activityID, title: title); return
             }
-            let result = try? await webView.evaluateJavaScript(OrchestratorComposer.insertion(context)) as? String
-            if result == "inserted", self.documentGeneration == generation { self.pasteNotice = nil; self.recordChatInserted(id: activityID, title: title); return }
-            // Native paste is safe only if the page reports that nothing was inserted.
-            if result == "unchanged", self.documentGeneration == generation, self.webView === webView, window.isKeyWindow,
-               NSPasteboard.general.string(forType: .string) == context,
-               window.makeFirstResponder(webView) {
-                NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-                let confirmed = try? await webView.evaluateJavaScript("""
-                    (() => { const e = document.activeElement;
-                        return !!e && (e.isContentEditable || e.tagName === 'TEXTAREA')
-                            && (e.value || e.innerText || '').includes(\(OrchestratorComposer.encoded(context))); })()
-                    """) as? Bool
-                if confirmed == true { self.pasteNotice = nil; self.recordChatInserted(id: activityID, title: title); return }
+            guard webView.url == self.sessionURL else {
+                self.copiedFallback(context: context, id: activityID, title: title); return
+            }
+            // draftInsertion wraps OrchestratorComposer.insertion(context) in a
+            // versioned page-shape check and never dispatches a Send event.
+            let result = try? await webView.evaluateJavaScript(OrchestratorComposer.draftInsertion(context)) as? String
+            if result == "inserted", self.documentGeneration == generation, webView.url == self.sessionURL {
+                self.pasteNotice = "Ready in Orchestrator — review and send"
+                self.recordChatInserted(id: activityID, title: title); return
             }
             self.copiedFallback(context: context, id: activityID, title: title)
         }
@@ -200,6 +198,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func copiedFallback(context: String, id: String, title: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(context, forType: .string)
         ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Copied · paste into Orchestrator",
                                      retry: { [weak self] in
                                          guard let self else { return }
@@ -767,6 +767,14 @@ struct ChiefOfStaffPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let notice = model.pasteNotice {
+                HStack {
+                    Text(notice).font(.caption).accessibilityIdentifier("orchestrator-draft-notice")
+                    Spacer()
+                    Button("Dismiss") { model.dismissPasteNotice() }.buttonStyle(GhostButtonStyle())
+                }.padding(10).background(DesignTokens.accentTint)
+                    .accessibilityElement(children: .contain)
+            }
             PaneHealthBanner(pane: "Claude", signedIn: model.signedIn, failed: model.needsReconnect,
                 offline: model.offline, updatedAt: model.lastSuccessfulLoad) { model.goHome() }
             if let draft = model.pendingVoiceDraft {

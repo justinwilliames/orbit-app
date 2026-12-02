@@ -74,14 +74,18 @@ caller involvement (override with `--session NAME` / `--session-ref ID`):
 
 The daemon carries both through the queue into `voice_active`, `/queue` and
 `/history`. The permanent left agent bar shows the speaker, the last 50 spoken
-lines, and live local sessions. Session rows route through `SessionLink` inside
-Pulsar; sub-agent rows open their parent session. Collapse or expand with ⌘⇧A.
+lines, and live local sessions. Session and sub-agent rows route through
+`SessionLink` to Ask Orchestrator, staging their context in its composer without
+sending. Collapse or expand with ⌘⇧A.
 
 ## Command Centre
 
-Open stays in Pulsar; the arrow icon is the only way out to the Claude app.
-Chat and Accept put session context into the Orchestrator composer for review; they never send.
-Remote Control sessions open inside the panel with Back to Orchestrator.
+Every session, task and recovery card uses Ask Orchestrator: reveal the chat
+module and prefill a short context line without sending. The claude.ai web view
+is the default; the opt-in CLI chat stages its draft. The web adapter checks a
+known composer version and preserves existing draft text; unknown pages copy
+the line to the clipboard and show a notice. Session-opening tools appear only
+with Settings → Advanced → Show developer actions, off by default.
 The first-run “Opens Claude once to create your seats” setup is the exception.
 
 Menu bar → **Open Command Centre** opens a resizable window (`Sources/CommandCentre/`).
@@ -92,7 +96,7 @@ native full screen) and back to menu-bar-only when it closes.
   plus `claude_desktop_config.json` → `epitaxyPrefs` (`dframe-group-scopes`, `dframe-code-sections`)
   every 5s, read-only. Rules match the Orbit Chief of Staff mod's `data.js`: running = record
   written in the last 90s; blocked / waiting (needs_input, review_ready, needs_action) / done / idle.
-  Rows open inside Pulsar through `SessionLink`.
+  Rows stage context in the Orchestrator through `SessionLink`.
 - Personal settings come from `~/.claude/command-centre.json` (shared with that mod). Never
   commit user data: the repo is public.
 - State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`
@@ -166,7 +170,7 @@ UTF-8 file in the user's home; the brief is limited to 20 KB. Titles are at most
 in `SessionLauncher.allowedModels`; omitting it uses the CLI default.
 
 Use the installed `~/.claude/skills/pulsar/scripts/pulsar-spawn` (see the
-`pulsar-spawn` sibling skill) for every session-worthy task. It accepts `--name`,
+`pulsar-spawn` sibling skill) only for a user-approved long-lived owner; otherwise delegate as the Orchestrator’s own Agent tool sub-agents with worktree isolation for branch/PR work. It accepts `--name`,
 `--mission`, `--cwd`, `--worktree yes|no`, `--brief-file`, `--parent`, and optional
 `--model`. It prints `{session_id, route, name, mission, transcript}` after a
 transcript appears within 30 seconds; `route: queued` returns immediately.
@@ -183,19 +187,23 @@ its `open-url` handler explicitly calls `show()` and `focus()` even with `open -
 The existing `/epitaxy/local_<id>` link navigates an already imported session.
 Neither automatic Desktop handoff nor reactivating the previous app is used.
 Never use `--bg`. Both consumers share one lock and the same rolling-hour history. Offline
-approval and cap come from Pulsar's saved preferences (off by default).
+approval and cap come from Pulsar's saved preferences. Ask before starting new
+sessions is off by default; the cap remains enforced.
 
 Read `<id>.result.json` for `launching`, `started`, `queued`, `queued_cap`, `needs_login`, `rejected`, or
 `failed`. `queued_cap` retries automatically; `needs_login` retries after the
-connection is restored. With approval off, requests wait for one-click Start session in Missions. Every
-request and outcome is recorded in `log.jsonl` with requester, title, brief hash,
+connection is restored. Requests start immediately when Ask before starting new
+sessions is off, including requests awaiting approval from an older build. Needs
+you shows a dismissible “Started: <name>” FYI. Turning that Advanced setting on
+uses the approval card; blocked guards queue with visible reasons and retry
+without a tap. Every request and outcome is recorded in `log.jsonl` with requester, title, brief hash,
 first 200 characters and timestamp. `launches.json` retains names and rolling-hour
 history; do not overwrite these acknowledgement/history files. An interrupted
 launch reports its allocated session id and is never automatically launched again.
-Started results include `claude attach <id>` and a manual
-`open -g "claude://resume?session=<id>"` command. The manual command can activate
-Desktop; spawn never executes it. Do not resume headlessly once Desktop owns a
-live session.
+Started results include developer attachment metadata; default UI actions always
+bring context back to the Orchestrator. The Orchestrator handles worker questions,
+previews and results without asking the user to type in another session. Do not
+resume headlessly once Desktop owns a live session.
 
 Run `PULSAR_SPAWN_FOCUS_TEST=1 scripts/test-spawn-focus.sh` in a logged-in macOS
 GUI session for the opt-in real-CLI acceptance test. It uses only READY, records

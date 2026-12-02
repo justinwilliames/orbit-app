@@ -191,7 +191,7 @@ struct LiveMapView: View {
             Text(row?.status ?? "Coordinating live work").font(.callout).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
             if let row { LiveMapStateLabel(activity: row.activity(now: today ? Date(timeIntervalSince1970: cursor) : Date(), stale: live.readerError != nil || metadata.staleReason != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id))) }
             if let row { age(row) }
-            Button("Open session") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
+            Button("Ask Orchestrator") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
         }.padding(16).frame(width: width, alignment: .leading)
             .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DesignTokens.border))
@@ -202,7 +202,9 @@ struct LiveMapView: View {
     }
     private func openSession(_ row: LiveSession?) {
         guard let ref = row?.openSessionId ?? flow.team?.id else { return }
-        if let node = metadata.requestNodes.first(where: { $0.id == ref }) { open(node) } else { SessionLink.open(ref) }
+        if let row { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: ref) }
+        else if let node = metadata.requestNodes.first(where: { $0.id == ref }) { SessionLink.chat(node.context) }
+        else { SessionLink.open(ref) }
     }
     private func list(_ rows: [LiveSession]) -> some View {
         LiveMapListViewport {
