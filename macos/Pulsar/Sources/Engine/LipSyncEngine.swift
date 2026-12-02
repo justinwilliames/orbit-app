@@ -9,31 +9,30 @@ final class LipSyncEngine {
     private(set) var isActive = false
 
     private var envelope: [Float] = []
+    private var visemes: [SpeechViseme] = []
     private var chunkMs: Int = 50
     private var startTime: TimeInterval = 0
     private var smoothedAmp: Float = 0
     private var lastTickTime: TimeInterval = 0
-    private var openMs: Double = 0
-    private var closingUntil: TimeInterval = 0
     private var timer: Timer?
     private var paused = false
     private var pauseTime: TimeInterval = 0
 
     let startDelay: TimeInterval = 0
 
-    func start(voiceName: String, envelope: [Float], chunkMs: Int = 50, elapsed: Double = 0) {
+    func start(voiceName: String, envelope: [Float], chunkMs: Int = 50, elapsed: Double = 0, visemes: [SpeechViseme] = []) {
         stop()
         guard !envelope.isEmpty else { return }
         self.envelope = envelope
-        self.chunkMs = chunkMs
+        self.visemes = visemes
+        self.chunkMs = max(1, chunkMs)
         self.activeVoice = voiceName
         self.smoothedAmp = 0
         self.lastTickTime = 0
-        self.openMs = 0
-        self.closingUntil = 0
         self.startTime = ProcessInfo.processInfo.systemUptime - elapsed
         self.isActive = true
-        startTimer()
+        tick()
+        if isActive { startTimer() }
     }
 
     func synchronize(elapsed: Double) {
@@ -45,12 +44,10 @@ final class LipSyncEngine {
         paused = false
         pauseTime = 0
         activeVoice = nil
-        envelope = []
+        envelope = []; visemes = []
         smoothedAmp = 0
         amplitude = 0
         isActive = false
-        openMs = 0
-        closingUntil = 0
         lastTickTime = 0
     }
 
@@ -75,11 +72,13 @@ final class LipSyncEngine {
     // MARK: - Private
 
     private func startTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tick()
             }
         }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func stopTimer() {
@@ -88,59 +87,38 @@ final class LipSyncEngine {
     }
 
     private func tick() {
-        let now = ProcessInfo.processInfo.systemUptime
-        let elapsed = now - startTime
+        sample(elapsed: ProcessInfo.processInfo.systemUptime - startTime)
+    }
 
-        if elapsed < 0 { return }
-
-        let dt: Double
-        if lastTickTime > 0 {
-            dt = (now - lastTickTime) * 1000
-        } else {
-            dt = 16
-        }
+    /// Deterministic clock seam; production and fixtures sample the same envelope.
+    /// One fast attack/release filter, no invented jaw closures or second view filter.
+    func sample(elapsed: Double) {
+        guard isActive, !paused, elapsed.isFinite, elapsed >= 0 else { return }
+        let now = startTime + elapsed
+        let dt = lastTickTime > 0 ? max(0, now - lastTickTime) : 1.0 / 60
         lastTickTime = now
-
-        let chunkSec = Double(chunkMs) / 1000.0
-        let idx = Int(floor(elapsed / chunkSec))
-
-        if idx >= envelope.count {
-            amplitude = 0
-            stop()
-            return
+        let position = elapsed * 1000 / Double(chunkMs)
+        let index = Int(position)
+        guard index < envelope.count else { stop(); return }
+        let aperture = visemes.first { $0.start <= elapsed && elapsed < $0.end }?.aperture ?? 1
+        let raw = max(0, min(1, envelope[index])) * aperture
+        if raw < 0.015 { smoothedAmp = 0 } // Silence closes immediately.
+        else {
+            let tau = raw > smoothedAmp ? 0.008 : 0.012
+            smoothedAmp += (raw - smoothedAmp) * Float(1 - exp(-dt / tau))
         }
+        amplitude = smoothedAmp
+    }
+}
 
-        let frac = Float((elapsed / chunkSec) - Double(idx))
-        let a = envelope[idx]
-        let nextIdx = min(idx + 1, envelope.count - 1)
-        let b = envelope[nextIdx]
-        let rawAmp = a + (b - a) * frac
-
-        let alpha: Float = rawAmp > smoothedAmp ? 0.4 : 0.15
-        smoothedAmp += (rawAmp - smoothedAmp) * alpha
-
-        var finalAmp = smoothedAmp
-
-        if finalAmp > 0.2 {
-            openMs += dt
-        } else {
-            openMs = 0
-        }
-
-        if openMs > 350 && closingUntil == 0 {
-            closingUntil = now + 0.12
-            openMs = 0
-        }
-
-        if closingUntil > 0 {
-            if now < closingUntil {
-                let progress = 1.0 - (closingUntil - now) / 0.12
-                finalAmp *= Float(1.0 - 0.85 * sin(progress * .pi))
-            } else {
-                closingUntil = 0
-            }
-        }
-
-        amplitude = max(0, min(1, finalAmp))
+/// Shared mouth mapping for SwiftUI portraits and the Canvas map faces.
+struct MouthFrames {
+    let lower: Int
+    let upper: Int
+    let blend: Double
+    init(amplitude: Float) {
+        let position = Double(max(0, min(1, amplitude.isFinite ? amplitude : 0))) * 4
+        lower = Int(position.rounded(.down)); upper = min(lower + 1, 4)
+        blend = position - Double(lower)
     }
 }

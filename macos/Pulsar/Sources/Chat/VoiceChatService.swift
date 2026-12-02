@@ -8,7 +8,7 @@ final class VoiceChatService {
     static let shared = VoiceChatService()
     let meeting = MeetingAutoMute.shared
     lazy var devices = MeetingDeviceMonitor(controller: meeting)
-    lazy var talk = PushToTalk(recognizer: OnDeviceSpeechRecognizer { [weak self] in self?.devices.ownMicrophoneChanged($0) },
+    lazy var talk = PushToTalk(recognizer: OnDeviceSpeechRecognizer { [weak self] in self?.devices.ownMicrophoneChanged($0) }, permissions: SystemVoicePermissions(),
         route: { text, reply in
             if NativeChatSettings.enabled() {
                 NativeChatModel.shared.sendVoiceText(text, reply: reply)
@@ -31,7 +31,8 @@ final class VoiceChatService {
     func start(queue: AudioQueueActor, broadcaster: SSEBroadcaster) {
         self.queue = queue; self.broadcaster = broadcaster
         meetingSubscription = meeting.$isMuted.removeDuplicates().sink { [weak self] muted in
-            guard self != nil else { return }
+            guard let self else { return }
+            self.talk.setMeetingMuted(muted)
             // @Published emits before storage changes; set the thread-safe gate immediately.
             PulsarConfig.shared.setMeetingMuted(muted)
             Task {
@@ -80,8 +81,7 @@ final class VoiceChatService {
     }
     private(set) var shortcutError: String?
     func toggleFromMenu() {
-        if talk.state == .listening || talk.state == .preparing { talk.release() }
-        else { talk.press() }
+        talk.toggle()
     }
     func enqueueReply(_ fullText: String) { speak(PushToTalk.summary(fullText)) }
     private func speak(_ text: String) {

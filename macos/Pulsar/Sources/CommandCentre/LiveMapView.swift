@@ -319,20 +319,22 @@ private struct LiveMapCanvas: View {
 
     var body: some View {
         let now = Date()
-        let speaking = viewModel?.playback.isPlaying == true
+        let speaking = viewModel?.playback.speechAnimationActive == true
+        let category = speaking ? viewModel?.playback.audibleCategory : nil
+        let mouthImages = category.map { PortraitView.loadFrames(droneName: $0).map { Image(nsImage: $0) } } ?? []
         let deadline = LiveMapActivity.deadline(rows: Array(rows.values), waiting: waiting,
             stale: stale, speaking: speaking, replay: replayDate != nil, now: now)
         let active = visible && !reduceMotion && deadline > now
         TimelineView(VisibilityTimelineSchedule(active: visible, interval: 60)) { minute in
-            TimelineView(VisibilityTimelineSchedule(active: active, interval: 1.0 / 12, until: deadline)) { clock in
+            TimelineView(VisibilityTimelineSchedule(active: active, interval: speaking ? 1.0 / 60 : 1.0 / 12, until: deadline)) { clock in
                     Canvas { context, size in
                         LiveMapRenderer(scene: scene, rows: rows, portraits: portraits, transform: transform,
                             selected: selected, focused: focused, stale: stale,
                             waiting: waiting,
                             now: replayDate ?? (active ? clock.date : minute.date),
-                            time: clock.date.timeIntervalSinceReferenceDate, animate: active && clock.date < deadline,
-                            speaking: viewModel?.playback.isPlaying == true ? viewModel?.playback.currentAgentCategory : nil,
-                            amplitude: CGFloat(viewModel?.lipSync.amplitude ?? 0), zoom: zoom).draw(context: &context, size: size)
+                            time: active ? clock.date.timeIntervalSinceReferenceDate : 0, animate: active && clock.date < deadline,
+                            speaking: category,
+                            amplitude: speaking ? CGFloat(viewModel?.lipSync.amplitude ?? 0) : 0, zoom: zoom, mouthImages: mouthImages).draw(context: &context, size: size)
                     }
             }
         }

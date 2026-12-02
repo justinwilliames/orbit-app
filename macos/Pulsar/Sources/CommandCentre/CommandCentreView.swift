@@ -71,7 +71,7 @@ struct CommandCentreView: View {
                 }.background(DesignTokens.raised)
             }
         }
-        .background(ModuleToolbar(store: modules, openSettings: showSettings, toggleVoice: { Task { await viewModel.toggleMute() } }))
+        .background(ModuleToolbar(store: modules, openSettings: showSettings))
         .confirmationDialog("Leave setup unfinished?", isPresented: $confirmSkip, titleVisibility: .visible) {
             Button("Finish later") { onboardingSkipped = true; UISnapshotMode.defaults.set(true, forKey: "onboarding.skipConfirmed") }
             Button("Continue setup", role: .cancel) {}
@@ -93,7 +93,7 @@ struct CommandCentreView: View {
             case "Reload": reloadFocused()
             case "Orchestrator": modules.reveal(.chat)
             case "Missions", "Needs you": revealWaiting()
-            case "Voice": Task { await viewModel.toggleMute() }
+            case "Voice": VoiceChatService.shared.toggleFromMenu()
             case "Command Centre", "Live map": modules.reveal(.map)
             case "Slack": modules.reveal(.slack)
             default: break

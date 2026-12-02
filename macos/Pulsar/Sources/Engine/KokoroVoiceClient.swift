@@ -289,6 +289,7 @@ enum KokoroVoiceClient {
                         // the first phoneme, the bug NativeVoiceClient.synth documents.
                         var samples = [Float](repeating: 0, count: sampleRate * 150 / 1000)
 
+                        var visemes: [SpeechViseme] = []
                         let parts = gapMs > 0 ? sentences(in: text) : [text]
                         let gap = [Float](repeating: 0, count: sampleRate * gapMs / 1000)
                         for (i, part) in parts.enumerated() {
@@ -302,12 +303,21 @@ enum KokoroVoiceClient {
                                 let entries = try PronunciationLexicon.load()
                                 let normalized = SpeechNormalizer(entries: entries, g2p: g2p).normalize(part)
                                 let r = try pipe.synthesize(phonemes: g2p(normalized).phonemes, voice: voice, speed: speed)
-                                samples += parts.count > 1 ? trimSilence(r.audio) : r.audio
+                                let audio = parts.count > 1 ? trimSilence(r.audio) : r.audio
+                                let base = Double(samples.count) / Double(sampleRate)
+                                let end = Double(audio.count) / Double(sampleRate)
+                                visemes += r.phonemeTimings.compactMap { cue in
+                                    guard cue.start < end else { return nil }
+                                    return SpeechViseme(start: base + cue.start, end: base + min(cue.end, end),
+                                        aperture: SpeechViseme.aperture(for: cue.phoneme))
+                                }
+                                samples += audio
                             }
                             if i < parts.count - 1 { samples += gap }
                         }
 
                         try AudioWriter.writeWAV(samples: samples, to: out, sampleRate: sampleRate)
+                        try SpeechAudioMetadata.write(visemes, to: out)
 
                         // Hand the buffers back rather than holding them until the next
                         // line. Pulsar speaks in bursts with long gaps, so a warm cache

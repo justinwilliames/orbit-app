@@ -29,7 +29,6 @@ struct SettingsActionBridge: View {
 final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let store: ModuleLayoutStore
     var settings: (() -> Void)?
-    var voice: (() -> Void)?
     private var inheritedViewItems: [NSMenuItem] = []
     static let saveRequested = Notification.Name("Pulsar.saveModulePreset")
     init(store: ModuleLayoutStore) { self.store = store }
@@ -111,27 +110,28 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
     @objc func openSettings() { perform("settings") }
-    @objc func toggleVoice() { voice?() }
 }
 
 struct ModuleToolbar: NSViewRepresentable {
     let store: ModuleLayoutStore
     let openSettings: () -> Void
-    let toggleVoice: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         let theme = ThemeStore.shared.selected
-        context.coordinator.actions.settings = openSettings; context.coordinator.actions.voice = toggleVoice
+        context.coordinator.actions.settings = openSettings
         DispatchQueue.main.async { [weak view, coordinator = context.coordinator] in
             if let window = view?.window { coordinator.install(on: window); coordinator.refreshColours(theme: theme) }
         }
     }
     @MainActor final class Coordinator: NSObject, NSToolbarDelegate {
         let actions: ModuleMenu
+        private let talk: PushToTalk
         private var toolbar: NSToolbar?
         private let identifiers = ["Pulsar.voice", "Pulsar.addModule", "Pulsar.layout", "Pulsar.settings"].map { NSToolbarItem.Identifier($0) }
-        init(store: ModuleLayoutStore) { actions = ModuleMenu(store: store) }
+        init(store: ModuleLayoutStore, talk: PushToTalk? = nil) {
+            actions = ModuleMenu(store: store); self.talk = talk ?? VoiceChatService.shared.talk
+        }
         func install(on window: NSWindow) {
             guard toolbar == nil else { return }
             let bar = NSToolbar(identifier: "Pulsar.modules")
@@ -169,8 +169,12 @@ struct ModuleToolbar: NSViewRepresentable {
                     menuItem.attributedTitle = NSAttributedString(string: menuItem.title, attributes: [.foregroundColor: DesignTokens.nativeColour(.text)])
                 }
                 item.view = popup
+            } else if index == 0 {
+                let control = NSHostingView(rootView: VoiceToolbarView(talk: talk))
+                control.frame.size = CGSize(width: 190, height: 32)
+                item.view = control
             } else {
-                let button = ModuleToolbarButton(title: item.label, image: NSImage(systemSymbolName: index == 0 ? "speaker.wave.2" : "gearshape", accessibilityDescription: item.label)!, target: actions, action: index == 0 ? #selector(ModuleMenu.toggleVoice) : #selector(ModuleMenu.openSettings))
+                let button = ModuleToolbarButton(title: item.label, image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: item.label)!, target: actions, action: #selector(ModuleMenu.openSettings))
                 button.contentTintColor = DesignTokens.nativeColour(.text)
                 button.attributedTitle = NSAttributedString(string: item.label, attributes: [.foregroundColor: DesignTokens.nativeColour(.text), .font: NSFont.systemFont(ofSize: 13, weight: .medium)])
                 button.bezelStyle = NSButton.BezelStyle.texturedRounded; button.frame.size = CGSize(width: 90, height: 28)

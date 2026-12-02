@@ -87,7 +87,7 @@ struct PortraitView: View {
     var body: some View {
         Group {
             if animated && windowVisible && !reduceMotion {
-                TimelineView(VisibilityTimelineSchedule(active: true, interval: 1.0 / 12)) { clock in
+                TimelineView(VisibilityTimelineSchedule(active: true, interval: 1.0 / 30)) { clock in
                     portrait(at: clock.date)
                 }
             } else {
@@ -103,7 +103,7 @@ struct PortraitView: View {
 
         ZStack {
             if frames.count == 5 {
-                frameStack(at: reduceMotion || !animated || !windowVisible ? 0 : smoothedAmp)
+                frameStack(at: reduceMotion || !animated || !windowVisible ? 0 : CGFloat(amplitude))
 
                 // Fade the blink frame over the closed mouth during a pause.
                 if let blinkFrame, blink > 0 {
@@ -139,10 +139,8 @@ struct PortraitView: View {
     /// crossfades between them. `amp` (0…1) maps linearly onto positions 0…4.
     @ViewBuilder
     private func frameStack(at amp: CGFloat) -> some View {
-        let pos = max(0, min(1, amp)) * CGFloat(frames.count - 1)  // 0…4
-        let lower = Int(floor(pos))
-        let upper = min(lower + 1, frames.count - 1)
-        let frac = pos - CGFloat(lower)                            // 0…1 blend
+        let framesAtLevel = MouthFrames(amplitude: Float(amp))
+        let lower = framesAtLevel.lower, upper = framesAtLevel.upper, frac = framesAtLevel.blend
 
         ZStack {
             // Lower (more-closed) frame underneath, full opacity.
@@ -178,15 +176,13 @@ struct PortraitView: View {
     /// the crossfade glides instead of stepping with raw amplitude updates. Also
     /// schedules blinks — but only during pauses, never mid-speech.
     private func advance(now t: Double) {
-        let dt = lastTick == 0 ? 0 : min(0.1, t - lastTick)
         // Seed the first blink relative to the absolute clock (t is huge, so a
         // fixed seed would fire instantly).
         if lastTick == 0 { nextBlinkAt = t + Double.random(in: 3.5...5.5) }
         lastTick = t
 
         let target = CGFloat(max(0, min(1, amplitude)))
-        let k = 1 - pow(0.001, dt)        // fast but smooth follow
-        smoothedAmp += (target - smoothedAmp) * k
+        smoothedAmp = target
 
         // Track how long we have been quiet. Any sound at all restarts the clock,
         // so a 320ms inter-sentence gap never accumulates into a "passive" state.
@@ -249,7 +245,7 @@ struct PortraitView: View {
         SharedFaceImageCache.shared.image(named: name)
     }
 
-    private static func loadFrames(droneName: String = "pulsar") -> [NSImage] {
+    static func loadFrames(droneName: String = "pulsar") -> [NSImage] {
         let prefix = DroneRegistry.speaker(for: droneName).mouthFramePrefix
         var out: [NSImage] = []
         for i in 0..<5 {

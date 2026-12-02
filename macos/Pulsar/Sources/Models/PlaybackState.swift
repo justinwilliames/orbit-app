@@ -55,6 +55,7 @@ final class PlaybackState {
         recentLines = Array(recentLines.prefix(50))
     }
     var isPlaying = false
+    var speechAnimationActive: Bool { isPlaying && audibleCategory != nil && !globalPaused }
     var currentVoice: String?
     var currentText: String?
     var currentId: String?
@@ -75,6 +76,7 @@ final class PlaybackState {
         return String(text[..<wordEnds[count - 1]])
     }
     var envelope: [Float] = []
+    var visemes: [SpeechViseme] = []
     var chunkMs: Int = 50
     var queuedCount: Int = 0
     var channel: String?
@@ -102,7 +104,7 @@ final class PlaybackState {
            let index = recentLines.firstIndex(where: { $0.id == id }) {
             recentLines[index].timestamp = SpokenHistory.timestamp(timestamp)
         }
-        if data.type == "clock", data.id != currentId { return }
+        if (data.type == "clock" || data.type == "ended"), data.id != currentId { return }
         if data.audioStartedAt != nil {
             audibleCategory = Self.resolvedCategory(data.agent ?? currentAgentCategory)
             stage.playbackStarted(category: audibleCategory, id: data.id, at: Date())
@@ -110,12 +112,13 @@ final class PlaybackState {
         if data.type == "clock" {
             guard data.id == currentId else { return }
             elapsed = data.offset ?? elapsed
+            if let audioStart = data.audioStartedAt { elapsed = max(elapsed, Date().timeIntervalSince1970 - audioStart) }
             offset = elapsed
             playbackStartedAt = Date()
             return
         }
         stopTimer()
-        if data.type == "idle" {
+        if data.type == "idle" || data.type == "ended" {
             // Retain the completed text for transcript history. The stage holds its last speaker.
             stage.idle(at: Date())
             audibleCategory = nil
@@ -126,7 +129,7 @@ final class PlaybackState {
             totalDuration = nil
             offset = 0
             elapsed = 0
-            envelope = []
+            envelope = []; visemes = []
         } else {
             if let text = data.text, !text.isEmpty,
                !isPlaying || data.id != currentId || text != currentText || Self.resolvedCategory(data.agent) != currentAgentCategory {
@@ -159,7 +162,7 @@ final class PlaybackState {
                     NSLog("[PulsarPerf] text_audio_start_gap_ms=%.2f id=%@ clock=player", (Date().timeIntervalSince1970 - audioStart) * 1000, data.id ?? "")
                 }
             }
-            envelope = data.envelope ?? []
+            envelope = data.envelope ?? []; visemes = data.visemes ?? []
             chunkMs = data.chunkMs ?? 50
             channel = data.channel
             currentAgentCategory = Self.resolvedCategory(data.agent)
@@ -172,11 +175,13 @@ final class PlaybackState {
 
     private func startTimer() {
         playbackStartedAt = Date()
-        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.tickElapsed()
             }
         }
+        elapsedTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func stopTimer() {
@@ -189,6 +194,10 @@ final class PlaybackState {
         guard let startedAt = playbackStartedAt, !globalPaused else { return }
         let total = totalDuration ?? duration ?? 0
         elapsed = min(offset + Date().timeIntervalSince(startedAt), total)
+        // Bound a lost end event without running an idle animation clock forever.
+        if total > 0, offset + Date().timeIntervalSince(startedAt) > total + 0.5 {
+            stage.idle(at: Date()); audibleCategory = nil; isPlaying = false; stopTimer()
+        }
     }
 
     func updateFromPauseState(_ data: PauseStateEvent) {
@@ -207,6 +216,7 @@ struct VoiceActiveEvent: Codable {
     let offset: Double?
     let segments: [DialogueSegment]?
     let envelope: [Float]?
+    var visemes: [SpeechViseme]? = nil
     let chunkMs: Int?
     let queued: Int?
     let channel: String?
@@ -222,7 +232,7 @@ struct VoiceActiveEvent: Codable {
     enum CodingKeys: String, CodingKey {
         case id, voice, type, text, duration
         case totalDuration = "total_duration"
-        case offset, segments, envelope
+        case offset, segments, envelope, visemes
         case chunkMs = "chunk_ms"
         case queued, channel, priority, agent, session
         case sessionRef = "session_ref"

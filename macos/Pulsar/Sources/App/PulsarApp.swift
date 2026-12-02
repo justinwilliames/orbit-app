@@ -52,8 +52,9 @@ struct MenuBarLabel: View {
             }
             if meeting.isMuted {
                 Text("Muted · in a meeting").font(.caption)
-            } else if viewModel.playback.isPlaying {
-                Image(systemName: "waveform")
+            } else if viewModel.playback.speechAnimationActive {
+                FaceView(category: viewModel.playback.audibleCategory ?? "pulsar", size: 18,
+                    amplitude: viewModel.lipSync.amplitude, portraitManager: viewModel.portraitManager, animated: true)
                     .accessibilityLabel("Pulsar speaking")
             } else {
                 BrandMark(size: 18).opacity(viewModel.isMuted ? 0.4 : 1)
@@ -67,10 +68,6 @@ struct MenuBarLabel: View {
 struct VoiceChatMenuItem: View {
     @ObservedObject private var talk = VoiceChatService.shared.talk
     var body: some View {
-        Button(talk.state == .listening || talk.state == .preparing ? "Finish talking and send" : "Talk to Orchestrator") {
-            VoiceChatService.shared.toggleFromMenu()
-        }
-        .disabled(talk.state == .finishing)
-        .help("Hold \(VoiceChatService.shared.shortcutDescription) to talk; release to send")
+        VoiceToolbarView(talk: talk)
     }
 }

@@ -44,7 +44,7 @@ final class VoiceChatMeetingTests: XCTestCase {
         let recognizer = FakeHoldRecognizer()
         var routed: [String] = [], spoken: [String] = []
         var respond: ((String) -> Void)?
-        let talk = PushToTalk(recognizer: recognizer, route: { text, reply in
+        let talk = PushToTalk(recognizer: recognizer, permissions: VoicePermissionFixture(), route: { text, reply in
             routed.append(text); respond = reply; return nil
         }, enqueue: { spoken.append($0) })
         talk.press(); talk.press()
@@ -63,7 +63,7 @@ final class VoiceChatMeetingTests: XCTestCase {
     func testReleaseDuringPermissionSetupCancelsWithoutSendingOrReopeningMic() async {
         let recognizer = FakeHoldRecognizer(); recognizer.suspendStart = true
         var routed = false
-        let talk = PushToTalk(recognizer: recognizer, route: { _, _ in routed = true; return nil }, enqueue: { _ in XCTFail("No reply") })
+        let talk = PushToTalk(recognizer: recognizer, permissions: VoicePermissionFixture(), route: { _, _ in routed = true; return nil }, enqueue: { _ in XCTFail("No reply") })
         talk.press(); await drain { recognizer.suspended != nil }
         talk.release(); recognizer.suspended?.resume(); recognizer.suspended = nil
         await drain { talk.state == .idle }
@@ -72,7 +72,7 @@ final class VoiceChatMeetingTests: XCTestCase {
     @MainActor
     func testUnavailableRecognitionDoesNotRouteOrSpeak() async {
         let recognizer = FakeHoldRecognizer(); recognizer.failure = OnDeviceSpeechRecognizer.Failure.unavailable
-        let talk = PushToTalk(recognizer: recognizer, route: { _, _ in XCTFail("Must not route"); return nil }, enqueue: { _ in XCTFail("Must not speak") })
+        let talk = PushToTalk(recognizer: recognizer, permissions: VoicePermissionFixture(), route: { _, _ in XCTFail("Must not route"); return nil }, enqueue: { _ in XCTFail("Must not speak") })
         talk.press(); await drain { talk.state == .idle }; talk.release()
         XCTAssertTrue(talk.notice?.contains("On-device") == true)
         XCTAssertEqual(recognizer.finishes, 0)

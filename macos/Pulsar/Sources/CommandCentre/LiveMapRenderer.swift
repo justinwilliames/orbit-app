@@ -19,6 +19,7 @@ struct LiveMapRenderer {
     let speaking: String?
     let amplitude: CGFloat
     var zoom: CGFloat = 3
+    var mouthImages: [Image] = []
     enum Layer: Int, CaseIterable { case edges, cards, heads, labels }
     static let drawOrder = Layer.allCases
     func draw(context: inout GraphicsContext, size: CGSize) {
@@ -55,7 +56,9 @@ struct LiveMapRenderer {
             context.fill(Path(roundedRect: accent, cornerRadius: keyline / 2), with: .color(color.opacity(0.65)))
         }
         for item in visible {
-            let node = item.node, face = item.face
+            let node = item.node
+            let talking = animate && speaking == node.category
+            let face = item.face.offsetBy(dx: 0, dy: talking ? sin(time * 1.1) * 1.5 : 0)
             let state = rows[node.id].map(activity) ?? .idle, color = color(node, state)
             var local = context
             local.opacity *= item.opacity
@@ -65,7 +68,12 @@ struct LiveMapRenderer {
             local.drawLayer { faceContext in
                 faceContext.clip(to: shape)
                 if AgentPresentation.shared.personasEnabled {
-                    if let image = portraits[node.category] { faceContext.draw(image, in: face) }
+                    if talking, mouthImages.count == 5 {
+                        let frames = MouthFrames(amplitude: Float(amplitude))
+                        faceContext.draw(mouthImages[frames.lower], in: face)
+                        var upper = faceContext; upper.opacity *= frames.blend
+                        upper.draw(mouthImages[frames.upper], in: face)
+                    } else if let image = portraits[node.category] { faceContext.draw(image, in: face) }
                 } else {
                     faceContext.fill(shape, with: .color(color.opacity(0.12)))
                     faceContext.draw(Image(systemName: AgentPresentation.symbol(for: node.category)),

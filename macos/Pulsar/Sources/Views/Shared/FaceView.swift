@@ -26,6 +26,7 @@ struct FaceView: View {
     var amplitude: Float = 0
     var portraitManager: PortraitManager? = nil
     var animated = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func portraitResourceName(for category: String) -> String? {
         guard let category = SeatMarkIdentity(category: category).portraitCategory else { return nil }
@@ -44,7 +45,7 @@ struct FaceView: View {
                     .font(.system(size: size * 0.42, weight: .medium))
                     .foregroundStyle(DesignTokens.text)
             } else if SeatMarkIdentity(category: category) == .commandCentre {
-                CommandCentreMark(size: size)
+                CommandCentreMark(size: size, animated: animated)
             } else if let portraitManager {
                 PortraitView(voiceName: DroneRegistry.speaker(for: resolved).name, amplitude: amplitude,
                     size: size, voiceColor: droneColor(for: resolved), portraitManager: portraitManager,
@@ -65,6 +66,9 @@ struct FaceView: View {
                 .strokeBorder(DesignTokens.cardSurface, lineWidth: geometry.insetGap)
             shape.strokeBorder(droneColor(for: resolved), lineWidth: geometry.ringWidth)
         }
+        .scaleEffect(animated && !reduceMotion ? 1 + CGFloat(amplitude) * 0.025 : 1)
+        .offset(y: animated && !reduceMotion ? -CGFloat(amplitude) * size * 0.015 : 0)
+        .shadow(color: droneColor(for: resolved).opacity(animated && !reduceMotion ? Double(amplitude) * 0.5 : 0), radius: size * 0.06)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(DroneRegistry.speaker(for: resolved).name)
         .help("\(DroneRegistry.speaker(for: resolved).name) · \(droneRole(for: resolved))")

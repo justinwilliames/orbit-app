@@ -40,6 +40,7 @@ swiftc \
   -o "$BIN" \
   "$ENGINE/AudioQueueActor.swift" \
   "$ENGINE/ClockedAudioPlayer.swift" \
+  "$ENGINE/SpeechVisemes.swift" \
   "$ENGINE/PulsarConfig.swift" \
   "$APP_DIR/Sources/Support/UISnapshotMode.swift" \
   "$APP_DIR/Sources/Support/SafeSleep.swift" \
