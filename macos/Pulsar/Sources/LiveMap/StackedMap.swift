@@ -30,13 +30,11 @@ struct StackedMapView: View {
             return value
         }
     }
-    /// Positions ease only when the work changes; a resize follows the pointer.
-    private struct Places: Equatable { var of: [String]; var rows: Int; var bare: Bool; init(_ layout: StackedMapLayout) { of = layout.items.map { $0.id + "@" + $0.place }.sorted(); rows = layout.rows; bare = layout.bare } }
     /// Under Reduce Motion a node given another place is a new view there: it fades, it never slides.
     private func identity(_ item: StackedMapLayout.Item, _ layout: StackedMapLayout) -> String { reduceMotion ? "\(item.id)@\(item.place)/\(layout.rows)\(layout.bare)" : item.id }
 
     var body: some View {
-        let layout = cache.layout(StackedMapLayout.jobs(rows, isSeat: isSeat), size)
+        let jobs = StackedMapLayout.jobs(rows, isSeat: isSeat), layout = cache.layout(jobs, size)
         let places = Dictionary(layout.items.map { ($0.id, $0.place) }, uniquingKeysWith: { first, _ in first })
         let quiet = Set(rows.filter { !busy($0) }.map(\.id))
         ScrollViewReader { scroll in
@@ -60,7 +58,8 @@ struct StackedMapView: View {
                     }
                 }
                 .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
-                .animation(reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: 0.45), value: Places(layout))
+                // Ease only when the work changes; a resize follows the pointer.
+                .animation(reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: 0.45), value: jobs)
             }
             .scrollIndicators(layout.size.height > size.height + 1 ? .automatic : .hidden)
             .scrollBounceBehavior(.basedOnSize)
