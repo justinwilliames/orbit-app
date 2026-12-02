@@ -519,6 +519,8 @@ actor LiveSessions {
     static let recordPace: TimeInterval = 3
     static let quietAgent = LiveSession.quietLimit + 120
     private(set) var metadataCycles = 0
+    /// Agent id to the agent that started it, for layers two and below.
+    private var agentStarters: [String: String] = [:]
     private var lastMetadataRefresh = Date.distantPast
     private var cachedCLIOwners: [String: String] = [:]
     private var cachedAccounts: [String] = []
@@ -1063,6 +1065,12 @@ actor LiveSessions {
 
     private func presentationRow(_ value: LiveSession, now: Date) -> LiveSession {
         var row = value
+        // An agent another agent started belongs under that agent. The owning session is the
+        // fallback when its starter is no longer known, so it is never dropped.
+        if let starter = agentStarters[row.id], let slash = row.id.range(of: "/agent-") {
+            let nested = row.id[..<slash.lowerBound] + "/" + starter
+            if nested != row.id, sessions[String(nested)] != nil { row.parentId = String(nested) }
+        }
         var ancestor = row.parentId, visited: Set<String> = [row.id]
         while row.isAgent, let id = ancestor, visited.insert(id).inserted, let owner = sessions[id] {
             row.account = row.account ?? owner.account
@@ -1428,6 +1436,7 @@ actor LiveSessions {
                 row.status = row.isLive(at: now) ? "Working" : "Idle"
                 sessions[id] = row
             }
+            agentStarters = agentStarters.filter { sessions[$0.key] != nil }
             transcriptModified = transcriptModified.filter { existing.contains($0.key) }
             readStamps = readStamps.filter { existing.contains($0.key) }
             checkpoints = checkpoints.filter { existing.contains($0.key) }
@@ -1612,6 +1621,7 @@ actor LiveSessions {
                     let metaURL = url.deletingPathExtension().appendingPathExtension("meta.json")
                     let meta = ((try? Data(contentsOf: metaURL)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }) ?? [:]
                     var evidence = castEvidence[id] ?? CastEvidence()
+                    agentStarters[id] = (meta["parentAgentId"] as? String).flatMap { $0.isEmpty ? nil : ($0.hasPrefix("agent-") ? $0 : "agent-" + $0) }
                     evidence.type = meta["agentType"] as? String ?? evidence.type
                     evidence.description = (meta["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
                     if let brief = evidence.description { row.title = String(brief.split(separator: "\n").first ?? "Agent") }

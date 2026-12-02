@@ -64,6 +64,34 @@ final class MapTruthTests: XCTestCase {
         let history = (0..<900).map { LiveSession(id: "old\($0)", title: "Old", startedAt: now, lastActivityAt: now) }
         XCTAssertEqual(ids([session("a", busy: true)] + history), ["a"])
     }
+    /// Layers two and three sit under the agent that started them, and all are on the map.
+    func testNestedAgentsKeepTheirStarter() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString, folder = root.appendingPathComponent(".claude/projects/fixture/\(id)/subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let call: [String: Any] = ["type": "assistant", "timestamp": stamp, "message": ["role": "assistant", "stop_reason": "tool_use", "content": [["type": "tool_use", "id": "t", "name": "Agent", "input": [:]]]]]
+        let line = try JSONSerialization.data(withJSONObject: call) + Data([10])
+        try line.write(to: root.appendingPathComponent(".claude/projects/fixture/\(id).jsonl"))
+        // Named so the starter is not read first.
+        for (agent, starter, depth) in [("zed", nil, 1), ("mid", "zed", 2), ("abe", "mid", 3), ("lost", "gone", 2)] as [(String, String?, Int)] {
+            try line.write(to: folder.appendingPathComponent("agent-\(agent).jsonl"))
+            var meta: [String: Any] = ["agentType": "general-purpose", "description": "Fixture \(agent)", "spawnDepth": depth]
+            meta["parentAgentId"] = starter
+            try JSONSerialization.data(withJSONObject: meta).write(to: folder.appendingPathComponent("agent-\(agent).meta.json"))
+        }
+        var process = try XCTUnwrap(SessionProcess.parse(pid: 42, arguments: ["claude", "--desktop", "--resume", id]))
+        process.busy = true
+        let engine = LiveSessions(home: root, processProvider: { [process] })
+        await engine.refresh(); await engine.refresh()
+        let rows = LiveMapGraph.rows(flow: .init(), live: .init(presentationOf: await engine.snapshot()), missions: .init())
+        func parent(_ agent: String) -> String? { rows.first { $0.id.hasSuffix("/agent-" + agent) }?.parentId.map { $0.components(separatedBy: "/").last! } }
+        XCTAssertEqual(rows.filter(\.isAgent).count, 4)
+        XCTAssertEqual(parent("mid"), "agent-zed"); XCTAssertEqual(parent("abe"), "agent-mid")
+        XCTAssertFalse(parent("zed")?.hasPrefix("agent-") ?? true); XCTAssertFalse(parent("lost")?.hasPrefix("agent-") ?? true)
+        await engine.stop()
+    }
     /// Transcript records as the CLI writes them.
     func testAgentTranscriptEndings() async throws {
         let endings: [(String, [String: Any], Bool)] = [
