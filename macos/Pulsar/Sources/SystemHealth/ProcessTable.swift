@@ -77,9 +77,10 @@ enum ProcessTable {
             footprint: ok ? usage.ri_phys_footprint : nil)
     }
     /// Registry format is the existing CLI's `lstart` format, including space-padded day.
-    static func registryStart(_ reading: ProcessReading) -> String {
+    /// Claude writes this in UTC; earlier versions used local time.
+    static func registryStart(_ reading: ProcessReading, utc: Bool = true) -> String {
         var timestamp = time_t(reading.started), local = tm()
-        localtime_r(&timestamp, &local)
+        if utc { gmtime_r(&timestamp, &local) } else { localtime_r(&timestamp, &local) }
         var bytes = [CChar](repeating: 0, count: 64)
         strftime(&bytes, bytes.count, "%a %b %e %T %Y", &local)
         return String(cString: bytes)

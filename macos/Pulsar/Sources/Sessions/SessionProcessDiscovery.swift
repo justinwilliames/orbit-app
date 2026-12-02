@@ -229,7 +229,9 @@ actor SessionProcessProbe {
                     } else {
                         if let data = try? Data(contentsOf: registry), data.count < 65_536,
                            let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                            let before = process
                             process = process.applyingRegistry(raw, processStart: ProcessTable.registryStart(reading))
+                            if process == before { process = process.applyingRegistry(raw, processStart: ProcessTable.registryStart(reading, utc: false)) }
                             registryCache[pid] = (reading.identity, stamp, process)
                         } else { registryCache[pid] = nil }
                     }

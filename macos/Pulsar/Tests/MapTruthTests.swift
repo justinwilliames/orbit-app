@@ -39,6 +39,14 @@ final class MapTruthTests: XCTestCase {
         XCTAssertEqual(ids([session("seat", busy: false)], seat: "seat"), [])
         XCTAssertEqual(ids([session("seat", busy: true)], seat: "seat"), ["seat"])
     }
+    func testRegistryStartIsUTCAndCarriesBusy() throws {
+        var reading = ProcessReading(pid: 42, parent: 1, name: "claude", identity: "x")
+        reading.started = 1_796_073_530 // 30 Nov 2026 21:18:50 UTC
+        let process = try XCTUnwrap(SessionProcess.parse(pid: 42, arguments: ["claude"]))
+        let raw: [String: Any] = ["pid": 42, "procStart": "Mon Nov 30 21:18:50 2026", "sessionId": "own", "status": "busy"]
+        XCTAssertEqual(process.applyingRegistry(raw, processStart: ProcessTable.registryStart(reading)).busy, true)
+        XCTAssertNil(process.applyingRegistry(raw, processStart: "Mon Nov 30 21:18:51 2026").busy, "A reused pid is not this process")
+    }
     func testHistoryRowsNeverAppear() {
         let history = (0..<900).map { LiveSession(id: "old\($0)", title: "Old", startedAt: now, lastActivityAt: now) }
         XCTAssertEqual(ids([session("a", busy: true)] + history), ["a"])
