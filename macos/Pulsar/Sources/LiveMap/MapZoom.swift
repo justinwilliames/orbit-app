@@ -63,6 +63,8 @@ struct MapZoomState: Equatable {
 
     var isZoomed: Bool { viewport.scale > 1.0005 }
     var canPan: Bool { isZoomed || geometry.size.height > size.height + 1 }
+    /// At fit, a map taller than the panel with work under its lower edge.
+    var hasMoreBelow: Bool { !isZoomed && viewport.offset.height + geometry.size.height > size.height + 1 }
     var percent: Int { Int((viewport.scale * 100).rounded()) }
     private var middle: CGPoint { CGPoint(x: size.width / 2, y: size.height / 2) }
     private var focusedNode: MapGeometry.Node? {
@@ -371,10 +373,74 @@ struct MapZoomStage<Content: View>: View {
                 .offset(viewport.offset)
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
                 .clipped().contentShape(Rectangle())
+                .background { MapZoomSharpener(scale: viewport.scale).accessibilityHidden(true) }
                 .overlay { MapZoomSurface(model: model, enabled: enabled, focused: focused, key: key).accessibilityHidden(true) }
                 .overlay(alignment: .topTrailing) { if controls { MapZoomControls(model: model).padding(DesignTokens.Space.sm) } }
                 .onChange(of: geometry, initial: true) { _, next in model.update(geometry: next, size: proxy.size) }
                 .onChange(of: proxy.size) { _, next in model.update(geometry: geometry, size: next) }
+        }
+    }
+}
+
+/// SwiftUI rasterises words at the window's scale and stretches that picture when it is scaled up.
+/// While the map is zoomed this asks those layers for the pixels they are shown at. It watches the
+/// main run loop only while zoomed, looks only after a pass that did something, and touches only
+/// layers that are scaled and drawn (never images, which carry their own pixels, or shapes).
+struct MapZoomSharpener: NSViewRepresentable {
+    let scale: CGFloat
+    func makeNSView(context: Context) -> SharpenerView { SharpenerView() }
+    func updateNSView(_ view: SharpenerView, context: Context) { view.scale = scale }
+    static func dismantleNSView(_ view: SharpenerView, coordinator: ()) { view.stop() }
+
+    final class SharpenerView: NSView {
+        var scale: CGFloat = 1 { didSet { if scale != oldValue { follow() } } }
+        private var observer: CFRunLoopObserver?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); follow() }
+        override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); if observer != nil { sharpen() } }
+        deinit { if let observer { CFRunLoopObserverInvalidate(observer) } }
+        func stop() {
+            if let observer { CFRunLoopObserverInvalidate(observer) }
+            observer = nil
+        }
+        private func follow() {
+            guard window != nil else { stop(); return }
+            guard observer == nil, scale > 1.0005 else { return }
+            // Just after Core Animation's own commit, where SwiftUI's new layers first exist.
+            let next = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 2_000_001) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.sharpen() }
+            }
+            observer = next
+            CFRunLoopAddObserver(CFRunLoopGetMain(), next, .commonModes)
+        }
+        /// SwiftUI's view around the map: the nearest hosting view.
+        private var host: NSView? {
+            var view = superview
+            while let here = view {
+                var kind: AnyClass? = type(of: here)
+                while let k = kind { if NSStringFromClass(k).contains("NSHostingView") { return here }; kind = class_getSuperclass(k) }
+                view = here.superview
+            }
+            return nil
+        }
+        private func sharpen() {
+            guard let window, let root = host?.layer else { return }
+            let backing = window.backingScaleFactor, wanted = backing * scale.rounded(.up)
+            var changed = false
+            func visit(_ layer: CALayer, _ outer: CGFloat) {
+                let shown = outer * abs(layer.transform.m11)
+                if let contents = layer.contents, !(layer is CAShapeLayer), CFGetTypeID(contents as CFTypeRef) != CGImage.typeID {
+                    let pixels = shown > 1.0005 ? wanted : backing
+                    // Raised for a scaled layer, put back for one that no longer is. Never below the window's own.
+                    if layer.contentsScale >= backing, layer.contentsScale != pixels {
+                        layer.contentsScale = pixels; layer.setNeedsDisplay(); changed = true
+                    }
+                }
+                layer.sublayers?.forEach { visit($0, shown) }
+            }
+            visit(root, 1)
+            if changed { CATransaction.flush() }
+            if scale <= 1.0005, !changed { stop() }
         }
     }
 }

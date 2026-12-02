@@ -76,6 +76,12 @@ struct StackedMapView: View {
             }
             MapZoomControls(model: zoom).disabled(!interactive).padding(.trailing, DesignTokens.Space.sm)
                 .frame(width: size.width, height: Self.controlsHeight, alignment: .topTrailing)
+                .overlay(alignment: .top) {
+                    if zoom.state.updated(geometry: layout.geometry, size: size).hasMoreBelow {
+                        Image(systemName: "chevron.compact.down").font(.system(size: 14, weight: .semibold)).foregroundStyle(DesignTokens.textSecondary)
+                            .frame(height: 12).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
         }
         .onAppear { LocalEvents.shared.record("map.render", surface: "map", props: ["nodes": rows.count + 1], sampleEvery: 1) }
         .accessibilityElement(children: .contain).accessibilityLabel("Live map")

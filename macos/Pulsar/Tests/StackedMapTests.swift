@@ -277,4 +277,54 @@ final class StackedMapTests: XCTestCase {
         XCTAssertEqual(feed.read(MapReading(rows: [job, agent], hops: [], visible: false), geometry: layout.geometry, now: now.addingTimeInterval(1)), [])
         XCTAssertEqual(feed.read(MapReading(rows: [job, agent], hops: [], visible: true), geometry: layout.geometry, now: now.addingTimeInterval(2)), [], "A baseline again")
     }
+
+    /// The pixels words are drawn with, against the pixels they are shown at.
+    @MainActor func testWordsAreDrawnAtTheSizeTheyAreShown() async throws {
+        let store = LiveSessionStore(snapshot: .init(sessions: [row("job"), row("job/agent-1", "job")]))
+        let (window, host) = try await mount(store, size: CGSize(width: 423, height: 560))
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        func settle() async throws { for _ in 0..<12 { try await SafeSleep.sleep(.milliseconds(30)); host.layoutSubtreeIfNeeded() } }
+        func words() -> [(shown: CGFloat, drawn: CGFloat, pixels: CGFloat)] {
+            var found: [(CGFloat, CGFloat, CGFloat)] = []
+            func visit(_ layer: CALayer, _ outer: CGFloat) {
+                let shown = outer * abs(layer.transform.m11)
+                if let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) != CGImage.typeID, layer.bounds.width > 20, layer.bounds.height < 30 {
+                    // The backing store names the buffer it was really drawn into: "buffer [145 28]".
+                    let text = String(describing: contents), from = text.range(of: "buffer [")
+                    let width = from.flatMap { Double(text[$0.upperBound...].prefix { $0.isNumber }) } ?? 0
+                    found.append((shown, layer.contentsScale, CGFloat(width) / layer.bounds.width))
+                }
+                layer.sublayers?.forEach { visit($0, shown) }
+            }
+            if let layer = host.layer { visit(layer, 1) }
+            return found.map { (shown: $0.0, drawn: $0.1, pixels: $0.2) }
+        }
+        let backing = window.backingScaleFactor
+        let model = try XCTUnwrap(descendants(host, MapZoomSurface.SurfaceView.self).first?.surface?.model)
+        XCTAssertTrue(words().allSatisfy { $0.drawn == backing })
+        for scale: CGFloat in [2, 3] {
+            model.zoom(by: scale / model.viewport.scale, at: CGPoint(x: 211, y: 239)); try await settle()
+            let zoomed = words().filter { $0.shown > 1.01 }
+            XCTAssertGreaterThan(zoomed.count, 4)
+            for word in zoomed {
+                XCTAssertEqual(word.drawn, backing * scale, "\(scale)")
+                XCTAssertGreaterThanOrEqual(word.pixels, backing * scale - 0.01, "Really drawn with that many pixels at \(scale)")
+            }
+        }
+        // New words while zoomed, and back at fit.
+        var job = row("job"); job.title = "Something else entirely"
+        store.apply(.init(sessions: [job, row("job/agent-1", "job")])); try await settle()
+        for word in words() where word.shown > 1.01 { XCTAssertEqual(word.drawn, backing * 3) }
+        model.fit(); try await settle()
+        XCTAssertTrue(words().allSatisfy { $0.drawn == backing }, "\(words())")
+    }
+    @MainActor func testTallMapSaysThereIsMoreBelowUntilTheEnd() async throws {
+        var state = MapZoomState()
+        let layout = StackedMapLayout.make(jobs: (0..<9).map { .init(id: "j\($0)", agents: ["a\($0)"]) }, size: CGSize(width: 423, height: 340))
+        state = state.updated(geometry: layout.geometry, size: CGSize(width: 423, height: 340))
+        XCTAssertTrue(state.hasMoreBelow)
+        XCTAssertFalse(state.panned(by: CGSize(width: 0, height: -10_000)).hasMoreBelow)
+        XCTAssertFalse(state.zoomed(by: 2, at: .zero).hasMoreBelow)
+        XCTAssertFalse(state.updated(geometry: layout.geometry, size: CGSize(width: 423, height: layout.size.height)).hasMoreBelow)
+    }
 }
