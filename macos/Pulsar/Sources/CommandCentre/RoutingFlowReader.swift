@@ -210,7 +210,8 @@ actor RoutingFlowReader {
     private var desktopRows: [Record] = []
     private var recordsVersion: UInt64 = 0
     private var desktopVersion: UInt64? = nil
-    private var lastFullRecordCheck = Date.distantPast
+    private var nextRecordExpiry = Date.distantFuture
+    private(set) var recordFileChecks = 0
     private let transcriptIndex: SessionFileIndex
     private let recordIndex: SessionFileIndex
     private struct Cursor {
@@ -491,18 +492,22 @@ actor RoutingFlowReader {
         let fm = FileManager.default
         let urls = recordIndex.files()
         // Unchanged records skip the stat: the index's file events say which paths changed.
-        // Without a live watcher, or once a minute, every record is revalidated.
+        // Without a reliable live watcher every record is revalidated.
         let (touched, cursor) = recordIndex.changes(since: recordCursor)
         recordCursor = cursor
-        let trustEvents = touched != nil && Date().timeIntervalSince(lastFullRecordCheck) < 60
-        if trustWarmEvents, trustEvents, touched?.isEmpty == true {
+        let trustEvents = touched != nil
+        if trustWarmEvents, trustEvents, touched?.isEmpty == true, Date() < nextRecordExpiry {
             liveReadError = recordRowsError
             return recordRows
         }
-        if !trustEvents { lastFullRecordCheck = Date() }
+        nextRecordExpiry = .distantFuture
         for url in urls {
             guard !Task.isCancelled else { return result }
             paths.insert(url.path)
+            if let hit = records[url.path], let record = hit.record, record.isArchived {
+                let expiry = (record.lastActivityAt ?? hit.modified).addingTimeInterval(7 * 86400)
+                if expiry > Date() { nextRecordExpiry = min(nextRecordExpiry, expiry) }
+            }
             // A supplied LiveSessions value has already observed the filesystem event. Other
             // callers still revalidate warm records so immediate manual reads remain synchronous.
             if trustEvents, let touched, !touched.contains(url.path), let hit = records[url.path],
@@ -511,9 +516,10 @@ actor RoutingFlowReader {
                     if record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? hit.modified) > 7 * 86400 {
                         records[url.path] = nil; expiredPaths.insert(url.path)
                     } else { result.append(record) }
-                }
+                } else { liveReadError = "Session record unreadable. Showing stale data." }
                 continue
             }
+            recordFileChecks += 1
             guard let attrs = try? fm.attributesOfItem(atPath: url.path),
                   let modified = attrs[.modificationDate] as? Date,
                   let size = (attrs[.size] as? NSNumber)?.uint64Value else {
@@ -564,6 +570,10 @@ actor RoutingFlowReader {
                     (raw["startChain"] as? [String: Any])?["firstSessionId"] as? String].compactMap { $0 },
                 remoteControl: raw["remoteControlUserEnabled"] as? Bool == true,
                 bridgeSessionId: (raw["bridgeSessionIds"] as? [String])?.last)
+            if record.isArchived {
+                let expiry = (record.lastActivityAt ?? modified).addingTimeInterval(7 * 86400)
+                if expiry > Date() { nextRecordExpiry = min(nextRecordExpiry, expiry) }
+            }
             let expired = record.isArchived && Date().timeIntervalSince(record.lastActivityAt ?? modified) > 7 * 86400
             if expired { expiredPaths.insert(url.path); records[url.path] = nil }
             else { records[url.path] = CachedRecord(modified: modified, size: size, record: record); result.append(record) }
@@ -602,6 +612,11 @@ actor RoutingFlowReader {
         return urls
     }
 
+    func waitForFileEvents() async {
+        await transcriptIndex.waitForFileEvents()
+        await recordIndex.waitForFileEvents()
+    }
+
     func filesChanged(_ paths: [String]) {
         transcriptIndex.changed(paths); recordIndex.changed(paths)
     }
@@ -617,7 +632,7 @@ actor RoutingFlowReader {
     func releaseCaches() {
         records.removeAll(); cursors.removeAll(); lastLiveInput = nil
         recordRows = []; desktopRows = []; desktopVersion = nil
-        recordRowsError = nil; recordCursor = 0; lastFullRecordCheck = .distantPast
+        recordRowsError = nil; recordCursor = 0; nextRecordExpiry = .distantFuture
         resolvedRecords = [:]; cachedResolver = nil; sourceCache = [:]; reset()
     }
     var cachedRecordCount: Int { records.count }

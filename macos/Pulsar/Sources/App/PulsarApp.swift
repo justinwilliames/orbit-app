@@ -40,11 +40,11 @@ struct MenuBarLabel: View {
     @ObservedObject private var permissions = PermissionCenter.shared
     @ObservedObject private var recovery = StallRecoveryService.shared
     @ObservedObject private var watch = ModelWatchService.shared
-    @ObservedObject private var systemHealth = SystemHealthModel.shared
+    @ObservedObject private var systemHealth = HealthAlertStore.shared
     @ObservedObject var meeting = MeetingAutoMute.shared
 
     var body: some View {
-        let needs = inbox.snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count, hasProposal: watch.proposal != nil, healthCount: systemHealth.snapshot.alerts.count, snoozed: inbox.snoozed)
+        let needs = inbox.snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count, hasProposal: watch.proposal != nil, healthCount: systemHealth.alerts.count, snoozed: inbox.snoozed)
         HStack(spacing: 3) {
             if meeting.isMuted {
                 Text("Muted · in a meeting").font(.caption)

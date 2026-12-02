@@ -93,7 +93,7 @@ struct HealthMath: Sendable {
 
 enum HealthSamplingMode: Equatable, Sendable {
     case visible, hidden, stopped
-    var interval: UInt64? { switch self { case .visible: return 2_000_000_000; case .hidden: return 15_000_000_000; case .stopped: return nil } }
+    var interval: UInt64? { switch self { case .visible: return 5_000_000_000; case .hidden: return nil; case .stopped: return nil } }
 }
 /// The sole health sampling loop. Configuration cancels the previous generation before starting another.
 actor SystemHealthSampler {
@@ -121,10 +121,11 @@ actor SystemHealthSampler {
         guard let interval = mode.interval else { task = nil; return }
         let token = generation
         task = Task { [weak self] in
-            while !Task.isCancelled {
+            for await _ in await LiveLayerClock.shared.ticks(every: Int(interval / 1_000_000_000)) {
+                guard !Task.isCancelled else { return }
                 guard let self, let result = await self.sample(generation: token) else { return }
+                guard !Task.isCancelled else { return }
                 await publish(result)
-                do { try await SafeSleep.sleep(nanoseconds: interval) } catch { return }
             }
         }
     }

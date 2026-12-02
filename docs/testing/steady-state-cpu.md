@@ -54,7 +54,7 @@ watchers keep the changed-file index authoritative across metadata reconciliatio
 only unavailable or incomplete watchers require periodic full validation. System
 Health constructs scroll content lazily and caches disk, battery and power-source
 metadata for 30 seconds, while CPU, memory, GPU and process readings retain their
-two-second visible cadence. UI evidence stripping reuses the snapshot hierarchy.
+five-second visible cadence. UI evidence stripping reuses the snapshot hierarchy.
 
 Ordinary same-tool progress is coalesced to one native UI update per three seconds.
 Session identity, process identity, lifecycle, tool/state transitions, errors and
@@ -66,6 +66,45 @@ omit internal evidence; recovery reads the full actor snapshot.
 Optional diagnostics: `PULSAR_PERF_LOG=1` prints stage CPU totals;
 `PULSAR_PERF_STACKS=1` uses the existing in-process main-thread stack capture.
 Those diagnostic runs perturb CPU and are separate from acceptance measurements.
+
+## Idle floor and concurrent writers
+
+`testIdleAtInstalledScale` keeps the same 830/30/50 window open without writers or
+manual refresh requests. Recovery stays on, Health stays visible, and real CLI
+identity discovery is measured alongside deterministic fixture ownership. Its
+extended window is 65 seconds, crossing the old one-minute revalidation boundary.
+It requires total process CPU below 1%, zero refreshes, zero changed publications
+and zero transcript bytes read after warmup.
+
+`testManyConcurrentWriters` retains 912 records, twelve external writers appending
+every 200 ms, three 16 MiB histories, the visible Health module and consuming SSE
+subscriber. Its 30-second extended window requires total CPU below 5% and verifies
+that every appended byte is consumed without replaying historical prefixes.
+
+```sh
+PULSAR_PERF_TEST=1 swift test -c release --build-system native --disable-sandbox \
+  --jobs 2 --filter 'MainWindowPerformanceTests/(testIdleAtInstalledScale|testManyConcurrentWriters)'
+```
+
+The live layer coalesces identity, routing, map, recovery and visible Health
+sampling onto one one-second clock. Session identity scans run at ten seconds
+idle and two seconds only with live CLI ownership and a visible window. Kernel
+executable-name selection is shared across consumers; new PIDs are checked on the
+next scan, with a ten-second full-name deadline for exec/PID-reuse discovery.
+Identity and usage counters are read fresh. Recovery owner checks bypass the name
+cache, and signals always revalidate PID/start identity. Hidden Health does not
+sample; visible Health samples every five seconds.
+
+`PULSAR_LIVE_LAYER_AUDIT=1` enables minute summaries of refresh reasons, input
+counts, metadata cycles, deadline work and changed publications in release builds.
+Keep it separate from acceptance measurements. The filesystem harness drains vnode
+registration and its startup reconciliation before timing steady work; it retains
+the original event-delivery and CPU assertions. Host FSEvents tests are also
+required: the restricted fallback cannot establish host notification behavior.
+
+Harness numbers do not establish installed-app acceptance. The build session must
+measure the installed app with its real window open: idle median below 2%, idle
+p95 below 5%, and real-load median below 5%. Record minute audit output separately.
 
 ## Measured comparison
 

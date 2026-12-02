@@ -200,13 +200,20 @@ final class SessionFileIndex: @unchecked Sendable {
         for path in removed { paths[path] = nil }
         if kind == .transcripts { byCLI = byCLI.mapValues { $0.filter { !removed.contains($0) } }.filter { !$0.value.isEmpty } }
     }
+    /// Wait for the bounded vnode bootstrap, whose registration reconciliation
+    /// must be outside a steady-state measurement. FSEvents needs no bootstrap.
+    func waitForFileEvents() async {
+        let current = lock.withLock { watcher }
+        await current?.waitForFileEvents()
+    }
     var count: Int { lock.lock(); defer { lock.unlock() }; return paths.count }
 
     /// Files changed after `since`, when a live watcher can vouch for that; otherwise nil and the
     /// caller must revalidate every file. Returns the cursor to pass next time.
     func changes(since: UInt64) -> (paths: Set<String>?, cursor: UInt64) {
         lock.lock(); defer { lock.unlock() }
-        guard watches, watcher != nil, since >= unknownAt else { return (nil, generation) }
+        guard watches, let watcher, !watcher.requiresPeriodicValidation, since >= unknownAt else { return (nil, generation) }
+        if since == generation { return ([], generation) }
         return (Set(changedAt.lazy.filter { $0.value > since }.map(\.key)), generation)
     }
 }
@@ -288,6 +295,12 @@ final class SessionFileEvents: @unchecked Sendable {
                     if !registered, self.sources[ancestor.path] != nil { self.changed([path]) }
                 }
             }
+        }
+    }
+    func waitForFileEvents() async {
+        guard fallback else { return }
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
         }
     }
     private func watch(_ path: String, depth: Int, missingRoot: String? = nil) {

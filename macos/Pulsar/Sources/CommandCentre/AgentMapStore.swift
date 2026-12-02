@@ -378,6 +378,11 @@ final class AgentMapReader: @unchecked Sendable {
     private var metadataStamp: [Date?] = []
     private var metadataCursor: UInt64 = 0
 
+    func waitForFileEvents() async {
+        await transcriptIndex.waitForFileEvents()
+        await recordIndex.waitForFileEvents()
+    }
+
     func build(live: LiveSessionsSnapshot? = nil) -> AgentMapSnapshot { autoreleasepool { buildOnPool(live: live) } }
 
     private func buildOnPool(live: LiveSessionsSnapshot?) -> AgentMapSnapshot {
@@ -857,7 +862,10 @@ final class AgentMapStore: ObservableObject {
     @Published private(set) var tuckError: String?
     private var windowOpen = false
     private var windowVisible = false
-    func windowVisibilityChanged(_ visible: Bool) { windowVisible = visible }
+    func windowVisibilityChanged(_ visible: Bool) {
+        windowVisible = visible
+        if !UISnapshotMode.enabled { Task { await LiveSessions.shared.setWindowVisible(visible) } }
+    }
     private var lastTuckRun: Double = 0
     private var tuckOnOpen = false
     private var scrollingUntil = Date.distantPast
@@ -872,7 +880,7 @@ final class AgentMapStore: ObservableObject {
         refresh()
     }
 
-    func windowClosed() { windowOpen = false; scrolling = false; confirmation.cancel() }
+    func windowClosed() { windowVisibilityChanged(false); windowOpen = false; scrolling = false; confirmation.cancel() }
 
     func workloadScrolling(_ active: Bool) {
         scrolling = active
@@ -973,12 +981,13 @@ final class AgentMapStore: ObservableObject {
             }
         }
         pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.pollOnce()
-                // Non-generic sleep on purpose: two overlapping polls through the generic
-                // Task.sleep(for:) aborted with "freed pointer was not the last allocation"
-                // (30 Nov 2026). pollOnce() also never overlaps itself now.
-                try? await SafeSleep.sleep(nanoseconds: self?.windowOpen == true && self?.windowVisible == true ? 5_000_000_000 : 20_000_000_000)
+            var last = Date.distantPast
+            for await now in await LiveLayerClock.shared.ticks(every: 5) {
+                guard !Task.isCancelled, let self else { return }
+                let interval: TimeInterval = self.windowOpen && self.windowVisible ? 5 : 20
+                guard now.timeIntervalSince(last) >= interval else { continue }
+                last = now
+                await self.pollOnce()
             }
         }
     }

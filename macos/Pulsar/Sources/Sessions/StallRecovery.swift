@@ -45,6 +45,7 @@ actor StallRecovery {
     private let eligibilityWindow: TimeInterval
     private let timeout: TimeInterval
     private let table: @Sendable () async -> [RecoveryProcess]
+    private let usesDefaultTable: Bool
     private let owners: @Sendable () async -> [SessionProcess]?
     private let terminate: @Sendable (RecoveryProcess) async -> Bool
     private let interrupt: @Sendable (RecoveryProcess) async -> Bool
@@ -84,6 +85,7 @@ actor StallRecovery {
     private(set) var labels: [String: String] = [:]
     private(set) var error: String?
     private var loaded = false
+    private var lastSaved: Data?
     private var ticking = false
     private var directory: URL { home.appendingPathComponent(".claude/pulsar") }
     private var stateURL: URL { directory.appendingPathComponent("recovery.json") }
@@ -92,7 +94,7 @@ actor StallRecovery {
          eligibilityWindow: TimeInterval = SessionRecoveryEvidence.eligibilityWindow,
          latestSessions: (@Sendable () async -> [LiveSession])? = nil,
          enabled: @escaping @Sendable () async -> Bool = { await MainActor.run { UserDefaults.standard.bool(forKey: StallRecovery.setting) } },
-         table: @escaping @Sendable () async -> [RecoveryProcess] = { await SessionProcessProbe.shared.recoveryProcesses(fresh: true) },
+         table: (@Sendable () async -> [RecoveryProcess])? = nil,
          owners: @escaping @Sendable () async -> [SessionProcess]? = { await SessionProcessProbe.shared.recoveryOwners() },
          interrupt: @escaping @Sendable (RecoveryProcess) async -> Bool = { candidate in
              await SessionProcessProbe.shared.interruptRecoveryProcess(candidate)
@@ -105,7 +107,9 @@ actor StallRecovery {
         self.eligibilityWindow = SessionRecoveryEvidence.boundedWindow(eligibilityWindow)
         self.owners = owners
         self.interrupt = interrupt
-        self.enabled = enabled; self.table = table; self.terminate = terminate; self.latestSessions = latestSessions
+        self.enabled = enabled; usesDefaultTable = table == nil
+        self.table = table ?? { await SessionProcessProbe.shared.recoveryProcesses(fresh: true) }
+        self.terminate = terminate; self.latestSessions = latestSessions
     }
 
     private func load() throws {
@@ -117,10 +121,13 @@ actor StallRecovery {
         loaded = true
     }
     private func save() throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(budgets).write(to: stateURL, options: .atomic)
+        let data = try encoder.encode(budgets)
+        guard data != lastSaved else { return }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: stateURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stateURL.path)
+        lastSaved = data
     }
     private func log(_ event: String, id: String, cause: RecoveryCause, detail: String, now: Date) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -170,14 +177,31 @@ actor StallRecovery {
         ticking = true; defer { ticking = false }
         do {
             try load()
-            let processes = await table()
+            let needsProcesses = sessions.contains { row in
+                guard !row.isAgent, !row.isArchived, !row.isExcluded, row.cliPID != nil,
+                      let evidence = row.recoveryEvidence, !evidence.intentionallyStopped, !evidence.cleanlyEnded else { return false }
+                return evidence.needsMonitoring || evidence.midTurn
+            }
+            let processes: [RecoveryProcess]
+            if !needsProcesses { processes = [] }
+            else if usesDefaultTable {
+                // A monitoring tick only needs the known owners, not discovery of
+                // unrelated processes. Action paths below still read a fresh table.
+                processes = Set(sessions.compactMap(\.cliPID)).compactMap { pid in
+                    guard let reading = ProcessTable.read(pid: Int32(pid), identityOnly: true) else { return nil }
+                    return RecoveryProcess(pid: pid, parent: reading.parent, identity: reading.identity, cpu: 0)
+                }
+            } else { processes = await table() }
             var next: [RecoveryCard] = [], visited = Set<String>()
             labels = [:]
             let requests = launchRequests()
             for row in sessions where !row.isAgent && !row.isArchived && !row.isExcluded
                 && (row.modelRoute == nil || row.modelRoute?.provider == .claude) {
-                guard let id = row.cliSessionId, UUID(uuidString: id) != nil, visited.insert(id).inserted,
+                guard let id = row.cliSessionId, visited.insert(id).inserted,
                       var e = row.recoveryEvidence, !e.intentionallyStopped, !e.cleanlyEnded else { continue }
+                guard row.cliPID != nil || e.eligible(now: now, window: eligibilityWindow, liveProcess: false)
+                    || SessionRecoveryEvidence.recent(e.processDiedAt, now: now, window: 3600) else { continue }
+                guard UUID(uuidString: id) != nil else { continue }
                 let own = row.cliPID.flatMap { pid in processes.first { $0.pid == pid } }
                 guard e.eligible(now: now, window: eligibilityWindow, liveProcess: own != nil)
                     || SessionRecoveryEvidence.recent(e.processDiedAt, now: now, window: 3600) else { continue }
@@ -450,10 +474,9 @@ final class StallRecoveryService: ObservableObject {
     func start() {
         guard task == nil, !UISnapshotMode.enabled else { return }
         task = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await refresh()
-                do { try await SafeSleep.sleep(.seconds(10)) } catch { return }
+            for await _ in await LiveLayerClock.shared.ticks(every: 10) {
+                guard !Task.isCancelled, let self else { return }
+                await self.refresh()
             }
         }
     }
@@ -504,6 +527,9 @@ final class StallRecoveryService: ObservableObject {
         let records = (try? decoder.decode([LaunchedSession].self, from: Data(contentsOf: home.appendingPathComponent(".claude/pulsar/session-requests/launches.json")))) ?? []
         await engine.tick(sessions: LiveSessions.shared.publishedSnapshot().sessions,
             launched: Set(records.filter { $0.confirmed && !$0.ended }.map(\.sessionId)), manualID: manualID)
-        cards = await engine.cards; labels = await engine.labels; error = await engine.error
+        let nextCards = await engine.cards, nextLabels = await engine.labels, nextError = await engine.error
+        if cards != nextCards { cards = nextCards }
+        if labels != nextLabels { labels = nextLabels }
+        if error != nextError { error = nextError }
     }
 }

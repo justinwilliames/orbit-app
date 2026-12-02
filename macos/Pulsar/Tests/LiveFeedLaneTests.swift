@@ -19,6 +19,35 @@ final class LiveFeedLaneTests: XCTestCase {
         try handle.seekToEnd(); var data = try JSONSerialization.data(withJSONObject: record); data.append(10)
         try handle.write(contentsOf: data)
     }
+    func testDesktopCursorCachePreservesOtherConsumersAndInvalidatesOneRecord() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/fixture")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("local_sample.json")
+        func write(_ title: String) throws {
+            try JSONSerialization.data(withJSONObject: ["sessionId": "local_sample", "title": title]).write(to: file)
+        }
+        try write("First title")
+        let reader = RoutingFlowReader(home: root, minimumPollInterval: 0)
+        _ = await reader.desktopRecords(trustEvents: true)
+        // Reconcile startup registration events, then warm an independent flow cursor.
+        await reader.filesChanged([file.path])
+        _ = await reader.desktopRecords(trustEvents: true)
+        _ = await reader.read(live: .init())
+        let checks = await reader.recordFileChecks
+        for _ in 0..<5 { _ = await reader.desktopRecords(trustEvents: true) }
+        let unchangedChecks = await reader.recordFileChecks
+        XCTAssertEqual(checks, unchangedChecks)
+        try write("Changed title")
+        await reader.filesChanged([file.path])
+        // One consumer cannot consume another consumer's invalidation.
+        _ = await reader.read(live: .init())
+        let rows = await reader.desktopRecords(trustEvents: true)
+        XCTAssertEqual(rows.first?.title, "Changed title")
+        let changedChecks = await reader.recordFileChecks
+        XCTAssertEqual(changedChecks, checks + 1)
+    }
+
     @MainActor func testNamedHeadlessFSEventToUIAndWorkerParentWithinTwoSeconds() async throws {
         let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
         let engine = LiveSessions(home: root)

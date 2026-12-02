@@ -31,7 +31,7 @@ struct AnswerInboxView: View {
     @WindowObservedObject private var sessions = LiveSessionStore.shared
     @ObservedObject private var native = NativeChatModel.shared
     @ObservedObject private var launcher = SessionLauncherService.shared
-    @ObservedObject private var health = SystemHealthModel.shared
+    @ObservedObject private var health = HealthAlertStore.shared
     @ObservedObject private var recovery = StallRecoveryService.shared
     @ObservedObject private var watch = ModelWatchService.shared
     var compact = false
@@ -61,11 +61,11 @@ struct AnswerInboxView: View {
     private var waitingSessions: [LiveSession] { scopedAskID == nil ? snapshot.waitingSessions(sessions.snapshot).filter { row in
         !snapshot.waiting(local: row.id, cli: row.cliSessionId) && !permissions.pending.contains { $0.session == row.id || $0.session == row.cliSessionId }
     } : [] }
-    private var extraAttention: Int { recovery.cards.count + health.snapshot.alerts.count + (scopedAskID == nil && watch.proposal != nil ? 1 : 0) }
+    private var extraAttention: Int { recovery.cards.count + health.alerts.count + (scopedAskID == nil && watch.proposal != nil ? 1 : 0) }
     private var needsCount: Int {
         if scopedAskID == nil {
             return launcher.entries.count + snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count,
-                hasProposal: watch.proposal != nil, healthCount: health.snapshot.alerts.count, snoozed: inbox.snoozed)
+                hasProposal: watch.proposal != nil, healthCount: health.alerts.count, snoozed: inbox.snoozed)
         }
         return rows(.needs).count + waitingSessions.count + permissionPrompts.count + extraAttention
     }
@@ -103,17 +103,17 @@ struct AnswerInboxView: View {
             if let error = permissions.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
             if let error = snapshot.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
             if let error = inbox.actionError { Text(error).font(.caption).foregroundStyle(DesignTokens.danger).accessibilityLabel("Answer refused: " + error) }
-            if !launcher.entries.isEmpty || !launcher.notices.isEmpty || !inbox.unavailable || !permissionPrompts.isEmpty || !waitingSessions.isEmpty || !recovery.cards.isEmpty || !health.snapshot.alerts.isEmpty || watch.proposal != nil {
+            if !launcher.entries.isEmpty || !launcher.notices.isEmpty || !inbox.unavailable || !permissionPrompts.isEmpty || !waitingSessions.isEmpty || !recovery.cards.isEmpty || !health.alerts.isEmpty || watch.proposal != nil {
                 ScrollViewReader { proxy in
                     GeometryReader { bounds in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
                             if scopedAskID == nil { LaunchRequestRows(); RoutingProposalCard() }
-                            ForEach(health.snapshot.alerts, id: \.self) { alert in
+                            ForEach(health.alerts, id: \.self) { alert in
                                 VStack(alignment: .leading, spacing: 8) {
                                     Label("Needs you · System Health", systemImage: "exclamationmark.triangle.fill").font(.headline)
                                     Text(alert).font(.callout)
-                                    Button("Review System Health") { health.review(alert) }.accessibilityIdentifier("needs-health-review")
+                                    Button("Review System Health") { SystemHealthModel.shared.review(alert) }.accessibilityIdentifier("needs-health-review")
                                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))
                             }
@@ -250,7 +250,7 @@ struct AnswerInboxView: View {
             }
             return .handled
         }
-        .sheet(isPresented: $health.reviewSheet) { SystemHealthView(model: health, embedded: false).frame(width: 700, height: 650) }
+        .sheet(isPresented: $health.reviewSheet) { SystemHealthView(model: .shared, embedded: false).frame(width: 700, height: 650) }
         .sheet(item: $fullPanel) { ask in
             FullAnswerPanel(inbox: inbox, ask: ask, close: { fullPanel = nil })
                 .frame(width: 680, height: 680)

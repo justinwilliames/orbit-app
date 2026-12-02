@@ -435,6 +435,41 @@ actor LiveSessions {
     }
     private var transcriptStats: [String: TranscriptCursor] = [:]
     private var processTask: Task<Void, Never>?
+    private var windowVisible = false
+    private var observedProcesses: [SessionProcess] = []
+    private var lastProcessPoll = Date.distantPast
+    private var auditTask: Task<Void, Never>?
+    private var auditCounters: [String: Int] = [:]
+    private var pendingRefreshReasons = Set<String>()
+    private var expiryDeadline: Date?
+    private(set) var publishCount = 0
+
+    private func countAudit(_ reason: String, by count: Int = 1) {
+        if auditAppends { auditCounters[reason, default: 0] += count }
+    }
+    private func reportAudit() {
+        let keys = Set(auditCounters.keys).union(["refresh", "publish_attempt", "publish_changed", "metadata_cycle", "deadline", "file_event", "process_poll"])
+        let counters = keys.sorted().map { "\($0)=\(auditCounters[$0, default: 0])" }.joined(separator: " ")
+        NSLog("[LiveLayerAudit] window_s=60 %@", counters)
+        auditCounters.removeAll(keepingCapacity: true)
+    }
+    func setWindowVisible(_ visible: Bool) async {
+        windowVisible = visible
+        await SessionProcessProbe.shared.setLiveAndVisible(visible && !managedProcessIDs.isEmpty)
+    }
+    private func pollProcesses(now: Date) async {
+        let active = windowVisible && !managedProcessIDs.isEmpty
+        guard now.timeIntervalSince(lastProcessPoll) >= SessionProcessProbe.interval(liveAndVisible: active) else { return }
+        lastProcessPoll = now
+        await SessionProcessProbe.shared.setLiveAndVisible(active)
+        countAudit("process_poll")
+        let next = await processProvider()
+        guard next != observedProcesses else { return }
+        observedProcesses = next
+        metadataDirty = true
+        scheduleRefresh(reason: "process_set")
+    }
+    private let supportsProcessPolling: Bool
     private let processProvider: @Sendable () async -> [SessionProcess]
     private var processTitles: [String: String] = [:]
     private var processSessionTitles: [String: String] = [:]
@@ -642,9 +677,14 @@ actor LiveSessions {
         pendingUI = nil; deliverUI(value)
     }
     private func deliverUI(_ value: LiveSessionsSnapshot) {
-        var comparable = value; comparable.eventObservedAt = nil
+        // Strip evidence once at delivery, not for every superseded progress value.
+        var presentation = uiSnapshot(value)
+        var comparable = presentation; comparable.eventObservedAt = nil
+        guard comparable != lastUIPublished else { return }
+        presentation.eventObservedAt = value.eventObservedAt
         lastUIPublished = comparable; lastUIAt = ProcessInfo.processInfo.systemUptime
-        for listener in listeners.values { listener.yield(value) }
+        countAudit("ui_delivery")
+        for listener in listeners.values { listener.yield(presentation) }
     }
     private var broadcaster: SSEBroadcaster?
     private var wireRows: [String: SessionWireRow] = [:]
@@ -753,6 +793,7 @@ actor LiveSessions {
          minRefreshInterval: TimeInterval = 1,
          processProvider: (@Sendable () async -> [SessionProcess])? = nil) {
         let standard = home.resolvingSymlinksInPath() == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+        supportsProcessPolling = standard || processProvider != nil
         self.processProvider = processProvider ?? { standard ? await SessionProcessProbe.shared.processes() : [] }
         self.tailRetention = tailRetention
         self.minRefreshInterval = minRefreshInterval
@@ -799,23 +840,24 @@ actor LiveSessions {
             debounce?.cancel(); debounce = nil
             if !pendingFileChanges.isEmpty { scheduleRefresh() }
         }
-        if pollProcesses, home == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath() {
-            // Watch the process table every 2 s, but refresh only when the set of session
-            // processes changes: an unconditional refresh here bypassed the coalescing and kept
-            // a core busy re-sorting thousands of transcript paths.
+        if pollProcesses, supportsProcessPolling {
             processTask = Task { [weak self] in
-                var last: [SessionProcess] = []
-                while !Task.isCancelled {
-                    guard let self else { return }
-                    let now = await self.processProvider()
-                    if now != last { last = now; await self.scheduleRefreshFromProcesses() }
-                    try? await SafeSleep.sleep(nanoseconds: 2_000_000_000)
+                for await now in await LiveLayerClock.shared.ticks(every: 2) {
+                    guard !Task.isCancelled, let self else { return }
+                    await self.pollProcesses(now: now)
+                }
+            }
+        }
+        if auditAppends {
+            auditTask = Task { [weak self] in
+                var last = Date()
+                for await now in await LiveLayerClock.shared.ticks(every: 1) {
+                    guard !Task.isCancelled else { return }
+                    if now.timeIntervalSince(last) >= 60 { await self?.reportAudit(); last = now }
                 }
             }
         }
     }
-
-    private func scheduleRefreshFromProcesses() { metadataDirty = true; scheduleRefresh() }
 
     private var watchRoots: [URL] {
         [home.appendingPathComponent(".claude/projects"),
@@ -826,12 +868,20 @@ actor LiveSessions {
          ClaudeAccounts(home: home).file]
     }
 
+    func waitForFileEvents() async {
+        await watcher?.waitForFileEvents()
+        await reader.waitForFileEvents()
+        for index in accountIndexes.values { await index.waitForFileEvents() }
+        await refreshAndWait()
+    }
+
     func stop() {
         watcher = nil; desktopCache = nil
+        auditTask?.cancel(); auditTask = nil
         wireTask?.cancel(); wireTask = nil
         uiTask?.cancel(); uiTask = nil; pendingUI = nil
         debounce?.cancel(); expiry?.cancel(); processTask?.cancel(); processTask = nil
-        debounce = nil; expiry = nil; pendingFileChanges.removeAll()
+        debounce = nil; expiry = nil; expiryDeadline = nil; pendingFileChanges.removeAll()
         for listener in listeners.values { listener.finish() }
         listeners = [:]
     }
@@ -865,6 +915,22 @@ actor LiveSessions {
 
     private var pendingFileChanges = Set<String>()
     private func filesChanged(_ paths: [String]) {
+        // The root watch also sees tool results, CLI logs and request bookkeeping.
+        // These are not session inputs and must not trigger metadata reconciliation.
+        let paths = paths.filter { path in
+            if path.contains("/tool-results/") { return false }
+            if path.hasSuffix(".jsonl") || path.hasSuffix(".meta.json") { return true }
+            let launches = home.appendingPathComponent(".claude/pulsar/session-requests").path
+            if path.hasPrefix(launches + "/") { return path == launches + "/launches.json" }
+            if path.hasSuffix(".json") { return true }
+            // Directory/rename recovery can introduce nested sessions, including
+            // project folders containing dots. Deleted dotted folders also reconcile.
+            var info = stat()
+            guard stat(path, &info) == 0 else { return true }
+            return info.st_mode & S_IFMT == S_IFDIR
+        }
+        guard !paths.isEmpty else { countAudit("ignored_event"); return }
+        countAudit("file_event", by: paths.count)
         eventObservedAt = eventObservedAt ?? Date()
         if pendingFileChanges.count + paths.count > 4096 {
             pendingFileChanges = Set(watchRoots.map(\.path))
@@ -873,7 +939,8 @@ actor LiveSessions {
     }
     /// Runs a refresh soon: after a short settle when idle, otherwise once the interval since
     /// the previous refresh has passed. Repeated calls while one is scheduled are free.
-    private func scheduleRefresh(now: Date = Date()) {
+    private func scheduleRefresh(now: Date = Date(), reason: String = "file_event") {
+        pendingRefreshReasons.insert(reason)
         guard debounce == nil else { return }
         let wait = max(0.03, minRefreshInterval - now.timeIntervalSince(lastRefreshStart))
         debounce = Task { [weak self] in
@@ -882,7 +949,12 @@ actor LiveSessions {
             await self?.refreshFromEvent()
         }
     }
-    private func refreshFromEvent() async { debounce = nil; await refresh() }
+    private func refreshFromEvent() async {
+        debounce = nil
+        let reasons = pendingRefreshReasons.sorted().joined(separator: "+")
+        pendingRefreshReasons.removeAll(keepingCapacity: true)
+        await refresh(reason: reasons)
+    }
 
     func updates() -> AsyncStream<LiveSessionsSnapshot> {
         let id = UUID()
@@ -981,10 +1053,12 @@ actor LiveSessions {
     }
 
     /// Shared desktop parsing is mtime cached in RoutingFlowReader. JSONL cursors read appended bytes only.
-    func refresh(now: Date = Date()) async {
+    func refresh(now: Date = Date(), reason: String = "manual") async {
         guard !refreshing else { refreshAgain = true; return }
         refreshing = true
         refreshCount += 1
+        countAudit("refresh")
+        countAudit("refresh." + reason)
         let audit = ProcessInfo.processInfo.environment["PULSAR_LIVE_LAYER_AUDIT"] == "1"
         let auditStart = Date()
         if audit { appendAudit = (0, 0, 0) }
@@ -1008,7 +1082,7 @@ actor LiveSessions {
             watcher?.update(roots: watchRoots)
             await indexFilesChanged(paths)
         }
-        if watcher != nil, !metadataDirty, now.timeIntervalSince(lastMetadataRefresh) < 60 {
+        if let watcher, !metadataDirty, !watcher.requiresPeriodicValidation || now.timeIntervalSince(lastMetadataRefresh) < 60 {
             var changed = await reader.changedTranscriptURLs()
             for (name, index) in accountIndexes {
                 let (cursor, updates) = index.changedURLs(since: accountCursors[name] ?? 0)
@@ -1017,21 +1091,22 @@ actor LiveSessions {
             }
             if !changed.isEmpty {
                 let files = Self.orderedTranscripts(changed)
-                let tailStart = Date()
                 let ids = await refreshTranscripts(files, cliOwners: cachedCLIOwners, accounts: cachedAccounts, now: now)
-                let publishStart = Date()
                 // Separate write/close notifications can describe the same accepted
                 // stamp. They must not rebuild/compare every retained session.
                 if !ids.isEmpty { await publish(now: now, changedIDs: ids) }
                 if audit {
-                    print(String(format: "LIVE_APPEND_AUDIT files=%d index_ms=%.3f tail_ms=%.3f publish_ms=%.3f decode_ms=%.3f recovery_ms=%.3f presentation_ms=%.3f", files.count,
-                        tailStart.timeIntervalSince(auditStart) * 1000, publishStart.timeIntervalSince(tailStart) * 1000, Date().timeIntervalSince(publishStart) * 1000,
-                        appendAudit.decode, appendAudit.recovery, appendAudit.presentation))
+                    countAudit("append_files", by: files.count)
+                    countAudit("append_us", by: Int(Date().timeIntervalSince(auditStart) * 1_000_000))
+                    countAudit("decode_us", by: Int(appendAudit.decode * 1000))
+                    countAudit("recovery_us", by: Int(appendAudit.recovery * 1000))
+                    countAudit("presentation_us", by: Int(appendAudit.presentation * 1000))
                 }
             }
             finishRefresh()
             return
         }
+        countAudit("metadata_cycle")
         metadataDirty = false
         lastMetadataRefresh = now
         do {
@@ -1146,6 +1221,7 @@ actor LiveSessions {
             // Process identity is independent of OS ancestry. A named running CLI
             // remains a candidate even when its transcript is older than the live window.
             let processes = await processProvider()
+            observedProcesses = processes
             if home == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath(),
                let processError = await SessionProcessProbe.shared.readError { readerError = readerError ?? processError }
             let workerCounts = Dictionary(grouping: processes.compactMap(\.workerID), by: { $0 }).mapValues(\.count)
@@ -1252,10 +1328,8 @@ actor LiveSessions {
             let existing = Set((changed + known).map(\.path))
             await refreshTranscripts(files, cliOwners: cliOwners, accounts: accounts, now: now)
             if audit {
-                print("LAUDIT detail_ms records", Int(auditRecords.timeIntervalSince(auditStart) * 1000),
-                    "merge", Int(auditMerged.timeIntervalSince(auditRecords) * 1000),
-                    "index", Int(auditIndex.timeIntervalSince(auditMerged) * 1000),
-                    "tails", Int(Date().timeIntervalSince(auditIndex) * 1000), "files", files.count)
+                countAudit("metadata_us", by: Int(Date().timeIntervalSince(auditStart) * 1_000_000))
+                _ = auditRecords; _ = auditMerged; _ = auditIndex
             }
             for row in sessions.values where row.state != .ended {
                 if let parent = row.parentId, var owner = sessions[parent], owner.state != .ended {
@@ -1364,6 +1438,7 @@ actor LiveSessions {
         if tails.count > 256 {
             tails = Dictionary(uniqueKeysWithValues: tails.sorted { $0.value.lastLiveAt > $1.value.lastLiveAt }.prefix(256).map { ($0.key, $0.value) })
         }
+        countAudit("refresh_us", by: Int(Date().timeIntervalSince(lastRefreshStart) * 1_000_000))
         refreshTimings.append(Date().timeIntervalSince(lastRefreshStart) * 1000)
         if refreshTimings.count > 512 { refreshTimings.removeFirst(refreshTimings.count - 512) }
         refreshing = false
@@ -1717,7 +1792,7 @@ actor LiveSessions {
         }
         // Publish the hook before disk reconciliation, including first-seen CLI ids.
         // Existing desktop aliases are already in memory from startup.
-        scheduleRefresh(now: now)
+        scheduleRefresh(now: now, reason: "hook")
         let existingAgents = (body["agent_id"] as? String).map { agent in
             sessions.values.filter { $0.id.hasSuffix("/" + (agent.hasPrefix("agent-") ? agent : "agent-" + agent)) }
         } ?? []
@@ -1830,39 +1905,49 @@ actor LiveSessions {
         return sessions.values.first { $0.parentId == nil && $0.cliSessionId == ref }?.id
     }
 
-    private func publish(now: Date, force: Bool = false, changedIDs: Set<String>? = nil) async {
+    private func publish(now: Date, changedIDs: Set<String>? = nil) async {
         tails = tails.filter { sessions[$0.value.sessionID]?.isLive(at: now) == true || sessions[$0.value.sessionID]?.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince($0.value.lastLiveAt) < tailRetention }
         let next = changedIDs.map { incrementalSnapshot(ids: $0, now: now) } ?? makeSnapshot(now: now)
         // Elapsed is derived on request; it must not generate periodic UI/SSE traffic.
         var comparable = next
         comparable.eventObservedAt = nil
-        if force || comparable != lastPublished {
+        countAudit("publish_attempt")
+        if comparable != lastPublished {
+            publishCount += 1
+            countAudit("publish_changed")
             let wireChanged = updateWire(comparable, changedIDs: changedIDs)
             lastPublished = comparable
             eventObservedAt = nil
             if !listeners.isEmpty {
-                var presentation = uiSnapshot(comparable)
-                if force || presentation != lastUIPublished {
-                    presentation.eventObservedAt = next.eventObservedAt
-                    enqueueUI(presentation, force: force)
-                }
+                var candidate = comparable
+                candidate.eventObservedAt = next.eventObservedAt
+                enqueueUI(candidate, force: false)
             }
             if wireChanged { await scheduleBroadcast() }
         }
-        expiry?.cancel(); expiry = nil
         let workingDeadlines = next.live.filter { $0.activity(now: now) == .working }.map { $0.lastActivityAt.addingTimeInterval(90) }
         let liveDeadlines = next.live.filter { !$0.isRunning && !$0.hasPendingAttention }.map { $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }
         let tailDeadlines = tails.values.filter { sessions[$0.sessionID]?.isLive(at: now) != true && sessions[$0.sessionID]?.recoveryEvidence?.needsMonitoring != true }
             .map { $0.lastLiveAt.addingTimeInterval(tailRetention) }
-        if let deadline = (workingDeadlines + liveDeadlines + tailDeadlines).min() {
+        let castDeadlines = castWork.map { $0.timestamp.addingTimeInterval(7200) }
+        let deadline = (workingDeadlines + liveDeadlines + tailDeadlines + castDeadlines).filter { $0 > now }.min()
+        guard deadline != expiryDeadline else { return }
+        expiry?.cancel(); expiry = nil; expiryDeadline = deadline
+        if let deadline {
             let delay = max(0.01, deadline.timeIntervalSince(now))
             expiry = Task { [weak self] in
-                try? await SafeSleep.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                do { try await SafeSleep.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
                 guard !Task.isCancelled else { return }
-                await self?.publish(now: Date(), force: true)
+                await self?.deadlineElapsed()
             }
         }
     }
+    private func deadlineElapsed() async {
+        expiry = nil; expiryDeadline = nil
+        countAudit("deadline")
+        await publish(now: Date())
+    }
+
 }
 
 @MainActor
@@ -1921,9 +2006,6 @@ final class LiveSessionStore: ObservableObject {
                 guard !Task.isCancelled else { return }
                 apply(next)
                 PermissionCenter.shared.observe(next)
-                if ProcessInfo.processInfo.environment["PULSAR_LIVE_LAYER_AUDIT"] == "1", let observed = next.eventObservedAt {
-                    NSLog("[LiveLatency] event_to_ui_ms=%.1f", max(0, Date().timeIntervalSince(observed) * 1000))
-                }
             }
             readerError = "Session reader stopped. Showing stale data."
         }

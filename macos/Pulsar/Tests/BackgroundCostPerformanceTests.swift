@@ -67,7 +67,13 @@ final class BackgroundCostPerformanceTests: XCTestCase {
         let published = await engine.publishedSnapshot()
         _ = await reader.read(live: published)
         _ = map.build(live: published)
-        try await SafeSleep.sleep(.seconds(1))
+        // The fallback may register thousands of vnodes after the cold read.
+        // Drain registration and its reconciliation before measuring steady work.
+        await map.waitForFileEvents()
+        await engine.waitForFileEvents()
+        _ = await reader.read(live: engine.publishedSnapshot())
+        _ = map.build(live: await engine.publishedSnapshot())
+        try await SafeSleep.sleep(.milliseconds(1200))
         func cpu() -> Double {
             var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
             return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
