@@ -749,7 +749,7 @@ final class ModuleHeaderView: NSView {
     override func layout() {
         super.layout()
         refreshColours()
-        handle.frame = CGRect(x: 0, y: 2, width: 28, height: 28)
+        handle.frame = CGRect(x: 0, y: 8, width: 28, height: 18)
         titleLabel.frame = CGRect(x: 28, y: 8, width: max(0, bounds.width - 116), height: 18)
         for (index, button) in controls.enumerated() { button.frame = CGRect(x: bounds.width - CGFloat(3 - index) * 28 - 2, y: 2, width: 28, height: 28) }
     }

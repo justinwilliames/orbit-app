@@ -295,6 +295,24 @@ final class ModuleFillTests: XCTestCase {
             }
         }
     }
+    func testEveryControlHasAWorkingOverflowEntry() throws {
+        store { store, _ in
+            let (window, _) = bar(store, width: 480); defer { window.close() }
+            let items = window.toolbar!.items
+            let modules = items.first { $0.label == "Modules" }?.menuFormRepresentation?.submenu
+            XCTAssertEqual(modules?.items.map(\.title), ModuleID.toggleOrder.map { "Show " + $0.title })
+            let layout = items.first { $0.label == "Layout" }?.menuFormRepresentation?.submenu
+            XCTAssertEqual(layout?.items.prefix(3).map(\.title), ModulePreset.allCases.map(\.rawValue))
+            let voice = items.first { $0.label == "Voice" }?.menuFormRepresentation
+            XCTAssertNotNil(voice?.target); XCTAssertEqual(voice?.title, "Agents speak")
+            let actions = voice?.target as? ModuleMenu
+            var toggled = 0
+            XCTAssertNotNil(actions?.toggleVoice)
+            actions?.toggleVoice = { toggled += 1 }
+            actions?.select(voice!)
+            XCTAssertEqual(toggled, 1)
+        }
+    }
     func testPaneBannerNamesThePageLoadRatherThanAnUpdate() {
         XCTAssertTrue(LiveFreshness.pageLabel(Date()).hasPrefix("Page loaded "))
     }

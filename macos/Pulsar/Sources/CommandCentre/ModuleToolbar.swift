@@ -30,6 +30,7 @@ struct SettingsActionBridge: View {
 final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let store: ModuleLayoutStore
     var settings: (() -> Void)?
+    var toggleVoice: (() -> Void)?
     private var inheritedViewItems: [NSMenuItem] = []
     static let saveRequested = Notification.Name("Pulsar.saveModulePreset")
     init(store: ModuleLayoutStore) { self.store = store }
@@ -54,7 +55,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         menu.addItem(.separator())
         add("Save current as preset…", route: "save", to: menu)
         add("Reset layout", route: "reset", to: menu)
-        if menu.title == "Layout popup" { return }
+        if menu.title == "Layout popup" || menu.title == "Layout overflow" { return }
         menu.addItem(.separator())
         addToggles(to: menu)
         menu.addItem(.separator())
@@ -70,6 +71,17 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
             menu.addItem(.separator())
             for item in inheritedViewItems { menu.addItem(item) }
         }
+    }
+    /// What the toolbar's own overflow menu shows when the window is too narrow.
+    func overflowItem(_ title: String, route: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(select(_:)), keyEquivalent: "")
+        item.target = self; item.representedObject = route
+        return item
+    }
+    func overflowMenu(_ label: String, title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: label, action: nil, keyEquivalent: ""), menu = NSMenu(title: title)
+        populate(menu); menu.delegate = self; item.submenu = menu
+        return item
     }
     private func addToggles(to menu: NSMenu) {
         for (index, id) in ModuleID.toggleOrder.enumerated() {
@@ -102,6 +114,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         else {
             switch route {
             case "save": NotificationCenter.default.post(name: Self.saveRequested, object: nil)
+            case "voice": toggleVoice?()
             case "reset": store.reset()
             case "move": store.moveRequested?(store.focused)
             case "expand": store.expand(store.focused)
@@ -172,7 +185,7 @@ struct ModuleToolbar: NSViewRepresentable {
                 let item = NSToolbarItem(itemIdentifier: identifier)
                 item.label = "Modules"; item.paletteLabel = "Modules"
                 item.view = toggles; item.visibilityPriority = .user
-                item.menuFormRepresentation = toggles.menuForm(target: actions)
+                item.menuFormRepresentation = actions.overflowMenu("Modules", title: "Modules popup")
                 return item
             }
             guard let index = identifiers.firstIndex(of: identifier) else { return nil }
@@ -190,12 +203,15 @@ struct ModuleToolbar: NSViewRepresentable {
                 popup.setAccessibilityLabel("Layout presets")
                 popup.sizeToFit()
                 item.view = popup
+                item.menuFormRepresentation = actions.overflowMenu("Layout", title: "Layout overflow")
             } else if index == 0 {
                 var liveVoice = voice
                 liveVoice.statusChanged = { [weak item] status in item?.toolTip = status }
                 let control = NSHostingView(rootView: liveVoice)
-                control.frame.size = CGSize(width: 88, height: 32)
+                control.frame.size = CGSize(width: 96, height: 32)
                 item.view = control
+                actions.toggleVoice = { liveVoice.control.toggle() }
+                item.menuFormRepresentation = actions.overflowItem("Agents speak", route: "voice")
             } else {
                 item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: item.label)
                 item.isBordered = true
@@ -263,14 +279,6 @@ final class ModuleToggleBar: NSSegmentedControl {
         where isSelected(forSegment: segment) == store.layout.hidden.contains(id) { store.toggle(id); break }
         // A refused change must never leave the control out of step with the window.
         render(store.layout)
-    }
-    /// Keeps every toggle reachable if the toolbar itself overflows.
-    func menuForm(target: ModuleMenu) -> NSMenuItem {
-        let item = NSMenuItem(title: "Modules", action: nil, keyEquivalent: "")
-        let menu = NSMenu(title: "Modules popup")
-        menu.delegate = target; item.submenu = menu
-        target.populate(menu)
-        return item
     }
 }
 
