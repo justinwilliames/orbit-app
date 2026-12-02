@@ -8,7 +8,7 @@ final class ShellProgressTests: XCTestCase {
     }
     func testDayOldQuietShellIsNotRunning() {
         var tracker = ShellProgress(); let old = start.addingTimeInterval(-86_400)
-        for step in 0..<90 { // a poll loop: 0.3% of a core, nothing written
+        for step in 0..<90 { // a poll loop: under 1% of a core, nothing written
             XCTAssertFalse(tracker.update([reading(cpu: 40 + Double(step) * 0.03, started: old)], now: start.addingTimeInterval(Double(step) * 10)))
         }
     }

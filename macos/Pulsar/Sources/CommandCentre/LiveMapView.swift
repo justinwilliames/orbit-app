@@ -77,11 +77,11 @@ struct LiveMapView: View {
             let signature = membershipSignature
             ZStack(alignment: .topLeading) {
                 if stacked && !listOnly && !current.isEmpty {
-                    let top = 40 + bannerHeight
+                    let top = 48 + bannerHeight
                     StackedMapView(rows: current, byID: byID, portraits: images,
                         size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - 34)), stale: staleHint,
-                        isSeat: { $0.id == flow.team?.id || $0.id == flow.seat?.id || $0.recoverySeat?.lowercased() == "orchestrator" },
-                        ask: { openSession($0) })
+                        isSeat: isSeat,
+                        ask: { openSession($0) }, key: { key($0, size: proxy.size) })
                         .frame(width: proxy.size.width, height: max(120, proxy.size.height - top - 34))
                         .padding(.top, top)
                 } else if !listOnly || current.isEmpty {
@@ -118,7 +118,7 @@ struct LiveMapView: View {
                 if !listOnly {
                     topControls(listOnly: false).padding(8).padding(.top, bannerHeight)
                 }
-                if !listOnly && !(stacked && !current.isEmpty) { zoomControls(available).padding(.leading, 8).frame(maxHeight: .infinity, alignment: .center) }
+                if !listOnly && !current.isEmpty && !stacked { zoomControls(available).padding(.leading, 8).frame(maxHeight: .infinity, alignment: .center) }
                 if searching { searchPanel(available).padding(.top, 48 + bannerHeight).padding(.leading, 56) }
                 if listOnly {
                     VStack(spacing: 8) {
@@ -134,8 +134,8 @@ struct LiveMapView: View {
                 }
                 if !listOnly {
                     VStack { Spacer(minLength: 0); footer(current, listOnly: false) }
-                        .padding(.leading, stacked && !current.isEmpty ? 8 : 56).padding(.trailing, 8)
-                        .frame(maxWidth: stacked && !current.isEmpty ? .infinity : nil)
+                        .padding(.leading, stacked || current.isEmpty ? 8 : 56).padding(.trailing, 8)
+                        .frame(maxWidth: stacked || current.isEmpty ? .infinity : nil)
                 }
             }
             .background(DesignTokens.surfaceAlt).clipped()
@@ -169,6 +169,7 @@ struct LiveMapView: View {
                 staleHint = fetchState.stale(at: Date())
             }
             .task(id: routeKey) {
+                guard !stacked else { return }
                 await routes.update(scene: scene, key: routeKey)
             }
             .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, inbox: inbox.snapshot, visible: visible)) {
@@ -196,7 +197,7 @@ struct LiveMapView: View {
     private func footer(_ current: [LiveSession], listOnly: Bool) -> some View {
         VStack(spacing: 4) {
             if current.isEmpty && listOnly { Label("Idle", systemImage: "circle").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
-            LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
+            LiveCapsule(count: current.filter { !$0.isAgent && !isSeat($0) }.count, agents: current.filter(\.isAgent).count)
             // Good data needs no caption. Say something only when the reading is late.
             if staleHint || metadata.staleReason != nil {
                 let freshness = metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel
@@ -255,6 +256,10 @@ struct LiveMapView: View {
             .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4, y: 2).position(x: frame.midX, y: frame.midY)
             .accessibilityElement(children: .contain).accessibilityLabel("Agent details")
     }
+    /// Pulsar himself is the centre; his own session is never a second node or a counted job.
+    private func isSeat(_ row: LiveSession) -> Bool {
+        row.id == flow.team?.id || row.id == flow.seat?.id || row.recoverySeat?.lowercased() == "orchestrator"
+    }
     private func openSession(_ row: LiveSession?) {
         guard let ref = row?.openSessionId ?? flow.team?.id else { return }
         if let node = metadata.requestNodes.first(where: { $0.id == ref }) { open(node); return }
@@ -291,7 +296,6 @@ struct LiveMapView: View {
         TextField("Find a session", text: $query).textFieldStyle(.roundedBorder).focused($searchFocus)
             .frame(maxWidth: 240).onSubmit { searching = false; searchFocus = false }
     }
-    static let stackedWidth: CGFloat = 600
     static func requiresList(_ size: CGSize, topInset: CGFloat = 48) -> Bool {
         // Reserve usable space for controls and readable heads. Dense scenes stay
         // pannable: centred, minimum-size labels may extend beyond a fitted host.
@@ -320,12 +324,10 @@ struct LiveMapView: View {
     }
     private func updatePresentation(size: CGSize, animated: Bool) {
         listOnly = Self.requiresList(size, topInset: 48 + bannerHeight)
-        // Below this width the wide graph cannot hold work beside a centred Pulsar.
-        guard size.width >= Self.stackedWidth else { stacked = true; return }
-        let fitted = viewport.fitted(scene: scene, viewport: Self.fitViewport(size, topInset: 48 + bannerHeight))
-        // The fit search found no scale at all: the stacked arrangement always has one.
-        stacked = scene.nodes.count > 1 && fitted.scale < 0.01
+        // Work is always the one arrangement, at every size; only the idle face uses the canvas.
+        stacked = !rows.isEmpty
         if stacked { return }
+        let fitted = viewport.fitted(scene: scene, viewport: Self.fitViewport(size, topInset: 48 + bannerHeight))
         viewport.update(fitted: fitted, animated: animated)
     }
     private func key(_ event: NSEvent, size: CGSize) -> Bool {

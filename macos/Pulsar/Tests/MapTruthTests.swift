@@ -47,6 +47,19 @@ final class MapTruthTests: XCTestCase {
         XCTAssertEqual(process.applyingRegistry(raw, processStart: ProcessTable.registryStart(reading)).busy, true)
         XCTAssertNil(process.applyingRegistry(raw, processStart: "Mon Nov 30 21:18:51 2026").busy, "A reused pid is not this process")
     }
+    func testSilentAgentFadesAtTenMinutesAndLeavesAtThirty() {
+        var agent = LiveSession(id: "a/agent-1", title: "Agent", startedAt: now, lastActivityAt: now)
+        agent.parentId = "a"; agent.state = .thinking
+        let owner = session("a", busy: false)
+        for (minutes, shown, label) in [(9.0, true, nil), (12, true, "Quiet 12 min"), (29, true, "Quiet 29 min"), (31, false, "Quiet 31 min")] as [(Double, Bool, String?)] {
+            agent.lastActivityAt = now.addingTimeInterval(-minutes * 60 - 1)
+            XCTAssertEqual(ids([owner, agent]).contains("a/agent-1"), shown, "\(minutes)")
+            XCTAssertEqual(agent.quietLabel(now: now), label)
+        }
+        agent.state = .tool
+        XCTAssertTrue(ids([owner, agent]).contains("a/agent-1"), "An open tool call is still running")
+        XCTAssertNil(agent.quietLabel(now: now))
+    }
     func testHistoryRowsNeverAppear() {
         let history = (0..<900).map { LiveSession(id: "old\($0)", title: "Old", startedAt: now, lastActivityAt: now) }
         XCTAssertEqual(ids([session("a", busy: true)] + history), ["a"])

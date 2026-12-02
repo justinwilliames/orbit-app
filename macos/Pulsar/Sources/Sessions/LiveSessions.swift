@@ -116,9 +116,18 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         return now.timeIntervalSince(lastActivityAt) < 90 && (state == .thinking || state == .tool || isRunning) ? .working : .idle
     }
 
+    /// An agent mid-thought writes nothing. Without an end marker it stays this long, and says
+    /// how long it has been quiet rather than claiming to work.
+    static let quietAfter: TimeInterval = 600, quietLimit: TimeInterval = 1800
+    func quietLabel(now: Date) -> String? {
+        let age = now.timeIntervalSince(lastActivityAt)
+        guard isAgent, externalWorker != true, state == .thinking, age >= Self.quietAfter else { return nil }
+        return "Quiet \(Int(age / 60)) min"
+    }
     /// The map's word for this row. A command left running is not the agent working.
     func mapLabel(_ activity: Activity) -> String {
-        runsCommand == true && processBusy != true && activity == .working ? "Running a command" : activity.rawValue
+        if let quiet = quietLabel(now: Date()) { return quiet }
+        return runsCommand == true && processBusy != true && activity == .working ? "Running a command" : activity.rawValue
     }
     static let liveWindow: TimeInterval = 600
 
@@ -508,6 +517,7 @@ actor LiveSessions {
     private var metadataUrgent = true
     private var pacedMetadata: Task<Void, Never>?
     static let recordPace: TimeInterval = 3
+    static let quietAgent = LiveSession.quietLimit + 120
     private(set) var metadataCycles = 0
     private var lastMetadataRefresh = Date.distantPast
     private var cachedCLIOwners: [String: String] = [:]
@@ -1427,7 +1437,7 @@ actor LiveSessions {
                 existing.contains(path) && (sessions[tail.sessionID]?.isLive(at: now) == true || sessions[tail.sessionID]?.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince(tail.lastLiveAt) < tailRetention)
             }
             let recordIDs = Set(records.map(\.id))
-            sessions = sessions.filter { recordIDs.contains($0.key) || $0.value.isRunning || $0.value.hasPendingAttention || $0.value.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince($0.value.lastActivityAt) < 600 }
+            sessions = sessions.filter { recordIDs.contains($0.key) || $0.value.isRunning || $0.value.hasPendingAttention || $0.value.recoveryEvidence?.needsMonitoring == true || now.timeIntervalSince($0.value.lastActivityAt) < ($0.value.isAgent && [.thinking, .tool].contains($0.value.state) ? Self.quietAgent : 600) }
             if sessions.count > 8192 {
                 sessions = Dictionary(uniqueKeysWithValues: sessions.values.sorted { $0.lastActivityAt > $1.lastActivityAt }.prefix(8192).map { ($0.id, $0) })
             }

@@ -795,7 +795,7 @@ final class LiveMapTests: XCTestCase {
             try await SafeSleep.sleep(.milliseconds(120))
             host.layoutSubtreeIfNeeded()
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-            XCTAssertEqual(descendants(host).filter { $0 is LiveMapInput.InputView || $0 is StackedMapMarker.Marker }.count, 1, "Graph must actually mount at \(width)")
+            XCTAssertEqual(descendants(host).filter { $0 is LiveMapInput.InputView }.count, 1, "Graph must actually mount at \(width)")
             XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("list view"))
             XCTAssertFalse(window.isOnAnyScreen)
         }

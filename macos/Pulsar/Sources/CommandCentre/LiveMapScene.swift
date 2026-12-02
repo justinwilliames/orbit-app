@@ -38,7 +38,10 @@ enum LiveMapGraph {
             guard eligible(row), hasProcess(row) else { return false }
             // Pulsar is already the centre; its own session is a node only while it works.
             if seat(row) && row.isRunning { return row.processBusy != false || row.runsCommand == true }
-            if row.parentId != nil { return row.state != .ended && (row.state == .thinking || row.state == .tool || row.isRunning) }
+            if row.parentId != nil {
+                // Open tool calls stay until they end; a silent thought leaves at its limit.
+                if row.isAgent, row.externalWorker != true, row.state == .thinking, now.timeIntervalSince(row.lastActivityAt) >= LiveSession.quietLimit { return false }
+                return row.state != .ended && (row.state == .thinking || row.state == .tool || row.isRunning) }
             // The process says whether a turn is running; transcripts only guess.
             if let busy = row.processBusy { return busy || row.runsCommand == true }
             let evidence = row.recoveryEvidence

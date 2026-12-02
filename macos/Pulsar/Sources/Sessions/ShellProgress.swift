@@ -14,7 +14,7 @@ struct ShellProgress {
     }
     static let quiet: TimeInterval = 600
     /// Share of one core over a sample. A wait, or a loop that only polls, stays below it.
-    static let busyShare = 0.02
+    static let busyShare = 0.01
     static let sample: TimeInterval = 10
     private struct Seen { var identity: String; var cpu: Double; var at: Date; var progress: Date }
     private var seen: [Int32: Seen] = [:]
