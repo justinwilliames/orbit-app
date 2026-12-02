@@ -41,20 +41,18 @@ struct StackedMapView: View {
             return value
         }
     }
-    /// Positions ease only when the work changes; a resize follows the pointer.
-    private struct Places: Equatable { var of: [String]; var rows: Int; var bare: Bool; init(_ layout: StackedMapLayout) { of = layout.items.map { $0.id + "@" + $0.place }.sorted(); rows = layout.rows; bare = layout.bare } }
     /// Under Reduce Motion a node given another place is a new view there: it fades, it never slides.
     private func identity(_ item: StackedMapLayout.Item, _ layout: StackedMapLayout) -> String { reduceMotion ? "\(item.id)@\(item.place)/\(layout.rows)\(layout.bare)" : item.id }
 
     var body: some View {
-        let layout = cache.layout(StackedMapLayout.jobs(rows, isSeat: isSeat), size)
+        let jobs = StackedMapLayout.jobs(rows, isSeat: isSeat), layout = cache.layout(jobs, size)
         VStack(spacing: 0) {
             MapZoomStage(model: zoom, geometry: layout.geometry, enabled: interactive, controls: false,
                 focused: { _ in selected = nil },
                 key: { event in
                     if event.keyCode == 53, selected != nil { selected = nil; return true }
                     return zoomKey(event)
-                }) { drawing(layout) }
+                }) { drawing(layout, jobs: jobs) }
             .frame(width: size.width, height: size.height)
             .overlay {
                 // Over the stage, not scaled by it: SwiftUI's scale turns a hosted layer upside down
@@ -72,7 +70,7 @@ struct StackedMapView: View {
                 coast: { _ in }, key: key, focusChanged: { _ in }).accessibilityHidden(true))
             .background {
                 // The concept's lift: a little light in the middle of the panel, over the theme's own surface.
-                EllipticalGradient(colors: [dark ? tint.opacity(0.06) : DesignTokens.raised.opacity(0.8), .clear], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5).allowsHitTesting(false)
+                if dark { EllipticalGradient(colors: [tint.opacity(0.06), .clear], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5).allowsHitTesting(false) }
             }
             MapZoomControls(model: zoom).disabled(!interactive).padding(.trailing, DesignTokens.Space.sm)
                 .frame(width: size.width, height: Self.controlsHeight, alignment: .topTrailing)
@@ -86,7 +84,7 @@ struct StackedMapView: View {
         .onAppear { LocalEvents.shared.record("map.render", surface: "map", props: ["nodes": rows.count + 1], sampleEvery: 1) }
         .accessibilityElement(children: .contain).accessibilityLabel("Live map")
     }
-    private func drawing(_ layout: StackedMapLayout) -> some View {
+    private func drawing(_ layout: StackedMapLayout, jobs: [StackedMapLayout.Job]) -> some View {
         let places = Dictionary(layout.items.map { ($0.id, $0.place) }, uniquingKeysWith: { first, _ in first })
         let quiet = Set(rows.filter { !busy($0) }.map(\.id))
         return ZStack(alignment: .topLeading) {
@@ -100,14 +98,15 @@ struct StackedMapView: View {
                 node(item).id(identity(item, layout)).transition(.opacity)
             }
             ForEach(layout.mores) { more in
-                Text(layout.bare ? "+\(more.count)" : plural(more.count, "agent"))
+                Text(more.all ? plural(more.count, "agent") : "+\(more.count) more")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                     .frame(width: more.frame.width, height: more.frame.height, alignment: layout.bare ? .leading : .center)
                     .offset(x: more.frame.minX, y: more.frame.minY).transition(.opacity)
             }
         }
         .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: 0.45), value: Places(layout))
+        // Ease only when the work changes; a resize follows the pointer.
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: 0.45), value: jobs)
     }
     @ViewBuilder private func node(_ item: StackedMapLayout.Item) -> some View {
         switch item.style {
@@ -134,7 +133,7 @@ struct StackedMapView: View {
             if !still { shape.stroke(tint.opacity(dark ? 0.10 : 0.08), style: StrokeStyle(lineWidth: 5, lineCap: .round)) }
             shape.stroke(line, style: StrokeStyle(lineWidth: nested ? 1.1 : 1.4, lineCap: .round))
             if !still { shape.stroke(tint.opacity(nested ? 0.38 : 0.28), style: StrokeStyle(lineWidth: 1, lineCap: .round)) }
-        }.opacity(still ? 0.6 : 1).allowsHitTesting(false).accessibilityHidden(true)
+        }.opacity((still ? 0.6 : 1) * (nested ? 0.8 : 1)).allowsHitTesting(false).accessibilityHidden(true)
     }
     @Environment(\.colorScheme) private var scheme
     private var dark: Bool { scheme == .dark }
@@ -181,10 +180,10 @@ struct StackedMapView: View {
                     Circle().fill(quiet ? DesignTokens.textSecondary : tint).frame(width: 8, height: 8)
                 }.frame(width: 2 * item.node.radius, height: 2 * item.node.radius)
                     .offset(x: item.node.centre.x - item.node.radius - frame.minX, y: item.node.centre.y - item.node.radius - frame.minY)
-                VStack(spacing: 1) {
+                VStack(alignment: item.words.midX < item.node.centre.x ? .trailing : .leading, spacing: 1) {
                     Text(LiveMapGraph.title(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
                     Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
-                }.frame(width: item.words.width, height: item.words.height, alignment: item.above ? .top : .bottom)
+                }.frame(width: item.words.width, height: item.words.height, alignment: item.words.midX < item.node.centre.x ? .trailing : .leading)
                     .offset(x: item.words.minX - frame.minX, y: item.words.minY - frame.minY)
             }.frame(width: frame.width, height: frame.height, alignment: .topLeading).contentShape(Rectangle())
         }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row)).opacity(row.quietLabel(now: Date()) == nil ? 1 : 0.6).popover(isPresented: shows(row.id)) { detail(row) }
@@ -222,19 +221,14 @@ struct StackedMapView: View {
     private func bare(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
         let frame = item.node.frame, size = 2 * item.node.radius, hidden = item.node.hiddenAgents, nested = item.style == .nested
         return EventButton(id: "StackedMap.agent_face", surface: "map") { selected = row.id } label: {
-            VStack(spacing: 1) {
-                if nested, hidden > 0, item.above { tally(hidden) }
+            ZStack {
                 face(row.castCategory, CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row))
                     .overlay(alignment: item.above ? .topTrailing : .bottomTrailing) { if hidden > 0, !nested { count(hidden) } }
-                if nested, hidden > 0, !item.above { tally(hidden) }
             }.frame(width: frame.width, height: frame.height, alignment: item.above ? .bottom : .top).contentShape(Rectangle())
         }.buttonStyle(StackedNodeStyle()).help(spoken(row, hidden)).accessibilityLabel(spoken(row, hidden))
-            .opacity((row.quietLabel(now: Date()) == nil ? 1 : 0.55) * (nested ? 0.85 : 0.95))
+            .opacity((row.quietLabel(now: Date()) == nil ? 1 : 0.55) * (nested ? 0.75 : 0.9))
             .popover(isPresented: shows(row.id)) { detail(row) }
             .offset(x: frame.minX, y: frame.minY)
-    }
-    private func tally(_ hidden: Int) -> some View {
-        Text("+\(hidden)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(DesignTokens.textSecondary).fixedSize().frame(height: 13)
     }
     private func shows(_ id: String) -> Binding<Bool> {
         Binding(get: { selected == id }, set: { if !$0, selected == id { selected = nil } })
