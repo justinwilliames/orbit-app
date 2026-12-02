@@ -190,7 +190,7 @@ final class HardeningR2Tests: XCTestCase {
         let now = Date().timeIntervalSince1970 * 1000
         for index in 0..<36 {
             let record: [String: Any] = ["sessionId": "local_\(index)", "title": "Routine \(index)",
-                "scheduledTaskId": "shared-routine", "lastActivityAt": now - Double(index) * 86_400_000,
+                "scheduledTaskId": "shared-routine", "lastActivityAt": now - Double(index) * 14_400_000,
                 "postTurnSummary": ["needs_action": "Question \(index)", "status_category": index % 2 == 0 ? "blocked" : "waiting"],
                 "backgroundTaskSuggestions": [["id": "proposal", "title": "Proposal", "prompt": "Exact instruction \(index)", "createdAt": now - Double(index) * 86_400_000]]]
             try JSONSerialization.data(withJSONObject: record).write(to: directory.appendingPathComponent("local_\(index).json"))

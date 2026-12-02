@@ -523,6 +523,8 @@ final class SessionLoopRecoveryTests: XCTestCase {
         try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: ["sessionId": "local_historical", "cliSessionId": id,
             "title": "Historical session", "lastActivityAt": old.timeIntervalSince1970 * 1000]).write(to: record)
+        try JSONSerialization.data(withJSONObject: ["chiefOfStaffSessionId": "local_historical"])
+            .write(to: home.appendingPathComponent(".claude/command-centre.json"))
         let records: [[String: Any]] = [
             ["type": "assistant", "timestamp": ISO8601DateFormatter().string(from: old), "message": ["content": "An unfinished task"]],
             ["type": "summary", "summary": "Untimed historical metadata"],
