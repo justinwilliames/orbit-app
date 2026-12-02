@@ -157,6 +157,7 @@ actor SessionLauncher {
         var outcome: SessionLaunchResult?
     }
     private func log(event: String, id: String, request: SessionLaunchRequest?, brief: String, result: SessionLaunchResult?, now: Date) throws {
+        LocalEvents.shared.record("spawn." + event, surface: "launcher", target: id, props: ["status": result?.status.rawValue ?? "requested", "session_id": result?.sessionId ?? "", "route": result?.route ?? "", "parent": request?.parent ?? ""])
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
         var data = try encoder.encode(Audit(mission: request?.mission, parent: request?.parent, event: event, id: id, who: request?.requested_by ?? "unknown",
             title: request.map { SessionTitle.plain($0.title) } ?? "Invalid request",

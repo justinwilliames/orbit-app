@@ -23,7 +23,7 @@ struct HomeView: View {
                     ErrorState(text: error) { store.reload() }
                 }
                 if let error = store.actionError {
-                    Text(error).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                    Text(UserFacingText.line(error)).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                         .accessibilityAddTraits(.updatesFrequently)
                 }
                 if store.rows.isEmpty && store.errors.isEmpty {
@@ -37,7 +37,7 @@ struct HomeView: View {
                 }
                 let skipped = store.rows.filter { store.isSkipped($0) }
                 if !skipped.isEmpty {
-                    Button { showingSkipped.toggle() } label: {
+                    EventButton(id: "HomeView.showingskipped_toggle", surface: "HomeView") { showingSkipped.toggle() } label: {
                         HStack(spacing: DesignTokens.Space.sm) {
                             Icon(showingSkipped ? .chevronDown : .chevronRight)
                             Text("Not now (\(skipped.count))")
@@ -108,10 +108,10 @@ struct HomeView: View {
                             .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                     }
                     HStack(spacing: DesignTokens.Space.sm) {
-                        Button { store.start(item) } label: {
+                        EventButton(id: "HomeView.store_start", surface: "HomeView") { store.start(item) } label: {
                             HStack(spacing: DesignTokens.Space.xs) { Icon(.messagesSquare); Text("Start") }
                         }
-                        Button { store.skip(item) } label: {
+                        EventButton(id: "HomeView.store_skip", surface: "HomeView") { store.skip(item) } label: {
                             HStack(spacing: DesignTokens.Space.xs) { Icon(.ban); Text("Not now") }
                         }
                     }

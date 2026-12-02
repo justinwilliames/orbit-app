@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // authenticated GitHub Releases link instead.
     let updaterController = SPUStandardUpdaterController(
         startingUpdater: !AppDelegate.isPrivateDistribution,
-        updaterDelegate: nil,
+        updaterDelegate: UpdateEvents.shared,
         userDriverDelegate: nil
     )
 
@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// doomed process exits before it can install a second menu-bar glyph or
     /// clash on the HTTP port. See SingleInstanceGuard.
     func applicationWillFinishLaunching(_ notification: Notification) {
+        _ = LaunchHealth.began
         guard SingleInstanceGuard.acquire() else {
             NSLog("[Pulsar] duplicate launch — deferring to the instance that already holds the lock; exiting so only one menu item + one server remain")
             // exit(0), not NSApp.terminate: terminate runs the full AppKit
@@ -58,6 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // so launchd's KeepAlive{SuccessfulExit=false} won't relaunch it.
             exit(0)
         }
+        ExceptionCapture.shared.install()
+        NativeEventActions.install()
+        SettingsEvents.shared.start()
+        DiagnosticVitals.shared.start()
+        LocalEvents.shared.record("launch.start", surface: "app")
+        MainThreadWatchdog.shared.start()
         // Dev-only screenshot override (unset in normal use); nil leaves appearance
         // under macOS control. Not DEBUG-gated: screenshots are taken of release builds.
         NSApp.appearance = (ProcessInfo.processInfo.environment["PULSAR_APPEARANCE"]
@@ -166,6 +173,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static var cleanExitMarker: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Pulsar/clean-exit")
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        LocalEvents.shared.record("app.terminate", surface: "app")
+        // Keep AppKit's event loop responsive while the worker drains the final
+        // batch, including the Quit press. Never sync the writer on the main queue.
+        DispatchQueue.global(qos: .utility).async {
+            LocalEvents.shared.flush()
+            DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

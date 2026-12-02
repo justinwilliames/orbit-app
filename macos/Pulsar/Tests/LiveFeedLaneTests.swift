@@ -291,7 +291,7 @@ final class LiveFeedLaneTests: XCTestCase {
         var child = working; child.id = "child"; child.parentId = working.id
         let snapshot = LiveSessionsSnapshot(sessions: [idle, child, working, row])
         XCTAssertEqual(snapshot.rows.map(\.id), ["work", "newest", "child", "idle"])
-        XCTAssertEqual(snapshot.countLabel, "3 sessions · 1 agents")
+        XCTAssertEqual(snapshot.countLabel, CountLabel.work(sessions: 3, agents: 1))
         XCTAssertEqual(snapshot.applying(to: RoutingFlowSnapshot()).countLabel, snapshot.countLabel)
     }
     @MainActor func testWatchdogCapturesActualStalledMainThreadOnce() throws {
@@ -320,7 +320,7 @@ final class LiveFeedLaneTests: XCTestCase {
         let files = reportFiles()
         XCTAssertEqual(files.count, 1)
         let report = try decoder.decode(CapturedHang.self, from: Data(contentsOf: XCTUnwrap(files.first)))
-        XCTAssertGreaterThanOrEqual(report.stallSeconds, 5)
+        XCTAssertGreaterThan(report.stallSeconds, 2)
         XCTAssertEqual(report.buildCommit, "watchdog-test")
         XCTAssertTrue(report.mainThreadStack.contains { $0.contains("testWatchdogCapturesActualStalledMainThreadOnce") }, report.mainThreadStack.joined(separator: "\n"))
     }

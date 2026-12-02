@@ -88,8 +88,8 @@ the daemon's live `settings` event, including `say.sh --mute` / `--unmute`.
 ## Command Centre
 
 Every session, task and recovery card uses Ask Orchestrator: reveal the chat
-module and prefill a short context line without sending. The claude.ai web view
-is the default; the opt-in CLI chat stages its draft. The web adapter checks a
+module and prefill a short context line without sending. Native CLI chat is
+the default when connected; the opt-in claude.ai fallback also stages a draft. The web adapter checks a
 known composer version and preserves existing draft text; unknown pages copy
 the line to the clipboard and show a notice. Session-opening tools appear only
 with Settings → Advanced → Show developer actions, off by default.
@@ -108,7 +108,7 @@ native full screen) and back to menu-bar-only when it closes.
   commit user data: the repo is public.
 - State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`
   with the orchestrator's drone; at most once a minute per session.
-- **Missions → Waiting on you** is the single inbox for questions, blocks, proposals and PRs, with Chat and Accept.
+- **Missions → Needs you** shows only user actions explicitly pushed by the Orchestrator with `pulsar-needs`. Permission, recovery and health evidence stay in feeds.
   Missions Send uses a desktop session's recorded Remote Control bridge in an isolated, offscreen
   WKWebView and the owning account's web store (Default retains the existing claude.ai login;
   named accounts have separate stores). Only a UI tap can authorize delivery. A versioned DOM
@@ -116,8 +116,12 @@ native full screen) and back to menu-bar-only when it closes.
   “Sent to” is shown. Unknown pages, existing drafts, and missing confirmation offer Copy answer;
   no automatic retry or concurrent headless resume occurs. Offline composer fixtures run in an
   in-process WebKit DOM in restricted runners; `PULSAR_WEBKIT_TESTS=1` uses WKWebView itself.
+- Three built-in layouts use ⌘1–⌘3: **Default** (Agents above Missions, chat, map above Health; Slack hidden), **Comms**, and **Map focus**. Mission control is retired; saved custom layouts remain available.
+- Needs you cards use plain, concise user-facing lines without raw evidence; counts share singular/plural labels. Refreshes are coalesced to one second, FSEvents normalizes `/private` aliases, mission reconciliation is incremental, and routing/inbox rows are cached.
+- Web panels support downloads through the native download lane. The local event log records stable action ids, uncaught exceptions and hang samples; inspect it with `pulsar-events` (see `docs/local-events.md`).
+- The single toolbar **Voice** toggle means **Agents speak** and follows daemon mute settings. Push-to-talk is an optional Settings → Voice hotkey, off by default, and inserts text into the composer for review.
 - **Home** is gated by `feature.home` (default false); its readers and watchers stay off while hidden.
-- **Command Centre** (⌘3): the session reader retains recent transcript metadata for discovery, but the Live map shows mid-turn sessions, a five-minute completed-turn grace, and sessions with live children/background tasks, with live process evidence. The Orchestrator seat remains while its process is alive. Other idle, waiting and finished sessions stay off the map; Pulsar is always centred and reads Idle without work. Instance labels retain task briefs; same-type sibling fans above six collapse to an expandable count. Codex CLI descendants attach through process ancestry. Failed/empty reads retain the last graph, with a stale hint after ten seconds; changes crossfade per instance for 400 ms; waiting-on-you remains in Needs you. The map has no historical mode or replay index. Paths are prepared by a bounded background routing cache, never in SwiftUI body. A routing hop alone never activates a session. Only delivered/queued SendMessage results create outbound hops; unresolved ids are dropped. All scheduled routine runs, retired, archived and tucked sessions are excluded.
+- **Map focus** (⌘3): the session reader retains recent transcript metadata for discovery, but the Live map shows mid-turn sessions, a five-minute completed-turn grace, and sessions with live children/background tasks, with live process evidence. The Orchestrator seat remains while its process is alive. Other idle, waiting and finished sessions stay off the map; Pulsar is always centred and reads Idle without work. Instance labels retain task briefs; same-type sibling fans above six collapse to an expandable count. Codex CLI descendants attach through process ancestry. Failed/empty reads retain the last graph, with a stale hint after ten seconds; changes crossfade per instance for 400 ms; only Orchestrator-pushed user actions appear in Needs you. The map has no historical mode or replay index. Paths are prepared by a bounded background routing cache, never in SwiftUI body. A routing hop alone never activates a session. Only delivered/queued SendMessage results create outbound hops; unresolved ids are dropped. All scheduled routine runs, retired, archived and tucked sessions are excluded.
 - The command layer is Orchestrator → transparent Orbit core, with one centred straight link and an Orchestrator keep-out circle. There is no You node or core text label; the core retains its accessibility label. Both core and toolbar use the original transparent 1024px `orbit-icon-white.png`, template-tinted to `textPrimary` in light mode and white as-is in dark, without a plate or clip.
 - Screenshot fixtures: `PULSAR_CC_TAB="Command Centre"`, `PULSAR_CC_FIXTURE=8x3`; legacy `PULSAR_MAP_FIXTURE` remains supported. Fixture data is public and never persisted.
 - The Orchestrator and Slack panels stay mounted across tab changes; refresh or ⌘R reloads the visible panel.
@@ -207,8 +211,8 @@ sessions is off by default; the cap remains enforced.
 Read `<id>.result.json` for `launching`, `started`, `queued`, `queued_cap`, `needs_login`, `rejected`, or
 `failed`. `queued_cap` retries automatically; `needs_login` retries after the
 connection is restored. Requests start immediately when Ask before starting new
-sessions is off, including requests awaiting approval from an older build. Needs
-you shows a dismissible “Started: <name>” FYI. Turning that Advanced setting on
+sessions is off, including requests awaiting approval from an older build. Agents
+shows a dismissible “Started: <name>” FYI. Turning that Advanced setting on
 uses the approval card; blocked guards queue with visible reasons and retry
 without a tap. Every request and outcome is recorded in `log.jsonl` with requester, title, brief hash,
 first 200 characters and timestamp. `launches.json` retains names and rolling-hour

@@ -21,14 +21,15 @@ final class ModuleSystemTests: XCTestCase {
         workspace.layoutSubtreeIfNeeded(); workspace.refresh()
         return (window, workspace)
     }
-    func testDefaultLeadsWithNeedsYouAndCastIsHeaderOnly() {
+    func testOwnerDefaultHasAgentsAboveMissionsAndHealthVisible() {
         let value = ModuleLayout.preset(.default)
-        XCTAssertEqual(value.columns, [[.missions, .cast], [.chat], [.map, .slack, .systemHealth]])
-        XCTAssertTrue(value.hidden.contains(.systemHealth))
-        XCTAssertEqual(value.collapsed, [.cast])
+        XCTAssertEqual(value.columns, [[.cast, .missions], [.chat], [.map, .systemHealth, .slack]])
+        XCTAssertEqual(value.hidden, [.slack])
+        XCTAssertTrue(value.collapsed.isEmpty)
         XCTAssertTrue(value.isValid)
         let frames = ModuleWorkspaceView.frames(layout: value, size: CGSize(width: 1280, height: 800))
-        XCTAssertEqual(frames.modules[.cast]?.height, 32)
+        XCTAssertGreaterThan(frames.modules[.cast]!.height, 32)
+        XCTAssertLessThan(frames.modules[.cast]!.minY, frames.modules[.missions]!.minY)
         XCTAssertLessThan(frames.modules[.missions]!.minX, frames.modules[.chat]!.minX)
         XCTAssertLessThan(frames.modules[.chat]!.minX, frames.modules[.map]!.minX)
     }
@@ -69,7 +70,7 @@ final class ModuleSystemTests: XCTestCase {
         XCTAssertEqual(restored.savedPresets["Review"], store.layout)
         restored.apply(.mapFocus); restored.applySaved("Review")
         XCTAssertEqual(restored.layout, store.layout)
-        restored.apply(.default)
+        restored.reset()
         XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, .preset(.default))
     }
     func testInvalidPersistenceFallsBackToDefault() throws {
@@ -86,10 +87,12 @@ final class ModuleSystemTests: XCTestCase {
     func testSwapMoveAndStackKeepEveryModuleExactlyOnce() {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
         store.drop(.chat, at: .swap(.missions))
-        XCTAssertEqual(store.layout.columns[0].first, .chat)
+        XCTAssertEqual(store.layout.columns[0][ModuleLayout.preset(.default).location(.missions)!.index], .chat)
         XCTAssertEqual(store.layout.columns[1], [.missions])
         store.drop(.chat, at: .insert(column: 2, before: .slack))
-        XCTAssertEqual(store.layout.columns[2], [.map, .chat, .slack, .systemHealth])
+        var right = ModuleLayout.preset(.default).columns[2]
+        right.insert(.chat, at: right.firstIndex(of: .slack)!)
+        XCTAssertEqual(store.layout.columns[2], right)
         store.drop(.map, at: .insert(column: 1, before: nil))
         XCTAssertEqual(store.layout.columns[1], [.missions, .map])
         let previous = store.layout
@@ -243,7 +246,7 @@ final class ModuleSystemTests: XCTestCase {
         XCTAssertTrue(items.first(where: { $0.label == "Layout" })?.view is NSPopUpButton)
         let menu = try XCTUnwrap((items.first(where: { $0.label == "Layout" })?.view as? NSPopUpButton)?.menu)
         (menu.delegate as? ModuleMenu)?.menuNeedsUpdate(menu)
-        XCTAssertEqual(menu.items.prefix(4).map(\.title), ["Layout", "Default", "Mission control", "Map focus"])
+        XCTAssertEqual(menu.items.prefix(4).map(\.title), ["Layout"] + ModulePreset.allCases.map(\.rawValue))
         XCTAssertFalse(window.isVisible)
     }
     func testFrameControlsUseMinimumTargetsAndFiveFaceSizes() {
@@ -267,6 +270,7 @@ final class ModuleSystemTests: XCTestCase {
     }
     func testPreviewMatchesCommittedDropAndClearsAfterInvalidPayload() throws {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
+        store.restore(.slack)
         let (window, workspace) = workspace(store); defer { window.contentView = nil }
         let rect = try XCTUnwrap(workspace.modules[.slack]?.frame)
         let point = CGPoint(x: rect.midX, y: rect.midY)

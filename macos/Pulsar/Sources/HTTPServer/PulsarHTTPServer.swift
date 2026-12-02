@@ -163,6 +163,7 @@ final class PulsarHTTPServer: @unchecked Sendable {
                         serverName: "pulsar-http"
                     ),
                     onServerRunning: { _ in
+                        LaunchHealth.healthy()
                         await MainActor.run { DaemonHealth.shared.failure = nil }
                     }
                 )

@@ -6,7 +6,7 @@ import Foundation
 
 /// Schema 2 is an ask inbox: mission is a label, never an identity or routing key.
 struct InboxAsk: Codable, Identifiable, Hashable, Sendable {
-    enum Kind: String, Codable, Sendable { case decision, reply, approve_outward, info }
+    enum Kind: String, Codable, Sendable { case decision, reply, approve_outward, permission, signin, tap, info }
     enum State: String, Codable, Sendable { case open, answered, stale, done, parked }
     struct Target: Codable, Hashable, Sendable {
         var session_local_id: String?
@@ -106,7 +106,11 @@ struct InboxAck: Codable, Equatable, Sendable {
 struct InboxSnapshot: Equatable, Sendable {
     var ownerName: String? = nil { didSet { cacheNeedsYou() } }
     func isUser(_ value: String) -> Bool {
-        AskOwner.isUser(value, fullName: ownerName ?? (UISnapshotMode.enabled ? "User" : NSFullUserName()))
+        if let ownerName {
+            let v = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return v == "user" || v == ownerName.split(whereSeparator: \.isWhitespace).first?.lowercased()
+        }
+        return AskOwner.isUser(value)
     }
     var asks: [InboxAsk] = [] { didSet { cacheNeedsYou() } }
     var history: [MissionAsk] = []
@@ -181,12 +185,13 @@ struct InboxSnapshot: Equatable, Sendable {
     }
     func status(for ask: InboxAsk, now: Date) -> String? { outcome(for: ask)?.label }
     func requiresReview(_ ask: InboxAsk) -> Bool {
-        isUser(ask.waiting_on) && ask.kind != .info
-            && (outcome(for: ask) == .refused || (ask.state == .open && outcome(for: ask) == nil))
+        ask.state == .open && isUser(ask.waiting_on) && ask.kind != .info
+            && (outcome(for: ask) == .refused || outcome(for: ask) == nil)
     }
     func group(for ask: InboxAsk, snoozed: Bool = false) -> InboxGroup? {
+        if ask.state == .done { return .done }
         switch outcome(for: ask) {
-        case .refused: return .needs
+        case .refused: return requiresReview(ask) ? .needs : .others
         case .sent, .delivered, .undelivered: return .others
         case .done: return .done
         case nil: break
@@ -198,19 +203,11 @@ struct InboxSnapshot: Equatable, Sendable {
         return nil
     }
     var needsYou: [InboxAsk] { cachedNeedsYou }
-    /// Hook/desktop waits also belong in Needs you, even without an Orchestrator ask.
-    func waitingSessions(_ live: LiveSessionsSnapshot) -> [LiveSession] {
-        live.rows.filter { $0.state == .waiting_on_user }
-    }
+    /// Sessions and feeds are evidence for the Orchestrator, never user actions.
+    func waitingSessions(_ live: LiveSessionsSnapshot) -> [LiveSession] { [] }
     func attentionCount(_ live: LiveSessionsSnapshot, permissions: [PermissionPrompt] = [], recoveryCount: Int = 0,
                         hasProposal: Bool = false, healthCount: Int = 0, snoozed: [String: Date] = [:], now: Date = Date()) -> Int {
-        let asks = needsYou.filter { (snoozed[$0.id] ?? .distantPast) <= now }.count
-        let waits = waitingSessions(live).filter { row in
-            !waiting(local: row.id, cli: row.cliSessionId) && !permissions.contains {
-                $0.session == row.id || $0.session == row.cliSessionId || ($0.cliSession != nil && $0.cliSession == row.cliSessionId)
-            }
-        }.count
-        return asks + waits + permissions.count + recoveryCount + (hasProposal ? 1 : 0) + healthCount
+        asks.filter { group(for: $0, snoozed: (snoozed[$0.id] ?? .distantPast) > now) == .needs }.count
     }
 
     func waiting(local: String?, cli: String?) -> Bool {
@@ -566,7 +563,13 @@ final class AnswerInbox: ObservableObject {
         if let error = next.error {
             if snapshot.error != error { snapshot.error = error }
         } else if connection.connected || !hasReadableCache {
-            if snapshot != next { snapshot = next }
+            if snapshot != next {
+                let before = Set(snapshot.asks.filter { $0.needsYou }.map(\.id))
+                let after = Set(next.asks.filter { $0.needsYou }.map(\.id))
+                for id in after.subtracting(before) { LocalEvents.shared.record("needs.add", surface: "missions", target: id) }
+                for id in before.subtracting(after) { LocalEvents.shared.record("needs.resolve", surface: "missions", target: id, props: ["state": next.asks.first { $0.id == id }?.state.rawValue ?? "removed"]) }
+                snapshot = next
+            }
             let updated = next.updatedAt ?? now
             if lastUpdated.map({ Int($0.timeIntervalSince1970 / 60) }) != Int(updated.timeIntervalSince1970 / 60) { lastUpdated = updated }
         }
@@ -620,7 +623,7 @@ final class AnswerInbox: ObservableObject {
     }
 }
 
-/// Who "waiting_on" means is the person using Pulsar: "user", "you" or "me", or their own first
+/// Who "waiting_on" means is the person using Pulsar: "user" or their own first
 /// name (the Mac account's, unless set in Settings as missions.ownerName). Anyone else is a colleague.
 enum AskOwner {
     static func firstName(defaults: UserDefaults = UISnapshotMode.defaults, fullName: String = UISnapshotMode.enabled ? "" : NSFullUserName()) -> String {
@@ -629,10 +632,10 @@ enum AskOwner {
     }
     static func isUser(_ value: String, defaults: UserDefaults = UISnapshotMode.defaults, fullName: String = UISnapshotMode.enabled ? "User" : NSFullUserName()) -> Bool {
         let v = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if ["user", "you", "me"].contains(v) { return true }
-        let configured = defaults.string(forKey: "missions.ownerName")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let first = fullName.split(separator: " ").first.map { $0.lowercased() }
-        return !v.isEmpty && (v == configured || v == first)
+        if v == "user" { return true }
+        let configured = defaults.string(forKey: "missions.ownerName")?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
+        let first = configured ?? fullName.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
+        return !v.isEmpty && v == first
     }
 }
 

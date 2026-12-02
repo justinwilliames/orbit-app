@@ -336,7 +336,7 @@ final class WorkloadRemovalTests: XCTestCase {
         let board = try String(contentsOf: sources.appendingPathComponent("WorkloadBoard.swift"), encoding: .utf8)
         XCTAssertFalse(board.contains("phase.notice"))
         XCTAssertTrue(board.contains(".onKeyPress(.escape) { confirmation.cancel()"))
-        XCTAssertTrue(board.contains("Button(\"Bring back\")"))
+        XCTAssertTrue(board.contains(#"EventButton(id: "WorkloadBoard.bring_back", surface: "missions", "Bring back")"#))
         let panel = try String(contentsOf: sources.appendingPathComponent("ChiefOfStaffPanel.swift"), encoding: .utf8)
         // Ask Orchestrator's clipboard fallback needs visible draft feedback.
         // Removal stays silent and keeps its existing history/fallback behavior.

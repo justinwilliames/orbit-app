@@ -12,7 +12,7 @@ struct SegmentedNav<Selection: Hashable>: View {
             ForEach(items.indices, id: \.self) { index in
                 let item = items[index]
                 let selected = selection == item.0
-                Button { selection = item.0 } label: {
+                EventButton(id: "Components.selection", surface: "Components") { selection = item.0 } label: {
                     HStack(spacing: DesignTokens.Space.xs) {
                         Text(item.1)
                         Chip(text: item.2 < 0 ? "Unavailable" : "\(item.2)").frame(minWidth: 36).opacity(item.2 != 0 ? 1 : 0)
@@ -181,7 +181,7 @@ struct EmptyState: View {
     var body: some View {
         HStack(spacing: DesignTokens.Space.sm) {
             Text(text).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary)
-            Button(actionLabel, action: action).buttonStyle(SecondaryButtonStyle())
+            EventButton(id: "Components.action", surface: "Components", actionLabel, action: action).buttonStyle(SecondaryButtonStyle())
         }
         .padding(DesignTokens.Space.twenty)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

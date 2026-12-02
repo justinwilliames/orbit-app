@@ -42,7 +42,10 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     /// Also used by the explicitly opted-in, read-only artifact snapshot harness.
     /// Keep the identifier in one place so captures use the app's existing sign-in.
     static func persistentWebsiteDataStore(account: ClaudeAccount = .default) -> WKWebsiteDataStore {
-        WKWebsiteDataStore(forIdentifier: websiteDataStoreIdentifier(account: account))
+        let identifier = websiteDataStoreIdentifier(account: account)
+        let store = WKWebsiteDataStore(forIdentifier: identifier)
+        WebAccountEvents.observe(store, surface: "chat", storeID: identifier.uuidString)
+        return store
     }
     static func websiteDataStoreIdentifier(account: ClaudeAccount) -> UUID {
         // Default retains the existing signed-in store. Named accounts never borrow its login.
@@ -414,6 +417,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         let wv = PanelWebView(frame: .zero, configuration: config)
         wv.onReload = { [weak self] in self?.reloadPreservingDraft() }
         wv.customUserAgent = Self.userAgent
+        WebAccountEvents.observe(store, surface: "chat", storeID: Self.websiteDataStoreIdentifier(account: .default).uuidString, webView: wv)
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = false
@@ -605,8 +609,16 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         return isAllowedDestination(opener)
     }
 
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        WebDownloads.shared.accept(download, panel: "chat")
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        WebDownloads.shared.accept(download, panel: "chat")
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        if WebDownloads.wantsDownload(action) { return decisionHandler(.download) }
         if action.targetFrame?.isMainFrame == true {
             navigationReasons[ObjectIdentifier(webView)] = String(describing: action.navigationType)
         }
@@ -644,6 +656,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     /// that page (one subdomain per artifact) can load. A new main-frame page resets the set.
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        if WebDownloads.wantsDownload(response) { return decisionHandler(.download) }
         let id = ObjectIdentifier(webView)
         if response.isForMainFrame { frameSources[id] = FrameSourcePolicy() }
         if let http = response.response as? HTTPURLResponse, let url = http.url,
@@ -808,7 +821,7 @@ private struct SignInLinkField: View {
             TextField("Paste a sign-in link from your email", text: $text)
                 .textFieldStyle(.roundedBorder).pulsarText(.label)
                 .onSubmit(submit)
-            Button("Open", action: submit).pulsarText(.label).disabled(text.isEmpty)
+            EventButton(id: "ChiefOfStaffPanel.open", surface: "chat", "Open", action: submit).pulsarText(.label).disabled(text.isEmpty)
         }
         .padding(.horizontal, DesignTokens.Space.sm).padding(.vertical, DesignTokens.Space.xs)
         .overlay(alignment: .bottomLeading) {
@@ -835,7 +848,7 @@ struct ChiefOfStaffPanel: View {
                 HStack {
                     Text(notice).font(.caption).accessibilityIdentifier("orchestrator-draft-notice")
                     Spacer()
-                    Button("Dismiss") { model.dismissPasteNotice() }.buttonStyle(GhostButtonStyle())
+                    EventButton(id: "ChiefOfStaffPanel.dismiss", surface: "chat", "Dismiss") { model.dismissPasteNotice() }.buttonStyle(GhostButtonStyle())
                 }.padding(10).background(DesignTokens.accentTint)
                     .accessibilityElement(children: .contain)
             }
@@ -861,7 +874,7 @@ struct ChiefOfStaffPanel: View {
                         .pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
                         .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
-                    Button("Got it") { sidebarHintDismissed = true }
+                    EventButton(id: "ChiefOfStaffPanel.got_it", surface: "chat", "Got it") { sidebarHintDismissed = true }
                         .pulsarText(.label).buttonStyle(GhostButtonStyle())
                 }
                 .padding(.vertical, 5).padding(.horizontal, DesignTokens.Space.sm)
@@ -874,7 +887,7 @@ struct ChiefOfStaffPanel: View {
                     // The pane has no toolbar; this is the only way back from a session opened here.
                     .overlay(alignment: .topLeading) {
                         if model.viewingSession {
-                            Button("Back to Orchestrator") { model.goHome() }
+                            EventButton(id: "ChiefOfStaffPanel.back_to_orchestrator", surface: "chat", "Back to Orchestrator") { model.goHome() }
                                 .buttonStyle(SecondaryButtonStyle())
                                 .padding(DesignTokens.Space.sm)
                         }

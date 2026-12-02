@@ -48,13 +48,17 @@ final class UserPhoto: ObservableObject {
     func reload() { image = storage.read().flatMap(NSImage.init(data:)) }
 
     func setPhoto(data: Data) throws {
+        let before = image != nil
         try storage.write(Self.jpeg(data: data))
         reload()
+        LocalEvents.shared.record("settings.change", surface: "settings", target: "user.photo", props: ["before": before, "after": image != nil])
     }
 
     func remove() throws {
+        let before = image != nil
         try storage.remove()
         reload()
+        LocalEvents.shared.record("settings.change", surface: "settings", target: "user.photo", props: ["before": before, "after": image != nil])
     }
 
     /// Decode orientation, centre-crop, and render onto an opaque square. ImageIO

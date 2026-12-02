@@ -106,9 +106,14 @@ struct ClaudeAccounts {
         try ownedDirectory(directory)
     }
     private func save(_ state: State) throws {
+        let before = try? load()
         try ownedDirectory(file.deletingLastPathComponent())
         try JSONEncoder().encode(state).write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let encoder = JSONEncoder()
+        let previous = before.flatMap { try? encoder.encode($0) }.flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull()
+        let next = (try? JSONSerialization.jsonObject(with: encoder.encode(state))) ?? NSNull()
+        LocalEvents.shared.record("settings.change", surface: "settings", target: "workspace.account", props: ["before": previous, "after": next])
     }
     func add(_ name: String) throws -> ClaudeAccount {
         guard let account = ClaudeAccount(name), account != .default else { throw CocoaError(.fileWriteInvalidFileName) }

@@ -6,15 +6,15 @@ struct SessionSourceChip: View {
     var showsTitle = true
 
     var body: some View {
-        Button { SessionLink.ask(title: source.label, status: source.section ?? "Source for this work", sessionID: source.id) } label: {
+        EventButton(id: "SessionSourceChip.sessionlink_ask", surface: "SessionSourceChip") { SessionLink.ask(title: source.label, status: source.section ?? "Source for this work", sessionID: source.id) } label: {
             HStack(spacing: DesignTokens.Space.xs) {
                 // The section is extra context; a resolved title without one is still a known source.
                 if let section = source.section {
-                    Text(section).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                    Text(UserFacingText.line(section)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                 }
                 AccountNameTag(name: source.account)
                 if showsTitle {
-                    Text(source.label).fontWeight(source.title == nil ? .regular : .semibold)
+                    Text(UserFacingText.line(source.label)).fontWeight(source.title == nil ? .regular : .semibold)
                         .lineLimit(1).truncationMode(.tail)
                 }
             }
@@ -26,8 +26,8 @@ struct SessionSourceChip: View {
         }
         .buttonStyle(GhostButtonStyle())
         .disabled(!SessionLink.canOpen(source.openRef))
-        .help("Ask Orchestrator about " + source.label)
-        .accessibilityLabel("Ask Orchestrator about " + source.label)
+        .help("Ask Orchestrator about " + UserFacingText.line(source.label))
+        .accessibilityLabel("Ask Orchestrator about " + UserFacingText.line(source.label))
     }
 }
 

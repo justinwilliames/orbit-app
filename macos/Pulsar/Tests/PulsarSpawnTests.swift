@@ -510,7 +510,7 @@ final class PulsarSpawnTests: XCTestCase {
         let installer = ClaudeIntegrationInstaller(claudeDir: claude, payloadDir: payload)
         try installer.install(); try installer.install()
         XCTAssertFalse(FileManager.default.fileExists(atPath: retired.path))
-        for (source, installed) in [("scripts/pulsar-spawn", "skills/pulsar/scripts/pulsar-spawn"),
+        for (source, installed) in [("scripts/pulsar-needs", "skills/pulsar/scripts/pulsar-needs"), ("scripts/pulsar-spawn", "skills/pulsar/scripts/pulsar-spawn"),
             ("pulsar-spawn/SKILL.md", "skills/pulsar-spawn/SKILL.md"),
             ("skills/pulsar-delegation/SKILL.md", "skills/pulsar-delegation/SKILL.md"),
             ("skills/pulsar-delegation/policy.json", "skills/pulsar-delegation/policy.json"), ("ORCHESTRATOR.md", "skills/pulsar/ORCHESTRATOR.md")] {
@@ -526,6 +526,7 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertEqual((groups[1]["hooks"] as? [[String: Any]])?.first?["command"] as? String, "/foreign/second.sh")
         XCTAssertEqual(groups[2]["matcher"] as? String, "Bash")
         XCTAssertTrue(installer.spawnInstallationReady())
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: installer.needsLink.path), installer.needsExecutable.path)
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: fixture.home.appendingPathComponent(".local/bin/pulsar-spawn").path), installer.spawnExecutable.path)
         for event in ["Notification", "PermissionRequest", "PostToolUse"] {
             let groups = try XCTUnwrap(hooks[event] as? [[String: Any]])
@@ -552,6 +553,7 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertFalse(installer.spawnInstallationReady())
         try installer.install()
         XCTAssertTrue(installer.spawnInstallationReady())
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: installer.needsLink.path), installer.needsExecutable.path)
         try FileManager.default.removeItem(at: installer.spawnLink)
         try Data("another tool".utf8).write(to: installer.spawnLink)
         XCTAssertThrowsError(try installer.install())
@@ -568,6 +570,7 @@ final class PulsarSpawnTests: XCTestCase {
             payloadDir: repo.appendingPathComponent("macos/Pulsar/Sources/Resources/claude-integration"))
         _ = try installer.apply(options: SetupOptions(groups: [], statusLine: .skip), dryRun: false)
         XCTAssertTrue(installer.spawnInstallationReady())
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: installer.needsLink.path), installer.needsExecutable.path)
         _ = try installer.apply(options: SetupOptions(groups: [], statusLine: .chain), dryRun: false)
         XCTAssertEqual(try json(settings)["statusLine"] as? NSDictionary, foreign as NSDictionary)
     }

@@ -134,9 +134,8 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   `/pulsar-workspace` skill. Your Orchestrator session runs it, files both seats in a 🛰️ section, asks which areas
   you want, and creates those sections with Claude's own tools.
 - **Orchestrator** (the default once set up): the embedded chat and front door for session context.
-- **Missions**: sessions in columns by state. **Waiting on you** collects questions, blocks,
-  proposals and open PRs, with a session count, kind icons, Chat and Accept.
-- **Command Centre** (⌘3): the Orchestrator sits above the transparent Orbit core, with active session cards around it. Cards require a readable title and status from a real session file, including nested and worktree sessions. A session is active while running or when its own transcript or `lastActivityAt` changed within ten minutes. Scheduled routine runs, retired, archived and tucked sessions stay out. Bright comets show confirmed delivered/queued messages; ambient packets are illustrative. Sending to an idle session alone does not make it active.
+- **Missions / Needs you**: only the Orchestrator pushes user actions with `pulsar-needs`. Waiting on other people and automatic session signals stay out.
+- **Map focus** (⌘3): the Orchestrator sits above the transparent Orbit core, with active session cards around it. Cards require a readable title and status from a real session file, including nested and worktree sessions. A session is active while running or when its own transcript or `lastActivityAt` changed within ten minutes. Scheduled routine runs, retired, archived and tucked sessions stay out. Bright comets show confirmed delivered/queued messages; ambient packets are illustrative. Sending to an idle session alone does not make it active.
 - **Home** is hidden unless the `feature.home` UserDefaults flag is enabled.
 
 - **Sessions.** Your Claude desktop app's Code sessions, grouped by its own sidebar
@@ -153,7 +152,7 @@ Slack and claude.ai appear as their normal web apps; for dark mode in Slack, tur
 
 Reload: the round arrow left of Settings reloads the pane you're using; Option-click reloads both panes. It spins while a pane loads.
 
-Keyboard: when Slack or the Orchestrator panel has focus, every shortcut goes to the page first, except ⌘R, which always reloads the panel. Pulsar's other shortcuts work only when the page leaves them alone: ⌘1 Orchestrator, ⌘2 Missions, ⌘3 Command Centre, ⌘\\ Slack panel, ⌘, Settings, ⌘⇧Z undo queued actions. Slack's published shortcut list has no shortcut that hides the left sidebar, so ⌘⇧D does not toggle it here. In the panel, drag the sidebar's edge to resize it, or right-click the sidebar to show icons only.
+Keyboard: when Slack or the Orchestrator panel has focus, every shortcut goes to the page first, except ⌘R, which always reloads the panel. Pulsar's other shortcuts work only when the page leaves them alone: ⌘1 Default, ⌘2 Comms, ⌘3 Map focus, ⌘\\ Slack panel, ⌘, Settings, ⌘⇧Z undo queued actions. Slack's published shortcut list has no shortcut that hides the left sidebar, so ⌘⇧D does not toggle it here. In the panel, drag the sidebar's edge to resize it, or right-click the sidebar to show icons only.
 
 For public screenshot data, set `PULSAR_CC_TAB="Command Centre"` and `PULSAR_CC_FIXTURE=8x3` (eight sessions with three children each). `PULSAR_MAP_FIXTURE` remains a supported alias. Fixtures are opt-in and never persisted.
 
@@ -261,3 +260,31 @@ existing local Stop endpoint controls speech only.
 
 The [steady-state CPU harness](docs/testing/steady-state-cpu.md) covers recovery,
 visible System Health and a connected session stream at 830 sessions on disk.
+
+## User actions and workspace layouts
+
+`pulsar-needs` is the only way to put an action in front of the user in
+Missions / Needs you. Setup installs it beside `pulsar-spawn` and links both
+commands into the local bin. Use:
+
+```sh
+pulsar-needs add --id <id> --title <title> --question <question> --option <choice> --session <session-id>
+pulsar-needs resolve --id <id> --note "Handled"
+pulsar-needs list
+```
+
+Optional kinds: decision, approve_outward, permission, signin, tap. Outward
+approval needs --preview-url and --preview-sha256. Add validates schema 2,
+increments the integer version and atomically writes asks with waiting_on user.
+Only user or the configured owner's first name is shown. Never push waiting on
+another person, a finished/idle session, recovery or health evidence. Read
+permission-feed.jsonl, health-alerts.jsonl and pulsar-events.jsonl to decide
+whether a real user action is needed. Keep raw evidence in those feeds, never
+in UI copy (including details). Use one plain-English line under 140 characters.
+
+The three owner layouts are ⌘1 Default (Agents then Missions left; Orchestrator
+widest centre; Live map then System Health right; Slack hidden), ⌘2 Comms
+(Agents, Orchestrator, Slack only), and ⌘3 Map focus. Nothing in Default or Comms
+is collapsed. Reset layout restores Default. Custom saved layouts are retained;
+each built-in preset remembers its own column widths. Usage will go below
+System Health, collapsed, when shipped.

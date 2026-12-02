@@ -24,8 +24,8 @@ struct DaemonRecoveryBanner: View {
             HStack {
                 Label(failure, systemImage: "exclamationmark.triangle.fill").font(.caption)
                 Spacer()
-                Button("Retry") { health.recover() }
-                Button("Copy diagnostics") {
+                EventButton(id: "DaemonHealth.retry", surface: "DaemonHealth", "Retry") { health.recover() }
+                EventButton(id: "DaemonHealth.copy_diagnostics", surface: "DaemonHealth", "Copy diagnostics") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(failure, forType: .string)
                 }

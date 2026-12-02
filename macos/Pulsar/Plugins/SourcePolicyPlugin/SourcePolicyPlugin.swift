@@ -14,7 +14,11 @@ struct SourcePolicyPlugin: BuildToolPlugin {
         }
         for violation in violations { Diagnostics.error(violation) }
         if !violations.isEmpty { throw PolicyFailure() }
-        return []
+        return [.prebuildCommand(
+            displayName: "Stamp diagnostic build commit",
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", #"commit=$(/usr/bin/git -C "$1" rev-parse --verify HEAD 2>/dev/null) || commit=unknown; printf 'enum PulsarBuild { static let commit = "%s" }\n' "$commit" > "$2/BuildCommit.next"; if ! /usr/bin/cmp -s "$2/BuildCommit.next" "$2/BuildCommit.swift"; then /bin/mv "$2/BuildCommit.next" "$2/BuildCommit.swift"; else /bin/rm "$2/BuildCommit.next"; fi"#, "build-commit", context.package.directoryURL.path, context.pluginWorkDirectoryURL.path],
+            outputFilesDirectory: context.pluginWorkDirectoryURL)]
     }
     struct PolicyFailure: Error {}
 }

@@ -14,6 +14,7 @@ struct AgentBar: View {
     var embedded = false
     @Environment(\.webPanelVisible) private var moduleVisible
     @ObservedObject private var inbox = AnswerInbox.shared
+    @AppStorage(StallRecovery.setting) private var recoveryEnabled = false
     @ObservedObject private var recovery = StallRecoveryService.shared
     @ObservedObject private var talk = VoiceChatService.shared.talk
     @ObservedObject var meeting = MeetingAutoMute.shared
@@ -50,7 +51,7 @@ struct AgentBar: View {
                 HStack {
                     if embedded || expanded { Text("Agents").font(.headline); LiveCapsule(count: sessions.snapshot.sessionCount, agents: sessions.snapshot.agentCount); Spacer() }
                     if !embedded {
-                    Button { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
+                    EventButton(id: "AgentBar.expanded_toggle", surface: "cast") { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
                         .buttonStyle(GhostButtonStyle())
                         .help("Toggle agent bar (⌘⇧A)")
                         .accessibilityLabel(expanded ? "Collapse agent bar" : "Expand agent bar")
@@ -62,6 +63,7 @@ struct AgentBar: View {
                         .frame(idealHeight: CastStageGeometry.height + 36, maxHeight: CastStageGeometry.height + 36)
                         .accessibilityLabel("Cast role picker")
                     Divider()
+                    LaunchFYINotices()
                     transcript
                     Divider()
                     if connection.connected { liveRows }
@@ -132,7 +134,7 @@ struct AgentBar: View {
                                     MinuteTimelineText(active: windowVisible && moduleVisible) { SpokenHistory.timeLabel(line.timestamp, now: $0) }
                                         .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                 }
-                                if let status = line.status { Text(status).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
+                                if let status = line.status { Text(UserFacingText.line(status)).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
                                 Text(viewModel.playback.speechAnimationActive && line.id == viewModel.playback.currentId
                                      ? viewModel.playback.revealedText : line.text)
                                     .font(.system(size: 13)).textSelection(.enabled)
@@ -144,7 +146,7 @@ struct AgentBar: View {
             }
             .overlay(alignment: .bottom) {
                 if newLines && !followingTranscript {
-                    Button("New lines above") { followingTranscript = true; newLines = false; proxy.scrollTo("newest", anchor: .top) }
+                    EventButton(id: "AgentBar.new_lines_above", surface: "cast", "New lines above") { followingTranscript = true; newLines = false; proxy.scrollTo("newest", anchor: .top) }
                         .buttonStyle(SecondaryButtonStyle()).padding(8)
                 }
             }
@@ -183,7 +185,7 @@ struct AgentBar: View {
                             reduceMotion: reduceMotion, recovery: recovery.labels[row.cliSessionId ?? row.id])) {
                         HStack(alignment: .center, spacing: 4) {
                             if hasChildren {
-                                Button {
+                                EventButton(id: "AgentBar.press", surface: "cast") {
                                     if !collapsedSessions.insert(row.id).inserted { collapsedSessions.remove(row.id) }
                                 } label: {
                                     Image(systemName: collapsedSessions.contains(row.id) ? "chevron.right" : "chevron.down")
@@ -191,12 +193,12 @@ struct AgentBar: View {
                                 }.buttonStyle(GhostButtonStyle())
                                     .accessibilityLabel((collapsedSessions.contains(row.id) ? "Expand " : "Collapse ") + row.displayTitle)
                             }
-                            Button { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
+                            EventButton(id: "AgentBar.sessionlink_ask", surface: "cast") { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                                 HStack(alignment: .top, spacing: 8) {
                                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
-                                            Text(row.displayTitle).font(.caption.bold()).lineLimit(1)
+                                            Text(UserFacingText.line(row.displayTitle)).font(.caption.bold()).lineLimit(1)
                                             AccountNameTag(name: row.account)
                                             if row.isHeadless { HeadlessSessionTag() }
                                             Spacer(minLength: 0)
@@ -207,11 +209,11 @@ struct AgentBar: View {
                                             }
                                         }
                                         if state != .waiting && state != .stale {
-                                            Text(row.isRetired ? "retired seat · " + row.status : row.status).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                                            Text(UserFacingText.line(row.isRetired ? "retired seat · " + row.status : row.status)).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                                         }
-                                        Text(row.routeLine).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(row.routeLine)
-                                        if let label = recovery.labels[row.cliSessionId ?? row.id] {
-                                            Text(label).font(.caption2).foregroundStyle(DesignTokens.warning)
+                                        Text(UserFacingText.line(row.routeLine)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(row.routeLine))
+                                        if recoveryEnabled, let label = recovery.labels[row.cliSessionId ?? row.id] {
+                                            Text(UserFacingText.recovery(label)).font(.caption2).foregroundStyle(DesignTokens.warning)
                                         }
                                         MinuteTimelineText(active: windowVisible && moduleVisible) { now in
                                             state == .stale ? sessions.presentation(for: row, now: now).timeLabel(now: now) : row.updatedLabel(now: now)
@@ -224,7 +226,7 @@ struct AgentBar: View {
                                     if stoppingID == row.id {
                                         Text("Stop this session?").font(.caption2)
                                         HStack {
-                                            Button(stopBusy ? "Stopping…" : "Stop") {
+                                            EventButton(id: "AgentBar.press_2", surface: "cast", stopBusy ? "Stopping…" : "Stop") {
                                                 stopBusy = true
                                                 Task {
                                                     defer { stopBusy = false }
@@ -233,10 +235,10 @@ struct AgentBar: View {
                                                 }
                                             }
                                             .disabled(stopBusy)
-                                            Button("Cancel") { stoppingID = nil }.disabled(stopBusy)
+                                            EventButton(id: "AgentBar.cancel", surface: "cast", "Cancel") { stoppingID = nil }.disabled(stopBusy)
                                         }.font(.caption2)
                                     } else {
-                                        Button("Stop") { stoppingID = row.id; stopError = nil }.font(.caption2)
+                                        EventButton(id: "AgentBar.stop", surface: "cast", "Stop") { stoppingID = row.id; stopError = nil }.font(.caption2)
                                     }
                                 }
                             }
@@ -250,6 +252,7 @@ struct AgentBar: View {
                                 }.stroke(DesignTokens.border, lineWidth: 1).allowsHitTesting(false)
                             }
                         }
+                        .eventTarget(row.id)
                         .padding(.leading, CGFloat(depth) * 20)
                         .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                             removal: WorkloadPoof.transition(color: droneColor(for: row.droneCategory), reduceMotion: reduceMotion || !windowVisible)))
@@ -268,10 +271,10 @@ struct AgentBar: View {
         VStack(spacing: 10) {
             FaceView(category: "pulsar", size: 32)
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
-                Button { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
+                EventButton(id: "AgentBar.sessionlink_ask_2", surface: "cast") { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
                         .modifier(AgentBarPulse(active: windowVisible && moduleVisible && activity(row, now: Date()) == .waiting, reduceMotion: reduceMotion))
-                }.buttonStyle(GhostButtonStyle()).help(row.displayTitle + ": " + row.status)
+                }.eventTarget(row.id).buttonStyle(GhostButtonStyle()).help(UserFacingText.line(row.displayTitle + ": " + row.status))
                     .accessibilityLabel(SessionTitle.plain(row.displayTitle) + ". " + activity(row, now: Date()).rawValue)
             }
             Spacer(minLength: 0)

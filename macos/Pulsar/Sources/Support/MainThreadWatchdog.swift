@@ -14,14 +14,20 @@ final class MainThreadWatchdog: @unchecked Sendable {
     static let shared = MainThreadWatchdog()
     private let lock = NSLock()
     private let captureLock = NSLock()
-    private var acknowledged = DispatchTime.now().uptimeNanoseconds
+    private let clock: () -> UInt64
+    private var acknowledged: UInt64
     private var pending = false
     private var reported = false
     private var timer: DispatchSourceTimer?
     private let destination: URL
     private let commit: String
+    private let onHang: ((Double, [String]) -> Void)?
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-         commit: String = Bundle.main.object(forInfoDictionaryKey: "PulsarGitCommit") as? String ?? "unknown") {
+         commit: String = LocalEvents.build,
+         clock: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
+         onHang: ((Double, [String]) -> Void)? = nil) {
+        self.onHang = onHang
+        self.clock = clock; acknowledged = clock()
         destination = home.appendingPathComponent(".claude/pulsar/crashes")
         self.commit = commit
     }
@@ -31,15 +37,15 @@ final class MainThreadWatchdog: @unchecked Sendable {
         guard timer == nil else { return }
         pulsar_watch_main_thread()
         let source = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "Pulsar.main-watchdog", qos: .utility))
-        source.schedule(deadline: .now() + 1, repeating: 1)
+        source.schedule(deadline: .now() + 0.25, repeating: 0.25)
         source.setEventHandler { [weak self] in self?.tick() }
         timer = source; source.resume()
     }
     func stop() { timer?.cancel(); timer = nil }
-    private func tick() {
+    func tick() {
         lock.lock()
-        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - acknowledged) / 1_000_000_000
-        let capture = elapsed >= 5 && !reported
+        let elapsed = Double(clock() - acknowledged) / 1_000_000_000
+        let capture = elapsed > 2 && !reported
         if capture { reported = true }
         let ping = !pending
         if ping { pending = true }
@@ -48,14 +54,15 @@ final class MainThreadWatchdog: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.lock.lock()
-                self.acknowledged = DispatchTime.now().uptimeNanoseconds
+                self.acknowledged = self.clock()
                 self.pending = false; self.reported = false
                 self.lock.unlock()
             }
         }
         if capture {
             let stack = cheapSelfSample() ?? ["Main-thread backtrace unavailable (signal blocked or already owned)"]
-            do { _ = try write(stallSeconds: elapsed, stack: stack) }
+            onHang?(elapsed, stack)
+            do { _ = try write(stallSeconds: elapsed, stack: Array(stack.prefix(12))) }
             catch { NSLog("[Pulsar] hang capture failed: %@", error.localizedDescription) }
         }
     }
@@ -74,6 +81,7 @@ final class MainThreadWatchdog: @unchecked Sendable {
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(CapturedHang(time: now, stallSeconds: stallSeconds, mainThreadStack: stack, buildCommit: commit)).write(to: file, options: .atomic)
+        LocalEvents.shared.record("health.hang", surface: "app", props: ["seconds": stallSeconds, "stack": Array(stack.prefix(12))])
         return file
     }
     deinit { timer?.cancel() }

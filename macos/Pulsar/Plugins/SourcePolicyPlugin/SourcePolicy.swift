@@ -8,6 +8,9 @@ enum SourcePolicy {
         let regex = try! NSRegularExpression(pattern: ignored)
         let code = regex.stringByReplacingMatches(in: source, range: NSRange(source.startIndex..., in: source), withTemplate: " ")
         var failures: [String] = []
+        if filename != "EventButton.swift", code.range(of: #"\bButton\s*[(\{]"#, options: .regularExpression) != nil {
+            failures.append("\(filename): use EventButton with an immutable action id")
+        }
         if filename != "SafeSleep.swift", code.range(of: #"\bTask\s*(?:<[^>]*>)?\s*\.\s*sleep\s*\("#, options: .regularExpression) != nil {
             failures.append("\(filename): use SafeSleep; direct Task sleeping is forbidden")
         }

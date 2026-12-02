@@ -9,7 +9,7 @@ import WebKit
 /// user signs in to any workspace themselves; the session lives in WebKit's
 /// dedicated persistent store, so it is remembered across launches.
 @MainActor
-final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKHTTPCookieStoreObserver {
+final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
     // WebKit's master-key hooks (both selector forms exist in current WebKit): answering
     // them keeps WebKit from reading or creating its keychain item. See WebCryptoMasterKey.
     @objc(_webCryptoMasterKeyForWebView:)
@@ -31,7 +31,6 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     static let shared = SlackWebModel()
     private var navigationReasons: [ObjectIdentifier: String] = [:]
-    private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var signInSheets: [ObjectIdentifier: NSWindow] = [:]
 
     private var defaultsObservation: NSObjectProtocol?
@@ -117,6 +116,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         wv.customUserAgent = Self.userAgent
         wv.pageZoom = Self.pageZoom
         loadedWebView = wv
+        WebAccountEvents.observe(config.websiteDataStore, surface: "slack", storeID: Self.storeID.uuidString, webView: wv)
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = false
@@ -216,6 +216,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     // Keep unrelated pages in the default browser until Pulsar's Browser feature exists.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        if WebDownloads.wantsDownload(action) { return decisionHandler(.download) }
         if action.targetFrame?.isMainFrame == true {
             navigationReasons[ObjectIdentifier(webView)] = String(describing: action.navigationType)
         }
@@ -240,11 +241,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
         logSignInHop(webView, navigationResponse)
-        let disposition = (navigationResponse.response as? HTTPURLResponse)?
-            .value(forHTTPHeaderField: "Content-Disposition") ?? ""
-        let attachment = disposition.split(separator: ";").first?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
-        decisionHandler(!navigationResponse.canShowMIMEType || attachment ? .download : .allow)
+        decisionHandler(WebDownloads.wantsDownload(navigationResponse) ? .download : .allow)
     }
 
     /// Sign-in diagnostics for main-frame decisions off app.slack.com: allow, or external (handed
@@ -269,41 +266,12 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         NSLog("[Pulsar] Slack sign-in hop (%@) %d %@%@", frame, http.statusCode, host, path)
     }
 
+
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = self
+        WebDownloads.shared.accept(download, panel: "slack")
     }
-
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        download.delegate = self
-    }
-
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
-                  suggestedFilename: String, completionHandler: @escaping @MainActor (URL?) -> Void) {
-        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        catch { completionHandler(nil); return }
-        let filename = (suggestedFilename as NSString).lastPathComponent
-        let original = folder.appendingPathComponent(filename.isEmpty ? "Download" : filename)
-        var destination = original
-        var suffix = 2
-        while FileManager.default.fileExists(atPath: destination.path) || downloadDestinations.values.contains(destination) {
-            let ext = original.pathExtension
-            let stem = original.deletingPathExtension().lastPathComponent
-            destination = folder.appendingPathComponent("\(stem) (\(suffix))" + (ext.isEmpty ? "" : ".\(ext)"))
-            suffix += 1
-        }
-        downloadDestinations[ObjectIdentifier(download)] = destination
-        completionHandler(destination)
-    }
-
-    func downloadDidFinish(_ download: WKDownload) {
-        if let url = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
-    }
-
-    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        WebDownloads.shared.accept(download, panel: "slack")
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
@@ -630,7 +598,7 @@ struct WebSignInSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Spacer()
-                Button("Close", action: close)
+                EventButton(id: "SlackPanel.close", surface: "SlackPanel", "Close", action: close)
             }.padding(DesignTokens.Space.sm)
             SlackWebView(webView: webView)
         }

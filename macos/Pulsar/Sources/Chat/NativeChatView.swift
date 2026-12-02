@@ -22,15 +22,15 @@ struct NativeChatView: View {
                     if let url = model.phoneURL {
                         Link("On your phone", destination: url).font(.system(size: 11))
                     } else {
-                        Text(model.remoteControlStatus).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                        Text(UserFacingText.line(model.remoteControlStatus)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     }
                     Spacer()
-                    Button("Actions ⌘K") { actions.toggle() }.keyboardShortcut("k", modifiers: .command)
+                    EventButton(id: "NativeChatView.actions_k", surface: "chat", "Actions ⌘K") { actions.toggle() }.keyboardShortcut("k", modifiers: .command)
                 }.padding(12)
                 if actions {
                     HStack {
-                        Button("New conversation") { model.newConversation(); actions = false }
-                        Button("Interrupt") { model.interrupt(); actions = false }.disabled(!model.busy)
+                        EventButton(id: "NativeChatView.new_conversation", surface: "chat", "New conversation") { model.newConversation(); actions = false }
+                        EventButton(id: "NativeChatView.interrupt", surface: "chat", "Interrupt") { model.interrupt(); actions = false }.disabled(!model.busy)
                         Spacer()
                     }.padding(.horizontal, 12).padding(.bottom, 8)
                 }
@@ -61,23 +61,20 @@ struct NativeChatView: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
                         .accessibilityLabel("Message Orchestrator")
                     VStack(spacing: 8) {
-                        Button(model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
+                        EventButton(id: "NativeChatView.model_senddraft", surface: "chat", model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
                             .buttonStyle(PrimaryButtonStyle())
                             .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Interrupt", action: model.interrupt).disabled(!model.busy)
+                        EventButton(id: "NativeChatView.interrupt_2", surface: "chat", "Interrupt", action: model.interrupt).disabled(!model.busy)
                     }
                     }
                     HStack {
-                        Text(model.status + (model.queued.isEmpty ? "" : " · \(model.queued.count) queued"))
+                        Text(UserFacingText.line(model.status) + (model.queued.isEmpty ? "" : " · \(model.queued.count) queued"))
                             .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                         if model.waitingForUsageReset {
-                            Button("Use overflow", action: model.useOverflow).disabled(model.busy)
+                            EventButton(id: "NativeChatView.use_overflow", surface: "chat", "Use overflow", action: model.useOverflow).disabled(model.busy)
                         }
                     }
-                    DisclosureGroup("Diagnostics") {
-                        Text(model.transportDiagnostic).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
-                    }.font(.caption)
                 }.padding(12)
             }
         }
@@ -114,14 +111,14 @@ struct NativeChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .tool:
             VStack(alignment: .leading, spacing: 6) {
-                Button { toggle(entry.id) } label: {
+                EventButton(id: "NativeChatView.toggle", surface: "chat") { toggle(entry.id) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: expanded.contains(entry.id) ? "chevron.down" : "chevron.right")
-                        Text(entry.text).lineLimit(1)
+                        Text(UserFacingText.line(entry.text, fallback: "Working on your request")).lineLimit(1)
                         Spacer()
                     }.font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary)
                 }.buttonStyle(GhostButtonStyle())
-                if expanded.contains(entry.id) { Text(entry.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled) }
+                if expanded.contains(entry.id) { Text(UserFacingText.line(entry.detail)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled) }
             }
         case .artifact:
             ChatArtifactCard(entry: entry, previews: previews) {
@@ -132,11 +129,11 @@ struct NativeChatView: View {
                 Image(systemName: "flag")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.text).fontWeight(.medium)
-                    Text(entry.detail).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                    Text(UserFacingText.line(entry.detail)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 }
                 Spacer()
             }.padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
-        case .notice: Text(entry.text).foregroundStyle(DesignTokens.textSecondary)
+        case .notice: Text(UserFacingText.line(entry.text)).foregroundStyle(DesignTokens.textSecondary)
         }
     }
     private func openLink(_ url: URL, title: String) {
@@ -386,7 +383,7 @@ struct ChatLinkSheet: View {
                 Text(link.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 Spacer()
                 Text(link.url.host ?? "").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
-                Button("Close", action: close).keyboardShortcut(.cancelAction)
+                EventButton(id: "NativeChatView.close", surface: "chat", "Close", action: close).keyboardShortcut(.cancelAction)
             }.padding(14)
             Divider()
             ChatArtifactPane(url: link.url, makeWebView: makeWebView, didLoadTitle: didLoadTitle)
@@ -463,8 +460,21 @@ struct ChatArtifactPane: NSViewRepresentable {
             didLoadTitle(view.title)
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { publishTitle(webView) }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            WebDownloads.shared.accept(download, panel: "chat")
+        }
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            WebDownloads.shared.accept(download, panel: "chat")
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            decisionHandler(WebDownloads.wantsDownload(response) ? .download : .allow)
+        }
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if WebDownloads.wantsDownload(action) { return decisionHandler(.download) }
             decisionHandler(["https", "http", "about"].contains(action.request.url?.scheme?.lowercased() ?? "") ? .allow : .cancel)
         }
         func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,

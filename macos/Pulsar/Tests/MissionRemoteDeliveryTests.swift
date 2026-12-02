@@ -291,7 +291,8 @@ final class MissionRemoteDeliveryTests: XCTestCase {
                 try await SafeSleep.sleep(.milliseconds(150)); host.layoutSubtreeIfNeeded()
                 XCTAssertFalse(window.isOnAnyScreen)
                 let text = UISnapshotHarness.visibleText(in: window)
-                XCTAssertTrue(text.contains("sent to sample design session"), text)
+                XCTAssertTrue(text.contains("nothing needs you"), text)
+                XCTAssertEqual(inbox.snapshot.attentionCount(sessions.snapshot), 0)
                 if let output = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
                     let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                     host.cacheDisplay(in: host.bounds, to: bitmap)

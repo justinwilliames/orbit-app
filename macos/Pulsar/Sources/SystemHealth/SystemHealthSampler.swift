@@ -14,7 +14,7 @@ struct HealthProcess: Identifiable, Equatable, Sendable {
     var session: String?
     var runaway: Bool
     var id: String { "\(reading.pid):\(reading.identity)" }
-    var confirmation: String { "Stop \(reading.name) (PID \(reading.pid))?" }
+    var confirmation: String { UserFacingText.line("Stop \(reading.name)?", fallback: "Stop this process?") }
 }
 struct HealthSnapshot: Sendable {
     var time: TimeInterval = 0
@@ -107,6 +107,7 @@ actor SystemHealthSampler {
     private var usage: [String] = []
     private var lastSelfSample = -Double.infinity
     private var selfSample: [String] = []
+    private var reportedAlerts: [String] = []
     private let read: @Sendable () -> HealthRawReading
     private let lookup: @Sendable (Int32) -> ProcessReading?
     private let signal: @Sendable (Int32) -> Bool
@@ -145,6 +146,15 @@ actor SystemHealthSampler {
             // on that thread. Full profiling would be too costly for this module.
             selfSample = Array((MainThreadWatchdog.shared.cheapSelfSample() ?? []).prefix(12))
             lastSelfSample = raw.time
+        }
+        if result.alerts != reportedAlerts {
+            if !result.alerts.isEmpty {
+                let evidence: [String: Any] = ["event": "system_health", "alerts": result.alerts, "sample": selfSample]
+                let home = UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser
+                OrchestratorFeed.append(evidence, to: "health-alerts.jsonl", home: home)
+                OrchestratorFeed.append(evidence, home: home)
+            }
+            reportedAlerts = result.alerts
         }
         result.selfSample = selfSample
         return result

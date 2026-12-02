@@ -91,16 +91,10 @@ struct SystemHealthView: View {
                         .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                 }
                 ForEach(snapshot.alerts, id: \.self) { alert in
-                    Label("Needs you · " + alert, systemImage: "exclamationmark.triangle.fill")
+                    Label(UserFacingText.health(alert), systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.bold()).foregroundStyle(DesignTokens.warning)
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                         .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))
-                }
-                if !snapshot.selfSample.isEmpty {
-                    DisclosureGroup("Main-thread self-sample · budget exceeded") {
-                        Text(snapshot.selfSample.joined(separator: "\n")).font(.system(.caption2, design: .monospaced))
-                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    }.font(.caption)
                 }
                 section("The Mac", subtitle: "System load and available headroom") {
                     tiles([
@@ -119,10 +113,10 @@ struct SystemHealthView: View {
                 section("Agent processes", subtitle: "Runaway: CPU >90% for 5 min or footprint >2 GB") {
                     if snapshot.processes.isEmpty { Text("No matching processes").font(.callout).foregroundStyle(DesignTokens.textSecondary) }
                     ForEach(snapshot.processes.filter { !$0.runaway }) { process in processRow(process) }
-                    if let error = model.stopError { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
+                    if let error = model.stopError { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.danger) }
                 }
                 section("Usage headroom", subtitle: "Cached CLI reports · checked at most every 5 min") {
-                    ForEach(snapshot.usage.isEmpty ? ["Claude · unknown", "Codex · unknown"] : snapshot.usage, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
+                    ForEach(snapshot.usage.isEmpty ? ["Claude · unknown", "Codex · unknown"] : snapshot.usage, id: \.self) { Text(UserFacingText.line($0)).font(.caption) }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -139,8 +133,8 @@ struct SystemHealthView: View {
         .onAppear { if !fixture { configure() } }
         .onDisappear { if !fixture { model.configure(windowOpen: false, moduleVisible: false) } }
         .alert(pendingStop?.confirmation ?? "Stop process?", isPresented: Binding(get: { pendingStop != nil }, set: { if !$0 { pendingStop = nil } })) {
-            Button("Cancel", role: .cancel) { pendingStop = nil }
-            Button("Stop process", role: .destructive) { if let process = pendingStop { model.stop(process) }; pendingStop = nil }
+            EventButton(id: "SystemHealthView.cancel", surface: "systemHealth", "Cancel", role: .cancel) { pendingStop = nil }
+            EventButton(id: "SystemHealthView.stop_process", surface: "systemHealth", "Stop process", role: .destructive) { if let process = pendingStop { model.stop(process) }; pendingStop = nil }
         } message: { Text("Sends a termination request to this process. Unsaved work may be lost.") }
     }
     private func scrollToReview(_ proxy: ScrollViewProxy) {
@@ -175,7 +169,7 @@ struct SystemHealthView: View {
     private func processRow(_ process: HealthProcess) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(process.reading.name).font(.callout.bold())
+                Text(UserFacingText.line(process.reading.name, fallback: "Agent process")).font(.callout.bold())
                 Text("PID \(process.reading.pid)").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Spacer(minLength: 0)
             }
@@ -184,7 +178,7 @@ struct SystemHealthView: View {
                 .font(.caption).foregroundStyle(process.runaway ? DesignTokens.warning : DesignTokens.textSecondary)
             HStack {
                 if let session = process.session {
-                    Button("Ask Orchestrator") {
+                    EventButton(id: "SystemHealthView.ask_orchestrator", surface: "systemHealth", "Ask Orchestrator") {
                         SessionLink.ask(title: LiveSessionStore.shared.snapshot.sessions.first { $0.id == session || $0.cliSessionId == session }?.displayTitle ?? process.reading.name,
                             status: process.runaway ? "Process needs review" : "Process within limits")
                     }
@@ -192,7 +186,7 @@ struct SystemHealthView: View {
                 else { Text("Session unknown").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
                 Spacer(minLength: 0)
                 if fixture { Text("Stopping unavailable in this preview").font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
-                Button("Stop process", role: .destructive) { pendingStop = process }.disabled(fixture)
+                EventButton(id: "SystemHealthView.stop_process_2", surface: "systemHealth", "Stop process", role: .destructive) { pendingStop = process }.disabled(fixture)
             }
         }.padding(10).background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
     }

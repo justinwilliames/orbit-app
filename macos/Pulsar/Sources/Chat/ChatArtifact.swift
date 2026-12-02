@@ -159,7 +159,20 @@ final class ChatArtifactPreviews: NSObject, ObservableObject, WKNavigationDelega
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if webView === web { finish(image: nil, title: nil) } }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if webView === web { finish(image: nil, title: nil) } }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        WebDownloads.shared.accept(download, panel: "chat-artifact")
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        WebDownloads.shared.accept(download, panel: "chat-artifact")
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        decisionHandler(WebDownloads.wantsDownload(response) ? .download : .allow)
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if WebDownloads.wantsDownload(action) { return decisionHandler(.download) }
         if UISnapshotMode.enabled {
             decisionHandler(action.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
         } else {
@@ -189,7 +202,7 @@ struct ChatArtifactCard: View {
     private var preview: ChatArtifactPreviews.Preview? { entry.url.flatMap { previews.previews[$0] } }
     private var title: String { entry.artifactTitleProvided || entry.text != "Artifact" ? entry.text : preview?.title ?? entry.text }
     var body: some View {
-        Button(action: open) {
+        EventButton(id: "ChatArtifact.open", surface: "chat", action: open) {
             HStack(spacing: 14) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8).fill(DesignTokens.fill)
@@ -197,7 +210,7 @@ struct ChatArtifactCard: View {
                     else { Image(systemName: "doc.richtext").font(.system(size: 28)).foregroundStyle(DesignTokens.textSecondary) }
                 }.frame(width: 140, height: 84).clipped().allowsHitTesting(false)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(2)
+                    Text(UserFacingText.line(title, fallback: "Preview")).font(.system(size: 14, weight: .semibold)).lineLimit(2)
                     Label("Claude artifact", systemImage: "doc.richtext").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     Text("Click to expand").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                 }
@@ -209,7 +222,7 @@ struct ChatArtifactCard: View {
                 .contentShape(Rectangle())
         }.buttonStyle(GhostButtonStyle())
         .accessibilityIdentifier("chat-artifact-card")
-        .accessibilityLabel("Expand " + title)
+        .accessibilityLabel("Expand " + UserFacingText.line(title, fallback: "preview"))
         .onAppear { if let url = entry.url { previews.request(url, token: token) } }
         .onDisappear { if let url = entry.url { previews.cancel(url, token: token) } }
     }

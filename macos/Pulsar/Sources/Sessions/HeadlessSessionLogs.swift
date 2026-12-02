@@ -37,15 +37,15 @@ struct HeadlessSessionLogPane: View {
                 AccountNameTag(name: row.account)
                 Spacer()
                 if SessionLink.developerActions(), row.modelRoute?.provider == nil || row.modelRoute?.provider == .claude {
-                Button("Copy resume command") {
+                EventButton(id: "HeadlessSessionLogs.copy_resume_command", surface: "HeadlessSessionLogs", "Copy resume command") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString("claude --resume \(row.cliSessionId ?? row.id)", forType: .string)
                 }
                 }
-                Button("Close") { model.close() }
+                EventButton(id: "HeadlessSessionLogs.close", surface: "HeadlessSessionLogs", "Close") { model.close() }
             }
             if let error = model.error {
-                HStack { Label(error, systemImage: "exclamationmark.triangle"); Button("Retry") { Task { await model.reload() } } }
+                HStack { Label(error, systemImage: "exclamationmark.triangle"); EventButton(id: "HeadlessSessionLogs.retry", surface: "HeadlessSessionLogs", "Retry") { Task { await model.reload() } } }
             }
             ScrollView { Text(model.text.isEmpty ? "Waiting for transcript…" : model.text).font(.system(.body, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
         }.padding(20).frame(minWidth: 640, minHeight: 420)

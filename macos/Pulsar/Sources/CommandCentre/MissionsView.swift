@@ -37,12 +37,12 @@ struct MissionSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Missions").font(.headline)
-            Button("Choose extra missions file…") {
+            EventButton(id: "MissionsView.choose_extra_missions_file", surface: "missions", "Choose extra missions file…") {
                 let panel = NSOpenPanel(); panel.canChooseDirectories = false
                 panel.allowsMultipleSelection = false
                 if panel.runModal() == .OK, let url = panel.url { asksLog = url.path }
             }
-            Text("Missions come from your Claude Code sessions. Add a file only for extra history.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            Text("Only requests sent by Orchestrator appear in Needs you.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Text("Outward approvals always require a preview and explicit confirmation.").font(.caption)
         }
     }

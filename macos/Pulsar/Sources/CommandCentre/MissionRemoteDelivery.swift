@@ -158,6 +158,7 @@ enum MissionRemoteDelivery {
         configuration.websiteDataStore = ChiefOfStaffWebModel.persistentWebsiteDataStore(account: authorization.account)
         configuration.preferences.inactiveSchedulingPolicy = .none
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 800), configuration: configuration)
+        WebAccountEvents.observe(configuration.websiteDataStore, surface: "chat", storeID: ChiefOfStaffWebModel.websiteDataStoreIdentifier(account: authorization.account).uuidString, webView: web)
         let navigation = MissionRemoteNavigation(url: authorization.url)
         web.navigationDelegate = navigation; web.uiDelegate = navigation
         web.customUserAgent = ChiefOfStaffWebModel.userAgent
@@ -194,8 +195,21 @@ private final class MissionRemoteNavigation: NSObject, WKNavigationDelegate, WKU
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) { completionHandler(nil) }
     let url: URL
     init(url: URL) { self.url = url }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        WebDownloads.shared.accept(download, panel: "missions")
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        WebDownloads.shared.accept(download, panel: "missions")
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        decisionHandler(WebDownloads.wantsDownload(response) ? .download : .allow)
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if WebDownloads.wantsDownload(action) { return decisionHandler(.download) }
         decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url == url ? .allow : .cancel)
     }
 }

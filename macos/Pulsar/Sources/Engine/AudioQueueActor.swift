@@ -1363,6 +1363,7 @@ actor AudioQueueActor {
         if let player { LiveAudioPlayers.shared.register(player) }
         defer { if let player { LiveAudioPlayers.shared.unregister(player) } }
         let accepted = player?.start() == true
+        LocalEvents.shared.record("speech.play", surface: EventPresentation.shared.speechSurface, target: entry.id, props: ["ok": accepted])
         var lastClock = scheduledAt
         var failed = !accepted
         var loggedSpeech = false

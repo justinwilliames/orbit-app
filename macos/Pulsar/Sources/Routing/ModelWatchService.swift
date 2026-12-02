@@ -82,21 +82,13 @@ struct RoutingProposalCard: View {
         if let proposal = watch.proposal {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Review model routing update").font(.headline)
-                Text(proposal.reason).font(.caption)
-                DisclosureGroup("Evidence and unified diff", isExpanded: $showDetails) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(proposal.evidence.joined(separator: "\n")).font(.caption)
-                            Text(proposal.diff).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: 260)
-                }
+                Text(UserFacingText.line(proposal.reason, fallback: "Orchestrator has a routing suggestion")).font(.caption)
                 Text("Routing checks passed. Apply saves backups and updates the delegation skills.").font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                 HStack {
-                    Button("Apply") { watch.apply() }
-                    Button("Dismiss") { watch.dismiss() }
+                    EventButton(id: "ModelWatchService.apply", surface: "ModelWatchService", "Apply") { watch.apply() }
+                    EventButton(id: "ModelWatchService.dismiss", surface: "ModelWatchService", "Dismiss") { watch.dismiss() }
                 }
-                if let error = watch.error { Text(error).font(.caption).foregroundStyle(DesignTokens.danger) }
+                if let error = watch.error { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.danger) }
             }.padding(16).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 20).padding(.vertical, 6)
         }
     }

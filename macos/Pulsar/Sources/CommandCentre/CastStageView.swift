@@ -29,7 +29,7 @@ struct CastStageView: View {
                         let speaking = active && centre && viewModel.playback.speechAnimationActive && viewModel.playback.audibleCategory == drone.category
                         let reacting = viewModel.tapToTalk.reactions[drone.category] ?? 0
                         let tint = drone.color
-                        Button { viewModel.talk(to: drone.category) } label: {
+                        EventButton(id: "CastStageView.viewmodel_talk", surface: "cast") { viewModel.talk(to: drone.category) } label: {
                             FaceView(category: drone.category, size: 120,
                                 amplitude: speaking && active && !reduceMotion ? viewModel.lipSync.amplitude : 0,
                                 portraitManager: centre ? viewModel.portraitManager : nil,
@@ -60,7 +60,7 @@ struct CastStageView: View {
                     ForEach(DroneRegistry.drones, id: \.category) { drone in
                         let home = CastStageGeometry.home(category: drone.category, width: width)
                         let selected = stage == drone.category
-                        Button { viewModel.talk(to: drone.category) } label: {
+                        EventButton(id: "CastStageView.viewmodel_talk_2", surface: "cast") { viewModel.talk(to: drone.category) } label: {
                             HStack(spacing: 3) {
                                 if selected { Image(systemName: "checkmark.circle.fill") }
                                 Text(drone.role).fixedSize(horizontal: false, vertical: true)
@@ -90,7 +90,7 @@ struct CastStageView: View {
             if let next = presence.queued.first {
                 Text("Next: " + DroneRegistry.speaker(for: next).name).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
             }
-            if let error = viewModel.tapToTalk.error { Text(error).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if let error = viewModel.tapToTalk.error { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4)
         .background(SidebarMaterial())

@@ -88,8 +88,8 @@ struct VoiceDraftToast: View {
             Text("Voice draft retained").font(.headline)
             Text(draft).font(.caption).lineLimit(3).textSelection(.enabled)
             HStack {
-                Button("Insert voice draft", action: insert)
-                Button("Copy") {
+                EventButton(id: "VoiceComposer.insert_voice_draft", surface: "chat", "Insert voice draft", action: insert)
+                EventButton(id: "VoiceComposer.copy_voice_draft", surface: "chat", "Copy") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(draft, forType: .string)
                 }

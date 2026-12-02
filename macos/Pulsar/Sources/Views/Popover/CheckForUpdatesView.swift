@@ -46,12 +46,12 @@ struct CheckForUpdatesView: View {
                     .foregroundStyle(DesignTokens.textSecondary)
                 Spacer()
                 if AppDelegate.isPrivateDistribution {
-                    Link(destination: releasesURL) {
+                    EventLink(id: "CheckForUpdatesView.link1", surface: "CheckForUpdatesView", destination: releasesURL) {
                         Label("Open releases", systemImage: "arrow.up.right.square")
                     }
                     .controlSize(.small)
                 } else {
-                    Button("Check for updates…") {
+                    EventButton(id: "CheckForUpdatesView.check_for_updates", surface: "settings", "Check for updates…") {
                         updater.checkForUpdates()
                     }
                     .controlSize(.small)

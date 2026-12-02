@@ -1,14 +1,19 @@
 # Missions answer inbox
 
-The Orchestrator atomically writes `~/.claude/pulsar/asks.json`, schema 2,
-using the ask contract. Mission names are labels only. Keep each ask ID stable,
-bump its version on every change, and provide exact session IDs. Only open asks
-whose `waiting_on` is `user` (or `you`, `me`, or the user's own first name: the Mac account's, or Settings → `missions.ownerName`) appear in Needs you. Colleagues' asks appear in
-Waiting on others. Live sessions waiting for tool permission also appear in
-Needs you, without requiring an ask in asks.json. The amber Waiting on you row
-names the session, tool, and exact command or file path (up to 200 characters).
-Its only action is **Open session**, routed through SessionLink; approval stays
-inside Claude. These waits contribute to the menu-bar attention count.
+The Orchestrator uses the Setup-installed `pulsar-needs add`, `resolve` and
+`list` commands as the only way to create user actions. The CLI validates schema
+2, integer versions and unique IDs, locks writers and atomically replaces
+`asks.json`. Only open asks waiting on `user` or the configured owner's first
+name show in Needs you. The count is exactly those rows. Other owners stay
+hidden unless Settings enables the collapsed Waiting on others section.
+
+Session state, idle/finished/question-ending turns, permissions, health and
+recovery evidence never create rows. The Orchestrator reads permission-feed,
+health-alerts and pulsar-events, then pushes only an action the user must take.
+Started notices live in Agents, outside the count. Cards and notices present one
+short plain-English evidence line; raw paths and diagnostics stay in feeds and
+logs, with no UI details toggle. Permission buttons are available only within
+an explicit pushed permission ask targeting that session.
 
 Setup installs observational `PermissionRequest` and `Notification` hooks along
 with `PreToolUse` and `PostToolUse`. A `permission_prompt` notification attaches

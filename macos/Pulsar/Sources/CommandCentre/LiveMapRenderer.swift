@@ -19,6 +19,7 @@ struct LiveMapRenderer {
     enum Layer: Int, CaseIterable { case edges, cards, heads, labels }
     static let drawOrder = Layer.allCases
     func draw(context: inout GraphicsContext, size: CGSize) {
+        LocalEvents.shared.record("map.render", surface: "map", props: ["nodes": scene.nodes.count], sampleEvery: 1)
         let world = CGRect(origin: transform.world(.zero), size: CGSize(width: size.width / transform.scale, height: size.height / transform.scale))
         context.translateBy(x: transform.offset.x, y: transform.offset.y)
         context.scaleBy(x: transform.scale, y: transform.scale)
@@ -96,7 +97,7 @@ struct LiveMapRenderer {
             var context = context
             context.opacity *= scene.opacity(count.owner, at: now)
             context.fill(Path(roundedRect: count.frame, cornerRadius: count.frame.height / 2), with: .color(DesignTokens.raised))
-            text("+\(count.hidden) agents", in: count.frame, font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, context: &context)
+            text("+" + plural(count.hidden, "agent"), in: count.frame, font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, context: &context)
         }
     }
     private func width(_ size: CGFloat) -> CGFloat { LiveMapScene.keyline(size: size, scale: transform.scale) }
@@ -136,14 +137,14 @@ struct LiveMapRenderer {
         row.activity(now: now, stale: stale).resolving(waitingOnYou: waiting.contains(row.id))
     }
     private func text(_ text: String, in rect: CGRect, font: Font, color: Color, context: inout GraphicsContext) {
-        context.draw(Text(text).font(font).foregroundColor(color), in: rect)
+        context.draw(Text(UserFacingText.line(text)).font(font).foregroundColor(color), in: rect)
     }
 }
 
 struct LiveCapsule: View {
     let count: Int
     let agents: Int
-    var label: String { "\(count) sessions · \(agents) agents" }
+    var label: String { CountLabel.work(sessions: count, agents: agents) }
     var body: some View {
         Text(label).lineLimit(1).truncationMode(.tail)
             .fixedSize(horizontal: false, vertical: true).font(.system(size: 10, weight: .bold)).monospacedDigit()

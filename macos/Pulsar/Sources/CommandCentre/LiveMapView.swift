@@ -81,24 +81,26 @@ struct LiveMapView: View {
                     visible: visible, routedEdges: routes.edges(for: routeKey),
                     zoom: viewport.zoom)
                 .clipShape(Path(Self.graphViewport(proxy.size, topInset: 48 + bannerHeight)))
-                .accessibilityLabel("Live map. \(current.filter { $0.parentId == nil }.count) sessions · \(current.filter { $0.parentId != nil }.count) agents. Use Tab to move between agents and Enter for details.")
+                .accessibilityLabel("Live map. " + CountLabel.work(sessions: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count) + ". Use Tab to move between agents and Enter for details.")
                 .accessibilityChildren {
                     ForEach(scene.nodes.filter { $0.id == LiveMapGraph.centreID || byID[$0.id] != nil || scene.collapsedGroups[$0.id] != nil }) { node in
-                        Button {
+                        EventButton(id: "LiveMapView.selected", surface: "map") {
                             if scene.collapsedGroups[node.id] != nil {
                                 expandedGroups.insert(node.id); rebuild(current, viewport: available, animated: false)
                             } else { selected = node.id }
                         } label: {
-                            Text(node.title + ". " + (byID[node.id]?.status ?? "Coordinating live work"))
-                        }.buttonStyle(GhostButtonStyle())
+                            Text(UserFacingText.line(node.title + ". " + (byID[node.id]?.status ?? "Coordinating live work")))
+                        }.eventTarget(node.id).buttonStyle(GhostButtonStyle())
                     }
                 }
                 LiveMapInput(hit: { scene.hit(viewport.transform.world($0), scale: viewport.transform.scale, zoom: viewport.zoom) != nil }, select: { point in
                     let id = scene.hit(viewport.transform.world(point), scale: viewport.transform.scale, zoom: viewport.zoom)?.id
-                    if let id, scene.collapsedGroups[id] != nil {
-                        expandedGroups.insert(id); rebuild(current, viewport: available, animated: false)
-                    } else { selected = id; focused = selected }
-                }, fit: { fit(available) }, pan: { viewport.pan($0) }, zoom: { viewport.zoom($0, at: $1, animated: visible && !reduceMotion) },
+                    EventAction.perform("LiveMapView.selected", surface: "map", target: id) {
+                        if let id, scene.collapsedGroups[id] != nil {
+                            expandedGroups.insert(id); rebuild(current, viewport: available, animated: false)
+                        } else { selected = id; focused = selected }
+                    }
+                }, fit: { EventAction.perform("LiveMapView.fit", surface: "map") { fit(available) } }, pan: { viewport.pan($0) }, zoom: { viewport.zoom($0, at: $1, animated: visible && !reduceMotion) },
                    coast: { viewport.coast(velocity: $0) }, key: { key($0, viewport: available) },
                    focusChanged: { inputFocused = $0 })
                     .accessibilityHidden(true)
@@ -126,7 +128,8 @@ struct LiveMapView: View {
                 }
             }
             .background(DesignTokens.surfaceAlt).clipped()
-            .onAppear { rebuild(current, viewport: available, animated: false) }
+            .onAppear { if visible { LocalEvents.shared.record("map.open", surface: "map") }; rebuild(current, viewport: available, animated: false) }
+            .onChange(of: visible) { _, shown in if shown { LocalEvents.shared.record("map.open", surface: "map") } }
             .onChange(of: signature) { _, _ in rebuild(current, viewport: available, animated: false) }
             .onChange(of: bannerHeight) { _, _ in viewport.update(scene: scene, viewport: available, animated: false) }
             .onChange(of: proxy.size) { _, _ in
@@ -175,7 +178,7 @@ struct LiveMapView: View {
         }
         .onPreferenceChange(LiveMapBannerHeight.self) { if bannerHeight != $0 { bannerHeight = $0 } }
         .background {
-            Button("Search live map") { searching = true; searchFocus = true }.keyboardShortcut("f", modifiers: .command)
+            EventButton(id: "LiveMapView.search_live_map", surface: "map", "Search live map") { searching = true; searchFocus = true }.keyboardShortcut("f", modifiers: .command)
                 .buttonStyle(GhostButtonStyle()).hidden().accessibilityHidden(true)
         }
     }
@@ -191,8 +194,8 @@ struct LiveMapView: View {
             }
             LiveCapsule(count: current.filter { $0.parentId == nil }.count, agents: current.filter { $0.parentId != nil }.count)
             let freshness = metadata.staleReason.map { "Stale · " + $0 } ?? live.freshnessLabel
-            Text(freshness).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
-                .lineLimit(1).truncationMode(.tail).help(freshness)
+            Text(UserFacingText.line(freshness)).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                .lineLimit(1).truncationMode(.tail).help(UserFacingText.line(freshness))
         }.fixedSize(horizontal: false, vertical: true).padding(.bottom, 8).layoutPriority(1)
     }
     @ViewBuilder private var mapLegend: some View {
@@ -214,11 +217,11 @@ struct LiveMapView: View {
     }
     private func zoomControls(_ available: CGRect) -> some View {
         VStack(spacing: 4) {
-            Button { viewport.zoom(1.2, at: CGPoint(x: available.midX, y: available.midY), animated: visible && !reduceMotion) } label: { Image(systemName: "plus") }.buttonStyle(GhostButtonStyle()).accessibilityLabel("Zoom in")
+            EventButton(id: "LiveMapView.viewport_zoom", surface: "map") { viewport.zoom(1.2, at: CGPoint(x: available.midX, y: available.midY), animated: visible && !reduceMotion) } label: { Image(systemName: "plus") }.buttonStyle(GhostButtonStyle()).accessibilityLabel("Zoom in")
             Slider(value: Binding(get: { Double(viewport.zoom) }, set: { viewport.setZoom(CGFloat($0), at: CGPoint(x: available.midX, y: available.midY), animated: visible && !reduceMotion) }), in: 0.5...3)
                 .rotationEffect(.degrees(-90)).frame(width: 72, height: 24).frame(width: 28, height: 80).accessibilityLabel("Map zoom")
-            Button { viewport.zoom(1 / 1.2, at: CGPoint(x: available.midX, y: available.midY), animated: visible && !reduceMotion) } label: { Image(systemName: "minus") }.buttonStyle(GhostButtonStyle()).accessibilityLabel("Zoom out")
-            Button("Fit") { fit(available) }.buttonStyle(GhostButtonStyle())
+            EventButton(id: "LiveMapView.viewport_zoom_2", surface: "map") { viewport.zoom(1 / 1.2, at: CGPoint(x: available.midX, y: available.midY), animated: visible && !reduceMotion) } label: { Image(systemName: "minus") }.buttonStyle(GhostButtonStyle()).accessibilityLabel("Zoom out")
+            EventButton(id: "LiveMapView.fit", surface: "map", "Fit") { fit(available) }.buttonStyle(GhostButtonStyle())
         }.padding(4).background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     private func detail(_ node: LiveMapScene.Node, row: LiveSession?, size: CGSize) -> some View {
@@ -228,14 +231,14 @@ struct LiveMapView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 FaceView(category: node.category, size: 32)
-                Text(node.title).font(.headline).lineLimit(2).help(node.title)
+                Text(UserFacingText.line(node.title)).font(.headline).lineLimit(2).help(UserFacingText.line(node.title))
                 Spacer(minLength: 0)
-                Button { selected = nil } label: { Image(systemName: "xmark") }
+                EventButton(id: "LiveMapView.selected_2", surface: "map") { selected = nil } label: { Image(systemName: "xmark") }
                     .buttonStyle(GhostButtonStyle()).accessibilityLabel("Close agent details").help("Close (Esc)")
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(row?.status ?? "Coordinating live work").font(.callout)
+                    Text(UserFacingText.line(row?.status ?? "Coordinating live work")).font(.callout)
                         .foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                     if let row {
                         LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil))
@@ -243,8 +246,8 @@ struct LiveMapView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button("Ask Orchestrator") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
-        }.padding(16).frame(width: frame.width, height: frame.height, alignment: .topLeading)
+            EventButton(id: "LiveMapView.ask_orchestrator", surface: "map", "Ask Orchestrator") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
+        }.eventTarget(node.id).padding(16).frame(width: frame.width, height: frame.height, alignment: .topLeading)
             .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DesignTokens.border))
             .background(ModuleDetailDismissal { selected = nil })
@@ -262,11 +265,11 @@ struct LiveMapView: View {
         LiveMapListViewport {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(rows.sorted { $0.sortRank == $1.sortRank ? $0.id < $1.id : $0.sortRank < $1.sortRank }) { row in
-                    Button { openSession(row) } label: {
+                    EventButton(id: "LiveMapView.opensession", surface: "map") { openSession(row) } label: {
                         HStack(spacing: 8) {
                             FaceView(category: row.castCategory, size: 24)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(LiveMapGraph.title(row)).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
+                                Text(UserFacingText.line(LiveMapGraph.title(row))).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
                                 LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id)))
                                 age(row)
                             }

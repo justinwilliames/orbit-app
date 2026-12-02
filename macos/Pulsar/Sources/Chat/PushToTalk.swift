@@ -43,7 +43,7 @@ final class PushToTalk: ObservableObject {
         self.recognizer = recognizer; self.permissions = permissions; self.route = route; self.enqueue = enqueue
         recognizer.failureOccurred = { [weak self] error in
             guard let self, self.state == .listening else { return }
-            self.cancel(); self.notice = error.localizedDescription; self.showsHelp = true
+            self.cancel(); LocalEvents.shared.record("voice.fail", surface: "push-to-talk"); self.notice = error.localizedDescription; self.showsHelp = true
         }
         recognizer.inputLevelChanged = { [weak self] level in
             guard let self, self.state == .listening else { return }
@@ -102,6 +102,7 @@ final class PushToTalk: ObservableObject {
         guard checkPermissions() else { return }
         showsHelp = false
         held = true; generation = UUID(); let token = generation
+        LocalEvents.shared.record("voice.start", surface: "push-to-talk")
         state = .preparing; notice = "Uses your microphone to turn speech into text on this Mac. Audio is never saved."
         task = Task { [weak self] in
             guard let self else { return }
@@ -116,12 +117,13 @@ final class PushToTalk: ObservableObject {
             } catch {
                 guard self.generation == token else { return }
                 self.recognizer.cancel(); self.state = .idle
-                self.notice = error.localizedDescription; self.showsHelp = true
+                LocalEvents.shared.record("voice.fail", surface: "push-to-talk"); self.notice = error.localizedDescription; self.showsHelp = true
             }
         }
     }
     func release() {
         guard held else { return }; held = false
+        LocalEvents.shared.record("voice.stop", surface: "push-to-talk")
         if state == .preparing {
             generation = UUID()
             task?.cancel(); recognizer.cancel(); state = .idle; inputLevel = 0; return
@@ -137,7 +139,7 @@ final class PushToTalk: ObservableObject {
                 guard token == self.generation, !Task.isCancelled else {
                     VoiceInputLog.event("transcript route skipped: cancelled or superseded"); return
                 }
-                guard !text.isEmpty else { VoiceInputLog.event("transcript route skipped: empty"); self.state = .idle; self.notice = "No speech recognised. Check your microphone and try again."; self.showsHelp = true; return }
+                guard !text.isEmpty else { LocalEvents.shared.record("voice.fail", surface: "push-to-talk", props: ["reason": "empty"]); VoiceInputLog.event("transcript route skipped: empty"); self.state = .idle; self.notice = "No speech recognised. Check your microphone and try again."; self.showsHelp = true; return }
                 let notice = await self.route(text) { [weak self] reply in
                     guard let self, !self.replied.contains(token) else { return }
                     self.replied.insert(token)
@@ -145,13 +147,15 @@ final class PushToTalk: ObservableObject {
                     if !summary.isEmpty { self.enqueue(summary) }
                 }
                 guard token == self.generation, !Task.isCancelled else { return }
+                LocalEvents.shared.record(notice == nil ? "voice.send" : "voice.fail", surface: "push-to-talk")
                 self.notice = notice; self.showsHelp = notice != nil; self.state = .idle
             } catch {
                 guard token == self.generation else { return }
-                self.recognizer.cancel(); self.state = .idle; self.notice = error.localizedDescription; self.showsHelp = true }
+                self.recognizer.cancel(); self.state = .idle; LocalEvents.shared.record("voice.fail", surface: "push-to-talk"); self.notice = error.localizedDescription; self.showsHelp = true }
         }
     }
     func cancel() {
+        if state != .idle { LocalEvents.shared.record("voice.stop", surface: "push-to-talk", props: ["cancelled": true]) }
         held = false; generation = UUID(); task?.cancel(); recognizer.cancel(); state = .idle; inputLevel = 0; requestingPermission = false
     }
     /// An extractive summary: first prose sentence, one line, at most 200 Characters.

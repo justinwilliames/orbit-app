@@ -100,7 +100,7 @@ struct ClaudeConnectionView: View {
                 Text("Not connected · " + connection.status.account.label).font(.subheadline)
                 Text("Claude Code connects Pulsar to your live sessions and starts work with your approval.")
                     .font(.caption).foregroundStyle(DesignTokens.textSecondary)
-                Text(connection.status.reason ?? (connection.status.path == nil ? "Install Claude Code to continue. Pulsar checks automatically." : "Sign in to Claude Code in Terminal. Pulsar checks automatically."))
+                Text(UserFacingText.line(connection.status.reason ?? (connection.status.path == nil ? "Install Claude Code to continue. Pulsar checks automatically." : "Sign in to Claude Code in Terminal. Pulsar checks automatically.")))
                     .font(.caption)
             }
             if connection.status.path != nil {
@@ -109,15 +109,15 @@ struct ClaudeConnectionView: View {
                 if !connection.connected, connection.status.loginCommand != nil {
                     Text("Sign in to Claude Code in Terminal.").font(.caption)
                     HStack {
-                        Button("Copy") { connection.copyLogin() }
-                        Button("Open in Terminal") { connection.openLoginInTerminal() }
+                        EventButton(id: "ClaudeConnection.copy", surface: "ClaudeConnection", "Copy") { connection.copyLogin() }
+                        EventButton(id: "ClaudeConnection.open_in_terminal", surface: "ClaudeConnection", "Open in Terminal") { connection.openLoginInTerminal() }
                     }
                 }
             } else if !connection.connected {
-                Link("Install Claude Code — official instructions", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
-                Link("Get the Claude app (optional)", destination: URL(string: "https://claude.ai/download")!)
+                EventLink(id: "ClaudeConnection.link1", surface: "ClaudeConnection", "Install Claude Code — official instructions", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
+                EventLink(id: "ClaudeConnection.link2", surface: "ClaudeConnection", "Get the Claude app (optional)", destination: URL(string: "https://claude.ai/download")!)
             }
-            if let error = connection.loginError { Text(error).font(.caption) }
+            if let error = connection.loginError { Text(UserFacingText.line(error)).font(.caption) }
             Text(connection.checking ? "Checking connection…" : "Connection checks run automatically.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -143,7 +143,7 @@ struct SessionLauncherSettings: View {
             Toggle("Ask before starting new sessions", isOn: $askBeforeStarting)
             Text("Off by default. Approved long-lived owners start immediately; provider, permission and session-cap guards always apply. When on, each new request waits in Needs you.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
-            if let error = service.error { Text(error).font(.caption).textSelection(.enabled) }
+            if let error = service.error { Text(UserFacingText.line(error)).font(.caption).textSelection(.enabled) }
             Stepper("Session starts per rolling hour: \(cap)", value: $cap, in: 1...100)
         }
     }

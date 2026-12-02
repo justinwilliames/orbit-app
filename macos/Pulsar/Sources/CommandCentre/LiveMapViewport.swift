@@ -126,6 +126,7 @@ struct LiveMapInput: NSViewRepresentable {
             guard canPan else { return }
             let point = convert(event.locationInWindow, from: nil)
             if !dragged && hypot(point.x - began.x, point.y - began.y) < 3 { return }
+            LocalEvents.shared.record("map.pan", surface: "map", props: ["input": "drag"], sampleEvery: 1)
             dragged = true
             let delta = CGSize(width: point.x - last.x, height: point.y - last.y)
             let dt = max(1 / 120, event.timestamp - lastTime)
@@ -137,7 +138,9 @@ struct LiveMapInput: NSViewRepresentable {
             else if event.clickCount == 1 { input?.select(convert(event.locationInWindow, from: nil)) }
         }
         override func scrollWheel(with event: NSEvent) {
-            if event.hasPreciseScrollingDeltas && event.modifierFlags.intersection([.command, .option]).isEmpty {
+            let pans = event.hasPreciseScrollingDeltas && event.modifierFlags.intersection([.command, .option]).isEmpty
+            LocalEvents.shared.record("map.scroll", surface: "map", props: ["mode": pans ? "pan" : "zoom", "deltaX": event.scrollingDeltaX, "deltaY": event.scrollingDeltaY, "isDirectionInvertedFromDevice": event.isDirectionInvertedFromDevice, "hasPreciseScrollingDeltas": event.hasPreciseScrollingDeltas], sampleEvery: 1)
+            if pans {
                 // AppKit already applies the user's scroll preference. In this flipped
                 // canvas (+y down), document displacement matches the delivered deltas,
                 // just as in a flipped NSScrollView document. Momentum stays native.
@@ -150,7 +153,9 @@ struct LiveMapInput: NSViewRepresentable {
                 input?.zoom(exp(deviceY * (event.hasPreciseScrollingDeltas ? 0.006 : 0.035)), convert(event.locationInWindow, from: nil))
             }
         }
-        override func magnify(with event: NSEvent) { input?.zoom(1 + event.magnification, convert(event.locationInWindow, from: nil)) }
+        override func magnify(with event: NSEvent) {
+            LocalEvents.shared.record("map.zoom", surface: "map", props: ["input": "pinch", "magnification": event.magnification], sampleEvery: 1)
+            input?.zoom(1 + event.magnification, convert(event.locationInWindow, from: nil)) }
         override func keyDown(with event: NSEvent) { if input?.key(event) != true { super.keyDown(with: event) } }
     }
 }

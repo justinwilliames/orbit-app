@@ -11,10 +11,10 @@ struct PaneHealthBanner: View {
         HStack {
             if failed {
                 Label(offline ? "\(pane) offline · Stale" : "\(pane) couldn’t load · Stale", systemImage: "exclamationmark.triangle")
-                Button("Retry", action: retry)
+                EventButton(id: "PaneHealthBanner.retry", surface: "PaneHealthBanner", "Retry", action: retry)
             } else if !signedIn {
                 Label("\(pane) signed out", systemImage: "person.crop.circle.badge.exclamationmark")
-                Button("Sign in", action: retry)
+                EventButton(id: "PaneHealthBanner.sign_in", surface: "PaneHealthBanner", "Sign in", action: retry)
             }
             Spacer()
             if let updatedAt { Text(LiveFreshness.label(updatedAt)) }
@@ -40,11 +40,11 @@ struct LiveReaderBanner: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading) {
-                Label("Stale · " + error, systemImage: "exclamationmark.triangle")
-                Text(freshness)
+                Label(UserFacingText.line(error, fallback: "Updates are temporarily unavailable"), systemImage: "exclamationmark.triangle")
+                Text(UserFacingText.line(freshness))
             }
             Spacer()
-            Button("Retry", action: retry)
+            EventButton(id: "PaneHealthBanner.retry_2", surface: "PaneHealthBanner", "Retry", action: retry)
         }.font(.caption).padding(8).background(DesignTokens.accentTint)
             .accessibilityElement(children: .contain)
     }

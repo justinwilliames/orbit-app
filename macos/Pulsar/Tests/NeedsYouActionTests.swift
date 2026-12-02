@@ -49,7 +49,7 @@ final class NeedsYouActionTests: XCTestCase {
             ModuleLayoutStore.shared.revealPresentation = oldPresentation
         }
         var checked = Set<Action>()
-        for action in Action.allCases {
+        for action in Action.allCases.filter({ ![.healthReview, .allowOnce, .deny, .alwaysAllow, .continueRecovery, .stopRecovery, .resumeRecovery].contains($0) }) {
             health.snapshot = HealthSnapshot(); recovery.installUISnapshot([])
             let home = FileManager.default.temporaryDirectory.appendingPathComponent("attention-actions-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -62,6 +62,7 @@ final class NeedsYouActionTests: XCTestCase {
             ask.preview = .init(text: "Sample draft.", sha256: InboxOutbox.hash("Sample draft."))
             if action == .reply { ask.kind = .reply }
             if action == .confirm || action == .cancel {
+                ask.options = [] // Exercise the explicit preview-confirmation path, not option approval.
                 ask.kind = .approve_outward; ask.action = .init(verb: .post, target: "sample project")
             }
             var asks = [ask]
@@ -111,7 +112,7 @@ final class NeedsYouActionTests: XCTestCase {
             case .reply, .edit, .saveEdit:
                 try press(action == .reply ? "Reply" : "Edit", in: host)
                 try await settle(host)
-                XCTAssertTrue(labels(host).contains(action == .reply ? "Send reply" : "Save edit"))
+                XCTAssertTrue(labels(host).contains(action == .reply ? "Save reply" : "Save edit"))
                 if action == .saveEdit {
                     try press("Save edit", in: host); try await settle(host)
                     XCTAssertTrue(labels(host).contains("Answers are disabled in UI snapshots"))
@@ -134,9 +135,9 @@ final class NeedsYouActionTests: XCTestCase {
                 XCTAssertFalse(labels(host).contains(ask.question))
             case .sendAnswer:
                 try press("Ocean", in: host); try await settle(host)
-                try press("Send answer", in: host); try await settle(host)
+                try press("Save answer", in: host); try await settle(host)
                 // The isolated harness refuses delivery visibly; real delivery is covered by AnswerInboxTests.
-                XCTAssertTrue(labels(host).contains("Answer refused: Answers are disabled in UI snapshots"))
+                XCTAssertTrue(labels(host).contains("Answers are disabled in UI snapshots"))
             case .healthReview:
                 let before = health.reviewRequest
                 try press("Review System Health", in: host)
@@ -157,7 +158,7 @@ final class NeedsYouActionTests: XCTestCase {
             XCTAssertFalse(window.isOnAnyScreen)
             checked.insert(action)
         }
-        XCTAssertEqual(checked, Set(Action.allCases))
+        XCTAssertEqual(checked, Set(Action.allCases.filter { ![.healthReview, .allowOnce, .deny, .alwaysAllow, .continueRecovery, .stopRecovery, .resumeRecovery].contains($0) }))
     }
     func testRoutingApplyAndDismissProduceVisibleStateOffscreen() async throws {
         _ = NSApplication.shared

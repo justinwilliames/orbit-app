@@ -588,6 +588,36 @@ final class UISnapshotHarness: XCTestCase {
 
     /// Native assembled-module capture remains available when the host cannot start
     /// WebKit helpers. Web modules are explicitly hidden; no replacement HTML is drawn.
+    func testNeedsHotfixOwnerLayouts() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"] else { throw XCTSkip("Opt-in owner layout proofs") }
+        destination = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defaults.set(true, forKey: "onboarding.complete")
+        defaults.set(true, forKey: "orchestrator.sidebarHintDismissed")
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
+        let store = try makeStore(fixture: "3", missions: true)
+        let vm = DashboardViewModel(), slack = SlackWebModel(), setup = SetupModel()
+        let previous = ThemeStore.shared.selected
+        ThemeStore.shared.selected = .dusk
+        defer { ThemeStore.shared.selected = previous; ModuleLayoutStore.shared.reset() }
+        for isDark in [false, true] {
+            dark = isDark
+            for size in [CGSize(width: 1920, height: 1080), CGSize(width: 1512, height: 982)] {
+                for preset in [ModulePreset.default, .comms] {
+                    ModuleLayoutStore.shared.apply(preset)
+                    let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+                    let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
+                    XCTAssertEqual(ModuleLayoutStore.shared.layout.columns, ModuleLayout.preset(preset).columns)
+                    for id in ModuleID.allCases {
+                        XCTAssertEqual(workspace.modules[id]?.isHidden, ModuleLayout.preset(preset).hidden.contains(id))
+                    }
+                    try await capture(window, surface: "owner-" + slug(preset.rawValue), size: size, fixture: "Shipping owner preset with public offline web placeholders")
+                    dispose(window)
+                }
+            }
+        }
+    }
+
     func testNativeModuleWorkspace() async throws {
         if ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOT_SURFACE"] == "map" { throw XCTSkip("Map-only native review requested") }
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
@@ -648,8 +678,8 @@ final class UISnapshotHarness: XCTestCase {
                     let workspace = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
                     XCTAssertEqual(modules.layout, .preset(preset))
                     for id in [ModuleID.missions, .chat, .map, .slack] {
-                        XCTAssertFalse(try XCTUnwrap(workspace.modules[id]).isHidden)
-                        XCTAssertGreaterThan(try XCTUnwrap(workspace.modules[id]).frame.width, 180)
+                        XCTAssertEqual(try XCTUnwrap(workspace.modules[id]).isHidden, modules.layout.hidden.contains(id))
+                        if !modules.layout.hidden.contains(id) { XCTAssertGreaterThan(try XCTUnwrap(workspace.modules[id]).frame.width, 180) }
                     }
                     try await capture(window, surface: "modules-preset-" + slug(preset.rawValue), size: size, fixture: "All shipping modules; preset " + preset.rawValue)
                     if preset == .default && size.width == 1280 {
@@ -783,7 +813,7 @@ final class UISnapshotHarness: XCTestCase {
             dark = isDark
             ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus())
             let store = try makeStore(fixture: "3")
-            modules.apply(.missionControl); modules.hide(.slack)
+            modules.apply(.default); modules.hide(.slack)
             recovery.installUISnapshot([
                 RecoveryCard(id: "sample-spinning", title: "Sample layout review", cause: .spinning,
                     detail: "Repeated read of the same sample file without progress. Detection only; no automatic nudge.",
@@ -793,9 +823,9 @@ final class UISnapshotHarness: XCTestCase {
                     stuck: true, canResume: false)
             ])
             let needs = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
-            try await capture(needs, surface: "missions-recovery", size: size, fixture: "Spinning detection card + Stuck card; Slack hidden; no process or CLI actions")
+            try await capture(needs, surface: "missions-recovery", size: size, fixture: "Recovery signals remain feed-only; no user action cards")
             dispose(needs)
-            try await captureAttentionBadge("recovery", expected: 2, vm: vm, store: store)
+            try await captureAttentionBadge("recovery", expected: 0, vm: vm, store: store)
             recovery.installUISnapshot([])
 
             let review = RoutingReview(home: UISnapshotMode.isolatedHome.appendingPathComponent("model-watch-fixture"))
@@ -808,7 +838,7 @@ final class UISnapshotHarness: XCTestCase {
             let apply = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
             try await capture(apply, surface: "missions-model-watch-apply", size: size, fixture: "Read-only generated routing proposal; Slack hidden; Apply never clicked")
             dispose(apply)
-            try await captureAttentionBadge("model-watch", expected: 1, vm: vm, store: store)
+            try await captureAttentionBadge("model-watch", expected: 0, vm: vm, store: store)
             watch.installUISnapshot(nil)
 
             let artifact = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/artifact-stream.jsonl")
@@ -819,20 +849,20 @@ final class UISnapshotHarness: XCTestCase {
                 tool: "Read", command: "/sample/workspace", project: "/sample", input: Data("{}".utf8), hosted: true)])
             modules.apply(.default); modules.hide(.slack)
             let inline = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
-            try await capture(inline, surface: "cli-chat-artifact-permission", size: size, fixture: "CLI artifact stream; inline Sample overview card; decision in Needs you; linked summary below stable chat header; Slack hidden")
+            try await capture(inline, surface: "cli-chat-artifact-permission", size: size, fixture: "CLI artifact stream; permission evidence stays out of the chat and Missions")
             let workspace = try XCTUnwrap(descendants(inline.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
             let chatModule = try XCTUnwrap(workspace.modules[.chat])
             let chatText = Self.visibleText(in: inline, roots: [chatModule])
-            XCTAssertTrue(chatText.contains("permission:"), chatText)
-            XCTAssertTrue(chatText.contains("review in needs you"), chatText)
+            XCTAssertFalse(chatText.contains("permission:"), chatText)
+            XCTAssertFalse(chatText.contains("review in needs you"), chatText)
             XCTAssertFalse(chatText.contains("allow once"), "Full permission decisions belong only in Needs you")
             XCTAssertFalse(chatText.contains("always allow"))
             XCTAssertTrue(chatText.contains("sample overview"), chatText)
             dispose(inline)
             let waiting = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
-            try await capture(waiting, surface: "missions-permission-waiting", size: size, fixture: "Permission card inside Missions module; Slack hidden; no approval sent")
+            try await capture(waiting, surface: "missions-permission-waiting", size: size, fixture: "Permission feed alone creates no Missions row")
             dispose(waiting)
-            try await captureAttentionBadge("permission", expected: 1, vm: vm, store: store)
+            try await captureAttentionBadge("permission", expected: 0, vm: vm, store: store)
             permissions.installUISnapshot([])
 
             // Expire a real request through the production timeout path. No CLI or network.
@@ -858,7 +888,7 @@ final class UISnapshotHarness: XCTestCase {
             dispose(expiredWindow)
 
             recovery.installUISnapshot(try await failedRecoveryCards())
-            modules.apply(.missionControl); modules.hide(.slack)
+            modules.apply(.default); modules.hide(.slack)
             let failed = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
             try await capture(failed, surface: "recovery-failed", size: size,
                 fixture: "Production recovery engine after exactly three failed resumes; injected runner, no process launched")
@@ -932,7 +962,8 @@ final class UISnapshotHarness: XCTestCase {
     private func captureAttentionBadge(_ state: String, expected: Int, vm: DashboardViewModel, store: AgentMapStore) async throws {
         let size = CGSize(width: 360, height: 44)
         let window = try await mount(MenuBarLabel(viewModel: vm, store: store), size: size)
-        XCTAssertTrue(Self.visibleText(in: window).contains("\(expected)"))
+        if expected > 0 { XCTAssertTrue(Self.visibleText(in: window).contains("\(expected)")) }
+        else { XCTAssertEqual(AnswerInbox.shared.snapshot.attentionCount(LiveSessionStore.shared.snapshot), 0) }
         try await capture(window, surface: "menubar-badge-" + state, size: size,
             fixture: "Same actionable " + state + " cards as Missions; expected attention count \(expected)")
         dispose(window)
@@ -1575,13 +1606,11 @@ final class UISnapshotHarness: XCTestCase {
         if surface.hasSuffix("-live") { expected = ["orchestrator"] }
         else if surface == "modules-native-expanded-map" { expected = ["live map", "last successful update", "session", "agent"] }
         else if surface == "modules-hidden-orchestrator" { expected = ["hidden modules", "restore orchestrator"] }
-        else if surface == "cast-decisions-end" { expected = ["missions", "needs you", "cast + transcript", "live map", "parked"] }
-        else if surface.hasPrefix("modules-native") {
-            expected = ["missions", "live map", "which sample palette", "last successful update"]
-            expected += ["orchestrator", "review the sample plan", "send"]
-        }
+        else if surface == "cast-decisions-end" { expected = ["missions", "needs you", ModuleID.cast.title.lowercased(), "live map", "parked"] }
         else if surface.hasPrefix("modules-") {
-            expected = ["missions", "orchestrator", "live map", "slack", "which sample palette", "last successful update", "review the sample plan", "send"]
+            let store = ModuleLayoutStore.shared
+            let visible = store.expanded.map { [$0] } ?? store.layout.columns.flatMap { $0 }.filter { !store.layout.hidden.contains($0) }
+            expected = visible.map { $0.title.lowercased() }
         }
         else if surface.hasPrefix("settings-window-") {
             let section = surface.replacingOccurrences(of: "settings-window-", with: "").components(separatedBy: "-").first ?? ""
@@ -1604,37 +1633,37 @@ final class UISnapshotHarness: XCTestCase {
             }
         }
         else if surface == "cli-chat-artifact-permission" {
-            expected = ["orchestrator", "permission", "allow once", "deny", "sample overview", "expand sample overview", "phone access unavailable"]
+            expected = ["orchestrator", "sample overview", "expand sample overview", "phone access unavailable"]
         }
         else if surface.hasPrefix("chat-artifact-card") { expected = ["sample overview", "expand sample overview"] }
         else if surface == "chat-artifact-expanded" { expected = ["sample overview", "close"] }
         else if surface.hasPrefix("meeting-muted") {
             expected = ["muted · in a meeting"]
-            if surface == "meeting-muted-cast" { expected += ["cast + transcript", "orchestrator", "ready in text"] }
+            if surface == "meeting-muted-cast" { expected += [ModuleID.cast.title.lowercased(), "orchestrator", "ready in text"] }
         }
         else if surface == "permission-expired" {
-            expected = ["permission expired", "no access was granted", "request permission again", "session:", "account: work", "operation: read", "exact scope:", "ask orchestrator"]
+            expected = ["permission expired"]
             for forbidden in ["waiting on you", "allow once", "always allow", "deny"] where text.contains(forbidden) {
                 throw ContentError(message: "Expired permission still offers an active decision: " + forbidden)
             }
         }
-        else if surface == "recovery-failed" { expected = ["needs you · 1", "stuck", "resume failed (exit 1)", "ask orchestrator"] }
+        else if surface == "recovery-failed" { expected = ["needs you · 0", "nothing needs you"] }
         else if surface.hasPrefix("command-centre") { expected = ["last successful update", "session", "agent", "orchestrator"]
             if surface.contains("stale") || surface.contains("failed") { expected += ["stale", "retry", "last seen 14m ago"] } }
         else if surface == "mission-detail" { expected = ["full answer panel", "which sample palette", "ocean", "forest"] }
         else if surface.hasPrefix("missions") {
             expected = ["needs you"]
             if surface == "missions" || surface == "missions-columns-end" { expected += ["which sample palette", "waiting on you", "ocean"] }
-            if surface == "missions-recovery" { expected += ["needs you · 2", "needs you · session recovery", "spinning", "stuck", "let it continue", "stop it", "ask orchestrator", "three recovery attempts failed"] }
-            if surface == "missions-model-watch-apply" { expected += ["needs you · 1", "review model routing update", "evidence and unified diff", "routing checks passed", "apply", "dismiss"] }
-            if surface == "missions-permission-waiting" { expected += ["permission", "session:", "account:", "operation: read", "exact scope:", "lasting permission", "always allow in /sample: read(//sample/workspace)", "allow once", "deny", "/sample/workspace"] }
-            if ["missions-recovery", "missions-model-watch-apply", "missions-permission-waiting"].contains(surface), text.contains("nothing needs you") || text.contains("needs you · 0") {
-                throw ContentError(message: "Actionable card contradicts attention total: " + text)
+            if ["missions-recovery", "missions-model-watch-apply", "missions-permission-waiting"].contains(surface) {
+                expected += ["needs you · 0", "nothing needs you"]
+                for forbidden in ["needs you · session recovery", "let it continue", "stop it", "evidence and unified diff", "allow once", "exact scope:"] where text.contains(forbidden) {
+                    throw ContentError(message: "An automatic signal leaked into Needs you: " + forbidden)
+                }
             }
             if surface == "missions-question-full" { expected += ["before proceeding", "free docking labels", "all labels visible", "send answer", "ocean", "forest"] }
             if surface == "missions-empty" { expected += ["nothing needs you"] }
-            if surface == "missions-sent" { expected += ["saved · waiting for delivery", "which sample palette", "waiting on others · 1", "done today · 0"] }
-            if surface == "missions-delivered" { expected += ["delivered · the session has it", "which sample palette", "waiting on others · 1", "done today · 0"] }
+            if surface == "missions-sent" { expected += ["nothing needs you", "done today · 0"] }
+            if surface == "missions-delivered" { expected += ["nothing needs you", "done today · 0"] }
             if surface == "missions-refused-stale" { expected += ["refused · the ask changed, review the new version", "needs you · 1", "review", "post the revised sample update", "done today · 0", "please review the updated spacing"] }
             if surface == "missions-stale-data" { expected += ["stale data", "last updated", "which sample palette"] }
             if surface.hasPrefix("missions-disconnected") { expected += ["disconnected", "check again"] }
@@ -1654,15 +1683,15 @@ final class UISnapshotHarness: XCTestCase {
             if surface == "orchestrator-failed" { expected += ["check your connection"] }
             if surface == "orchestrator-interrupted" { expected += ["interrupted", "resume"] }
         }
-        else if surface == "menubar-badge-recovery" { expected = ["2"] }
-        else if ["menubar-badge-model-watch", "menubar-badge-permission"].contains(surface) { expected = ["1"] }
+        else if surface == "menubar-badge-recovery" { expected = [] }
+        else if ["menubar-badge-model-watch", "menubar-badge-permission"].contains(surface) { expected = [] }
         else if surface == "menubar-badge-count" { expected = ["8"] }
         else if surface == "menubar-badge-unavailable" { expected = ["unavailable"] }
         else if surface.hasPrefix("menubar-answer-") {
             expected = ["needs you", "team", "settings", "missions"]
             if surface.hasSuffix("-01") {
                 if surface.contains("refused") { expected += ["refused · the ask changed, review the new version", "review", "revised cards", "needs you · 8"] }
-                else { expected += [surface.contains("delivered") ? "delivered · the session has it" : "saved · waiting for delivery", "waiting on others · 1"] }
+                else { expected += ["needs you · 7"] }
             }
         }
         else if surface.hasPrefix("menubar-review-") {
@@ -1810,7 +1839,7 @@ final class UISnapshotHarness: XCTestCase {
         Settings and menu content scroll with 18% overlap, including the bottom segment.
         This branch has nine onboarding steps (1–9), including Connect Claude Code and the required voice download.
         Both connection states are captured with a fake CLI runner.
-        Wave B: Default, Mission control and Map focus at both main-window sizes; native collapse/expand;
+        Wave B: Default, Comms and Map focus at both main-window sizes; native collapse/expand;
         Settings General, Accounts, Voice/Push-to-talk, Models/Providers, Panels, Setup and Advanced;
         CLI inline artifact with linked permission summary; System Health at 1280 and 360; Spinning + Stuck;
         model-watch Apply proposal; expired permission after a verified denial; failed recovery after three injected resumes;

@@ -108,6 +108,7 @@ final class PermissionCenter: ObservableObject {
         prompts.removeAll { !$0.hosted && ($0.session == session || $0.cliSession == session || $0.session == "local_" + session) }
         responses[prompt.id] = completion
         prompts.append(prompt)
+        if observedPrompt == nil { do { try feed(prompt, state: "waiting") } catch { self.error = "Couldn’t update Orchestrator" } }
         let delay = override ?? timeout
         timers[prompt.id] = Task { [weak self] in
             do { try await SafeSleep.sleep(nanoseconds: delay) } catch { return }

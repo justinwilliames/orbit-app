@@ -51,6 +51,21 @@ enum LiveMapGraph {
                 rows[id] = owner; parent = owner.parentId
             }
         }
+        var counts: [String: Int] = [:]
+        for (id, row) in all {
+            let reason: String
+            if rows[id] != nil { reason = "included" }
+            else if row.isExcluded { reason = "excluded" }
+            else if row.isArchived { reason = "archived" }
+            else if row.isRetired { reason = "retired" }
+            else if row.hasPendingAttention || row.state == .waiting_on_user || waiting.contains(id) { reason = "waiting" }
+            else if row.recoveryEvidence?.exited == true || row.recoveryEvidence?.intentionallyStopped == true { reason = "stopped" }
+            else if flow.sources[id].map({ $0.excludedFromFlow || $0.isRetired || $0.isTucked || $0.isSuperseded }) == true { reason = "source_excluded" }
+            else if !hasProcess(row) { reason = "no_process" }
+            else { reason = "inactive" }
+            counts[reason, default: 0] += 1
+        }
+        LocalEvents.shared.record("map.filter", surface: "map", props: ["counts": counts, "included": rows.count, "excluded": all.count - rows.count])
         let missionIDs = Dictionary(missions.missions.flatMap { mission in
             (Array(mission.sessionIDs) + mission.liveSessions.map(\.id)).map { ($0, mission.id) }
         }, uniquingKeysWith: { a, b in min(a, b) })
@@ -334,7 +349,7 @@ struct LiveMapScene {
             let count = group.reduce(0) { $0 + itemCount($1) }
             let sweep = 2 * .pi * Double(count) / Double(total)
             let title = missions.missions.first { $0.id == key || $0.history.contains { $0.id == key || $0.mission == key } }?.title ?? (key.hasPrefix("unassigned-") ? "Live work" : key)
-            sectorList.append(Sector(id: key, title: (key.hasPrefix("unassigned-") ? "LIVE WORK" : (group.contains { LiveMapGraph.title($0) == SessionTitle.plain(title) } ? "MISSION GROUP" : SessionTitle.plain(title).uppercased())) + " · \(count) " + (count == 1 ? "NODE" : "NODES"), start: start, sweep: sweep, count: count,
+            sectorList.append(Sector(id: key, title: (key.hasPrefix("unassigned-") ? "LIVE WORK" : (group.contains { LiveMapGraph.title($0) == SessionTitle.plain(title) } ? "MISSION GROUP" : SessionTitle.plain(title).uppercased())) + " · " + plural(count, "NODE", "NODES"), start: start, sweep: sweep, count: count,
                 members: Set(result.dropFirst(groupStart).map(\.id))))
             start += sweep
         }

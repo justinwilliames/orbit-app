@@ -830,7 +830,7 @@ final class AgentMapStore: ObservableObject {
             let url = self.markDoneURL
             let activity = self.activity
             let activityID = self.removalActivityID
-            let title = requests.count == 1 ? requests[0].title : "\(requests.count) sessions"
+            let title = requests.count == 1 ? requests[0].title : plural(requests.count, "session")
             guard !requests.isEmpty else {
                 activity.record(id: activityID, kind: "Remove", title: "Scheduled runs", outcome: "Removed locally")
                 return

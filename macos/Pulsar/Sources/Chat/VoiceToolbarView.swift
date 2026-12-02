@@ -26,7 +26,7 @@ struct VoiceToolbarView: View {
     var status: String { meetingMuted ? "Muted: meeting" : muted ? "Agents speak: off" : "Agents speak: on" }
     var symbol: String { muted || meetingMuted ? "speaker.slash" : "speaker.wave.2" }
     var body: some View {
-        Button(action: toggle) {
+        EventButton(id: "VoiceToolbarView.toggle_agent_speech", surface: "toolbar", action: toggle) {
             Label("Voice", systemImage: symbol)
                 .labelStyle(.titleAndIcon)
                 .font(.system(size: 13, weight: .medium))
@@ -50,7 +50,7 @@ struct VoiceInputHUD: View {
                 Image(systemName: talk.hudSymbol)
                 Text(talk.hudLabel).font(.headline)
                 Spacer()
-                Button(talk.state == .idle ? "Dismiss" : "Cancel") {
+                EventButton(id: "VoiceToolbarView.dismiss_input", surface: "chat", talk.state == .idle ? "Dismiss" : "Cancel") {
                     talk.cancel(); talk.showsHelp = false
                 }.buttonStyle(GhostButtonStyle())
             }
@@ -98,9 +98,9 @@ struct VoiceInputHelp: View {
             VoiceRetainedDraftHelp(talk: talk)
             if talk.permissionNeeded {
                 if talk.permissionDenied {
-                    Button("Open System Settings") { talk.openPermissionSettings() }.buttonStyle(SecondaryButtonStyle())
+                    EventButton(id: "VoiceToolbarView.open_system_settings", surface: "chat", "Open System Settings") { talk.openPermissionSettings() }.buttonStyle(SecondaryButtonStyle())
                 } else {
-                    Button(talk.requestingPermission ? "Requesting access…" : "Allow microphone") { talk.allowMicrophone() }
+                    EventButton(id: "VoiceToolbarView.talk_allowmicrophone", surface: "chat", talk.requestingPermission ? "Requesting access…" : "Allow microphone") { talk.allowMicrophone() }
                         .buttonStyle(SecondaryButtonStyle())
                         .disabled(talk.requestingPermission)
                 }

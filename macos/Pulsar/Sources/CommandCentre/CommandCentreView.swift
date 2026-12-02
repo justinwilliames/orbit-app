@@ -43,17 +43,17 @@ struct CommandCentreView: View {
                 HStack {
                     Text("Finish connecting Pulsar to unlock live work.").font(.caption)
                     Spacer()
-                    Button("Finish setup") { onboardingSkipped = false }
+                    EventButton(id: "CommandCentreView.finish_setup", surface: "CommandCentreView", "Finish setup") { onboardingSkipped = false }
                 }.padding(8).background(DesignTokens.surfaceAlt)
             }
             if !onboardingComplete && !onboardingSkipped && onboardingPanel != nil {
                 HStack {
-                    Button("Back to setup") { onboardingPanel = nil }
+                    EventButton(id: "CommandCentreView.back_to_setup", surface: "CommandCentreView", "Back to setup") { onboardingPanel = nil }
                     Spacer()
                 }.buttonStyle(SecondaryButtonStyle()).padding(8)
             }
             ModuleWorkspace(store: modules) { id, visibility in
-                NSHostingView.frameSized(rootView: ModuleHostedContent(visibility: visibility, content: moduleContent(id).environment(viewModel).defaultAppStorage(UISnapshotMode.defaults)))
+                NSHostingView.frameSized(rootView: ModuleHostedContent(visibility: visibility, content: moduleContent(id).eventTarget(id.rawValue).environment(viewModel).defaultAppStorage(UISnapshotMode.defaults)))
             }
         }
         .overlay {
@@ -61,7 +61,7 @@ struct CommandCentreView: View {
                 VStack {
                     if checked {
                         ScrollView {
-                            HStack { Spacer(); Button("Finish later") { confirmSkip = true } }.padding(12)
+                            HStack { Spacer(); EventButton(id: "CommandCentreView.finish_later", surface: "CommandCentreView", "Finish later") { confirmSkip = true } }.padding(12)
                             OnboardingView(setup: setup, slack: slack, store: store,
                                 openPulsarTeam: { modules.reveal(.chat); onboardingPanel = .team },
                                 openSlack: { modules.reveal(.slack); onboardingPanel = .slack }, finish: finishOnboarding)
@@ -73,18 +73,19 @@ struct CommandCentreView: View {
         }
         .background(ModuleToolbar(store: modules, openSettings: showSettings, viewModel: viewModel, meeting: meeting))
         .confirmationDialog("Leave setup unfinished?", isPresented: $confirmSkip, titleVisibility: .visible) {
-            Button("Finish later") { onboardingSkipped = true; UISnapshotMode.defaults.set(true, forKey: "onboarding.skipConfirmed") }
-            Button("Continue setup", role: .cancel) {}
+            EventButton(id: "CommandCentreView.finish_later_2", surface: "CommandCentreView", "Finish later") { onboardingSkipped = true; UISnapshotMode.defaults.set(true, forKey: "onboarding.skipConfirmed") }
+            EventButton(id: "CommandCentreView.continue_setup", surface: "CommandCentreView", "Continue setup", role: .cancel) {}
         } message: { Text("Live work stays locked until you connect Claude Code. Resume with Finish setup at any time.") }
         .alert("Save current as preset", isPresented: $savePreset) {
             TextField("Preset name", text: $presetName)
-            Button("Save") { modules.savePreset(presetName); presetName = "" }
+            EventButton(id: "CommandCentreView.save", surface: "CommandCentreView", "Save") { modules.savePreset(presetName); presetName = "" }
                 .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || ModulePreset.allCases.contains { $0.rawValue == presetName.trimmingCharacters(in: .whitespacesAndNewlines) })
-            Button("Cancel", role: .cancel) { presetName = "" }
+            EventButton(id: "CommandCentreView.cancel", surface: "CommandCentreView", "Cancel", role: .cancel) { presetName = "" }
         }
         .sheet(item: $headlessLogs.selected, onDismiss: { headlessLogs.close() }) { row in
             HeadlessSessionLogPane(model: headlessLogs, row: row)
         }
+        .overlay(alignment: .bottomTrailing) { DownloadToast() }
         .onReceive(NotificationCenter.default.publisher(for: ModuleMenu.saveRequested)) { _ in savePreset = true }
         .onReceive(NotificationCenter.default.publisher(for: Self.navigate)) { note in
             guard let route = note.object as? String else { return }
@@ -192,7 +193,7 @@ struct CommandCentreSettingsSheet: View {
             HStack {
                 Text("Settings").pulsarText(.display)
                 Spacer()
-                Button("Close", action: done).buttonStyle(SecondaryButtonStyle())
+                EventButton(id: "CommandCentreView.close", surface: "CommandCentreView", "Close", action: done).buttonStyle(SecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }.padding(DesignTokens.Space.twenty)
             SetupView(model: setup, store: store, slack: slack,
@@ -313,7 +314,7 @@ struct AgentMapList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
                 Legend()
-                if let error = snap.error { Text(error).foregroundStyle(DesignTokens.textSecondary) }
+                if let error = snap.error { Text(UserFacingText.line(error)).foregroundStyle(DesignTokens.textSecondary) }
                 if let cos = snap.chiefOfStaff {
                     group("Orchestrator") { AgentRow(node: cos) }
                 }
@@ -371,7 +372,7 @@ struct AgentRow: View {
     let node: AgentNode
 
     var body: some View {
-        Button { SessionLink.open(node) } label: {
+        EventButton(id: "CommandCentreView.sessionlink_open", surface: "CommandCentreView") { SessionLink.open(node) } label: {
             AgentCard(drone: node.agents.first, emphasis: node.state == .running) {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     HStack(spacing: DesignTokens.Space.sm) {
@@ -391,7 +392,7 @@ struct AgentRow: View {
                         StatePill(state: node.state)
                     }
                     if !node.detail.isEmpty {
-                        Text(node.detail).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                        Text(UserFacingText.line(node.detail)).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }
                     AgentChips(node: node)
                 }
@@ -546,7 +547,7 @@ struct HeaderReloadButton: View {
     }
 
     var body: some View {
-        Button {
+        EventButton(id: "CommandCentreView.press", surface: "CommandCentreView") {
             if NSEvent.modifierFlags.contains(.option) { reloadBoth() } else { reloadFocused() }
         } label: {
             Icon(.rotateCw, size: .medium).rotationEffect(.degrees(angle))

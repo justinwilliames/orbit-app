@@ -93,7 +93,7 @@ final class SystemHealthTests: XCTestCase {
         let spy = SignalSpy(), candidate = process(42_424, name: "claude")
         let sampler = SystemHealthSampler(lookup: { _ in candidate }, signal: { spy.signal($0) })
         let row = HealthProcess(reading: candidate, cpu: 99, session: nil, runaway: true)
-        XCTAssertEqual(row.confirmation, "Stop claude (PID 42424)?")
+        XCTAssertEqual(row.confirmation, "Stop claude?")
         let unconfirmed = await sampler.stop(row, confirmed: false)
         XCTAssertFalse(unconfirmed); XCTAssertEqual(spy.count, 0)
         let confirmed = await sampler.stop(row, confirmed: true)

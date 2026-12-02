@@ -54,7 +54,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         if menu.title == "Layout popup" { menu.addItem(withTitle: "Layout", action: nil, keyEquivalent: "") }
         for (index, preset) in ModulePreset.allCases.enumerated() {
             let item = add(preset.rawValue, key: "\(index + 1)", route: "preset:" + preset.rawValue, to: menu)
-            item.state = store.layout == .preset(preset) ? .on : .off
+            item.state = store.selectedPreset == preset ? .on : .off
         }
         for name in store.savedPresets.keys.sorted() { add(name, route: "saved:" + name, to: menu) }
         menu.addItem(.separator())
@@ -98,7 +98,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         else {
             switch route {
             case "save": NotificationCenter.default.post(name: Self.saveRequested, object: nil)
-            case "reset": store.apply(.default)
+            case "reset": store.reset()
             case "expand": store.expand(store.focused)
             case "return": store.expand(nil)
             case "settings":

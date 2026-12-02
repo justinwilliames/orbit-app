@@ -238,7 +238,7 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     }
     var sessionCount: Int { live.filter { $0.parentId == nil }.count }
     var agentCount: Int { live.filter { $0.parentId != nil }.count }
-    var countLabel: String { "\(sessionCount) sessions · \(agentCount) agents" }
+    var countLabel: String { CountLabel.work(sessions: sessionCount, agents: agentCount) }
     enum CodingKeys: String, CodingKey { case sessions, castWork, readerError, eventObservedAt }
     init(sessions: [LiveSession] = [], castWork: [CastWorkEvent]? = nil, readerError: String? = nil, eventObservedAt: Date? = nil) {
         self.sessions = sessions; self.castWork = castWork; self.readerError = readerError; self.eventObservedAt = eventObservedAt

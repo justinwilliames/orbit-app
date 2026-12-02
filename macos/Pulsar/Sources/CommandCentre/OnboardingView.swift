@@ -177,17 +177,17 @@ struct OnboardingView: View {
             }
             if !settings {
                 HStack {
-                    Button("Back") { model.current = OnboardingStep(rawValue: model.current.rawValue - 1) ?? .welcome }
+                    EventButton(id: "OnboardingView.back", surface: "setup", "Back") { model.current = OnboardingStep(rawValue: model.current.rawValue - 1) ?? .welcome }
                         .disabled(model.current == .welcome)
                     Spacer()
                     if model.current == .welcome {
                         EmptyView()
                     } else if model.current != .slack {
-                        Button("Continue") { model.current = OnboardingStep(rawValue: model.current.rawValue + 1) ?? .slack }
+                        EventButton(id: "OnboardingView.continue", surface: "setup", "Continue") { model.current = OnboardingStep(rawValue: model.current.rawValue + 1) ?? .slack }
                             .disabled(!done(model.current) && !model.skipped.contains(model.current))
                             .buttonStyle(PrimaryButtonStyle())
                     } else {
-                        Button("Open live work") {
+                        EventButton(id: "OnboardingView.open_live_work", surface: "setup", "Open live work") {
                             guard complete else { return }
                             UISnapshotMode.defaults.set(true, forKey: "onboarding.complete")
                             finish()
@@ -236,20 +236,20 @@ struct OnboardingView: View {
                 Text(step == .slack ? (done(step) ? "Connected" : "Not connected · optional") : done(step) ? "Done" : model.skipped.contains(step) ? "Skipped" : failure(step) != nil ? "Failed — fix below" : "To do")
                     .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 if settings {
-                    Button("Redo") {
+                    EventButton(id: "OnboardingView.redo", surface: "setup", "Redo") {
                         check(step)
                     }.buttonStyle(GhostButtonStyle())
                 }
             }
-            Text(detail(step)).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+            Text(UserFacingText.line(detail(step))).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !done(step), !model.skipped.contains(step), let fix = failure(step) {
                 Text(fix).font(.system(size: DesignTokens.TypeSize.caption)).textSelection(.enabled)
             }
             actions(step)
-            if !done(step) { Text(blockedReason(step)).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if !done(step) { Text(UserFacingText.line(blockedReason(step))).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
             if step.optional && step != .slack && !done(step) {
-                Button("Skip") { model.skip(step) }.buttonStyle(GhostButtonStyle())
+                EventButton(id: "OnboardingView.skip", surface: "setup", "Skip") { model.skip(step) }.buttonStyle(GhostButtonStyle())
                     .disabled(model.requesting.contains(step))
             }
         }
@@ -296,13 +296,13 @@ struct OnboardingView: View {
                 Text("Move Pulsar to Applications and open it. Pulsar is unsigned. If macOS blocks it, choose Done, then open System Settings → Privacy & Security and use Open Anyway for Pulsar.")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
             }
-            Button("Continue") { model.acceptWelcome(); model.current = .claude }.buttonStyle(InkCapsuleButton())
+            EventButton(id: "OnboardingView.continue_2", surface: "setup", "Continue") { model.acceptWelcome(); model.current = .claude }.buttonStyle(InkCapsuleButton())
         case .claude:
             ClaudeConnectionView(connection: connection)
             SessionLauncherSettings()
         case .seats:
             HStack {
-                Button("Create your workspace") {
+                EventButton(id: "OnboardingView.create_your_workspace", surface: "setup", "Create your workspace") {
                     model.runAgain(step)
                     setup.setUpWorkspace(sections: store.snapshot.sections.map(\.name), openOrchestrator: openPulsarTeam)
                     Task { await model.refresh() }
@@ -312,7 +312,7 @@ struct OnboardingView: View {
             }
             Text("Existing sessions are reused. Paste the setup prompt and send.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             if let message = setup.message { Text(message).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary) }
-            if let error = setup.error { Text(error).font(.system(size: DesignTokens.TypeSize.caption)) }
+            if let error = setup.error { Text(UserFacingText.line(error)).font(.system(size: DesignTokens.TypeSize.caption)) }
         case .integration:
             if model.hasRead && model.status.staleSkillFiles > 0 {
                 let n = model.status.staleSkillFiles
@@ -322,7 +322,7 @@ struct OnboardingView: View {
                 Text("Orchestrator plugin unavailable — setup can continue without it.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             HStack {
-                Button("Connect") {
+                EventButton(id: "OnboardingView.connect", surface: "setup", "Connect") {
                     model.runAgain(step)
                     setup.options.groups.formUnion([.voice, .drones, .persona])
                     setup.includePlugin = true
@@ -343,32 +343,32 @@ struct OnboardingView: View {
             case .installed: Label("Ready for spoken updates", systemImage: "checkmark.seal")
             case .downloading(let progress):
                 ProgressView(value: progress)
-                Button("Cancel download") { kokoro.cancel() }
+                EventButton(id: "OnboardingView.cancel_download", surface: "setup", "Cancel download") { kokoro.cancel() }
             case .notInstalled, .failed:
-                Button("Download voice (315 MB)") { kokoro.download() }.disabled(!KokoroVoiceClient.isSupported)
+                EventButton(id: "OnboardingView.download_voice_315_mb", surface: "setup", "Download voice (315 MB)") { kokoro.download() }.disabled(!KokoroVoiceClient.isSupported)
                 if !KokoroVoiceClient.isSupported { Text("Voice requires a Mac with Apple silicon.").font(.caption) }
                 if case .failed(let message) = kokoro.phase { Text(message).font(.caption).foregroundStyle(DesignTokens.danger) }
             }
         case .notifications:
             HStack {
-                Button("Allow notifications") { model.notificationsEnabled = true; model.requestNotifications() }
+                EventButton(id: "OnboardingView.allow_notifications", surface: "setup", "Allow notifications") { model.notificationsEnabled = true; model.requestNotifications() }
                     .disabled(model.requesting.contains(step))
 
             }
         case .microphone:
             HStack {
-                Button("Allow microphone") { model.voiceInputEnabled = true; model.requestMicrophone() }
+                EventButton(id: "OnboardingView.allow_microphone", surface: "setup", "Allow microphone") { model.voiceInputEnabled = true; model.requestMicrophone() }
                     .disabled(model.requesting.contains(step))
 
             }
         case .team:
             HStack {
-                Button("Open Orchestrator tab") { model.runAgain(step); openPulsarTeam() }
+                EventButton(id: "OnboardingView.open_orchestrator_tab", surface: "setup", "Open Orchestrator tab") { model.runAgain(step); openPulsarTeam() }
 
             }
         case .slack:
             HStack {
-                Button("Show Slack panel") { model.runAgain(step); openSlack() }
+                EventButton(id: "OnboardingView.show_slack_panel", surface: "setup", "Show Slack panel") { model.runAgain(step); openSlack() }
 
             }
         }
