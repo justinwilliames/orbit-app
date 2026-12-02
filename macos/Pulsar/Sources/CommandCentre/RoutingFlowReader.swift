@@ -205,6 +205,11 @@ actor RoutingFlowReader {
     private var lastSnapshot = RoutingFlowSnapshot()
     private var records: BoundedCache<String, CachedRecord>
     private var recordCursor: UInt64 = 0
+    private var recordRows: [Record] = []
+    private var recordRowsError: String?
+    private var desktopRows: [Record] = []
+    private var recordsVersion: UInt64 = 0
+    private var desktopVersion: UInt64? = nil
     private var lastFullRecordCheck = Date.distantPast
     private let transcriptIndex: SessionFileIndex
     private let recordIndex: SessionFileIndex
@@ -490,6 +495,10 @@ actor RoutingFlowReader {
         let (touched, cursor) = recordIndex.changes(since: recordCursor)
         recordCursor = cursor
         let trustEvents = touched != nil && Date().timeIntervalSince(lastFullRecordCheck) < 60
+        if trustWarmEvents, trustEvents, touched?.isEmpty == true {
+            liveReadError = recordRowsError
+            return recordRows
+        }
         if !trustEvents { lastFullRecordCheck = Date() }
         for url in urls {
             guard !Task.isCancelled else { return result }
@@ -561,19 +570,25 @@ actor RoutingFlowReader {
         }
         recordIndex.forget(expiredPaths)
         records.retain(keys: paths.subtracting(expiredPaths))
-        return result
+        recordRowsError = liveReadError
+        if recordRows != result { recordRows = result; recordsVersion &+= 1 }
+        return recordRows
     }
 
     /// Shared cached desktop parser for the live session engine.
     func desktopRecords(trustEvents: Bool = false) -> [Record] { autoreleasepool { desktopRecordsOnPool(trustEvents: trustEvents) } }
 
     private func desktopRecordsOnPool(trustEvents: Bool) -> [Record] {
+        let rows = sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), trustWarmEvents: trustEvents)
+        if desktopVersion == recordsVersion { return desktopRows }
         var newest: [String: Record] = [:]
-        for record in sessionRecords(in: home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"), trustWarmEvents: trustEvents) {
+        for record in rows {
             if let kept = newest[record.id], (kept.lastActivityAt ?? .distantPast) >= (record.lastActivityAt ?? .distantPast) { continue }
             newest[record.id] = record
         }
-        return newest.values.sorted { $0.id < $1.id }
+        desktopRows = newest.values.sorted { $0.id < $1.id }
+        desktopVersion = recordsVersion
+        return desktopRows
     }
 
     /// The shared event-driven index is queried only for candidate CLI ids.
@@ -601,6 +616,8 @@ actor RoutingFlowReader {
 
     func releaseCaches() {
         records.removeAll(); cursors.removeAll(); lastLiveInput = nil
+        recordRows = []; desktopRows = []; desktopVersion = nil
+        recordRowsError = nil; recordCursor = 0; lastFullRecordCheck = .distantPast
         resolvedRecords = [:]; cachedResolver = nil; sourceCache = [:]; reset()
     }
     var cachedRecordCount: Int { records.count }

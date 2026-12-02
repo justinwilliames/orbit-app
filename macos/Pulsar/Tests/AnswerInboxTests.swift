@@ -34,6 +34,25 @@ final class AnswerInboxTests: XCTestCase {
         XCTAssertEqual(snapshot.needsYou.first?.version, 2)
     }
 
+    @MainActor
+    func testMemoisedRowsInvalidateOnVersionSnoozeAndDeadline() {
+        let inbox = AnswerInbox(connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)))
+        let row = ask()
+        inbox.apply(.init(asks: [row]), now: now)
+        let first = inbox.rows(.needs, now: now)
+        XCTAssertEqual(first.map(\.id), [row.id])
+        let builds = inbox.rowBuildCount
+        for _ in 0..<100 { XCTAssertEqual(inbox.rows(.needs, now: now), first) }
+        XCTAssertEqual(inbox.rowBuildCount, builds)
+        inbox.snoozed[row.id] = now.addingTimeInterval(10)
+        XCTAssertTrue(inbox.rows(.needs, now: now).isEmpty)
+        XCTAssertEqual(inbox.rows(.parked, now: now).map(\.id), [row.id])
+        XCTAssertEqual(inbox.rows(.needs, now: now.addingTimeInterval(11)).map(\.id), [row.id])
+        var next = row; next.version = 2
+        inbox.apply(.init(asks: [next]), now: now)
+        XCTAssertEqual(inbox.rows(.needs, now: now.addingTimeInterval(11)).first?.version, 2)
+    }
+
     private func outward() -> InboxAsk {
         var row = ask(kind: .approve_outward)
         row.question = "Post this update to the project thread?"

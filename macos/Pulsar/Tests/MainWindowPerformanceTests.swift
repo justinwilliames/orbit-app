@@ -162,6 +162,12 @@ final class MainWindowPerformanceTests: XCTestCase {
             return
         }
         _ = NSApplication.shared
+        // The alpha-zero fixture must retain the scheduling policy of the open
+        // user window it represents, as the steady-state CPU harness does.
+        let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "Visible map frame measurement")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+
         let root = UISnapshotMode.isolatedHome
         let records = root.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/fixture")
         try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
@@ -234,6 +240,14 @@ final class MainWindowPerformanceTests: XCTestCase {
     /// Installed-scale regression: real indexed files, recovery ON, the full window with
     /// System Health visible and a consuming SSE subscriber. rusage includes ALL threads.
     func testSteadyStateAtInstalledScale() async throws {
+        try await installedScale(manyWriters: false)
+    }
+
+    func testManyConcurrentWriters() async throws {
+        try await installedScale(manyWriters: true)
+    }
+
+    private func installedScale(manyWriters: Bool) async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["PULSAR_STEADY_CHILD"] == "1" else {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("steady-scale-\(UUID())")
@@ -245,7 +259,8 @@ final class MainWindowPerformanceTests: XCTestCase {
             defer { try? output.close() }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-            process.arguments = ["xctest", "-XCTest", "PulsarTests.MainWindowPerformanceTests/testSteadyStateAtInstalledScale", Bundle(for: Self.self).bundlePath]
+            let test = manyWriters ? "testManyConcurrentWriters" : "testSteadyStateAtInstalledScale"
+            process.arguments = ["xctest", "-XCTest", "PulsarTests.MainWindowPerformanceTests/" + test, Bundle(for: Self.self).bundlePath]
             process.environment = env.merging(["PULSAR_STEADY_CHILD": "1", "PULSAR_UI_SNAPSHOTS": directory.path,
                 "PULSAR_STORAGE": directory.path]) { _, new in new }
             process.standardOutput = output; process.standardError = output
@@ -272,10 +287,13 @@ final class MainWindowPerformanceTests: XCTestCase {
         try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
         let now = Date(), formatter = ISO8601DateFormatter()
-        let ids = (0..<830).map { String(format: "00000000-0000-4000-8000-%012d", $0) }
+        let diskCount = manyWriters ? 912 : 830
+        let liveCount = manyWriters ? 12 : 30
+        let agentCount = manyWriters ? 0 : 50
+        let ids = (0..<diskCount).map { String(format: "00000000-0000-4000-8000-%012d", $0) }
         var processes: [SessionProcess] = []
         for index in ids.indices {
-            let id = ids[index], active = index < 30
+            let id = ids[index], active = index < liveCount
             let stamp = formatter.string(from: now.addingTimeInterval(active ? -120 : -3600))
             var lines = Data()
             let title: [String: Any] = ["type": "custom-title", "customTitle": "Sample task \(index)", "timestamp": stamp]
@@ -285,6 +303,12 @@ final class MainWindowPerformanceTests: XCTestCase {
                     ["type": "tool_use", "id": "read-\(step)", "name": "Read", "input": ["file_path": "Sources/Example\(step).swift"]]]]]
                 lines.append(try JSONSerialization.data(withJSONObject: event)); lines.append(10)
             }
+            if manyWriters {
+                // Mixed histories, including three 16 MiB transcripts. Creation is untimed;
+                // steady writes must never reread these prefixes.
+                let padding = index < 3 ? 16 * 1024 * 1024 : (index % 10 == 0 ? 256 * 1024 : 0)
+                if padding > 0 { lines.insert(contentsOf: Data((String(repeating: " ", count: padding) + "\n").utf8), at: 0) }
+            }
             try lines.write(to: projects.appendingPathComponent(id + ".jsonl"))
             let record: [String: Any] = ["sessionId": "local_" + id, "cliSessionId": id, "title": "Sample task \(index)",
                 "lastActivityAt": now.addingTimeInterval(active ? -120 : -3600).timeIntervalSince1970 * 1000]
@@ -293,9 +317,10 @@ final class MainWindowPerformanceTests: XCTestCase {
         }
         let running = processes
         let broadcaster = SSEBroadcaster()
-        let engine = LiveSessions(home: home, processProvider: { running })
+        let reader = RoutingFlowReader(home: home, minimumPollInterval: 0)
+        let engine = LiveSessions(home: home, reader: reader, processProvider: { running })
         await engine.start(broadcaster: broadcaster, pollProcesses: false)
-        for index in 0..<50 { await engine.hook("SubagentStart", body: ["session_id": ids[index % 30], "agent_id": "sample-\(index)", "description": "Check sample \(index)"]) }
+        for index in 0..<agentCount { await engine.hook("SubagentStart", body: ["session_id": ids[index % liveCount], "agent_id": "sample-\(index)", "description": "Check sample \(index)"]) }
         let recovery = StallRecovery(home: home, enabled: { true }, owners: { running })
         // Prefer a real loopback connection. Managed sandboxes may deny bind(); retain
         // the same consuming SSE stream there and label the measured transport explicitly.
@@ -367,12 +392,18 @@ final class MainWindowPerformanceTests: XCTestCase {
         await engine.indexFilesChanged([home.appendingPathComponent(".claude/pulsar/recovery.json").path])
         await engine.refreshAndWait()
         let initial = await engine.publishedSnapshot()
-        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: initial, missions: .init()).count, 80)
-        XCTAssertEqual(initial.sessions.filter { $0.parentId == nil }.count, 830)
-        XCTAssertGreaterThanOrEqual(initial.live.count, 80)
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: initial, missions: .init()).count, liveCount + agentCount)
+        XCTAssertEqual(initial.sessions.filter { $0.parentId == nil }.count, diskCount)
+        XCTAssertGreaterThanOrEqual(initial.live.count, liveCount + agentCount)
         XCTAssertTrue(initial.sessions.contains { $0.recoveryEvidence?.loop != nil })
         LiveSessionStore.shared.installUISnapshot(initial)
-        AnswerInbox.shared.installUISnapshot(.init())
+        let inboxAsks: [InboxAsk] = manyWriters ? (0..<12).map { index in
+            InboxAsk(id: "fixture-ask-\(index)", version: 1, mission: "Sample task \(index)",
+                question: "Review sample step \(index)", kind: .reply, options: [],
+                target: .init(session_local_id: "local_" + ids[index], cli_session_id: ids[index]),
+                waiting_on: "user", state: .open, updatedAt: formatter.string(from: now))
+        } : []
+        AnswerInbox.shared.installUISnapshot(.init(ownerName: "User", asks: inboxAsks))
         let defaults = UISnapshotMode.defaults
         defaults.set(true, forKey: StallRecovery.setting)
         defaults.set(true, forKey: "onboarding.complete")
@@ -402,8 +433,22 @@ final class MainWindowPerformanceTests: XCTestCase {
             return result
         })
         await health.configure(.visible) { SystemHealthModel.shared.snapshot = $0 }
+        let source = MissionBoard(missions: manyWriters ? (0..<12).map { index in
+            let ask = MissionAsk(id: "fixture-mission-\(index)", title: "Sample task \(index)",
+                createdAt: now, updatedAt: now, status: "Active", sessions: ["local_" + ids[index]])
+            return Mission(id: ask.id, title: ask.title, history: [ask], column: .active)
+        } : [])
         let updates = await engine.updates()
-        let deliver = Task { for await value in updates { LiveSessionStore.shared.installUISnapshot(value) } }
+        let deliver = Task {
+            for await value in updates {
+                LiveSessionStore.shared.installUISnapshot(value)
+                if manyWriters {
+                    store.applyMissionSource(source, live: value)
+                    _ = await reader.desktopRecords(trustEvents: true)
+                    _ = await reader.read(live: value)
+                }
+            }
+        }
         defer { deliver.cancel() }
         try await SafeSleep.sleep(.seconds(3))
         // Offscreen windows do not receive normal display servicing. Drain the
@@ -436,9 +481,64 @@ final class MainWindowPerformanceTests: XCTestCase {
             return result
         }
         defer { stacks.cancel() }
+        // Real agent sessions are separate processes. Exclude fixture JSON/file
+        // writes from Pulsar's rusage/main-thread counters by using an isolated writer.
+        let writerStart = home.appendingPathComponent("writers.start")
+        let writerStop = home.appendingPathComponent("writers.stop")
+        let writerReady = home.appendingPathComponent("writers.ready")
+        var writerProcess: Process?
+        let writerFiles = Array(ids.prefix(12)).map { projects.appendingPathComponent($0 + ".jsonl") }
+        func writerBytes() throws -> UInt64 {
+            try writerFiles.reduce(0) { total, file in
+                total + ((try FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)!.uint64Value
+            }
+        }
+        let initialWriterBytes = manyWriters ? try writerBytes() : 0
+        if manyWriters {
+            let script = home.appendingPathComponent("concurrent-writers.py")
+            let code = #"""
+import datetime, json, pathlib, sys, time
+projects, start, stop, ready = map(pathlib.Path, sys.argv[1:])
+files = sorted(projects.glob('*.jsonl'))[:12]
+ready.touch()
+while not start.exists() and not stop.exists():
+    time.sleep(.01)
+tick, deadline = 0, time.monotonic()
+while not stop.exists():
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    for file in files:
+        event = {'type': 'assistant', 'timestamp': stamp, 'message': {'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'id': 'steady-%d' % tick, 'name': 'Read', 'input': {'file_path': 'Sources/Step%d.swift' % tick}}]}}
+        with file.open('ab', buffering=0) as output:
+            output.write(json.dumps(event, separators=(',', ':')).encode())
+            output.write(b'\n')
+    tick += 1
+    deadline += .2
+    time.sleep(max(0, deadline - time.monotonic()))
+"""#
+            try code.write(to: script, atomically: true, encoding: .utf8)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = [script.path, projects.path, writerStart.path, writerStop.path, writerReady.path]
+            process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.standardError
+            try process.run(); writerProcess = process
+            let deadline = Date().addingTimeInterval(10)
+            while !FileManager.default.fileExists(atPath: writerReady.path), process.isRunning, Date() < deadline {
+                try await SafeSleep.sleep(.milliseconds(20))
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: writerReady.path), "Concurrent writer did not start")
+        }
+        defer {
+            if let process = writerProcess, process.isRunning { process.terminate() }
+        }
         let initialFiles = await engine.transcriptFilesProcessed
+        let initialBytes = await engine.bytesRead
+        let initialRefreshes = await engine.refreshCount
+        let initialTimingCount = await engine.refreshTimings.count
+        var appendedBytes: UInt64 = 0
         print("STEADY_HOTFIX_MEASURE begin")
         let start = ProcessInfo.processInfo.systemUptime, totalStart = processCPU(), mainStart = try mainThreadCPU()
+        if manyWriters { try Data().write(to: writerStart) }
         let duration = env["PULSAR_PERF_TEST"] == "1" ? 30.0 : 6.0
         var tick = 0
         let profileStages = env["PULSAR_PERF_LOG"] == "1"
@@ -453,17 +553,23 @@ final class MainWindowPerformanceTests: XCTestCase {
         }
         while ProcessInfo.processInfo.systemUptime - start < duration {
             try mark("events")
-            if tick % 10 == 0 {
-                // File appends exercise the same event index with recovery evidence retained.
-                let url = projects.appendingPathComponent(ids[0] + ".jsonl")
-                let event: [String: Any] = ["type": "assistant", "timestamp": formatter.string(from: Date()),
-                    "message": ["role": "assistant", "content": [["type": "tool_use", "id": "steady-\(tick)",
-                        "name": "Read", "input": ["file_path": "Sources/Step\(tick).swift"]]]]]
-                let handle = try FileHandle(forWritingTo: url)
-                try handle.seekToEnd(); try handle.write(contentsOf: JSONSerialization.data(withJSONObject: event)); try handle.write(contentsOf: Data([10])); try handle.close()
+            if !manyWriters && tick % 10 == 0 {
+                for writer in 0..<1 {
+                    // File appends exercise the same event index with recovery evidence retained.
+                    let url = projects.appendingPathComponent(ids[writer] + ".jsonl")
+                    let event: [String: Any] = ["type": "assistant", "timestamp": formatter.string(from: Date()),
+                        "message": ["role": "assistant", "content": [["type": "tool_use", "id": "steady-\(tick)",
+                            "name": "Read", "input": ["file_path": "Sources/Step\(tick).swift"]]]]]
+                    let handle = try FileHandle(forWritingTo: url)
+                    try handle.seekToEnd()
+                    let data = try JSONSerialization.data(withJSONObject: event)
+                    try handle.write(contentsOf: data); try handle.write(contentsOf: Data([10])); try handle.close()
+                    appendedBytes += UInt64(data.count + 1)
+                }
             }
             try mark("append")
-            if tick % 5 == 0 { await engine.refreshAndWait() }
+            // Concurrent writers are driven exclusively by filesystem notifications.
+            if !manyWriters && tick % 5 == 0 { await engine.refreshAndWait() }
             try mark("refresh")
             if tick % 100 == 0 { await recovery.tick(sessions: engine.publishedSnapshot().sessions, launched: []) }
             try mark("recovery")
@@ -480,6 +586,14 @@ final class MainWindowPerformanceTests: XCTestCase {
         try mark("events")
         let wall = ProcessInfo.processInfo.systemUptime - start
         let total = (processCPU() - totalStart) / wall * 100, main = (try mainThreadCPU() - mainStart) / wall * 100
+        if let process = writerProcess {
+            try Data().write(to: writerStop)
+            let deadline = Date().addingTimeInterval(5)
+            while process.isRunning, Date() < deadline { try await SafeSleep.sleep(.milliseconds(20)) }
+            XCTAssertFalse(process.isRunning, "Concurrent writer did not stop")
+            if !process.isRunning { XCTAssertEqual(process.terminationStatus, 0) }
+            appendedBytes = try writerBytes() - initialWriterBytes
+        }
         if captureStacks {
             for (index, frames) in (await stacks.value).enumerated() {
                 print("STEADY_STACK \(index)\n" + frames.joined(separator: "\n"))
@@ -490,16 +604,31 @@ final class MainWindowPerformanceTests: XCTestCase {
             print(String(format: "STEADY_HOTFIX_STAGE stage=%@ process_cpu_pct=%.3f main_cpu_pct=%.3f", key, cost.process / wall * 100, cost.main / wall * 100))
         }
         let finalSnapshot = await engine.publishedSnapshot()
-        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: finalSnapshot, missions: .init()).count, 80,
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: finalSnapshot, missions: .init()).count, liveCount + agentCount,
             "Steady-state fixture membership must not end a turn during measurement")
         let processed = await engine.transcriptFilesProcessed - initialFiles
         let healthSamples = await health.current().sampleCount
         XCTAssertGreaterThan(healthSamples, 2)
         // Append/close events can arrive separately, including a refresh between them.
         // Allow bounded duplicate notifications for the changed file, never a disk sweep.
-        XCTAssertLessThan(processed, (tick / 10 + 1) * 3, "Recovery must not stat unchanged transcripts each tick")
+        XCTAssertLessThan(processed, manyWriters ? (tick / 2 + 1) * 12 * 3 : (tick / 10 + 1) * 3, "Recovery must not stat unchanged transcripts each tick")
+        let refreshes = await engine.refreshCount - initialRefreshes
+        let refreshTimes = Array(await engine.refreshTimings.dropFirst(initialTimingCount)).sorted()
+        if !refreshTimes.isEmpty {
+            print(String(format: "STEADY_HOTFIX_REFRESH mean_ms=%.3f p95_ms=%.3f", refreshTimes.reduce(0, +) / Double(refreshTimes.count), refreshTimes[min(refreshTimes.count - 1, refreshTimes.count * 95 / 100)]))
+        }
+        if manyWriters {
+            if env["PULSAR_PERF_BASELINE"] != "1" { XCTAssertLessThanOrEqual(refreshes, Int(ceil(wall)) + 1) }
+            // Drain the final coalesced write outside the CPU window, then prove
+            // the cursor consumed every appended byte and no historical prefix.
+            try await SafeSleep.sleep(.milliseconds(1200))
+            let bytes = await engine.bytesRead - initialBytes
+            XCTAssertEqual(bytes, appendedBytes)
+            print("STEADY_HOTFIX_APPEND bytes_appended=\(appendedBytes) bytes_read=\(bytes) refreshes=\(refreshes)")
+        }
         print("STEADY_HOTFIX_COUNTERS transcript_files_processed=\(processed) health_samples=\(healthSamples)")
-        print(String(format: "STEADY_HOTFIX_PERF disk=830 live=30 agents=50 recovery=on health=visible sse=%@ wall_s=%.3f process_cpu_pct=%.3f main_cpu_pct=%.3f", base == nil ? "in-process" : "HTTP-connected", wall, total, main))
+        print("STEADY_HOTFIX_FIXTURE case=\(manyWriters ? "many-concurrent-writers" : "single-writer") disk=\(diskCount) live=\(liveCount) agents=\(agentCount) writers=\(manyWriters ? 12 : 1) writer_process=\(manyWriters ? "external" : "in-process") append_ms=\(manyWriters ? 200 : 1000)")
+        print(String(format: "STEADY_HOTFIX_PERF recovery=on health=visible sse=%@ wall_s=%.3f process_cpu_pct=%.3f main_cpu_pct=%.3f", base == nil ? "in-process" : "HTTP-connected", wall, total, main))
         if env["PULSAR_PERF_BASELINE"] != "1" {
             // The extended release run is the CPU acceptance gate; the short suite
             // also runs unoptimized builds and catches saturation/layout storms.

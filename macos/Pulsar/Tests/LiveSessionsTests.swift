@@ -188,13 +188,52 @@ final class LiveSessionsTests: XCTestCase {
         await engine.stop()
     }
 
+    func testEstablishedCursorConsumesBurstLargerThanColdTailLimit() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        try writer.metadata(); try writer.append(tool: "Read")
+        let engine = LiveSessions(home: writer.home)
+        await engine.refresh()
+        let before = await engine.bytesRead
+        let padding = Data(String(repeating: "{}\n", count: 40_000).utf8)
+        let handle = try FileHandle(forWritingTo: writer.transcript)
+        try handle.seekToEnd(); try handle.write(contentsOf: padding); try handle.close()
+        let appended = try writer.append(tool: "Bash", description: "Final burst step")
+        await engine.indexFilesChanged([writer.transcript.path]); await engine.refresh()
+        let after = await engine.bytesRead
+        XCTAssertEqual(after - before, UInt64(padding.count + appended))
+        let snapshot = await engine.snapshot()
+        XCTAssertEqual(snapshot.live.first?.status, "Final burst step")
+        await engine.stop()
+    }
+
+    func testContinuousWritesCoalesceAndDeliverTrailingEdge() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        try writer.metadata(); try writer.append(tool: "Read")
+        let engine = LiveSessions(home: writer.home)
+        await engine.start(pollProcesses: false)
+        try await SafeSleep.sleep(.milliseconds(1200))
+        let before = await engine.refreshCount
+        for step in 0..<16 {
+            try writer.append(tool: "Bash", description: "Continuous step \(step)")
+            try await SafeSleep.sleep(.milliseconds(200))
+        }
+        try writer.append(tool: "Bash", description: "Trailing edge")
+        try await SafeSleep.sleep(.milliseconds(1300))
+        let after = await engine.refreshCount
+        let snapshot = await engine.publishedSnapshot()
+        XCTAssertLessThanOrEqual(after - before, 5, "Continuous writes must refresh at most once per second")
+        XCTAssertGreaterThanOrEqual(after - before, 3, "Continuous writes must not defer the leading edge indefinitely")
+        XCTAssertEqual(snapshot.live.first?.status, "Trailing edge")
+        await engine.stop()
+    }
+
     func testIdleCPUAndNoTranscriptReads() async throws {
         let writer = Writer(); defer { writer.clean() }
         try writer.append(tool: "Read")
         let engine = LiveSessions(home: writer.home)
         await engine.start()
         // Let start-up file events settle past one coalescing interval before measuring idle.
-        try await Task.sleep(nanoseconds: 800_000_000)
+        try await SafeSleep.sleep(.milliseconds(1200))
         let before = await engine.bytesRead
         let reads = await engine.refreshCount
         func cpu() -> Double {
@@ -243,7 +282,7 @@ final class LiveSessionsTests: XCTestCase {
         try writer.append(tool: "Read")
         let engine = LiveSessions(home: writer.home)
         await engine.start(pollProcesses: false)
-        try await SafeSleep.sleep(.seconds(1))
+        try await SafeSleep.sleep(.milliseconds(1200))
         let recovery = StallRecovery(home: writer.home, enabled: { true }, table: { [] }, owners: { [] })
         let before = await engine.transcriptFilesProcessed
         for _ in 0..<10 {
@@ -391,6 +430,28 @@ final class LiveSessionsTests: XCTestCase {
         var received = 0
         for await _ in stream { received += 1 }
         XCTAssertEqual(received, 64)
+    }
+
+    func testProgressReplacementMatchesFreshHierarchyAndTopologyFallback() {
+        let now = Date()
+        var rows = [LiveSession(id: "owner", title: "Owner", state: .tool, startedAt: now, lastActivityAt: now, live: true),
+                    LiveSession(id: "child", parentId: "owner", title: "Child", state: .tool, startedAt: now, lastActivityAt: now, live: true),
+                    LiveSession(id: "other", title: "Other", state: .tool, startedAt: now, lastActivityAt: now, live: true)]
+        var cached = LiveSessionsSnapshot(sessions: rows)
+        func check() {
+            let fresh = LiveSessionsSnapshot(sessions: rows)
+            XCTAssertEqual(cached.rows, fresh.rows)
+            XCTAssertEqual(cached.depths, fresh.depths)
+            XCTAssertEqual(cached.parentIDs, fresh.parentIDs)
+            XCTAssertEqual(cached.processOwners, fresh.processOwners)
+            XCTAssertEqual(cached.workingIDs, fresh.workingIDs)
+        }
+        rows[1].status = "New append"; rows[1].state = .waiting_on_user
+        cached.replaceProgress(rows, ids: ["child"], now: now); check()
+        rows[1].parentId = "other"
+        cached.replaceProgress(rows, ids: ["child"], now: now); check()
+        rows[1].live = false
+        cached.replaceProgress(rows, ids: ["child"], now: now); check()
     }
 
     func testHierarchyCacheTracksMutationDecodingAndCycles() throws {

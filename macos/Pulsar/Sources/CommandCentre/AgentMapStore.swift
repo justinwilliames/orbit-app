@@ -727,6 +727,7 @@ final class AgentMapStore: ObservableObject {
     @Published private(set) var missions = MissionBoard()
     private var missionSource = MissionBoard()
     private var missionLive = LiveSessionsSnapshot()
+    private var missionReconciler = MissionReconciler()
     private var missionUpdates: Task<Void, Never>?
 
     func applyMissionSource(_ source: MissionBoard, live: LiveSessionsSnapshot, now: Date = Date()) {
@@ -740,8 +741,9 @@ final class AgentMapStore: ObservableObject {
         let config = UISnapshotMode.enabled ? CommandCentreConfig() : CommandCentreConfig.load().0
         let excluded = Set(config.retiredSessionIds + [config.commandCentreSessionId, config.chiefOfStaffSessionId].compactMap { $0 }
             + snapshot.seatNodes.map(\.id) + snapshot.requestNodes.filter { $0.scheduledTaskId != nil }.map(\.id))
-        let next = MissionEngine.reconcile(missionSource, live: live, excludedIDs: excluded, now: now)
-        if missions != next { missions = next }
+        let next = missionReconciler.reconcile(missionSource, live: live, excludedIDs: excluded, now: now)
+        var comparable = next; comparable.now = missions.now
+        if missions != comparable || Int(now.timeIntervalSince1970 / 60) != Int(missions.now.timeIntervalSince1970 / 60) { missions = next }
     }
 
     @Published private(set) var snapshot = AgentMapSnapshot()

@@ -80,8 +80,13 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
         scopePaths = Array(Self.pathReferences(full).prefix(64))
         scopeTools = Self.explicitTools(full)
     }
+    private static let hex = Array("0123456789abcdef".utf8)
     private static func hash(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        var bytes: [UInt8] = []; bytes.reserveCapacity(64)
+        for byte in SHA256.hash(data: Data(text.utf8)) {
+            bytes.append(hex[Int(byte >> 4)]); bytes.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
     private static func content(_ value: Any?) -> String {
         if let text = value as? String { return text }

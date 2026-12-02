@@ -103,6 +103,15 @@ final class SessionLoopRecoveryTests: XCTestCase {
         await engine.waitForRecoveries()
     }
 
+    func testRecoveryHashesRetainPersistedLowercaseSHA256Values() {
+        var loop = SessionLoopEvidence()
+        loop.observe(["type": "assistant", "timestamp": "2027-01-15T08:00:00Z", "message": ["content": [
+            ["type": "tool_use", "id": "hash-fixture", "name": "Edit", "input": ["old_string": "", "new_string": "abc"]]
+        ]]], at: now)
+        XCTAssertEqual(loop.calls["hash-fixture"]?.before, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        XCTAssertEqual(loop.calls["hash-fixture"]?.after, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
     func testNoProgressAloneNeverJudgesOrNudges() async throws {
         let runner = LoopRunner(), engine = try engine(home(), runner: runner)
         var e = SessionRecoveryEvidence()

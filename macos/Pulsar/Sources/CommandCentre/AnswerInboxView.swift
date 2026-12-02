@@ -53,10 +53,9 @@ struct AnswerInboxView: View {
     private var now: Date { Date() }
     private var snapshot: InboxSnapshot { inbox.snapshot }
     private func rows(_ group: InboxGroup) -> [InboxAsk] {
-        snapshot.asks.filter { ask in
-            snapshot.group(for: ask, snoozed: (inbox.snoozed[ask.id] ?? .distantPast) > now) == group
-                && (scopedAskID == nil || ask.id == scopedAskID)
-        }
+        let rows = inbox.rows(group, now: now)
+        guard let scopedAskID else { return rows }
+        return rows.filter { $0.id == scopedAskID }
     }
     private var permissionPrompts: [PermissionPrompt] { scopedAskID == nil ? permissions.pending : [] }
     private var waitingSessions: [LiveSession] { scopedAskID == nil ? snapshot.waitingSessions(sessions.snapshot).filter { row in
@@ -276,18 +275,34 @@ struct AnswerInboxView: View {
                     .background(DesignTokens.warningTint, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
-            ForEach(Array(rows(section).enumerated()), id: \.offset) { _, ask in row(ask) }
+            ForEach(Array(rows(section).enumerated()), id: \.offset) { _, ask in
+                let key = rowKey(ask)
+                InboxMemoisedRow(key: key) { row(ask, key: key) }.equatable()
+            }
         }.id(section)
     }
-    private func row(_ ask: InboxAsk) -> some View {
-        let reason = connection.connected ? snapshot.disabledReason(ask, sessions: sessions.snapshot.sessions) : "Reconnect Claude Code to answer."
-        let locked = reason != nil || inbox.busy.contains(ask.id)
+    private func rowKey(_ ask: InboxAsk) -> InboxRowKey {
+        let live = sessions.snapshot.sessions
+        let target = MissionDelivery.target(ask, sessions: live)
+        let owns = native.ownsMissionTarget(ask.target)
+        let canSend = InboxOutbox.canResume(ask, sessions: live) || owns || target.flatMap(MissionDelivery.remoteURL) != nil
+        return InboxRowKey(version: inbox.version, ask: ask, connected: connection.connected,
+            busy: inbox.busy.contains(ask.id), selected: selected == ask.id, expanded: expanded == ask.id,
+            mode: mode, draft: draft, previewExpanded: previewExpanded, developerActions: developerActions,
+            age: ask.age(now: now), account: sessions.snapshot.accountName(local: ask.target.session_local_id, cli: ask.target.cli_session_id),
+            reason: connection.connected ? snapshot.disabledReason(ask, sessions: live) : "Reconnect Claude Code to answer.",
+            notice: deliveryNotice(ask), sendLabel: MissionDelivery.sendLabel(ask, sessions: live), canSend: canSend,
+            sentTo: target?.displayTitle, nativeStatus: owns ? native.status : nil)
+    }
+    private func row(_ ask: InboxAsk, key: InboxRowKey) -> some View {
+        let reason = key.reason
+        let locked = reason != nil || key.busy
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(ask.mission).font(.caption).foregroundStyle(DesignTokens.textSecondary)
-                AccountNameTag(name: sessions.snapshot.accountName(local: ask.target.session_local_id, cli: ask.target.cli_session_id))
+                AccountNameTag(name: key.account)
                 Spacer()
-                Text(ask.age(now: now)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                Text(key.age).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Button { fullPanel = ask } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
                     .buttonStyle(GhostButtonStyle()).help("Open full answer panel")
             }
@@ -307,11 +322,11 @@ struct AnswerInboxView: View {
                 Text(reason).font(.caption).foregroundStyle(DesignTokens.danger)
             }
             if let answer = snapshot.answer(for: ask), let outcome = snapshot.outcome(for: ask), outcome == .delivered || outcome == .done {
-                Text("Sent to " + (MissionDelivery.target(ask, sessions: sessions.snapshot.sessions)?.displayTitle ?? ask.target.cli_session_id ?? ask.target.session_local_id ?? "session"))
+                Text("Sent to " + (key.sentTo ?? ask.target.cli_session_id ?? ask.target.session_local_id ?? "session"))
                     .font(.subheadline.bold()).accessibilityIdentifier("mission-sent-to")
-                Text(native.ownsMissionTarget(ask.target) ? native.status : snapshot.acks[answer.id]?.reason ?? "Waiting for reply").font(.caption)
+                Text(key.nativeStatus ?? snapshot.acks[answer.id]?.reason ?? "Waiting for reply").font(.caption)
             }
-            if let limitation = deliveryNotice(ask),
+            if let limitation = key.notice,
                snapshot.outcome(for: ask) != .done && snapshot.outcome(for: ask) != .delivered {
                 Text(limitation).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Button("Copy answer") {
@@ -322,9 +337,8 @@ struct AnswerInboxView: View {
                 }.disabled(draft.isEmpty && snapshot.answer(for: ask) == nil)
             }
             if snapshot.outcome(for: ask) == .sent, let answer = snapshot.answer(for: ask),
-               InboxOutbox.canResume(ask, sessions: sessions.snapshot.sessions) || native.ownsMissionTarget(ask.target)
-                || MissionDelivery.target(ask, sessions: sessions.snapshot.sessions).flatMap(MissionDelivery.remoteURL) != nil {
-                Button(MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions)) {
+               key.canSend {
+                Button(key.sendLabel) {
                     Task { _ = await inbox.send(ask, kind: answer.kind, answer: answer.answer, editedText: answer.edited_text, shownHash: answer.preview_sha256) }
                 }.buttonStyle(PrimaryButtonStyle()).disabled(inbox.busy.contains(ask.id))
             }
@@ -342,7 +356,7 @@ struct AnswerInboxView: View {
                     }.buttonStyle(InboxActionButtonStyle()).disabled(locked)
                 }
                 if !ask.options.isEmpty && (ask.kind == .decision || ask.kind == .approve_outward), mode == .read {
-                    Button { sendOption(ask) } label: { Label(MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions), systemImage: "paperplane.fill") }
+                    Button { sendOption(ask) } label: { Label(key.sendLabel, systemImage: "paperplane.fill") }
                         .buttonStyle(PrimaryButtonStyle()).disabled(locked || draft.isEmpty)
                         .accessibilityIdentifier("mission-send-answer")
                 }
@@ -509,4 +523,33 @@ private struct InboxActionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         SecondaryButtonStyle().makeBody(configuration: configuration)
     }
+}
+
+/// A transcript status update is not an inbox version. Keep the card body cached
+/// until its rendered inputs, editing state, routing or age label change.
+private struct InboxRowKey: Equatable {
+    var version: UInt64
+    var ask: InboxAsk
+    var connected: Bool
+    var busy: Bool
+    var selected: Bool
+    var expanded: Bool
+    var mode: InboxRowMode
+    var draft: String
+    var previewExpanded: Bool
+    var developerActions: Bool
+    var age: String
+    var account: String?
+    var reason: String?
+    var notice: String?
+    var sendLabel: String
+    var canSend: Bool
+    var sentTo: String?
+    var nativeStatus: String?
+}
+private struct InboxMemoisedRow<Content: View>: View, Equatable {
+    var key: InboxRowKey
+    @ViewBuilder var content: () -> Content
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
+    var body: some View { content() }
 }

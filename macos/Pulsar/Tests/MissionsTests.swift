@@ -14,6 +14,41 @@ final class MissionsTests: XCTestCase {
     private func live(_ id: String, parent: String? = nil, title: String = "Build workspace", age: TimeInterval = 0) -> LiveSession {
         LiveSession(id: id, parentId: parent, title: title, state: .tool, status: "Building the archive", startedAt: now.addingTimeInterval(-500), lastActivityAt: now.addingTimeInterval(-age))
     }
+    func testIncrementalReconciliationMatchesFullAcrossSessionAndTopologyChanges() {
+        var source = MissionBoard(missions: (0..<8).map { index in
+            let row = ask("ask-\(index)", "Task \(index)", owner: "worker-\(index)")
+            return Mission(id: row.id, title: row.title, history: [row], column: .prioritised)
+        })
+        var rows = (0..<8).map { live("worker-\($0)", title: "Worker \($0)") }
+        rows.append(live("child", parent: "worker-0"))
+        var cache = MissionReconciler()
+        var time = now
+        var excluded = Set<String>()
+        func check() {
+            let snapshot = LiveSessionsSnapshot(sessions: rows)
+            XCTAssertEqual(cache.reconcile(source, live: snapshot, excludedIDs: excluded, now: time),
+                MissionEngine.reconcile(source, live: snapshot, excludedIDs: excluded, now: time))
+        }
+        check()
+        let before = cache.reconciledMissions
+        rows[0].status = "Reading an appended step"; rows[0].lastActivityAt = now.addingTimeInterval(1)
+        time = now.addingTimeInterval(1); check()
+        XCTAssertEqual(cache.reconciledMissions - before, 1, "One changed owner reconciles only its mission")
+        let unchanged = cache.reconciledMissions
+        time = now.addingTimeInterval(2); check()
+        XCTAssertEqual(cache.reconciledMissions, unchanged, "Unchanged rows reuse their mission results")
+        rows[8].parentId = "worker-1"; check()
+        rows[1].account = "Secondary"; check()
+        rows[2].isExcluded = true; check()
+        rows[2].isExcluded = false; rows[2].title = "Renamed worker"; check()
+        rows.removeLast(); check()
+        rows.append(live("new-child", parent: "worker-3")); check()
+        excluded = ["worker-4"]; check()
+        source.missions[5].history[0].status = "Done"; check()
+        time = now.addingTimeInterval(3600); check()
+        time = now.addingTimeInterval(4 * 86400); check()
+    }
+
     func testCardShowsOnlyLiveAgentsNeverEarlierOnes() {
         // The mission's own worker session plus its sub-agents: 2 live, 3 finished long ago.
         let rows = [ask("work", "Archive export: zip", owner: "worker")]

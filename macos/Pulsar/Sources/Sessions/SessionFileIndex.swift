@@ -37,9 +37,12 @@ struct SessionIndexFileSystem: Sendable {
     static let disk = SessionIndexFileSystem(children: { path in
         (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
     }, isDirectory: { path in
-        var directory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
-    }, exists: { FileManager.default.fileExists(atPath: $0) })
+        var info = stat()
+        return stat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+    }, exists: { path in
+        var info = stat()
+        return stat(path, &info) == 0
+    })
 }
 
 /// A bounded path index, seeded once, then changed only by filesystem events.
@@ -127,7 +130,7 @@ final class SessionFileIndex: @unchecked Sendable {
             walk(root, depth: 0); fullScans += 1; seeded = true
             watcher?.update(roots: [URL(fileURLWithPath: root)])
         }
-        let changes = dirty.sorted(); dirty.removeAll(keepingCapacity: false)
+        let changes = Array(dirty); dirty.removeAll(keepingCapacity: false)
         var membershipChanged = rebuild
         var touched = Set<String>()
         for path in changes {
@@ -147,7 +150,6 @@ final class SessionFileIndex: @unchecked Sendable {
             }
         }
         if !changes.isEmpty {
-            selections.removeAll()
             if kind == .transcripts {
                 revision &+= 1
                 for path in touched { fileRevisions[path] = revision }
@@ -176,7 +178,7 @@ final class SessionFileIndex: @unchecked Sendable {
         else { selected = paths.keys }
         let result = selected.sorted().map { path in
             _ = paths[path] // candidate access updates LRU recency
-            return URL(fileURLWithPath: path)
+            return URL(fileURLWithPath: path, isDirectory: false)
         }
         selections[cliIDs] = result
         return result
@@ -186,7 +188,7 @@ final class SessionFileIndex: @unchecked Sendable {
         _ = files(cliIDs: [])
         lock.lock(); defer { lock.unlock() }
         guard cursor != revision else { return (revision, []) }
-        return (revision, fileRevisions.filter { $0.value > cursor }.keys.sorted().map { URL(fileURLWithPath: $0) })
+        return (revision, fileRevisions.filter { $0.value > cursor }.keys.sorted().map { URL(fileURLWithPath: $0, isDirectory: false) })
     }
 
     /// Old archived desktop entries leave the path index too. A later write event

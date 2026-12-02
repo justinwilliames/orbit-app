@@ -226,6 +226,7 @@ final class LiveFeedLaneTests: XCTestCase {
         XCTAssertEqual(index.files(cliIDs: ["first"]), [first])
         XCTAssertEqual(index.changedURLs(since: a).1, [first])
         XCTAssertEqual(index.changedURLs(since: b).1, [first], "Each consumer keeps its own revision")
+        XCTAssertEqual(index.selectionBuilds, builds + 1, "Appending bytes must retain sorted candidate selections; only the initial empty selection is new")
         index.forget([first.path]); XCTAssertTrue(index.files(cliIDs: ["first"]).isEmpty)
         index.changed([first.path]); XCTAssertEqual(index.files(cliIDs: ["first"]), [first])
     }
@@ -241,7 +242,7 @@ final class LiveFeedLaneTests: XCTestCase {
         }
         let engine = LiveSessions(home: root)
         await engine.start(pollProcesses: false)
-        try await SafeSleep.sleep(.milliseconds(800))
+        try await SafeSleep.sleep(.milliseconds(1200))
         let before = await engine.bytesRead
         let processed = await engine.transcriptFilesProcessed
         await engine.refreshAndWait()

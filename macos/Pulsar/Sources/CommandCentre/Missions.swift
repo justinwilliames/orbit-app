@@ -360,11 +360,13 @@ enum MissionEngine {
                 || mission.history.contains(where: { !isDone($0) && $0.status.lowercased().hasPrefix("active") }) { mission.column = .active }
             else { mission.column = .prioritised }
             return mission
-        }.sorted {
-            if $0.column == .prioritised && $1.column == .prioritised && $0.priority != $1.priority { return $0.priority < $1.priority }
-            if $0.latest.updatedAt != $1.latest.updatedAt { return $0.latest.updatedAt > $1.latest.updatedAt }
-            return $0.id < $1.id
-        }
+        }.sorted(by: ordered)
         return result
+    }
+
+    static func ordered(_ lhs: Mission, _ rhs: Mission) -> Bool {
+        if lhs.column == .prioritised && rhs.column == .prioritised && lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+        if lhs.latest.updatedAt != rhs.latest.updatedAt { return lhs.latest.updatedAt > rhs.latest.updatedAt }
+        return lhs.id < rhs.id
     }
 }

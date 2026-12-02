@@ -121,14 +121,35 @@ struct InboxSnapshot: Equatable, Sendable {
         self.answers = answers; self.acks = acks; self.error = error; self.updatedAt = updatedAt
         cacheNeedsYou()
     }
-    /// Snapshot copies retain the result; only a new inbox version recomputes ownership/outcomes.
-    private mutating func cacheNeedsYou() { cachedNeedsYou = asks.filter { requiresReview($0) } }
+    private struct AnswerKey: Hashable, Sendable {
+        var id: String
+        var version: Int
+    }
+    private var latestAnswers: [AnswerKey: InboxAnswer] = [:]
+    private var firstRefusedVersion: [String: Int] = [:]
+    /// Memoise the row inputs once per inbox version. Snapshot copies share the
+    /// dictionaries; live transcript updates never filter or sort the answer log.
+    private mutating func cacheNeedsYou() {
+        latestAnswers = [:]; firstRefusedVersion = [:]
+        for answer in answers {
+            let key = AnswerKey(id: answer.ask_id, version: answer.ask_version)
+            if isRefused(answer) {
+                firstRefusedVersion[answer.ask_id] = min(firstRefusedVersion[answer.ask_id] ?? answer.ask_version, answer.ask_version)
+            }
+            if let old = latestAnswers[key] {
+                if answer.created_at < old.created_at { continue }
+                if answer.created_at == old.created_at {
+                    if isRefused(answer) != isRefused(old) {
+                        if isRefused(answer) { continue }
+                    } else if answer.id <= old.id { continue }
+                }
+            }
+            latestAnswers[key] = answer
+        }
+        cachedNeedsYou = asks.filter { requiresReview($0) }
+    }
     func answer(for ask: InboxAsk) -> InboxAnswer? {
-        answers.filter { $0.ask_id == ask.id && $0.ask_version == ask.version }.sorted {
-            if $0.created_at != $1.created_at { return $0.created_at > $1.created_at }
-            if isRefused($0) != isRefused($1) { return !isRefused($0) }
-            return $0.id > $1.id
-        }.first
+        latestAnswers[AnswerKey(id: ask.id, version: ask.version)]
     }
     enum Outcome: Equatable {
         case sent, delivered, done, refused, undelivered
@@ -148,7 +169,7 @@ struct InboxSnapshot: Equatable, Sendable {
     func outcome(for ask: InboxAsk) -> Outcome? {
         guard let answer = answer(for: ask) else {
             // A refusal belongs beside the current question, even after its version changes.
-            return answers.contains { $0.ask_id == ask.id && $0.ask_version < ask.version && isRefused($0) } ? .refused : nil
+            return firstRefusedVersion[ask.id].map { $0 < ask.version } == true ? .refused : nil
         }
         switch acks[answer.id]?.status {
         case .delivered: return .delivered
@@ -489,10 +510,31 @@ actor InboxOutbox {
 final class AnswerInbox: ObservableObject {
     static let shared = AnswerInbox(outbox: InboxOutbox(home: UISnapshotMode.enabled
         ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser))
-    @Published private(set) var snapshot = InboxSnapshot()
+    @Published private(set) var snapshot = InboxSnapshot() {
+        didSet { version &+= 1; groupedRows = nil }
+    }
+    private(set) var version: UInt64 = 0
+    private var groupedRows: [InboxGroup: [InboxAsk]]?
+    private var groupsExpireAt = Date.distantPast
+    private(set) var rowBuildCount = 0
+
+    func rows(_ group: InboxGroup, now: Date = Date()) -> [InboxAsk] {
+        if groupedRows == nil || now >= groupsExpireAt {
+            var rows: [InboxGroup: [InboxAsk]] = [:]
+            for ask in snapshot.asks {
+                if let group = snapshot.group(for: ask, snoozed: (snoozed[ask.id] ?? .distantPast) > now) {
+                    rows[group, default: []].append(ask)
+                }
+            }
+            groupedRows = rows
+            groupsExpireAt = snoozed.values.filter { $0 > now }.min() ?? .distantFuture
+            rowBuildCount += 1
+        }
+        return groupedRows?[group] ?? []
+    }
     @Published var actionError: String?
     @Published private(set) var busy = Set<String>()
-    @Published var snoozed: [String: Date] = [:]
+    @Published var snoozed: [String: Date] = [:] { didSet { groupedRows = nil } }
     @Published private(set) var lastUpdated: Date?
     let connection: ClaudeConnection
     var hasReadableCache: Bool { !snapshot.asks.isEmpty || !snapshot.history.isEmpty }
