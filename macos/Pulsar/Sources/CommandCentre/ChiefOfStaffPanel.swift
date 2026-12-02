@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import CryptoKit
 import SwiftUI
 import WebKit
 
@@ -25,7 +26,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     static let home = URL(string: "https://claude.ai/code")!
     // Fixed so the login survives rebuilds; distinct from Slack's store identifier.
     private static let storeID = UUID(uuidString: "4E7A2C1B-93D5-4F60-8B2E-7C1D5A9F3E84")!
-    private static let userAgent =
+    static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
     private var navigationReasons: [ObjectIdentifier: String] = [:]
@@ -40,8 +41,16 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var seatDebounce: Task<Void, Never>?
     /// Also used by the explicitly opted-in, read-only artifact snapshot harness.
     /// Keep the identifier in one place so captures use the app's existing sign-in.
-    static func persistentWebsiteDataStore() -> WKWebsiteDataStore {
-        WKWebsiteDataStore(forIdentifier: storeID)
+    static func persistentWebsiteDataStore(account: ClaudeAccount = .default) -> WKWebsiteDataStore {
+        WKWebsiteDataStore(forIdentifier: websiteDataStoreIdentifier(account: account))
+    }
+    static func websiteDataStoreIdentifier(account: ClaudeAccount) -> UUID {
+        // Default retains the existing signed-in store. Named accounts never borrow its login.
+        guard account != .default else { return storeID }
+        let bytes = Array(SHA256.hash(data: Data((storeID.uuidString + ":" + account.name).utf8)).prefix(16))
+        let identifier = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                                     bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+        return identifier
     }
     private let websiteDataStore = UISnapshotMode.enabled ? WKWebsiteDataStore.nonPersistent() : ChiefOfStaffWebModel.persistentWebsiteDataStore()
     var store: WKWebsiteDataStore { websiteDataStore }

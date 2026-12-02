@@ -309,7 +309,8 @@ struct AnswerInboxView: View {
                     .font(.subheadline.bold()).accessibilityIdentifier("mission-sent-to")
                 Text(native.ownsMissionTarget(ask.target) ? native.status : snapshot.acks[answer.id]?.reason ?? "Waiting for reply").font(.caption)
             }
-            if let limitation = MissionDelivery.limitation(ask, sessions: sessions.snapshot.sessions), snapshot.outcome(for: ask) != .done && snapshot.outcome(for: ask) != .delivered {
+            if let limitation = deliveryNotice(ask),
+               snapshot.outcome(for: ask) != .done && snapshot.outcome(for: ask) != .delivered {
                 Text(limitation).font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 Button("Copy answer") {
                     let answer = snapshot.answer(for: ask)
@@ -319,7 +320,8 @@ struct AnswerInboxView: View {
                 }.disabled(draft.isEmpty && snapshot.answer(for: ask) == nil)
             }
             if snapshot.outcome(for: ask) == .sent, let answer = snapshot.answer(for: ask),
-               InboxOutbox.canResume(ask, sessions: sessions.snapshot.sessions) || native.ownsMissionTarget(ask.target) {
+               InboxOutbox.canResume(ask, sessions: sessions.snapshot.sessions) || native.ownsMissionTarget(ask.target)
+                || MissionDelivery.target(ask, sessions: sessions.snapshot.sessions).flatMap(MissionDelivery.remoteURL) != nil {
                 Button(MissionDelivery.sendLabel(ask, sessions: sessions.snapshot.sessions)) {
                     Task { _ = await inbox.send(ask, kind: answer.kind, answer: answer.answer, editedText: answer.edited_text, shownHash: answer.preview_sha256) }
                 }.buttonStyle(PrimaryButtonStyle()).disabled(inbox.busy.contains(ask.id))
@@ -369,7 +371,7 @@ struct AnswerInboxView: View {
                     Text(mode == .edit ? "Edit draft — saving requests a new version; it does not approve." : "Reply to the owning session")
                         .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                     TextEditor(text: $draft).frame(minHeight: 90).focused($editorFocused).accessibilityLabel(mode == .edit ? "Edit preview" : "Reply text")
-                    Button(mode == .edit ? "Save edit" : "Send reply") { primary() }.disabled(locked || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(mode == .edit ? "Save edit" : MissionDelivery.limitation(ask, sessions: sessions.snapshot.sessions) == nil ? "Send reply" : "Save reply") { primary() }.disabled(locked || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else if mode == .confirm, let preview = ask.preview, let action = ask.action {
                     Text("Confirm this exact preview and target?").font(.subheadline.bold())
                     Button { send(ask, kind: .approve, answer: action.label, hash: preview.sha256) } label: {
@@ -392,6 +394,12 @@ struct AnswerInboxView: View {
         .accessibilityLabel(ask.mission + ": " + ask.question)
         .accessibilityIdentifier((selected == ask.id ? "mission-selected-card-" : "mission-card-") + ask.id)
         .accessibilityValue(selected == ask.id ? "Selected" : "Not selected")
+    }
+    private func deliveryNotice(_ ask: InboxAsk) -> String? {
+        if snapshot.outcome(for: ask) == .undelivered {
+            return snapshot.answer(for: ask).flatMap { snapshot.acks[$0.id]?.reason }
+        }
+        return MissionDelivery.limitation(ask, sessions: sessions.snapshot.sessions)
     }
     @ViewBuilder private func replyAndEdit(_ ask: InboxAsk, locked: Bool) -> some View {
         if ask.kind != .info {

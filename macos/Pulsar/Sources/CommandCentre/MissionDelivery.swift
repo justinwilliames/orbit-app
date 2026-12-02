@@ -62,13 +62,22 @@ enum MissionDelivery {
     static func target(_ ask: InboxAsk, sessions: [LiveSession]) -> LiveSession? {
         sessions.first { $0.id == ask.target.session_local_id || $0.cliSessionId == ask.target.cli_session_id && ask.target.cli_session_id != nil || $0.id == ask.target.cli_session_id }
     }
-    static func sendLabel(_ ask: InboxAsk, sessions: [LiveSession]) -> String {
-        InboxOutbox.canResume(ask, sessions: sessions) ? "Resume and send" : "Send answer"
+    static func remoteURL(_ row: LiveSession) -> URL? {
+        guard row.id.hasPrefix("local_"), row.remoteControl,
+              row.modelRoute == nil || row.modelRoute?.provider == .claude,
+              let bridge = row.bridgeSessionId,
+              bridge.range(of: #"\Asession_[A-Za-z0-9]{1,128}\z"#, options: .regularExpression) != nil else { return nil }
+        return URL(string: "https://claude.ai/code/" + bridge)
+    }
+    @MainActor static func sendLabel(_ ask: InboxAsk, sessions: [LiveSession]) -> String {
+        if InboxOutbox.canResume(ask, sessions: sessions) { return "Resume and send" }
+        return limitation(ask, sessions: sessions) == nil ? "Send answer" : "Save answer"
     }
     @MainActor static func limitation(_ ask: InboxAsk, sessions: [LiveSession]) -> String? {
-        if NativeChatModel.shared.ownsMissionTarget(ask.target) || InboxOutbox.canResume(ask, sessions: sessions) { return nil }
+        if NativeChatModel.shared.ownsMissionTarget(ask.target) || InboxOutbox.canResume(ask, sessions: sessions)
+            || target(ask, sessions: sessions).flatMap(remoteURL) != nil { return nil }
         if let row = target(ask, sessions: sessions), row.id.hasPrefix("local_") || ask.target.session_local_id != nil {
-            return "This live desktop conversation has no supported input connection. Your answer can be saved here; copy it to the conversation to send it."
+            return row.remoteControl ? "Remote Control link unavailable — use Copy answer." : "Remote Control is off — use Copy answer."
         }
         return "This session has no connected input transport. Your answer can be saved here; copy it to send it. Resume and send becomes available when the session has ended."
     }

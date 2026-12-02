@@ -40,9 +40,28 @@ The app does not ask a worker to read an outbox pointer or impersonate another a
 | --- | --- | --- |
 | Exact native chat connection owned by Pulsar | Existing `NativeChatModel` transport, `ChatWire.user`, role `user`; no new process | Sent to the session, then its current reply status. Busy/permission/usage waits refuse the send. |
 | Ended Claude CLI session, including a completed pulsar-spawn worker | Explicit **Resume and send**, `claude --resume <id> -p <actual prefixed answer> --output-format json --permission-mode default`, in its cwd and original account | Transcript user-turn evidence changes Saved to Sent to / waiting for reply; a successful result naming the exact session changes it to Session replied. |
-| Live desktop session | No supported same-conversation input API exists in this repository | The card plainly explains the limitation, saves the answer locally and offers **Copy answer**. It never claims Sent to. No headless resume. |
-| Live CLI or Remote Control session not owned by Pulsar | No accessible stdin / supported send API | Same explicit saved/copy fallback; Remote Control links are navigation, not input APIs. |
+| Desktop session with Remote Control and a recorded bridge ID | UI-tap-authorized, isolated offscreen WKWebView loads that exact `https://claude.ai/code/session_…` URL in the owning account's store | A recognized versioned composer accepts the prefixed answer and submits once. Only an exact new user-message DOM confirmation supports **Sent to**. Unknown pages, existing drafts, and unconfirmed sends offer **Copy answer**; no automatic retry or headless resume. |
+| Desktop session without a usable Remote Control bridge | No supported same-conversation input connection | One sentence explains Remote Control is off or its link is unavailable; **Copy answer** remains available. Saving is labeled **Save answer**, without claiming delivery. No concurrent headless resume. |
+| Live CLI session not owned by Pulsar and without a desktop bridge record | No accessible stdin / supported send API | Explicit saved/copy fallback. Process flags alone do not authorize the desktop web route. |
 | Unknown session/activity, unavailable process discovery, or other provider | No speculative resume | Saved/copy fallback until a safe supported route exists. |
+
+The remote page never replaces or navigates the user's visible panel. Default uses the
+existing claude.ai cookie store; named CLI accounts use separate deterministic stores
+and never borrow Default's login. An unauthenticated or unsupported page falls back
+without changing accounts or opening sign-in. Main-frame redirects and popups cannot
+become send destinations. The DOM adapter version checks one visible main/composer,
+a recognized textarea or ProseMirror textbox, and one explicitly labeled Send button.
+No broad button/text search or synthetic Enter fallback is used. A pre-existing identical
+turn that is re-rendered cannot count as new confirmation. Missing confirmation is
+shown as unconfirmed, with no automatic replay.
+
+`MissionRemoteDeliveryTests` load only `Fixtures/missions-remote-composer.html` in
+an ephemeral local fixture view, including insert/submit/confirmation, unknown shape,
+existing draft, changed adapter/composer, assistant echo, navigation mismatch, account
+ownership and UI capability checks. The default test-only in-process WebKit view
+works without XPC helper access; `PULSAR_WEBKIT_TESTS=1` runs the same fixture in
+WKWebView on hosts that permit its helper services. Production always uses WKWebView.
+No normal test navigates to claude.ai or uses an account-backed store.
 
 Chat's existing PTY Remote Control adapter writes to the PTY it owns, rather than
 posting to a Remote Control URL. `SessionLink.chat` stages context in the Orchestrator;
@@ -56,7 +75,7 @@ Pulsar atomically writes a UUID outbox audit entry with the answer, version and
 idempotency key. The UI Send path alone mints a single-use, in-memory capability.
 Polling, startup, `asks.json`, outbox files (even `approved_by: user-click`), and
 messages from other sessions cannot mint it. No file watcher delivers or retries.
-A durable claim prevents repeated resumes after crashes. A saved answer can be
+A durable claim prevents repeated resumes or web submissions after crashes. A saved answer can be
 sent after its session ends only with another explicit **Resume and send** tap.
 
 On Send, Pulsar re-reads the exact ask. Approval requires the hash shown to the
@@ -66,8 +85,9 @@ stale approval. The target user turn also instructs the owning session to re-has
 its current draft before any outward action; the app never calls an outward API.
 Edits are user input, not approval, and need a new ask version/hash for approval.
 
-Only an existing transport write, transcript user-turn evidence, or a validated
-successful result for the exact target supports delivery status. A bare successful
+Only an existing transport write, transcript user-turn evidence, exact new user-message
+DOM confirmation on the recorded Remote Control page, or a validated successful result
+for the exact target supports delivery status. A bare successful
 process exit cannot. Outbox files remain audit history, never delivery instructions.
 The shipped Orchestrator rules make the same restriction explicit.
 

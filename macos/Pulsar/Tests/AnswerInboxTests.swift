@@ -207,6 +207,7 @@ final class AnswerInboxTests: XCTestCase {
         XCTAssertEqual(snapshot.group(for: row), .others)
         XCTAssertNotNil(snapshot.disabledReason(row))
     }
+    @MainActor
     func testResumeRequiresEndedSessionAndNeverUsesStaleDesktopOrLaunchRegistry() {
         let row = ask()
         var session = LiveSession(id: "local-one", cliSessionId: "cli-one", title: "Sample", startedAt: now, lastActivityAt: now.addingTimeInterval(-6000))

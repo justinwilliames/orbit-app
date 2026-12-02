@@ -98,7 +98,7 @@ struct InboxAnswer: Codable, Identifiable, Equatable, Sendable {
     }
 }
 struct InboxAck: Codable, Equatable, Sendable {
-    enum Status: String, Codable, Sendable { case delivered, done, refused, stale }
+    enum Status: String, Codable, Sendable { case delivered, done, refused, stale, not_sent, unconfirmed }
     var id: String
     var status: Status
     var reason: String?
@@ -123,10 +123,11 @@ struct InboxSnapshot: Equatable, Sendable {
         }.first
     }
     enum Outcome: Equatable {
-        case sent, delivered, done, refused
+        case sent, delivered, done, refused, undelivered
         var label: String {
             switch self {
             case .sent: return "Saved · waiting for delivery"
+            case .undelivered: return "Saved · delivery not confirmed"
             case .delivered: return "Delivered · the session has it"
             case .done: return "Done"
             case .refused: return "Refused · the ask changed, review the new version"
@@ -145,6 +146,7 @@ struct InboxSnapshot: Equatable, Sendable {
         case .delivered: return .delivered
         case .done: return .done
         case .refused, .stale: return .refused
+        case .not_sent, .unconfirmed: return .undelivered
         case nil: return .sent
         }
     }
@@ -156,7 +158,7 @@ struct InboxSnapshot: Equatable, Sendable {
     func group(for ask: InboxAsk, snoozed: Bool = false) -> InboxGroup? {
         switch outcome(for: ask) {
         case .refused: return .needs
-        case .sent, .delivered: return .others
+        case .sent, .delivered, .undelivered: return .others
         case .done: return .done
         case nil: break
         }
@@ -394,7 +396,8 @@ actor InboxOutbox {
         }
     }
     fileprivate func deliverFromUITap(_ tap: Tap, ask: InboxAsk, sessions: [LiveSession], owner: String,
-                                     native: @MainActor @Sendable (InboxAsk, String) throws -> Bool) async {
+                                     native: @MainActor @Sendable (InboxAsk, String) throws -> Bool,
+                                     remote: @MainActor @Sendable (MissionRemoteSend) async -> MissionRemoteResult) async {
         guard let value = taps.removeValue(forKey: tap.id), !sending.contains(value.id) else { return }
         let snapshot = load()
         guard snapshot.error == nil, snapshot.routeDisabledReason(ask, sessions: sessions) == nil,
@@ -420,6 +423,24 @@ actor InboxOutbox {
                 try Data(value.id.utf8).write(to: claim, options: [.withoutOverwriting])
                 try acknowledge(value, status: .delivered, reason: "User turn sent; waiting for reply")
                 return
+            }
+            if let row = MissionDelivery.target(ask, sessions: sessions), let url = MissionDelivery.remoteURL(row) {
+                guard let account = ClaudeAccount(row.account ?? "default") else { throw Failure("Invalid owning account") }
+                let state = try ClaudeAccounts(home: home).load()
+                guard account == .default || state.accounts.contains(account.name) else { throw Failure("Owning account removed; check Settings") }
+                // Claim before WebKit can click: a crash or lost confirmation must never replay a turn.
+                try Data(value.id.utf8).write(to: claim, options: [.withoutOverwriting])
+                try acknowledge(value, status: .unconfirmed, reason: "Delivery started; confirmation unavailable. Check before copying; automatic retry is disabled.")
+                let authorization = MissionRemoteSend(url: url, account: account, message: message)
+                switch await remote(authorization) {
+                case .confirmed:
+                    try acknowledge(value, status: .delivered, reason: "User turn confirmed in the conversation; waiting for reply")
+                case .notSent(let reason):
+                    try acknowledge(value, status: .not_sent, reason: reason)
+                case .unconfirmed(let reason):
+                    try acknowledge(value, status: .unconfirmed, reason: reason)
+                }
+                return // Remote Control never falls through to a concurrent headless resume.
             }
             guard Self.canResume(ask, sessions: sessions), let cliID = ask.target.cli_session_id,
                   let executable = cli.resolver.resolve() else { return }
@@ -482,12 +503,14 @@ final class AnswerInbox: ObservableObject {
     let ownerName: String
     private let sessionSource: @Sendable () async -> [LiveSession]
     private let nativeDelivery: @MainActor @Sendable (InboxAsk, String) throws -> Bool
+    private let remoteDelivery: @MainActor @Sendable (MissionRemoteSend) async -> MissionRemoteResult
 
     init(outbox: InboxOutbox = InboxOutbox(), connection: ClaudeConnection = .shared,
          ownerName: String? = nil, sessionSource: @escaping @Sendable () async -> [LiveSession] = { await LiveSessions.shared.snapshot().sessions },
-         nativeDelivery: @escaping @MainActor @Sendable (InboxAsk, String) throws -> Bool = { try NativeChatModel.shared.sendMissionAnswer($1, to: $0.target) }) {
+         nativeDelivery: @escaping @MainActor @Sendable (InboxAsk, String) throws -> Bool = { try NativeChatModel.shared.sendMissionAnswer($1, to: $0.target) },
+         remoteDelivery: @escaping @MainActor @Sendable (MissionRemoteSend) async -> MissionRemoteResult = { await MissionRemoteDelivery.send($0) }) {
         self.outbox = outbox; self.connection = connection
-        self.ownerName = ownerName ?? AskOwner.firstName(); self.sessionSource = sessionSource; self.nativeDelivery = nativeDelivery
+        self.ownerName = ownerName ?? AskOwner.firstName(); self.sessionSource = sessionSource; self.nativeDelivery = nativeDelivery; self.remoteDelivery = remoteDelivery
     }
     func apply(_ next: InboxSnapshot, now: Date = Date()) {
         if let error = next.error {
@@ -535,7 +558,7 @@ final class AnswerInbox: ObservableObject {
             Task {
                 // Recheck current ownership at delivery, rather than using a stale render snapshot.
                 let current = await sessionSource()
-                await outbox.deliverFromUITap(tap, ask: ask, sessions: current, owner: owner, native: nativeDelivery)
+                await outbox.deliverFromUITap(tap, ask: ask, sessions: current, owner: owner, native: nativeDelivery, remote: remoteDelivery)
                 await refresh()
             }
             return true
@@ -565,5 +588,16 @@ enum AskOwner {
         let configured = defaults.string(forKey: "missions.ownerName")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let first = fullName.split(separator: " ").first.map { $0.lowercased() }
         return !v.isEmpty && (v == configured || v == first)
+    }
+}
+
+/// Created only after InboxOutbox consumes the UI's single-use Tap and validates the answer.
+/// Neither Codable nor an externally constructible request: disk and peer input cannot mint it.
+struct MissionRemoteSend: Sendable {
+    let url: URL
+    let account: ClaudeAccount
+    let message: String
+    fileprivate init(url: URL, account: ClaudeAccount, message: String) {
+        self.url = url; self.account = account; self.message = message
     }
 }
