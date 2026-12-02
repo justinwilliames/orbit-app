@@ -23,7 +23,7 @@ struct HealthEnvironmentReading: Sendable {
     var battery: Double?
     var power: String
 }
-/// Capacity and battery metadata changes slowly; keep it out of the 2s CPU sampling path.
+/// Capacity and battery metadata changes slowly; keep it out of the visible CPU sampling path.
 final class HealthEnvironmentCache: @unchecked Sendable {
     private let lock = NSLock()
     private let interval: TimeInterval

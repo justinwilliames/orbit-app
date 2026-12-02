@@ -67,6 +67,12 @@ final class BackgroundCostPerformanceTests: XCTestCase {
         let published = await engine.publishedSnapshot()
         _ = await reader.read(live: published)
         _ = map.build(live: published)
+        // The fallback may register thousands of vnodes after the cold read.
+        // Drain registration and its reconciliation before measuring steady work.
+        await map.waitForFileEvents()
+        await engine.waitForFileEvents()
+        _ = await reader.read(live: engine.publishedSnapshot())
+        _ = map.build(live: await engine.publishedSnapshot())
         // File watchers can coalesce directory-creation notifications after start()
         // returns. A fixed sleep measured the tail of a cold full reconciliation
         // as steady-state CPU and could delay the first append. Await that work

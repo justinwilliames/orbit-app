@@ -63,6 +63,22 @@ final class StallRecoveryTests: XCTestCase {
         await engine.tick(sessions: rows, launched: [id], now: at, manualID: manual)
         await engine.waitForRecoveries()
     }
+    func testUnchangedRecoveryTickDoesNotReadProcessesOrRewriteState() async throws {
+        let home = try home(), runner = RecoveryRunner(), table = RecoveryTable()
+        let engine = try engine(home, runner: runner, table: table)
+        await engine.tick(sessions: [], launched: [], now: now)
+        let state = home.appendingPathComponent(".claude/pulsar/recovery.json")
+        let before = try Data(contentsOf: state)
+        // Set a distinctive date so even a same-content atomic replacement is detected.
+        let stamp = Date(timeIntervalSince1970: 1000)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: state.path)
+        await engine.tick(sessions: [], launched: [], now: now.addingTimeInterval(10))
+        let reads = await table.snapshots
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(try Data(contentsOf: state), before)
+        let modified = try FileManager.default.attributesOfItem(atPath: state.path)[.modificationDate] as? Date
+        XCTAssertEqual(modified, stamp)
+    }
     private func assertOnlyResumes(_ runner: RecoveryRunner, count: Int, file: StaticString = #filePath, line: UInt = #line) async {
         let calls = await runner.calls, starts = await runner.starts
         XCTAssertEqual(calls.count, count, file: file, line: line); XCTAssertEqual(starts, 0, file: file, line: line)

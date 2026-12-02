@@ -22,9 +22,11 @@ struct RoutingFlowView: View {
         .background(FlowWindowVisibility { windowVisible = $0; store.windowVisibilityChanged($0) })
         .onAppear { mounted = true }
         .onDisappear { mounted = false }
-        .task(id: true) { await refresh() }
-        .onReceive(Timer.publish(every: visible ? 3 : 20, on: .main, in: .common).autoconnect()) { _ in
-            Task { await refresh() }
+        .task(id: visible) {
+            for await _ in await LiveLayerClock.shared.ticks(every: visible ? 3 : 20) {
+                guard !Task.isCancelled else { return }
+                await refresh()
+            }
         }
     }
 

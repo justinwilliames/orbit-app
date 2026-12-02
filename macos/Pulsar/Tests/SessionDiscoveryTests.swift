@@ -45,6 +45,34 @@ final class SessionDiscoveryTests: XCTestCase {
         XCTAssertEqual(snap.applying(to: RoutingFlowSnapshot()).sources[session.id]?.isHeadless, headless)
         await engine.stop()
     }
+    func testProbeReusesArgumentsUntilProcessIdentityChanges() async throws {
+        final class Input: @unchecked Sendable {
+            let lock = NSLock()
+            var identity = "first"
+            var argumentReads = 0
+            func rows() -> [ProcessReading] {
+                lock.withLock { [ProcessReading(pid: 900001, parent: 1, name: "codex", identity: identity)] }
+            }
+            func arguments() -> ([String], [String: String]) {
+                lock.withLock { argumentReads += 1; return (["codex", "exec", "Sample task"], [:]) }
+            }
+            func replace() { lock.withLock { identity = "replacement" } }
+            func count() -> Int { lock.withLock { argumentReads } }
+        }
+        let input = Input()
+        let probe = SessionProcessProbe(candidates: { input.rows() }, arguments: { _ in input.arguments() })
+        let first = await probe.recoveryOwners()
+        XCTAssertEqual(first?.count, 1)
+        let second = await probe.recoveryOwners()
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(input.count(), 1, "Unchanged PID/start identity reuses argv/environment")
+        input.replace()
+        _ = await probe.recoveryOwners()
+        XCTAssertEqual(input.count(), 2, "A reused PID must reread identity evidence")
+        XCTAssertEqual(SessionProcessProbe.interval(liveAndVisible: false), 10)
+        XCTAssertEqual(SessionProcessProbe.interval(liveAndVisible: true), 2)
+    }
+
     func testHeadlessPrintFromAnotherSessionsShell() async throws {
         try await row(arguments: ["/usr/local/bin/claude", "-p", "fixture", "--session-id", "own-session", "--name", "Headless fixture"], environment: ["CLAUDE_CODE_SESSION_ID": "shell-parent"], title: "Headless fixture", headless: true)
     }

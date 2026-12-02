@@ -14,17 +14,31 @@ enum HealthReviewSection: String, CaseIterable {
 }
 
 @MainActor
-final class SystemHealthModel: ObservableObject {
-    static let shared = SystemHealthModel()
-    @Published var snapshot = HealthSnapshot()
-    @Published var stopError: String?
+final class HealthAlertStore: ObservableObject {
+    static let shared = HealthAlertStore()
+    @Published private(set) var alerts: [String] = []
     @Published var reviewSheet = false
+    func apply(_ value: [String]) { if alerts != value { alerts = value } }
+}
+
+@MainActor
+final class SystemHealthModel: ObservableObject {
+    static let shared = SystemHealthModel(attention: .shared)
+    @Published var snapshot = HealthSnapshot() { didSet { attention.apply(snapshot.alerts) } }
+    @Published var stopError: String?
+    var reviewSheet: Bool {
+        get { attention.reviewSheet }
+        set { attention.reviewSheet = newValue }
+    }
     @Published private(set) var reviewSection: HealthReviewSection?
     @Published private(set) var reviewRequest = UUID()
     private var reviewTask: Task<Void, Never>?
     private var configuredMode: HealthSamplingMode?
     private let sampler: SystemHealthSampler
-    init(sampler: SystemHealthSampler = .shared) { self.sampler = sampler }
+    private let attention: HealthAlertStore
+    init(sampler: SystemHealthSampler = .shared, attention: HealthAlertStore? = nil) {
+        self.sampler = sampler; self.attention = attention ?? HealthAlertStore()
+    }
     /// Synchronous feedback precedes layout/scrolling; a missing or tiny host gets a sheet.
     func review(_ alert: String, store: ModuleLayoutStore = .shared) {
         reviewTask?.cancel()
@@ -32,8 +46,13 @@ final class SystemHealthModel: ObservableObject {
         reviewRequest = UUID()
         reviewSheet = !store.reveal(.systemHealth)
         let request = reviewRequest
+        let expires = ProcessInfo.processInfo.systemUptime + 2
         reviewTask = Task { [weak self] in
-            do { try await SafeSleep.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            // Queueing behind layout must not extend the highlight's deadline.
+            let remaining = max(0, expires - ProcessInfo.processInfo.systemUptime)
+            if remaining > 0 {
+                do { try await SafeSleep.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) } catch { return }
+            }
             guard let self, self.reviewRequest == request else { return }
             self.reviewSection = nil
         }
@@ -244,8 +263,7 @@ struct HealthSparkline: Shape {
     }
 }
 
-/// Open/closed differs from occlusion: a hidden module still samples at 15s while
-/// the retained Command Centre window is open, and never in menu-bar-only mode.
+/// Sampling runs only when the module and its window are visible.
 struct HealthWindowOpen: NSViewRepresentable {
     let changed: (Bool) -> Void
     func makeNSView(context: Context) -> Probe { Probe(changed: changed) }

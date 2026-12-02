@@ -83,7 +83,31 @@ actor SessionProcessProbe {
     static let shared = SessionProcessProbe()
     private var lastScan = Date.distantPast
     private var cached: [SessionProcess] = []
-    private var recoveryTable: [RecoveryProcess] = []
+    private var argumentCache: [Int: (identity: String, process: SessionProcess)] = [:]
+    private struct RegistryStamp: Equatable {
+        var inode: UInt64
+        var size: Int64
+        var seconds: Int
+        var nanoseconds: Int
+        init?(_ path: String) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            inode = info.st_ino; size = info.st_size
+            seconds = info.st_mtimespec.tv_sec; nanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+    private let registryRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
+    private var registryCache: [Int: (identity: String, stamp: RegistryStamp, process: SessionProcess)] = [:]
+    private var transcriptCache: [Int: (identity: String, at: Date, paths: [String])] = [:]
+    private var liveAndVisible = false
+    private let candidates: @Sendable () -> [ProcessReading]?
+    private let readArguments: @Sendable (Int32) -> ([String], [String: String])?
+    init(candidates: @escaping @Sendable () -> [ProcessReading]? = { ProcessTable.sessionCandidates() },
+         arguments: @escaping @Sendable (Int32) -> ([String], [String: String])? = { SessionProcessProbe.arguments(pid: $0) }) {
+        self.candidates = candidates; self.readArguments = arguments
+    }
+    static func interval(liveAndVisible: Bool) -> TimeInterval { liveAndVisible ? 2 : 10 }
+    func setLiveAndVisible(_ value: Bool) { liveAndVisible = value }
     private(set) var readError: String?
 
     /// KERN_PROCARGS2 preserves argument boundaries (including multiword --name).
@@ -121,8 +145,14 @@ actor SessionProcessProbe {
         let parts = text.split(separator: ":").compactMap { Double($0) }
         return parts.reduce(0) { $0 * 60 + $1 }
     }
-    func recoveryOwners() -> [SessionProcess]? { lastScan = .distantPast; let rows = processes(); return readError == nil ? rows : nil }
-    func recoveryProcesses(fresh: Bool = false) -> [RecoveryProcess] { if fresh { lastScan = .distantPast }; _ = processes(); return readError == nil ? recoveryTable : [] }
+    func recoveryOwners() -> [SessionProcess]? { ProcessTable.invalidateNameCache(); lastScan = .distantPast; let rows = processes(); return readError == nil ? rows : nil }
+    func recoveryProcesses(fresh: Bool = false) -> [RecoveryProcess] {
+        // Recovery decisions use PID/start identity, not CPU or footprint. Health
+        // owns usage sampling. Always read fresh identities before an action.
+        (ProcessTable.sessionCandidates(fresh: fresh) ?? []).map {
+            RecoveryProcess(pid: $0.pid, parent: $0.parent, identity: $0.identity, cpu: 0)
+        }
+    }
     func interruptRecoveryProcess(_ process: RecoveryProcess) -> Bool {
         let identity = ProcessTable.read(pid: Int32(process.pid))?.identity
         guard process.pid > 1, identity == process.identity else { return false }
@@ -149,32 +179,54 @@ actor SessionProcessProbe {
     }
 
     func processes() -> [SessionProcess] {
-        guard Date().timeIntervalSince(lastScan) >= 2 else { return cached }
-        guard let listing = ProcessTable.read(), !listing.isEmpty else {
+        guard Date().timeIntervalSince(lastScan) >= Self.interval(liveAndVisible: liveAndVisible) else { return cached }
+        guard let listing = candidates() else {
             readError = "Process discovery unavailable: libproc could not be read."
             return cached
         }
         readError = nil
-        recoveryTable = listing.map { RecoveryProcess(pid: $0.pid, parent: $0.parent, identity: $0.identity, cpu: Double($0.cpuNanoseconds ?? 0) / 1_000_000_000) }
+        let current = Set(listing.map(\.pid))
+        argumentCache = argumentCache.filter { current.contains($0.key) }
+        transcriptCache = transcriptCache.filter { current.contains($0.key) }
+        registryCache = registryCache.filter { current.contains($0.key) }
         cached = listing.compactMap { reading in
             let pid = reading.pid
             guard ["claude", "codex"].contains(reading.name) else { return nil }
             let kind = reading.name
-            let own = Self.arguments(pid: Int32(pid))
-            var argv = own?.0 ?? [kind]
-            // Native Claude builds may use a versioned binary path as argv[0].
-            if !argv.isEmpty { argv[0] = kind }
-            guard var process = SessionProcess.parse(pid: pid, arguments: argv, environment: own?.1 ?? [:]) else { return nil }
+            var process: SessionProcess
+            if let hit = argumentCache[pid], hit.identity == reading.identity {
+                process = hit.process
+            } else {
+                let own = readArguments(Int32(pid))
+                var argv = own?.0 ?? [kind]
+                // Native Claude builds may use a versioned argv[0].
+                if !argv.isEmpty { argv[0] = kind }
+                guard let parsed = SessionProcess.parse(pid: pid, arguments: argv, environment: own?.1 ?? [:]) else { return nil }
+                process = parsed
+                if own != nil { argumentCache[pid] = (reading.identity, parsed) }
+            }
             if process.kind == .claude {
-                let registry = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions/\(pid).json")
-                if let data = try? Data(contentsOf: registry), data.count < 65_536,
-                   let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                    process = process.applyingRegistry(raw, processStart: ProcessTable.registryStart(reading))
-                }
+                let registry = registryRoot.appendingPathComponent("\(pid).json")
+                if let stamp = RegistryStamp(registry.path) {
+                    if let hit = registryCache[pid], hit.identity == reading.identity, hit.stamp == stamp {
+                        process = hit.process
+                    } else {
+                        if let data = try? Data(contentsOf: registry), data.count < 65_536,
+                           let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                            process = process.applyingRegistry(raw, processStart: ProcessTable.registryStart(reading))
+                            registryCache[pid] = (reading.identity, stamp, process)
+                        } else { registryCache[pid] = nil }
+                    }
+                } else { registryCache[pid] = nil }
             }
             // Only unresolved Claude processes need open-file evidence; no cwd guessing.
             if process.kind == .claude, process.sessionID == nil {
-                process.transcriptPaths = ProcessTable.transcriptPaths(pid: Int32(pid))
+                if let hit = transcriptCache[pid], hit.identity == reading.identity, Date().timeIntervalSince(hit.at) < 10 {
+                    process.transcriptPaths = hit.paths
+                } else {
+                    process.transcriptPaths = ProcessTable.transcriptPaths(pid: Int32(pid))
+                    transcriptCache[pid] = (reading.identity, Date(), process.transcriptPaths)
+                }
                 if process.transcriptPaths.count == 1 {
                     process.sessionID = URL(fileURLWithPath: process.transcriptPaths[0]).deletingPathExtension().lastPathComponent
                 }

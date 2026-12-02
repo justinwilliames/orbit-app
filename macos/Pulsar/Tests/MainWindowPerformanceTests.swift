@@ -248,7 +248,11 @@ final class MainWindowPerformanceTests: XCTestCase {
         try await installedScale(manyWriters: true)
     }
 
-    private func installedScale(manyWriters: Bool) async throws {
+    func testIdleAtInstalledScale() async throws {
+        try await installedScale(manyWriters: false, idle: true)
+    }
+
+    private func installedScale(manyWriters: Bool, idle: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["PULSAR_STEADY_CHILD"] == "1" else {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("steady-scale-\(UUID())")
@@ -260,7 +264,7 @@ final class MainWindowPerformanceTests: XCTestCase {
             defer { try? output.close() }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-            let test = manyWriters ? "testManyConcurrentWriters" : "testSteadyStateAtInstalledScale"
+            let test = idle ? "testIdleAtInstalledScale" : (manyWriters ? "testManyConcurrentWriters" : "testSteadyStateAtInstalledScale")
             process.arguments = ["xctest", "-XCTest", "PulsarTests.MainWindowPerformanceTests/" + test, Bundle(for: Self.self).bundlePath]
             process.environment = env.merging(["PULSAR_STEADY_CHILD": "1", "PULSAR_UI_SNAPSHOTS": directory.path,
                 "PULSAR_STORAGE": directory.path]) { _, new in new }
@@ -319,8 +323,12 @@ final class MainWindowPerformanceTests: XCTestCase {
         let running = processes
         let broadcaster = SSEBroadcaster()
         let reader = RoutingFlowReader(home: home, minimumPollInterval: 0)
-        let engine = LiveSessions(home: home, reader: reader, processProvider: { running })
-        await engine.start(broadcaster: broadcaster, pollProcesses: false)
+        let engine = LiveSessions(home: home, reader: reader, processProvider: {
+            if idle { _ = await SessionProcessProbe.shared.processes() }
+            return running
+        })
+        await engine.start(broadcaster: broadcaster, pollProcesses: idle)
+        if idle { await engine.setWindowVisible(true) }
         for index in 0..<agentCount { await engine.hook("SubagentStart", body: ["session_id": ids[index % liveCount], "agent_id": "sample-\(index)", "description": "Check sample \(index)"]) }
         let recovery = StallRecovery(home: home, enabled: { true }, owners: { running })
         // Prefer a real loopback connection. Managed sandboxes may deny bind(); retain
@@ -535,12 +543,13 @@ while not stop.exists():
         let initialFiles = await engine.transcriptFilesProcessed
         let initialBytes = await engine.bytesRead
         let initialRefreshes = await engine.refreshCount
+        let initialPublishes = await engine.publishCount
         let initialTimingCount = await engine.refreshTimings.count
         var appendedBytes: UInt64 = 0
         print("STEADY_HOTFIX_MEASURE begin")
         let start = ProcessInfo.processInfo.systemUptime, totalStart = processCPU(), mainStart = try mainThreadCPU()
         if manyWriters { try Data().write(to: writerStart) }
-        let duration = env["PULSAR_PERF_TEST"] == "1" ? 30.0 : 6.0
+        let duration = env["PULSAR_PERF_TEST"] == "1" ? (idle ? 65.0 : 30.0) : 6.0
         var tick = 0
         let profileStages = env["PULSAR_PERF_LOG"] == "1"
         var stageCPU = processCPU(), stageMain = try mainThreadCPU()
@@ -554,7 +563,7 @@ while not stop.exists():
         }
         while ProcessInfo.processInfo.systemUptime - start < duration {
             try mark("events")
-            if !manyWriters && tick % 10 == 0 {
+            if !idle && !manyWriters && tick % 10 == 0 {
                 for writer in 0..<1 {
                     // File appends exercise the same event index with recovery evidence retained.
                     let url = projects.appendingPathComponent(ids[writer] + ".jsonl")
@@ -570,7 +579,7 @@ while not stop.exists():
             }
             try mark("append")
             // Concurrent writers are driven exclusively by filesystem notifications.
-            if !manyWriters && tick % 5 == 0 { await engine.refreshAndWait() }
+            if !idle && !manyWriters && tick % 5 == 0 { await engine.refreshAndWait() }
             try mark("refresh")
             if tick % 100 == 0 { await recovery.tick(sessions: engine.publishedSnapshot().sessions, launched: []) }
             try mark("recovery")
@@ -614,6 +623,14 @@ while not stop.exists():
         // Allow bounded duplicate notifications for the changed file, never a disk sweep.
         XCTAssertLessThan(processed, manyWriters ? (tick / 2 + 1) * 12 * 3 : (tick / 10 + 1) * 3, "Recovery must not stat unchanged transcripts each tick")
         let refreshes = await engine.refreshCount - initialRefreshes
+        if idle {
+            XCTAssertEqual(refreshes, 0, "No inputs changed: no idle refresh")
+            let publishes = await engine.publishCount - initialPublishes
+            let bytes = await engine.bytesRead - initialBytes
+            XCTAssertEqual(publishes, 0, "No inputs or deadlines changed: no idle publication")
+            XCTAssertEqual(bytes, 0)
+            print("IDLE_HOTFIX_COUNTERS refreshes=\(refreshes) publishes=\(publishes) bytes_read=\(bytes)")
+        }
         let refreshTimes = Array(await engine.refreshTimings.dropFirst(initialTimingCount)).sorted()
         if !refreshTimes.isEmpty {
             print(String(format: "STEADY_HOTFIX_REFRESH mean_ms=%.3f p95_ms=%.3f", refreshTimes.reduce(0, +) / Double(refreshTimes.count), refreshTimes[min(refreshTimes.count - 1, refreshTimes.count * 95 / 100)]))
@@ -628,13 +645,13 @@ while not stop.exists():
             print("STEADY_HOTFIX_APPEND bytes_appended=\(appendedBytes) bytes_read=\(bytes) refreshes=\(refreshes)")
         }
         print("STEADY_HOTFIX_COUNTERS transcript_files_processed=\(processed) health_samples=\(healthSamples)")
-        print("STEADY_HOTFIX_FIXTURE case=\(manyWriters ? "many-concurrent-writers" : "single-writer") disk=\(diskCount) live=\(liveCount) agents=\(agentCount) writers=\(manyWriters ? 12 : 1) writer_process=\(manyWriters ? "external" : "in-process") append_ms=\(manyWriters ? 200 : 1000)")
+        print("STEADY_HOTFIX_FIXTURE case=\(idle ? "idle" : (manyWriters ? "many-concurrent-writers" : "single-writer")) disk=\(diskCount) live=\(liveCount) agents=\(agentCount) writers=\(idle ? 0 : (manyWriters ? 12 : 1)) writer_process=\(manyWriters ? "external" : "in-process") append_ms=\(manyWriters ? 200 : 1000)")
         print(String(format: "STEADY_HOTFIX_PERF recovery=on health=visible sse=%@ wall_s=%.3f process_cpu_pct=%.3f main_cpu_pct=%.3f", base == nil ? "in-process" : "HTTP-connected", wall, total, main))
         if env["PULSAR_PERF_BASELINE"] != "1" {
             // The extended release run is the CPU acceptance gate; the short suite
             // also runs unoptimized builds and catches saturation/layout storms.
             let extended = env["PULSAR_PERF_TEST"] == "1"
-            XCTAssertLessThan(total, extended ? 5 : 25)
+            XCTAssertLessThan(total, extended ? (idle ? 1 : 5) : 25)
             XCTAssertLessThan(main, extended ? 2 : 15)
         }
         await health.configure(.stopped) { _ in }

@@ -129,6 +129,34 @@ final class SystemHealthTests: XCTestCase {
         XCTAssertEqual(fast.identity, full.identity)
         XCTAssertEqual(fast.name, full.name)
     }
+    func testFilteredHealthTableRetainsOwnUsageAndAgentAncestorChains() throws {
+        let rows = try XCTUnwrap(ProcessTable.read(agentUsageOnly: true))
+        let own = try XCTUnwrap(rows.first { $0.pid == Int(getpid()) })
+        XCTAssertNotNil(own.cpuNanoseconds)
+        XCTAssertNotNil(own.footprint)
+        let table = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        var required = Set(rows.filter { $0.isAgent || $0.pid == own.pid }.map(\.pid))
+        for pid in Array(required) {
+            var parent = table[pid]?.parent, visited = Set<Int>()
+            while let id = parent, visited.insert(id).inserted, let row = table[id] {
+                required.insert(id); parent = row.parent
+            }
+        }
+        XCTAssertEqual(Set(rows.map(\.pid)), required, "Unrelated processes need no health metadata or usage")
+        for row in rows where !row.isAgent && row.pid != own.pid {
+            XCTAssertNil(row.cpuNanoseconds)
+            XCTAssertNil(row.footprint)
+        }
+    }
+    func testSharedNameInventoryDoesNotCacheUsage() throws {
+        let first = try XCTUnwrap(ProcessTable.read(agentUsageOnly: true)?.first { $0.pid == Int(getpid()) })
+        let bytes = Data(repeating: 1, count: 262_144)
+        XCTAssertEqual(bytes.reduce(0) { $0 + Int($1) }, bytes.count)
+        let second = try XCTUnwrap(ProcessTable.read(agentUsageOnly: true)?.first { $0.pid == Int(getpid()) })
+        XCTAssertEqual(second.identity, first.identity)
+        XCTAssertGreaterThan(try XCTUnwrap(second.cpuNanoseconds), try XCTUnwrap(first.cpuNanoseconds),
+            "Sharing executable-name selection must still read fresh CPU counters")
+    }
     func testNoSubprocessesOrResidentSizeInHealthOrDiscovery() throws {
         let files = try FileManager.default.contentsOfDirectory(at: sourceRoot.appendingPathComponent("SystemHealth"), includingPropertiesForKeys: nil) + [sourceRoot.appendingPathComponent("Sessions/SessionProcessDiscovery.swift")]
         for file in files {
@@ -143,6 +171,21 @@ final class SystemHealthTests: XCTestCase {
         XCTAssertTrue(cache.lines(accounts: ["work"], now: date)[0].contains("Sample plan"))
         XCTAssertEqual(cache.lines(accounts: ["work"], now: date.addingTimeInterval(300)), ["Claude · work · unknown", "Codex · unknown"])
     }
+    func testHiddenHealthSamplerDoesNoReadsAndResumesWhenVisible() async throws {
+        let sampler = SystemHealthSampler()
+        await sampler.configure(.hidden) { _ in }
+        try await SafeSleep.sleep(.milliseconds(1100))
+        let hidden = await sampler.current()
+        XCTAssertEqual(hidden.sampleCount, 0)
+        await sampler.configure(.visible) { _ in }
+        try await SafeSleep.sleep(.milliseconds(100))
+        await sampler.configure(.hidden) { _ in }
+        let visible = await sampler.current()
+        XCTAssertGreaterThan(visible.sampleCount, 0)
+        try await SafeSleep.sleep(.milliseconds(2100))
+        let stopped = await sampler.current()
+        XCTAssertEqual(stopped.sampleCount, visible.sampleCount)
+    }
     func testVisibleSamplerOwnCPUUnderOnePercentForThirtySeconds() async throws {
         let sampler = SystemHealthSampler()
         let before = try XCTUnwrap(ProcessTable.read(pid: getpid())?.cpuNanoseconds)
@@ -155,13 +198,14 @@ final class SystemHealthTests: XCTestCase {
         let percentage = Double(after - before) / 1_000_000_000 / wall * 100
         let result = await sampler.current()
         print(String(format: "SYSTEM HEALTH OVERHEAD: %.4f%% process CPU / %.3fs wall; %d real visible-mode samples", percentage, wall, result.sampleCount))
-        XCTAssertGreaterThanOrEqual(result.sampleCount, 15)
+        XCTAssertGreaterThanOrEqual(result.sampleCount, 6)
+        XCTAssertEqual(HealthSamplingMode.visible.interval, 5_000_000_000)
         XCTAssertLessThan(percentage, 1)
         let count = result.sampleCount
         try await SafeSleep.sleep(nanoseconds: 2_100_000_000)
         let stopped = await sampler.current()
         XCTAssertEqual(stopped.sampleCount, count)
-        XCTAssertEqual(HealthSamplingMode.hidden.interval, 15_000_000_000)
+        XCTAssertNil(HealthSamplingMode.hidden.interval)
         XCTAssertNil(HealthSamplingMode.stopped.interval)
     }
     @MainActor
