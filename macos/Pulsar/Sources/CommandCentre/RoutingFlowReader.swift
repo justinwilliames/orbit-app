@@ -384,7 +384,7 @@ actor RoutingFlowReader {
             // The CLI transcript is the live signal: desktop records often lag by hours and
             // many carry no status or running flag at all.
             let transcriptActivity = liveByID != nil ? liveByID?[record.id]?.lastActivityAt : record.cliIDs.compactMap { cli in
-                transcriptFiles[cli].flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+                transcriptFiles[cli].flatMap { RecentTranscripts.lastActivity(in: $0) }
             }.max()
             let activity = [record.lastActivityAt, transcriptActivity].compactMap { $0 }.max()
             let recent = activity.map { Date().timeIntervalSince($0) < 600 } ?? false

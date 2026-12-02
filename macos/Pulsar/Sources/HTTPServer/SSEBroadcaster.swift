@@ -3,15 +3,12 @@ import Foundation
 actor SSEBroadcaster: SSEBroadcasterProtocol {
     private var continuations: [UUID: AsyncStream<String>.Continuation] = [:]
 
+    var clientCount: Int { continuations.count }
+
     func makeStream() -> AsyncStream<String> {
         let id = UUID()
-        // Bound the per-client buffer. The default `.unbounded` policy lets a
-        // stalled / slow `/events` reader accumulate EVERY broadcast event
-        // forever — an unbounded memory leak per hung client. `.bufferingNewest`
-        // caps it: once 64 events back up, the oldest are dropped so the newest
-        // state still arrives. SSE here carries live UI state (voice_active,
-        // drones_in_flight, settings) where the freshest event supersedes stale
-        // ones, so dropping the oldest under backpressure is the correct trade.
+        // Bound each client to 64 events. A full buffer closes the stream below:
+        // reconnect replays a full reset, preserving correctness of session diffs.
         return AsyncStream<String>(bufferingPolicy: .bufferingNewest(64)) { continuation in
             continuations[id] = continuation
             continuation.onTermination = { [id] _ in
@@ -24,9 +21,15 @@ actor SSEBroadcaster: SSEBroadcasterProtocol {
 
     func broadcast(event: String, json: String) async {
         let payload = "event: \(event)\ndata: \(json)\n\n"
-        for continuation in continuations.values {
-            continuation.yield(payload)
+        var overflowed: [UUID] = []
+        for (id, continuation) in continuations {
+            if case .dropped = continuation.yield(payload) {
+                // Session diffs must be lossless. Close a lagging stream so its
+                // reconnect obtains a full reset rather than keeping missing rows.
+                continuation.finish(); overflowed.append(id)
+            }
         }
+        for id in overflowed { continuations[id] = nil }
     }
 
     private func removeContinuation(id: UUID) {

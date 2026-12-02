@@ -15,6 +15,25 @@ final class AnswerInboxTests: XCTestCase {
             options: ["Use ocean", "Use forest"], target: .init(cli_session_id: cli), waiting_on: "user", since: nil,
             state: .open, updatedAt: "2027-01-15T08:00:00Z")
     }
+    func testNeedsYouCacheInvalidatesForAnswersAcksOwnershipAndVersions() {
+        let row = ask()
+        var snapshot = InboxSnapshot(asks: [row])
+        XCTAssertEqual(snapshot.needsYou.map(\.id), [row.id])
+        let copy = snapshot
+        let answer = InboxAnswer(id: "answer", ask_id: row.id, ask_version: 1, kind: .answer, answer: "Use ocean",
+            idempotency_key: "key", created_at: "2027-01-15T08:00:00Z")
+        snapshot.answers.append(answer)
+        XCTAssertTrue(snapshot.needsYou.isEmpty)
+        XCTAssertEqual(copy.needsYou.count, 1)
+        snapshot.acks[answer.id] = InboxAck(id: answer.id, status: .refused, at: "2027-01-15T08:00:01Z")
+        XCTAssertEqual(snapshot.needsYou.count, 1)
+        snapshot.asks[0].waiting_on = "someone else"
+        XCTAssertTrue(snapshot.needsYou.isEmpty)
+        snapshot.asks[0].waiting_on = "user"
+        snapshot.asks[0].version = 2
+        XCTAssertEqual(snapshot.needsYou.first?.version, 2)
+    }
+
     private func outward() -> InboxAsk {
         var row = ask(kind: .approve_outward)
         row.question = "Post this update to the project thread?"

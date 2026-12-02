@@ -10,9 +10,18 @@ final class LiveMapViewport: ObservableObject {
     private var timer: Timer?
     private var generation = UUID()
     private var zoomDestination: LiveMapTransform?
+    private struct FitKey: Equatable { var signature: [String]; var viewport: CGRect }
+    private var lastFit: (key: FitKey, value: LiveMapTransform)?
+    private(set) var fitComputations = 0
     var zoom: CGFloat { transform.scale / max(0.0001, fitScale) }
     func fit(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
-        let destination = LiveMapTransform.fit(scene: scene, in: viewport)
+        let key = FitKey(signature: scene.signature, viewport: viewport)
+        let destination: LiveMapTransform
+        if let cached = lastFit, cached.key == key { destination = cached.value }
+        else {
+            destination = LiveMapTransform.fit(scene: scene, in: viewport)
+            lastFit = (key, destination); fitComputations += 1
+        }
         if fitScale != destination.scale { fitScale = destination.scale }
         animate(to: destination, enabled: animated)
     }

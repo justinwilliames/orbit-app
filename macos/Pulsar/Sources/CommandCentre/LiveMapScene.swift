@@ -201,9 +201,11 @@ struct LiveMapScene {
         let coreFrame = CGRect(x: -88, y: -64, width: 176, height: 152)
         result.append(Node(id: LiveMapGraph.centreID, parent: nil, frame: coreFrame,
             face: CGRect(x: -28, y: -28, width: 56, height: 56), title: AgentPresentation.shared.personasEnabled ? "Pulsar Orchestrator" : DroneRegistry.role(for: "pulsar"), category: "pulsar"))
+        let titleFonts: [CGFloat: NSFont] = [12: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                                            15: NSFont.systemFont(ofSize: 15, weight: .semibold)]
         func textHeight(_ text: String, width: CGFloat, size: CGFloat) -> CGFloat {
             let rect = (text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)])
+                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: titleFonts[size]!])
             return ceil(rect.height / 8) * 8
         }
         func size(_ row: LiveSession) -> CGSize {
@@ -365,14 +367,14 @@ struct LiveMapScene {
         // names near their head, choosing the first free slot if neighbouring labels
         // would collide. The renderer and tests use these exact rectangles.
         let unit = 1 / scale
+        let nameFont = NSFont.systemFont(ofSize: max(12, 12 / scale), weight: .medium)
         for i in displayed.indices {
             let item = displayed[i]
             guard item.node.id != LiveMapGraph.centreID, item.card == nil else { continue }
-            let font = NSFont.systemFont(ofSize: max(12, 12 / scale), weight: .medium)
-            let naturalWidth = (item.node.title as NSString).size(withAttributes: [.font: font]).width
+            let naturalWidth = (item.node.title as NSString).size(withAttributes: [.font: nameFont]).width
             let width = max(132 / scale, max(item.node.frame.width, min(224 / scale, naturalWidth + 8 / scale)))
             let measured = (item.node.title as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: nameFont])
             let height = max(20 / scale, ceil(measured.height) + 24 / scale)
             var label = CGRect(x: item.face.midX - width / 2, y: item.face.maxY + 8 / scale, width: width, height: height)
             let membership = sectors.first { $0.members.contains(item.node.id) }?.members ?? []

@@ -177,6 +177,10 @@ struct AgentBar: View {
                         let state = activity(row, now: Date())
                         let depth = sessions.snapshot.depth(of: row)
                         let hasChildren = sessions.snapshot.parentIDs.contains(row.id)
+                        AgentBarLiveRow(key: .init(row: row, depth: depth, hasChildren: hasChildren,
+                            state: state, collapsed: collapsedSessions.contains(row.id), stopping: stoppingID == row.id,
+                            busy: stopBusy, windowVisible: windowVisible, moduleVisible: moduleVisible,
+                            reduceMotion: reduceMotion, recovery: recovery.labels[row.cliSessionId ?? row.id])) {
                         HStack(alignment: .center, spacing: 4) {
                             if hasChildren {
                                 Button {
@@ -249,6 +253,7 @@ struct AgentBar: View {
                         .padding(.leading, CGFloat(depth) * 20)
                         .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                             removal: WorkloadPoof.transition(color: droneColor(for: row.droneCategory), reduceMotion: reduceMotion || !windowVisible)))
+                        }.equatable()
                     }
                 }
                 .padding(.horizontal, 12)
@@ -375,4 +380,25 @@ struct VisibilityTimelineSchedule: TimelineSchedule {
             }
         }
     }
+}
+
+/// Keep unaffected visible rows out of SwiftUI's layout work when one session changes.
+private struct AgentBarLiveRowKey: Equatable {
+    var row: LiveSession
+    var depth: Int
+    var hasChildren: Bool
+    var state: LiveSession.Activity
+    var collapsed: Bool
+    var stopping: Bool
+    var busy: Bool
+    var windowVisible: Bool
+    var moduleVisible: Bool
+    var reduceMotion: Bool
+    var recovery: String?
+}
+private struct AgentBarLiveRow<Content: View>: View, Equatable {
+    var key: AgentBarLiveRowKey
+    @ViewBuilder var content: () -> Content
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
+    var body: some View { content() }
 }

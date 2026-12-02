@@ -219,6 +219,18 @@ final class SessionFileEvents: @unchecked Sendable {
     private var stream: FSEventStreamRef?
     private let changed: @Sendable ([String]) -> Void
     private var fallback = false
+    private let reliabilityLock = NSLock()
+    private var limited = false
+    /// FSEvents or a complete vnode set validates unchanged files without polling.
+    /// A capped/failed vnode registration retains periodic reconciliation.
+    var requiresPeriodicValidation: Bool {
+        guard fallback else { return false }
+        reliabilityLock.lock(); defer { reliabilityLock.unlock() }
+        return limited
+    }
+    private func registrationLimited() {
+        reliabilityLock.lock(); limited = true; reliabilityLock.unlock()
+    }
     private var sources: [String: (UInt64, DispatchSourceFileSystemObject)] = [:]
     private let queue = DispatchQueue(label: "Pulsar.sessions.vnodes", qos: .utility)
     init(roots: [URL], changed: @escaping @Sendable ([String]) -> Void) {
@@ -277,7 +289,8 @@ final class SessionFileEvents: @unchecked Sendable {
         }
     }
     private func watch(_ path: String, depth: Int, missingRoot: String? = nil) {
-        guard sources.count < 4096, depth <= 6 else { return }
+        guard depth <= 6 else { return }
+        guard sources.count < 4096 else { registrationLimited(); return }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { return }
         let directory = isDirectory.boolValue
@@ -285,7 +298,7 @@ final class SessionFileEvents: @unchecked Sendable {
         if sources[path]?.0 == identity { return }
         sources.removeValue(forKey: path)?.1.cancel()
         let descriptor = Darwin.open(path, O_EVTONLY | O_CLOEXEC)
-        guard descriptor >= 0 else { return }
+        guard descriptor >= 0 else { registrationLimited(); return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
             eventMask: [.write, .extend, .rename, .delete, .revoke], queue: queue)
         source.setEventHandler { [weak self, weak source] in

@@ -93,9 +93,10 @@ struct SessionLoopEvidence: Codable, Hashable, Sendable {
         events.removeAll(); observations = []
     }
     mutating func observe(_ raw: [String: Any], at: Date) {
+        // The same timed user/assistant gate as stall and permission evidence.
         guard SessionRecoveryEvidence.isConversation(raw) else { return }
         let message = raw["message"] as? [String: Any] ?? [:]
-        let role = message["role"] as? String ?? raw["type"] as? String ?? ""
+        let role = raw["type"] as? String ?? ""
         guard ["assistant", "user"].contains(role) else { return }
         let blocks = message["content"] as? [[String: Any]] ?? []
         let text = Self.content(message["content"])

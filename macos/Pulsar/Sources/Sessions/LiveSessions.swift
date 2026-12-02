@@ -124,8 +124,105 @@ struct SessionActivityPresentation {
     }
 }
 
+/// Public presentation data only. Recovery/loop evidence and raw observations stay in process.
+struct SessionWireRow: Codable, Equatable, Sendable {
+    var id: String
+    var version: UInt64 = 0
+    // Compatibility field. Clients derive age from startedAt without invalidating the cache.
+    var elapsed: Double = 0
+    var cliSessionId: String?
+    var parentId: String?
+    var mission: String?
+    var modelRoute: ModelRoute?
+    var title: String
+    var droneCategory: String?
+    var state: LiveSession.State
+    var tool: String?
+    var pendingToolCall: LiveSession.ToolCall?
+    var permissionRequested: Bool?
+    var desktopNeedsUser: Bool?
+    var permissionClearedAt: Date?
+    var status: String
+    var startedAt: Date
+    var lastActivityAt: Date
+    var isArchived: Bool
+    var isExcluded: Bool
+    var isRetired: Bool
+    var isRunning: Bool
+    var isHeadless: Bool
+    var live: Bool
+    var cliPID: Int?
+    var recoverySeat: String?
+    var remoteControl: Bool
+    var bridgeSessionId: String?
+    var account: String?
+    var cwd: String?
+    init(_ row: LiveSession) {
+        id = row.id
+        cliSessionId = row.cliSessionId
+        parentId = row.parentId
+        mission = row.mission
+        modelRoute = row.modelRoute
+        title = row.title
+        droneCategory = row.droneCategory
+        state = row.state
+        tool = row.tool
+        pendingToolCall = row.pendingToolCall
+        permissionRequested = row.permissionRequested
+        desktopNeedsUser = row.desktopNeedsUser
+        permissionClearedAt = row.permissionClearedAt
+        status = row.status
+        startedAt = row.startedAt
+        lastActivityAt = row.lastActivityAt
+        isArchived = row.isArchived
+        isExcluded = row.isExcluded
+        isRetired = row.isRetired
+        isRunning = row.isRunning
+        isHeadless = row.isHeadless
+        live = row.live
+        cliPID = row.cliPID
+        recoverySeat = row.recoverySeat
+        remoteControl = row.remoteControl
+        bridgeSessionId = row.bridgeSessionId
+        account = row.account
+        cwd = row.cwd
+    }
+}
+
+/// A reset replaces the client's map; subsequent events upsert by id/version and remove ids.
+/// Clients discard envelopes older than their current version. Reconnect always starts at a reset.
+struct SessionsWireSnapshot: Encodable, Sendable {
+    var sessions: [SessionWireRow]
+    var removed: [String] = []
+    var version: UInt64 = 0
+    var reset = true
+    var castWork: [CastWorkEvent]?
+    var readerError: String?
+    private struct Metadata: Encodable {
+        var removed: [String]
+        var version: UInt64
+        var reset: Bool
+        var castWork: [CastWorkEvent]?
+        var readerError: String?
+    }
+    func json(encodedSessions: [String]? = nil) throws -> String {
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        let rows = try encodedSessions ?? sessions.map { String(decoding: try encoder.encode($0), as: UTF8.self) }
+        let metadata = Metadata(removed: removed, version: version, reset: reset, castWork: castWork, readerError: readerError)
+        let tail = String(decoding: try encoder.encode(metadata), as: UTF8.self)
+        // Fragments come only from JSONEncoder above or the actor's id/version cache.
+        // Compose the array without re-encoding hundreds of unchanged ISO dates.
+        return "{\"sessions\":[" + rows.joined(separator: ",") + "]," + tail.dropFirst()
+    }
+}
+
 struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
-    var sessions: [LiveSession] = []
+    var sessions: [LiveSession] = [] { didSet { rebuildHierarchy() } }
+    private(set) var depths: [String: Int] = [:]
+    private(set) var parentIDs: Set<String> = []
+    private(set) var processOwners: [Int: String] = [:]
+    private(set) var workingIDs = Set<String>()
+    private var orderedLiveRows: [LiveSession] = []
     var castWork: [CastWorkEvent]? = nil
     var readerError: String? = nil
     var eventObservedAt: Date? = nil
@@ -138,40 +235,84 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     var sessionCount: Int { live.filter { $0.parentId == nil }.count }
     var agentCount: Int { live.filter { $0.parentId != nil }.count }
     var countLabel: String { "\(sessionCount) sessions · \(agentCount) agents" }
-    /// Ids of live sessions that have live children, for O(1) lookups in long lists.
-    var parentIDs: Set<String> { Set(live.compactMap(\.parentId)) }
-    var rows: [LiveSession] { rows(collapsed: []) }
-    func rows(collapsed: Set<String>) -> [LiveSession] {
+    enum CodingKeys: String, CodingKey { case sessions, castWork, readerError, eventObservedAt }
+    init(sessions: [LiveSession] = [], castWork: [CastWorkEvent]? = nil, readerError: String? = nil, eventObservedAt: Date? = nil) {
+        self.sessions = sessions; self.castWork = castWork; self.readerError = readerError; self.eventObservedAt = eventObservedAt
+        rebuildHierarchy()
+    }
+    /// Removing internal evidence does not change ordering, liveness or ancestry.
+    /// Reuse the prepared hierarchy instead of rebuilding it for every UI delivery.
+    init(presentationOf source: Self) {
+        func light(_ value: LiveSession) -> LiveSession {
+            var row = value; row.recoveryEvidence = nil; return row
+        }
+        sessions = source.sessions.map(light)
+        orderedLiveRows = source.orderedLiveRows.map(light)
+        depths = source.depths; parentIDs = source.parentIDs
+        processOwners = source.processOwners; workingIDs = source.workingIDs
+        castWork = source.castWork; readerError = source.readerError
+    }
+    init(from decoder: Decoder) throws {
+        let value = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(sessions: try value.decode([LiveSession].self, forKey: .sessions),
+            castWork: try value.decodeIfPresent([CastWorkEvent].self, forKey: .castWork),
+            readerError: try value.decodeIfPresent(String.self, forKey: .readerError),
+            eventObservedAt: try value.decodeIfPresent(Date.self, forKey: .eventObservedAt))
+    }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sessions == rhs.sessions && lhs.castWork == rhs.castWork
+            && lhs.readerError == rhs.readerError && lhs.eventObservedAt == rhs.eventObservedAt
+            && lhs.workingIDs == rhs.workingIDs
+    }
+    private mutating func rebuildHierarchy() {
+        let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        parentIDs = Set(sessions.lazy.filter(\.live).compactMap(\.parentId))
+        processOwners = Dictionary(sessions.compactMap { row in row.cliPID.map { ($0, row.id) } }, uniquingKeysWith: { first, _ in first })
+        depths = [:]
+        for row in sessions {
+            var parent = row.parentId, seen: Set<String> = [row.id], depth = 0
+            while let id = parent, seen.insert(id).inserted, let owner = byID[id], owner.live {
+                depth += 1; parent = owner.parentId
+            }
+            depths[row.id] = depth
+        }
+        let now = Date()
+        workingIDs = Set(live.filter { $0.activity(now: now) == .working }.map(\.id))
+        func rank(_ row: LiveSession) -> Int { row.state == .waiting_on_user ? 0 : row.activity(now: now) == .working ? 1 : 2 }
         let active = live.sorted {
-            if $0.sortRank != $1.sortRank { return $0.sortRank < $1.sortRank }
+            let left = rank($0), right = rank($1)
+            if left != right { return left < right }
             if $0.lastActivityAt != $1.lastActivityAt { return $0.lastActivityAt > $1.lastActivityAt }
             return $0.id < $1.id
         }
         let ids = Set(active.map(\.id))
+        let children = Dictionary(grouping: active.filter { $0.parentId != nil }, by: { $0.parentId! })
         var result: [LiveSession] = [], seen = Set<String>()
         func walk(_ row: LiveSession) {
             guard seen.insert(row.id).inserted else { return }
             result.append(row)
-            if !collapsed.contains(row.id) { active.filter { $0.parentId == row.id }.forEach(walk) }
+            (children[row.id] ?? []).forEach(walk)
         }
         active.filter { $0.parentId == nil || !ids.contains($0.parentId!) }.forEach(walk)
+        orderedLiveRows = result
+    }
+    var rows: [LiveSession] { orderedLiveRows }
+    func rows(collapsed: Set<String>) -> [LiveSession] {
+        guard !collapsed.isEmpty else { return orderedLiveRows }
+        var hidden = Set<String>(), result: [LiveSession] = []
+        for row in orderedLiveRows {
+            if let parent = row.parentId, hidden.contains(parent) { hidden.insert(row.id); continue }
+            result.append(row)
+            if collapsed.contains(row.id) { hidden.insert(row.id) }
+        }
         return result
     }
-    func depth(of row: LiveSession) -> Int {
-        let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
-        var parent = row.parentId, seen: Set<String> = [row.id], depth = 0
-        while let id = parent, seen.insert(id).inserted, let owner = byID[id], owner.live {
-            depth += 1; parent = owner.parentId
-        }
-        return depth
-    }
+    func depth(of row: LiveSession) -> Int { depths[row.id] ?? 0 }
     var visibleRows: [LiveSession] { rows }
     var overflow: Int { 0 }
 
     func json() throws -> String {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return String(decoding: try encoder.encode(self), as: UTF8.self)
+        try SessionsWireSnapshot(sessions: sessions.map { SessionWireRow($0) }, castWork: castWork, readerError: readerError).json()
     }
 
     /// Membership and activity come only from LiveSessions. Routing enriches the fixed seats/hops.
@@ -343,8 +484,8 @@ actor LiveSessions {
                 ? (raw["summary"] as? String ?? raw["title"] as? String ?? raw["name"] as? String) : nil)
         if let name, SessionTitle.isMeaningful(name) { transcriptTitles[id] = SessionTitle.plain(name) }
         let message = raw["message"] as? [String: Any] ?? [:]
-        if promptSummaries[id] == nil, SessionRecoveryEvidence.isConversation(raw),
-           type == "user" || message["role"] as? String == "user" {
+        // Untimed user text may name a session, but never establish freshness.
+        if promptSummaries[id] == nil, type == "user" {
             let blocks = message["content"] as? [[String: Any]] ?? []
             let text = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
             if !text.isEmpty, !text.contains("<task-notification>"), raw["isMeta"] as? Bool != true,
@@ -362,7 +503,7 @@ actor LiveSessions {
     /// Index names once using bounded chunks, then the normal append cursor handles renames.
     /// Status still tails only 64 KB; a first prompt/title may be much earlier in a long transcript.
     private static let recoveryMarkers = ["update_plan", "TodoWrite", "run_in_background", "tool_result", "task-notification", "overnight plan", "Overnight plan", "overnight_plan"].map { Data($0.utf8) }
-    private static let conversationMarkers = ["assistant", "user", "result", "session_end"].map { Data(("\"" + $0 + "\"").utf8) }
+    private static let conversationMarkers = ["assistant", "user"].map { Data(("\"" + $0 + "\"").utf8) }
     private static let titleMarkers: [Data] = ["aiTitle", "agentName", "customTitle", "\"summary\"", "\"title\"", "\"name\"", "ai-title", "agent-name", "custom-title", "agentId", "agent_id"].map { Data($0.utf8) }
     private func indexTitle(_ url: URL, id: String) {
         guard let file = try? FileHandle(forReadingFrom: url) else { return }
@@ -421,7 +562,143 @@ actor LiveSessions {
     private var expiry: Task<Void, Never>?
     private var listeners: [UUID: AsyncStream<LiveSessionsSnapshot>.Continuation] = [:]
     private var lastPublished = LiveSessionsSnapshot()
+    private var lastUIPublished = LiveSessionsSnapshot()
+    private var pendingUI: LiveSessionsSnapshot?
+    private var uiTask: Task<Void, Never>?
+    private var lastUIAt = -Double.infinity
+    private let uiProgressInterval: TimeInterval = 3
+
+    private func urgentUIChange(_ next: LiveSessionsSnapshot) -> Bool {
+        guard next.readerError == lastUIPublished.readerError,
+              next.sessions.count == lastUIPublished.sessions.count,
+              next.workingIDs == lastUIPublished.workingIDs else { return true }
+        for (row, old) in zip(next.sessions, lastUIPublished.sessions) {
+            if row.id != old.id || row.state != old.state || row.tool != old.tool
+                || row.title != old.title || row.parentId != old.parentId || row.mission != old.mission
+                || row.account != old.account || row.modelRoute != old.modelRoute || row.startedAt != old.startedAt
+                || row.live != old.live || row.isRunning != old.isRunning || row.cliPID != old.cliPID
+                || row.isHeadless != old.isHeadless || row.remoteControl != old.remoteControl
+                || row.recoverySeat != old.recoverySeat || row.isArchived != old.isArchived
+                || row.isExcluded != old.isExcluded || row.isRetired != old.isRetired
+                || row.hasPendingAttention != old.hasPendingAttention { return true }
+            if row.state == .waiting_on_user && row.pendingToolCall != old.pendingToolCall { return true }
+        }
+        return false
+    }
+    /// Tool progress may wait three seconds; attention, identity and lifecycle edges cannot.
+    private func enqueueUI(_ value: LiveSessionsSnapshot, force: Bool) {
+        if force || urgentUIChange(value) || ProcessInfo.processInfo.systemUptime - lastUIAt >= uiProgressInterval {
+            uiTask?.cancel(); uiTask = nil; pendingUI = nil
+            deliverUI(value)
+            return
+        }
+        pendingUI = value
+        guard uiTask == nil else { return }
+        let delay = max(0, uiProgressInterval - (ProcessInfo.processInfo.systemUptime - lastUIAt))
+        uiTask = Task { [weak self] in
+            do { try await SafeSleep.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.deliverPendingUI()
+        }
+    }
+    private func deliverPendingUI() {
+        uiTask = nil
+        guard let value = pendingUI else { return }
+        pendingUI = nil; deliverUI(value)
+    }
+    private func deliverUI(_ value: LiveSessionsSnapshot) {
+        var comparable = value; comparable.eventObservedAt = nil
+        lastUIPublished = comparable; lastUIAt = ProcessInfo.processInfo.systemUptime
+        for listener in listeners.values { listener.yield(value) }
+    }
     private var broadcaster: SSEBroadcaster?
+    private var wireRows: [String: SessionWireRow] = [:]
+    private var wireVersion: UInt64 = 0
+    private var cachedSessionsJSON: String?
+    private var cachedWireRows: [String: (version: UInt64, json: String)] = [:]
+    private(set) var wireRowEncodingCount = 0
+    private func encodedWireRows(_ rows: [SessionWireRow]) throws -> [String] {
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        return try rows.map { row in
+            if let cached = cachedWireRows[row.id], cached.version == row.version { return cached.json }
+            let json = String(decoding: try encoder.encode(row), as: UTF8.self)
+            cachedWireRows[row.id] = (row.version, json); wireRowEncodingCount += 1
+            return json
+        }
+    }
+    private var pendingWireIDs = Set<String>()
+    private var removedWireIDs = Set<String>()
+    private var wireTask: Task<Void, Never>?
+    private var lastBroadcast = -Double.infinity
+    private(set) var wireEncodingCount = 0
+    private(set) var sessionsBroadcastCount = 0
+
+    /// HTTP requests and SSE reconnects share a lazy, invalidated-on-change encoding.
+    func sessionsJSON() throws -> String {
+        if let cachedSessionsJSON { return cachedSessionsJSON }
+        let rows = wireRows.values.sorted { $0.id < $1.id }
+        let value = try SessionsWireSnapshot(sessions: rows,
+            version: wireVersion, castWork: lastPublished.castWork, readerError: lastPublished.readerError)
+            .json(encodedSessions: encodedWireRows(rows))
+        cachedSessionsJSON = value; wireEncodingCount += 1
+        return value
+    }
+
+    private func updateWire(_ snapshot: LiveSessionsSnapshot, changedIDs: Set<String>?) -> Bool {
+        let incremental = changedIDs != nil && snapshot.sessions.count == wireRows.count
+            && snapshot.sessions.allSatisfy { wireRows[$0.id] != nil }
+        var next: [String: SessionWireRow] = incremental ? wireRows : [:]
+        var changed = Set<String>()
+        for row in snapshot.sessions where !incremental || changedIDs!.contains(row.id) {
+            var light = SessionWireRow(row)
+            light.version = wireRows[row.id]?.version ?? 0
+            if wireRows[row.id] != light { changed.insert(row.id) }
+            next[row.id] = light
+        }
+        let removed = Set(wireRows.keys).subtracting(next.keys)
+        guard !changed.isEmpty || !removed.isEmpty || lastPublished.castWork != snapshot.castWork
+            || lastPublished.readerError != snapshot.readerError else { return false }
+        wireVersion &+= 1
+        for id in changed { next[id]?.version = wireVersion }
+        wireRows = next; cachedSessionsJSON = nil
+        for id in removed { cachedWireRows[id] = nil }
+        pendingWireIDs.formUnion(changed); pendingWireIDs.subtract(removed)
+        removedWireIDs.formUnion(removed); removedWireIDs.subtract(changed)
+        return true
+    }
+
+    private func scheduleBroadcast() async {
+        guard let broadcaster, await broadcaster.clientCount > 0 else {
+            pendingWireIDs.removeAll(); removedWireIDs.removeAll(); return
+        }
+        guard wireTask == nil else { return }
+        let delay = max(0, 1 - (ProcessInfo.processInfo.systemUptime - lastBroadcast))
+        wireTask = Task { [weak self] in
+            do { try await SafeSleep.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.broadcastChanges()
+        }
+    }
+    private func broadcastChanges() async {
+        // Keep the scheduled task installed across this actor hop. A publish
+        // during clientCount must not schedule a second broadcast for the same slot.
+        guard let broadcaster, await broadcaster.clientCount > 0 else {
+            wireTask = nil
+            pendingWireIDs.removeAll(); removedWireIDs.removeAll(); return
+        }
+        guard !Task.isCancelled else { return }
+        let payload = SessionsWireSnapshot(sessions: pendingWireIDs.sorted().compactMap { wireRows[$0] },
+            removed: removedWireIDs.sorted(), version: wireVersion, reset: false,
+            castWork: lastPublished.castWork, readerError: lastPublished.readerError)
+        guard let json = try? payload.json(encodedSessions: encodedWireRows(payload.sessions)) else {
+            wireTask = nil; return
+        }
+        pendingWireIDs.removeAll(); removedWireIDs.removeAll()
+        wireEncodingCount += 1; sessionsBroadcastCount += 1
+        lastBroadcast = ProcessInfo.processInfo.systemUptime
+        wireTask = nil
+        await broadcaster.broadcast(event: "sessions", json: json)
+    }
     private var refreshing = false
     private var refreshAgain = false
     private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
@@ -500,6 +777,8 @@ actor LiveSessions {
 
     func stop() {
         watcher = nil; desktopCache = nil
+        wireTask?.cancel(); wireTask = nil
+        uiTask?.cancel(); uiTask = nil; pendingUI = nil
         debounce?.cancel(); expiry?.cancel(); processTask?.cancel(); processTask = nil
         debounce = nil; expiry = nil
         for listener in listeners.values { listener.finish() }
@@ -556,11 +835,21 @@ actor LiveSessions {
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             listeners[id] = continuation
-            continuation.yield(snapshot())
+            let presentation = uiSnapshot(snapshot())
+            if listeners.count == 1 { lastUIPublished = presentation; lastUIAt = ProcessInfo.processInfo.systemUptime }
+            continuation.yield(presentation)
             continuation.onTermination = { [weak self] _ in Task { await self?.removeListener(id) } }
         }
     }
-    private func removeListener(_ id: UUID) { listeners[id] = nil }
+    /// UI subscribers never consume recovery evidence. Keep the full snapshot on
+    /// the actor for recovery, and avoid handing SwiftUI its internal observation trees.
+    private func uiSnapshot(_ snapshot: LiveSessionsSnapshot) -> LiveSessionsSnapshot {
+        LiveSessionsSnapshot(presentationOf: snapshot)
+    }
+    private func removeListener(_ id: UUID) {
+        listeners[id] = nil
+        if listeners.isEmpty { uiTask?.cancel(); uiTask = nil; pendingUI = nil }
+    }
 
     private func recordCastWork(_ row: LiveSession, at now: Date) {
         guard !row.isExcluded, !row.isArchived, !row.status.isEmpty else { return }
@@ -601,7 +890,7 @@ actor LiveSessions {
             snapshotTitles[row.id] = (row.title, row.droneCategory, display)
             row.title = display
         }
-        row.elapsed = max(0, now.timeIntervalSince(row.startedAt))
+        row.elapsed = 0
         return row
     }
 
@@ -611,7 +900,7 @@ actor LiveSessions {
         var next = lastPublished
         next.sessions = next.sessions.map { previous in
             if ids.contains(previous.id), let row = sessions[previous.id] { return presentationRow(row, now: now) }
-            var row = previous; row.elapsed = max(0, now.timeIntervalSince(row.startedAt)); return row
+            return previous
         }
         next.castWork = castWork.filter { now.timeIntervalSince($0.timestamp) < 7200 }
         next.readerError = readerError; next.eventObservedAt = eventObservedAt
@@ -647,7 +936,9 @@ actor LiveSessions {
             if !changed.isEmpty {
                 let files = Self.orderedTranscripts(changed)
                 let ids = await refreshTranscripts(files, cliOwners: cachedCLIOwners, accounts: cachedAccounts, now: now)
-                await publish(now: now, changedIDs: ids)
+                // Separate write/close notifications can describe the same accepted
+                // stamp. They must not rebuild/compare every retained session.
+                if !ids.isEmpty { await publish(now: now, changedIDs: ids) }
             }
             finishRefresh()
             return
@@ -834,7 +1125,8 @@ actor LiveSessions {
             attentionRecords = Dictionary(uniqueKeysWithValues: records.filter(\.needsUser).map { ($0.id, $0) })
             // Parents before children, including nested worktree project scopes.
             // Keys computed once per file (URL.path allocates; the comparator ran it n log n times).
-            let fullTranscriptPass = watcher == nil || now.timeIntervalSince(lastFullTranscriptCheck) >= 60
+            let fullTranscriptPass = watcher == nil
+                || (watcher?.requiresPeriodicValidation == true && now.timeIntervalSince(lastFullTranscriptCheck) >= 60)
             let newCandidates = candidates.subtracting(lastCandidates)
             lastCandidates = candidates
             let selected = fullTranscriptPass ? known : known.filter { url in
@@ -988,7 +1280,7 @@ actor LiveSessions {
             // Named headless CLI work has no desktop record. Discover from indexed
             // transcripts once, then read only appended bytes on filesystem events.
             if !isSubagent, sessions[owner] == nil,
-               ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) {
+               ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url), now: now) {
                 let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
                 let stamp = NameStamp(inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0, size: size)
                 if inspectedNames[url.path] != stamp {
@@ -999,7 +1291,7 @@ actor LiveSessions {
                         startedAt: .distantPast, lastActivityAt: .distantPast, isHeadless: desktopTitles[owner] == nil)
                 }
             }
-            if isSubagent, sessions[owner] == nil, ActiveSessionRule.isActive(lastActivity: modified, now: now) {
+            if isSubagent, sessions[owner] == nil, ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url), now: now) {
                 let parentURL = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathExtension("jsonl")
                 indexTitle(parentURL, id: owner)
                 sessions[owner] = LiveSession(id: owner, cliSessionId: cli, title: title(for: owner),
@@ -1008,7 +1300,7 @@ actor LiveSessions {
             sessions[owner]?.account = folderAccount ?? launchAccounts[cli] ?? "default"
             guard let parent = sessions[owner], !parent.isArchived, !parent.isExcluded else { continue }
             // Old subagents and old disk tails have no live work to contribute.
-            guard parent.isRunning || !isSubagent || ActiveSessionRule.isActive(lastActivity: min(modified, now), now: now) || tails[url.path] != nil else { continue }
+            guard parent.isRunning || !isSubagent || ActiveSessionRule.isActive(lastActivity: RecentTranscripts.lastActivity(in: url), now: now) || tails[url.path] != nil else { continue }
             if sessions[id] == nil {
                 sessions[id] = LiveSession(id: id, cliSessionId: cli, parentId: isSubagent ? owner : nil,
                     title: title(for: id, cli: cli), startedAt: now, lastActivityAt: .distantPast)
@@ -1199,10 +1491,18 @@ actor LiveSessions {
         readAgentOwnership(raw, id: id)
         guard var row = sessions[id] else { return }
         if let cwd = raw["cwd"] as? String, cwd.hasPrefix("/") { row.cwd = cwd; sessions[id]?.cwd = cwd }
+        // CLI lifecycle records can close a row, but never advance conversation
+        // freshness or change which transcript tool call is pending.
+        if ["session_end", "result"].contains(raw["type"] as? String ?? ""),
+           let timestamp = date(raw["timestamp"]), timestamp >= (signalAt[id] ?? .distantPast) {
+            row.state = .ended
+            sessions[id] = row
+            return
+        }
         // Only timestamped conversation records establish liveness. Ledger/metadata writes
         // and file mtime never advance the recovery clock or reopen a completed turn.
         guard SessionRecoveryEvidence.isConversation(raw), let stamped = date(raw["timestamp"]) else { return }
-        let timestamp = min(stamped, now)
+        let timestamp = stamped
         var recovery = row.recoveryEvidence ?? SessionRecoveryEvidence()
         recovery.observe(raw, at: timestamp)
         row.recoveryEvidence = recovery
@@ -1402,12 +1702,18 @@ actor LiveSessions {
         // Elapsed is derived on request; it must not generate periodic UI/SSE traffic.
         var comparable = next
         comparable.eventObservedAt = nil
-        comparable.sessions = comparable.sessions.map { var row = $0; row.elapsed = 0; return row }
         if force || comparable != lastPublished {
+            let wireChanged = updateWire(comparable, changedIDs: changedIDs)
             lastPublished = comparable
             eventObservedAt = nil
-            for listener in listeners.values { listener.yield(next) }
-            if let broadcaster, let json = try? next.json() { await broadcaster.broadcast(event: "sessions", json: json) }
+            if !listeners.isEmpty {
+                var presentation = uiSnapshot(comparable)
+                if force || presentation != lastUIPublished {
+                    presentation.eventObservedAt = next.eventObservedAt
+                    enqueueUI(presentation, force: force)
+                }
+            }
+            if wireChanged { await scheduleBroadcast() }
         }
         expiry?.cancel(); expiry = nil
         let workingDeadlines = next.live.filter { $0.activity(now: now) == .working }.map { $0.lastActivityAt.addingTimeInterval(90) }
@@ -1464,7 +1770,8 @@ final class LiveSessionStore: ObservableObject {
     /// Transport latency stamps are diagnostic, not presentation state. A duplicate
     /// snapshot must not invalidate every session/map/inbox subscriber.
     func apply(_ value: LiveSessionsSnapshot, now: Date = Date()) {
-        if snapshot.sessions != value.sessions || snapshot.castWork != value.castWork || snapshot.readerError != value.readerError { snapshot = value }
+        if snapshot.sessions != value.sessions || snapshot.castWork != value.castWork
+            || snapshot.readerError != value.readerError || snapshot.workingIDs != value.workingIDs { snapshot = value }
         if readerError != value.readerError { readerError = value.readerError }
         if value.readerError == nil && updatedAt.map({ Int($0.timeIntervalSince1970 / 60) }) != Int(now.timeIntervalSince1970 / 60) { updatedAt = now }
     }

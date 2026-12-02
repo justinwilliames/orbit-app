@@ -106,6 +106,29 @@ final class SystemHealthTests: XCTestCase {
         XCTAssertTrue(source?.contains("pendingStop = process") == true)
     }
     private var sourceRoot: URL { URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources") }
+    func testSlowEnvironmentMetadataCadenceAndClockReset() {
+        let cache = HealthEnvironmentCache(interval: 30)
+        var loads = 0
+        func load() -> HealthEnvironmentReading {
+            loads += 1
+            return HealthEnvironmentReading(diskFree: Int64(loads), battery: 50, power: "Battery")
+        }
+        XCTAssertEqual(cache.read(now: 10, load: load).diskFree, 1)
+        XCTAssertEqual(cache.read(now: 39, load: load).diskFree, 1)
+        XCTAssertEqual(loads, 1)
+        XCTAssertEqual(cache.read(now: 40, load: load).diskFree, 2)
+        XCTAssertEqual(cache.read(now: 1, load: load).diskFree, 3)
+    }
+    func testHealthFastProcessReadingPreservesIdentityAndAncestry() throws {
+        let pid = Int32(ProcessInfo.processInfo.processIdentifier)
+        guard let full = ProcessTable.read(pid: pid), let fast = ProcessTable.read(pid: pid, agentUsageOnly: true) else {
+            throw XCTSkip("Process metadata is unavailable under the host permissions")
+        }
+        XCTAssertEqual(fast.pid, full.pid)
+        XCTAssertEqual(fast.parent, full.parent)
+        XCTAssertEqual(fast.identity, full.identity)
+        XCTAssertEqual(fast.name, full.name)
+    }
     func testNoSubprocessesOrResidentSizeInHealthOrDiscovery() throws {
         let files = try FileManager.default.contentsOfDirectory(at: sourceRoot.appendingPathComponent("SystemHealth"), includingPropertiesForKeys: nil) + [sourceRoot.appendingPathComponent("Sessions/SessionProcessDiscovery.swift")]
         for file in files {

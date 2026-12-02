@@ -236,9 +236,9 @@ final class PulsarHTTPServer: @unchecked Sendable {
         }
 
         router.get("/sessions") { _, _ -> Response in
-            let snapshot = await LiveSessions.shared.snapshot()
+            let sessionsJSON = try await LiveSessions.shared.sessionsJSON()
             return Response(status: .ok, headers: [.contentType: "application/json"],
-                            body: .init(byteBuffer: ByteBuffer(string: try snapshot.json())))
+                            body: .init(byteBuffer: ByteBuffer(string: sessionsJSON)))
         }
         for (path, event) in [("/session/start", "SessionStart"), ("/session/stop", "Stop"),
                               ("/session/end", "SessionEnd"), ("/session/permission", "PermissionRequest"), ("/session/notification", "Notification"), ("/tool/pre", "PreToolUse"), ("/tool/post", "PostToolUse"), ("/worker/start", "CodexStart"), ("/worker/stop", "CodexStop")] {
@@ -539,12 +539,13 @@ final class PulsarHTTPServer: @unchecked Sendable {
 
     // MARK: - /events handler
 
-    nonisolated private static func handleEvents(
+    nonisolated static func handleEvents(
         audioQueue: AudioQueueActor,
-        sseBroadcaster: SSEBroadcaster
+        sseBroadcaster: SSEBroadcaster,
+        sessions: LiveSessions = .shared
     ) async throws -> Response {
         let clientStream = await sseBroadcaster.makeStream()
-        let sessionsJSON = try await LiveSessions.shared.snapshot().json()
+        let sessionsJSON = try await sessions.sessionsJSON()
         let state = await audioQueue.statusSnapshot(limit: 20)
         let stateJSON = try Self.jsonString(state)
         // Replay the current in-flight drones too, so a RECONNECTING UI rebuilds

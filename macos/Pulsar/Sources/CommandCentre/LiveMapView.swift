@@ -280,7 +280,12 @@ struct LiveMapView: View {
     }
     private func fit(_ available: CGRect) { selected = nil; viewport.fit(scene: scene, viewport: available, animated: visible && !reduceMotion) }
     private func rebuild(_ current: [LiveSession], viewport rect: CGRect, animated: Bool) {
-        scene = LiveMapScene(rows: current, missions: missions)
+        let next = LiveMapScene.signature(current, missions: missions)
+        if ProcessInfo.processInfo.environment["PULSAR_LIVE_LAYER_AUDIT"] == "1" {
+            print("LAUDIT map_rebuild old", scene.signature.count, "new", next.count,
+                  "added", Set(next).subtracting(scene.signature).count, "removed", Set(scene.signature).subtracting(next).count)
+        }
+        if scene.signature != next { scene = LiveMapScene(rows: current, missions: missions) }
         if selected != LiveMapGraph.centreID && !current.contains(where: { $0.id == selected }) { selected = nil }
         viewport.update(scene: scene, viewport: rect, animated: animated)
     }
