@@ -778,7 +778,13 @@ actor LiveSessions {
         let accounts = home.appendingPathComponent("Library/Application Support/Pulsar/accounts").path
         let accountSettings = ClaudeAccounts(home: home).file.path
         watcher = SessionFileEvents(roots: Array(Set(roots))) { [weak self] paths in
-            let canonical = paths // FSEvents reports paths under the already canonical watch roots.
+            // FSEvents reports /private/var|tmp|etc while resolvingSymlinksInPath drops /private;
+            // strip it once, cheaply, so event paths match the canonical watch roots.
+            let canonical = paths.map { path -> String in
+                guard path.hasPrefix("/private/") else { return path }
+                let rest = path.dropFirst("/private".count)
+                return rest.hasPrefix("/var/") || rest.hasPrefix("/tmp/") || rest.hasPrefix("/etc/") ? String(rest) : path
+            }
             guard canonical.contains(where: { $0.hasPrefix(projects) || $0.hasPrefix(desktop) || $0 == config || $0.hasPrefix(launches) || $0.hasPrefix(accounts) || $0 == accountSettings
                 || projects.hasPrefix($0 + "/") || desktop.hasPrefix($0 + "/") || accounts.hasPrefix($0 + "/") }) else { return }
             Task { await self?.filesChanged(canonical) }

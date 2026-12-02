@@ -294,7 +294,10 @@ final class LiveSessionsTests: XCTestCase {
         try writer.append(tool: "Edit")
         await engine.indexFilesChanged([writer.transcript.path])
         await engine.refreshAndWait()
-        try await SafeSleep.sleep(.seconds(1)) // drain the real close notification as well as the injected event
+        // Drain the real close notification as well as the injected event: coalescing is 1 s,
+        // so wait past the trailing refresh before taking the baseline.
+        try await SafeSleep.sleep(.milliseconds(2500))
+        await engine.refreshAndWait()
         let changed = await engine.transcriptFilesProcessed
         XCTAssertGreaterThanOrEqual(changed - after, 1)
         XCTAssertLessThanOrEqual(changed - after, 2)
