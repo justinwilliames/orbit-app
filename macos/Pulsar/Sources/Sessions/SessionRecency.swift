@@ -60,7 +60,8 @@ final class SessionRecency: @unchecked Sendable {
     private static func asks(_ data: Data) -> Set<String>? {
         // One malformed ask must not lose the others' sessions.
         guard let raw = object(data), raw["schema"] as? Int == 2, let rows = raw["asks"] as? [Any] else { return nil }
-        let asks = rows.compactMap { row in
+        // Only objects can be asks; serialising anything else raises an exception.
+        let asks = rows.compactMap { $0 as? [String: Any] }.compactMap { row in
             (try? JSONSerialization.data(withJSONObject: row)).flatMap { try? JSONDecoder().decode(InboxAsk.self, from: $0) }
         }
         return Set(asks.filter(\.needsYou).flatMap { [$0.target.session_local_id, $0.target.cli_session_id].compactMap { $0 } })
