@@ -14,13 +14,8 @@ struct LiveMapRenderer {
     let stale: Bool
     let waiting: Set<String>
     let now: Date
-    let time: TimeInterval
-    let animate: Bool
-    let speaking: String?
-    let amplitude: CGFloat
     var zoom: CGFloat = 3
     var routedEdges: [LiveMapScene.Edge]? = nil
-    var mouthImages: [Image] = []
     enum Layer: Int, CaseIterable { case edges, cards, heads, labels }
     static let drawOrder = Layer.allCases
     func draw(context: inout GraphicsContext, size: CGSize) {
@@ -58,8 +53,7 @@ struct LiveMapRenderer {
         }
         for item in visible {
             let node = item.node
-            let talking = animate && speaking == node.category
-            let face = item.face.offsetBy(dx: 0, dy: talking ? sin(time * 1.1) * 1.5 : 0)
+            let face = item.face
             let state = rows[node.id].map(activity) ?? .idle, color = color(node, state)
             var local = context
             local.opacity *= item.opacity
@@ -69,12 +63,7 @@ struct LiveMapRenderer {
             local.drawLayer { faceContext in
                 faceContext.clip(to: shape)
                 if AgentPresentation.shared.personasEnabled {
-                    if talking, mouthImages.count == 5 {
-                        let frames = MouthFrames(amplitude: Float(amplitude))
-                        faceContext.draw(mouthImages[frames.lower], in: face)
-                        var upper = faceContext; upper.opacity *= frames.blend
-                        upper.draw(mouthImages[frames.upper], in: face)
-                    } else if let image = portraits[node.category] { faceContext.draw(image, in: face) }
+                    if let image = portraits[node.category] { faceContext.draw(image, in: face) }
                 } else {
                     faceContext.fill(shape, with: .color(color.opacity(0.12)))
                     faceContext.draw(Image(systemName: AgentPresentation.symbol(for: node.category)),
@@ -82,11 +71,6 @@ struct LiveMapRenderer {
                 }
             }
             local.stroke(shape, with: .color(color.opacity(0.7)), lineWidth: width(face.width))
-            if speaking == node.category {
-                let pulse = animate ? amplitude * 5 : 0
-                let ring = face.insetBy(dx: -4 - pulse, dy: -4 - pulse)
-                local.stroke(AvatarShape().path(in: ring), with: .color(color.opacity(0.45)), lineWidth: width(ring.width))
-            }
             if selected == node.id {
                 local.fill(Path(ellipseIn: CGRect(x: face.midX - 3 / transform.scale, y: face.minY - 9 / transform.scale, width: 6 / transform.scale, height: 6 / transform.scale)), with: .color(DesignTokens.accent))
             }
@@ -156,20 +140,5 @@ struct LiveCapsule: View {
             .foregroundStyle(DesignTokens.success).padding(.horizontal, 8).padding(.vertical, 4)
             .background(DesignTokens.successTint, in: Capsule())
             .help(label).accessibilityLabel(label)
-    }
-}
-
-struct SpeakingRing: ViewModifier {
-    let category: String
-    let amplitude: Float
-    func body(content: Content) -> some View {
-        content.overlay {
-            GeometryReader { geometry in
-                let diameter = min(geometry.size.width, geometry.size.height) + 8 + CGFloat(amplitude) * 10
-                AvatarShape().inset(by: -4 - CGFloat(amplitude) * 5)
-                    .stroke(droneColor(for: category).opacity(amplitude > 0 ? 0.6 : 0),
-                            lineWidth: LiveMapScene.keyline(size: diameter, scale: 1))
-            }.allowsHitTesting(false)
-        }
     }
 }

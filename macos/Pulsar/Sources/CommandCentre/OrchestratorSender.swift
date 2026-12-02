@@ -9,13 +9,14 @@ import WebKit
 enum OrchestratorComposer {
     static let findEditor = """
         const content = e => (e.value ?? e.innerText ?? '').replace(/\\r\\n/g, '\\n').trimEnd();
-        const usable = e => !e.disabled && !e.readOnly && !e.closest('[aria-hidden="true"]');
-        const candidates = root => [...root.querySelectorAll('[contenteditable="true"][role="textbox"], textarea')].filter(usable);
+        const usable = e => !e.disabled && !e.readOnly && !e.hidden && !e.closest('[aria-hidden="true"], [hidden], [inert]')
+            && (!e.getClientRects || (e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden'));
+        const candidates = root => [...root.querySelectorAll('.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"], textarea')].filter(usable);
         const main = document.querySelector('main') || document;
         const forms = [...main.querySelectorAll('form')].filter(f => candidates(f).length);
         const form = forms.length === 1 ? forms[0] : null;
         const editors = candidates(form || main);
-        const rich = editors.filter(e => e.matches('.ProseMirror[contenteditable="true"][role="textbox"]'));
+        const rich = editors.filter(e => e.matches('.ProseMirror[contenteditable="true"]'));
         const textboxes = editors.filter(e => e.matches('[contenteditable="true"][role="textbox"]'));
         const editor = forms.length > 1 ? null : rich.length === 1 ? rich[0]
             : textboxes.length === 1 ? textboxes[0] : editors.length === 1 ? editors[0] : null;
@@ -37,12 +38,13 @@ enum OrchestratorComposer {
 
     static let messages = "document.querySelectorAll('[data-testid=\"user-message\"], [data-message-author-role=\"user\"], [data-is-user-message=\"true\"]')"
 
-    static func insertion(_ text: String, requiresEmpty: Bool = false, retry: Bool = false, separateDraft: Bool = false) -> String {
+    static func insertion(_ text: String, requiresEmpty: Bool = false, retry: Bool = false, separateDraft: Bool = false, preserveLineBreaks: Bool = false) -> String {
         """
         (() => {
             \(findEditor)
             if (!editor) return 'missing';
             const before = content(editor);
+            const existing = before.trim() ? (editor.value ?? editor.innerText ?? '').replace(/\\r\\n/g, '\\n') : '';
             const text = (\(separateDraft ? "true" : "false") && before.trim() ? '\\n\\n' : '') + \(encoded(text));
             if (\(requiresEmpty ? "true" : "false") && before.trim() && before !== text) return 'occupied';
             if (!\(retry ? "true" : "false")) window.__pulsarMessages = new Set(\(messages));
@@ -53,10 +55,22 @@ enum OrchestratorComposer {
                 if (editor.tagName === 'TEXTAREA') editor.setSelectionRange(editor.value.length, editor.value.length);
                 else window.getSelection().collapseToEnd();
             }
-            document.execCommand('insertText', false, text);
+            const expected = (\(requiresEmpty ? "true" : "false") ? text : existing + text).trimEnd();
+            if (\(preserveLineBreaks ? "true" : "false") && editor.tagName !== 'TEXTAREA') {
+                // ProseMirror paragraphs can turn one newline into two in innerText.
+                // Insert soft breaks without dispatching an Enter key or submitting.
+                text.split('\\n').forEach((line, index) => {
+                    if (index) document.execCommand('insertLineBreak', false, null);
+                    if (line) document.execCommand('insertText', false, line);
+                });
+            } else document.execCommand('insertText', false, text);
+            if (content(editor) === before && editor.tagName === 'TEXTAREA' && expected !== before) {
+                const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+                setter.call(editor, \(requiresEmpty ? "true" : "false") ? text : existing + text);
+            }
             editor.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
             const after = content(editor);
-            return after.includes(text) ? 'inserted' : after === before ? 'unchanged' : 'partial';
+            return after === expected ? 'inserted' : after === before ? 'unchanged' : 'partial';
         })()
         """
     }
@@ -71,13 +85,47 @@ enum OrchestratorComposer {
             const declared = document.querySelector('meta[name="pulsar-composer-version"]')?.content;
             if (declared && declared !== '\(draftAdapterVersion)') return 'unsupported-version';
             if (!editor) return 'missing';
-            const richV1 = editor.matches('.ProseMirror[contenteditable="true"][role="textbox"]');
+            const richV1 = editor.matches('.ProseMirror[contenteditable="true"]');
             const textareaV1 = editor.tagName === 'TEXTAREA' && (
                 /message|reply|ask|prompt/i.test(editor.getAttribute('placeholder') || editor.getAttribute('aria-label') || '')
                 || editor.getAttribute('data-testid') === 'chat-input');
             if (!richV1 && !textareaV1) return 'unsupported-version';
             window.__pulsarDraftAdapterVersion = \(draftAdapterVersion);
             return \(insertion(text, separateDraft: true));
+        })()
+        """
+    }
+
+    static let voiceAdapterVersion = 2
+    static func voiceInsertion(_ text: String) -> String {
+        """
+        (() => {
+            \(findEditor)
+            const declared = document.querySelector('meta[name="pulsar-composer-version"]')?.content;
+            if (declared && !['1', '\(voiceAdapterVersion)'].includes(declared)) return 'unsupported-version';
+            if (!editor) return 'missing';
+            const supportedRich = editor.matches('.ProseMirror[contenteditable="true"]');
+            const textarea = editor.tagName === 'TEXTAREA' && (
+                /message|reply|ask|prompt/i.test((editor.getAttribute('placeholder') || '') + ' ' + (editor.getAttribute('aria-label') || ''))
+                || ['chat-input', 'prompt-textarea'].includes(editor.getAttribute('data-testid'))
+                || editor.id === 'prompt-textarea');
+            if (!supportedRich && !textarea) return 'unsupported-version';
+            window.__pulsarVoiceAdapterVersion = \(voiceAdapterVersion);
+            window.__pulsarVoiceCanSubmit = !content(editor).trim();
+            const result = \(insertion(text, separateDraft: true, preserveLineBreaks: true));
+            if (result === 'inserted') window.__pulsarVoiceDraft = content(editor);
+            return result;
+        })()
+        """
+    }
+
+    /// The complete resulting draft is frozen at insertion, so opting in can never send edits made later.
+    static var dispatchCurrentVoiceDraft: String {
+        """
+        (() => {
+            if (window.__pulsarVoiceAdapterVersion !== \(voiceAdapterVersion) || !window.__pulsarVoiceDraft) return 'changed';
+            if (!window.__pulsarVoiceCanSubmit) return 'occupied';
+            return \(dispatchJavaScript("window.__pulsarVoiceDraft"));
         })()
         """
     }
@@ -122,11 +170,13 @@ enum OrchestratorComposer {
         """
     }
 
-    static func dispatch(_ text: String) -> String {
+    static func dispatch(_ text: String) -> String { dispatchJavaScript(encoded(text)) }
+
+    private static func dispatchJavaScript(_ payload: String) -> String {
         """
         (() => {
             \(findEditor)
-            if (!editor || editor !== window.__pulsarEditor || (content(editor)) !== \(encoded(text))) return 'changed';
+            if (!editor || editor !== window.__pulsarEditor || (content(editor)) !== \(payload)) return 'changed';
             const composerForm = editor.closest('form');
             const scope = composerForm || main;
             const button = composerForm?.querySelector('button[type="submit"]')
@@ -257,6 +307,12 @@ final class ComposerCoordinator {
         while busy { try await SafeSleep.sleep(.milliseconds(50)) }
         try Task.checkCancellation()
         busy = true
+    }
+    /// Voice never waits indefinitely behind a delivery or navigation transaction.
+    func tryAcquire() -> Bool {
+        guard !busy else { return false }
+        busy = true
+        return true
     }
     func release() { busy = false }
 }

@@ -94,7 +94,6 @@ struct PopoverRootView: View {
                 }
             }
             DaemonRecoveryBanner()
-            VoiceChatMenuItem()
             switch selectedTab {
             case .inbox:
                 let needs = inbox.snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count, hasProposal: watch.proposal != nil, healthCount: systemHealth.snapshot.alerts.count, snoozed: inbox.snoozed)

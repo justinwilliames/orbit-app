@@ -1,7 +1,7 @@
 import Foundation
 
-/// Ported from a938a2f the floating-head participant view + dashboard model. Geometry/windows are
-/// intentionally excluded. The whole cast stays visible; these rules determine emphasis.
+/// Presence in the Agents module. The whole cast stays visible; these rules
+/// determine emphasis without owning geometry or windows.
 struct CastPresence: Equatable {
     var present: [String]
     var queued: [String]

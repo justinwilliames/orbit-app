@@ -128,7 +128,18 @@ struct LiveMapInput: NSViewRepresentable {
             else if event.clickCount == 1 { input?.select(convert(event.locationInWindow, from: nil)) }
         }
         override func scrollWheel(with event: NSEvent) {
-            input?.zoom(exp(-event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.006 : 0.035)), convert(event.locationInWindow, from: nil))
+            if event.hasPreciseScrollingDeltas && event.modifierFlags.intersection([.command, .option]).isEmpty {
+                // AppKit already applies the user's scroll preference. In this flipped
+                // canvas (+y down), document displacement matches the delivered deltas,
+                // just as in a flipped NSScrollView document. Momentum stays native.
+                input?.pan(CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+            } else {
+                // Zoom follows the physical wheel: wheel up zooms in, as in Maps.
+                // Only here do we need raw device direction, undoing AppKit's natural
+                // scroll inversion. Never undo the user's preference for canvas pans.
+                let deviceY = event.scrollingDeltaY * (event.isDirectionInvertedFromDevice ? -1 : 1)
+                input?.zoom(exp(deviceY * (event.hasPreciseScrollingDeltas ? 0.006 : 0.035)), convert(event.locationInWindow, from: nil))
+            }
         }
         override func magnify(with event: NSEvent) { input?.zoom(1 + event.magnification, convert(event.locationInWindow, from: nil)) }
         override func keyDown(with event: NSEvent) { if input?.key(event) != true { super.keyDown(with: event) } }

@@ -4,25 +4,35 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class VoiceChatService {
+final class VoiceChatService: ObservableObject {
     static let shared = VoiceChatService()
     let meeting = MeetingAutoMute.shared
     lazy var devices = MeetingDeviceMonitor(controller: meeting)
-    lazy var talk = PushToTalk(recognizer: OnDeviceSpeechRecognizer { [weak self] in self?.devices.ownMicrophoneChanged($0) }, permissions: SystemVoicePermissions(),
+    lazy var talk = injectedTalk ?? PushToTalk(recognizer: OnDeviceSpeechRecognizer { [weak self] in self?.devices.ownMicrophoneChanged($0) }, permissions: SystemVoicePermissions(),
         route: { text, reply in
+            ModuleLayoutStore.shared.reveal(.chat)
             if NativeChatSettings.enabled() {
-                NativeChatModel.shared.sendVoiceText(text, reply: reply)
+                VoiceInputLog.event("route chosen: native Orchestrator")
+                NativeChatModel.shared.stageVoiceText(text, reply: reply)
                 return nil
             }
+            VoiceInputLog.event("route chosen: web Orchestrator")
             return await ChiefOfStaffWebModel.shared.stageVoiceText(text, reply: reply)
         }, enqueue: { [weak self] text in self?.speak(text) })
+    private lazy var hud = VoiceInputHUDController(talk: talk)
+    private let defaults: UserDefaults
+    private let injectedTalk: PushToTalk?
+    init(defaults: UserDefaults = UISnapshotMode.defaults, talk: PushToTalk? = nil) {
+        self.defaults = defaults; injectedTalk = talk
+    }
+    var hotkeyEnabled: Bool { VoiceChatSettings.hotkeyEnabled(in: defaults) }
+    var shortcutRegistered: Bool { hotkey != nil }
     private var hotkey: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private var queue: AudioQueueActor?
     private var broadcaster: SSEBroadcaster?
     private var meetingSubscription: AnyCancellable?
     var shortcutDescription: String {
-        let defaults = UserDefaults.standard
         let modifiers = defaults.object(forKey: "voice.shortcutModifiers") as? Int ?? Int(optionKey)
         let key = defaults.object(forKey: "voice.shortcutKey") as? Int ?? Int(kVK_Space)
         return (modifiers & Int(controlKey) != 0 ? "⌃" : "") + (modifiers & Int(cmdKey) != 0 ? "⌘" : "") +
@@ -44,13 +54,20 @@ final class VoiceChatService {
         registerShortcut(); devices.start()
     }
     func stop() {
-        talk.cancel(); devices.stop(); meetingSubscription?.cancel(); meetingSubscription = nil
+        talk.cancel(); talk.showsHelp = false; hud.stop(); devices.stop(); meetingSubscription?.cancel(); meetingSubscription = nil
         if let hotkey { UnregisterEventHotKey(hotkey) }; hotkey = nil
         if let handler { RemoveEventHandler(handler) }; handler = nil
     }
     func registerShortcut() {
         talk.cancel()
         if let hotkey { UnregisterEventHotKey(hotkey) }; hotkey = nil
+        shortcutError = nil
+        guard hotkeyEnabled else {
+            talk.showsHelp = false; hud.stop()
+            if let handler { RemoveEventHandler(handler) }; handler = nil
+            return
+        }
+        hud.start()
         if handler == nil {
             var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                           EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
@@ -63,13 +80,11 @@ final class VoiceChatService {
                 let service = Unmanaged<VoiceChatService>.fromOpaque(context).takeUnretainedValue()
                 let kind = GetEventKind(event)
                 MainActor.assumeIsolated {
-                    if kind == kEventHotKeyPressed { service.talk.press() }
-                    else if kind == kEventHotKeyReleased { service.talk.release() }
+                    service.handleShortcut(pressed: kind == kEventHotKeyPressed)
                 }
                 return noErr
             }, events.count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
-        let defaults = UserDefaults.standard
         let key = defaults.object(forKey: "voice.shortcutKey") as? Int ?? kVK_Space
         let modifiers = defaults.object(forKey: "voice.shortcutModifiers") as? Int ?? Int(optionKey)
         let validKeys = [kVK_Space, kVK_ANSI_V, kVK_ANSI_B]
@@ -79,9 +94,10 @@ final class VoiceChatService {
         let result = RegisterEventHotKey(UInt32(safeKey), UInt32(safeModifiers), EventHotKeyID(signature: 0x50554C53, id: 7), GetApplicationEventTarget(), 0, &hotkey)
         shortcutError = result == noErr ? nil : "That shortcut is unavailable. Choose another in Settings."
     }
-    private(set) var shortcutError: String?
-    func toggleFromMenu() {
-        talk.toggle()
+    @Published private(set) var shortcutError: String?
+    func handleShortcut(pressed: Bool) {
+        guard hotkeyEnabled else { return }
+        if pressed { talk.press() } else { talk.release() }
     }
     func enqueueReply(_ fullText: String) { speak(PushToTalk.summary(fullText)) }
     private func speak(_ text: String) {
@@ -95,23 +111,9 @@ final class VoiceChatService {
 
 struct VoiceChatSettingsView: View {
     @ObservedObject private var meeting = MeetingAutoMute.shared
-    @ObservedObject private var talk = VoiceChatService.shared.talk
-    @AppStorage("voice.shortcutKey") private var key = kVK_Space
-    @AppStorage("voice.shortcutModifiers") private var modifiers = Int(optionKey)
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Voice chat").font(.headline)
-            Text("Hold to talk; release to send to native Orchestrator chat. Web chat receives a draft for review. Speech stays on this Mac; microphone audio is never saved.").font(.caption)
-            Picker("Shortcut key", selection: $key) {
-                Text("Space").tag(kVK_Space); Text("V").tag(kVK_ANSI_V); Text("B").tag(kVK_ANSI_B)
-            }
-            Picker("Shortcut modifiers", selection: $modifiers) {
-                Text("Option").tag(Int(optionKey))
-                Text("Control + Option").tag(Int(controlKey | optionKey))
-                Text("Command + Option").tag(Int(cmdKey | optionKey))
-            }
-            if let error = VoiceChatService.shared.shortcutError { Text(error).font(.caption) }
-            if let notice = talk.notice { Text(notice).font(.caption).textSelection(.enabled) }
+            PushToTalkHotkeySettingsView()
             Toggle("Auto-mute during meetings", isOn: $meeting.enabled)
             Toggle("Microphone used by another app", isOn: $meeting.microphoneEnabled)
             Toggle("Default camera in use", isOn: $meeting.cameraEnabled)
@@ -121,7 +123,42 @@ struct VoiceChatSettingsView: View {
             Text("Device detection reads only in-use flags. Calendar is optional and asks for access when enabled. Voice resumes 30 seconds after meeting signals clear.").font(.caption)
             if let notice = meeting.calendarNotice { Text(notice).font(.caption) }
         }
-        .onChange(of: key) { _, _ in VoiceChatService.shared.registerShortcut() }
-        .onChange(of: modifiers) { _, _ in VoiceChatService.shared.registerShortcut() }
+    }
+}
+
+struct PushToTalkHotkeySettingsView: View {
+    @ObservedObject private var service = VoiceChatService.shared
+    @AppStorage private var enabled: Bool
+    @AppStorage private var key: Int
+    @AppStorage private var modifiers: Int
+    private let shortcutChanged: @MainActor () -> Void
+    init(defaults: UserDefaults = UISnapshotMode.defaults,
+         shortcutChanged: @escaping @MainActor () -> Void = { VoiceChatService.shared.registerShortcut() }) {
+        _enabled = AppStorage(wrappedValue: false, VoiceChatSettings.hotkeyEnabledKey, store: defaults)
+        _key = AppStorage(wrappedValue: kVK_Space, "voice.shortcutKey", store: defaults)
+        _modifiers = AppStorage(wrappedValue: Int(optionKey), "voice.shortcutModifiers", store: defaults)
+        self.shortcutChanged = shortcutChanged
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Push-to-talk hotkey", isOn: $enabled)
+                .accessibilityIdentifier("push-to-talk-hotkey")
+            Text("Hold the hotkey to dictate; release to insert a draft in the Orchestrator composer. Review it and press Enter to send. Status and permission help appear in a floating window. Microphone audio stays on this Mac and is never saved.")
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
+            Picker("Shortcut key", selection: $key) {
+                Text("Space").tag(kVK_Space); Text("V").tag(kVK_ANSI_V); Text("B").tag(kVK_ANSI_B)
+            }.disabled(!enabled)
+            Picker("Shortcut modifiers", selection: $modifiers) {
+                Text("Option").tag(Int(optionKey))
+                Text("Control + Option").tag(Int(controlKey | optionKey))
+                Text("Command + Option").tag(Int(cmdKey | optionKey))
+            }.disabled(!enabled)
+            Text("For dictation in claude.ai, use its composer microphone.")
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            if let error = service.shortcutError { Text(error).font(.caption) }
+        }
+        .onChange(of: enabled) { _, _ in shortcutChanged() }
+        .onChange(of: key) { _, _ in shortcutChanged() }
+        .onChange(of: modifiers) { _, _ in shortcutChanged() }
     }
 }

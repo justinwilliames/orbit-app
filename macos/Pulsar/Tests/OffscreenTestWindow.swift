@@ -21,6 +21,8 @@ final class OffscreenTestWindow: NSWindow {
 
     /// Exercise visible/occluded scheduling without ever putting pixels on a display.
     var simulatedOcclusion: NSWindow.OcclusionState?
+    var simulatedMiniaturized: Bool?
+    override var isMiniaturized: Bool { simulatedMiniaturized ?? super.isMiniaturized }
     override var occlusionState: NSWindow.OcclusionState { simulatedOcclusion ?? super.occlusionState }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {

@@ -115,7 +115,9 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
 struct ModuleToolbar: NSViewRepresentable {
     let store: ModuleLayoutStore
     let openSettings: () -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+    let viewModel: DashboardViewModel
+    @ObservedObject var meeting = MeetingAutoMute.shared
+    func makeCoordinator() -> Coordinator { Coordinator(store: store, viewModel: viewModel, meeting: meeting) }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         let theme = ThemeStore.shared.selected
@@ -126,18 +128,19 @@ struct ModuleToolbar: NSViewRepresentable {
     }
     @MainActor final class Coordinator: NSObject, NSToolbarDelegate {
         let actions: ModuleMenu
-        private let talk: PushToTalk
+        var voice: LiveVoiceToolbarView
         private var toolbar: NSToolbar?
         private let identifiers = ["Pulsar.voice", "Pulsar.addModule", "Pulsar.layout", "Pulsar.settings"].map { NSToolbarItem.Identifier($0) }
-        init(store: ModuleLayoutStore, talk: PushToTalk? = nil) {
-            actions = ModuleMenu(store: store); self.talk = talk ?? VoiceChatService.shared.talk
+        init(store: ModuleLayoutStore, viewModel: DashboardViewModel, meeting: MeetingAutoMute = .shared) {
+            actions = ModuleMenu(store: store)
+            voice = LiveVoiceToolbarView(viewModel: viewModel, meeting: meeting)
         }
         func install(on window: NSWindow) {
             guard toolbar == nil else { return }
             let bar = NSToolbar(identifier: "Pulsar.modules")
             bar.delegate = self; bar.displayMode = .iconOnly; bar.allowsUserCustomization = false
             toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
-            window.title = "Pulsar"; window.titleVisibility = .visible
+            window.title = "Pulsar"; window.titleVisibility = .hidden
         }
         private var renderedTheme: ColourTheme?
         func refreshColours(theme: ColourTheme) {
@@ -148,9 +151,17 @@ struct ModuleToolbar: NSViewRepresentable {
                 item.view?.needsDisplay = true
             }
         }
-        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace] + identifiers }
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.init("Pulsar.mark"), .flexibleSpace] + identifiers }
         func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
         func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+            if identifier.rawValue == "Pulsar.mark" {
+                let item = NSToolbarItem(itemIdentifier: identifier)
+                item.label = "Pulsar"
+                let host = NSHostingView(rootView: PulsarToolbarTitle())
+                host.frame.size = host.fittingSize
+                item.view = host; item.isBordered = false; item.visibilityPriority = .high
+                return item
+            }
             guard let index = identifiers.firstIndex(of: identifier) else { return nil }
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.label = ["Voice", "Modules", "Layout", "Settings"][index]
@@ -170,8 +181,10 @@ struct ModuleToolbar: NSViewRepresentable {
                 }
                 item.view = popup
             } else if index == 0 {
-                let control = NSHostingView(rootView: VoiceToolbarView(talk: talk))
-                control.frame.size = CGSize(width: 190, height: 32)
+                var liveVoice = voice
+                liveVoice.statusChanged = { [weak item] status in item?.toolTip = status }
+                let control = NSHostingView(rootView: liveVoice)
+                control.frame.size = CGSize(width: 88, height: 32)
                 item.view = control
             } else {
                 let button = ModuleToolbarButton(title: item.label, image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: item.label)!, target: actions, action: #selector(ModuleMenu.openSettings))
@@ -215,5 +228,25 @@ private final class ModuleToolbarPopup: NSPopUpButton {
     var controlTitle = ""
     override func draw(_ dirtyRect: NSRect) {
         ModuleToolbarDrawing.draw(title: controlTitle, symbol: nil, popup: true, in: bounds, enabled: isEnabled, pressed: isHighlighted)
+    }
+}
+
+/// Reuse the original transparent Orbit mark, aligned with the title's cap height.
+struct PulsarToolbarTitle: View {
+    static let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    // The original 1024px canvas contains 667 × 423px of visible ink.
+    // Account for that padding without cropping or replacing the asset.
+    static let markCanvasSize = font.capHeight * 1024 / 423
+    static let markWidth = font.capHeight * 667 / 423
+    var body: some View {
+        HStack(alignment: .center, spacing: 7) {
+            BrandMark(size: Self.markCanvasSize)
+                .frame(width: Self.markWidth, height: Self.font.capHeight)
+            Text("Pulsar").font(.system(size: 13, weight: .semibold))
+        }
+        .foregroundStyle(DesignTokens.textPrimary)
+        .frame(height: 28)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Orbit Pulsar")
     }
 }

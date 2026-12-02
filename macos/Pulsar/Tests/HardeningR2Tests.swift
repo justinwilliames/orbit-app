@@ -260,13 +260,14 @@ extension HardeningR2Tests {
                 };
             }
             var editor = makeEditor();
+            function getComputedStyle() { return {visibility: 'visible'}; }
             var document = {
                 activeElement: null,
                 querySelector: selector => selector === 'main' ? form : null,
-                querySelectorAll: selector => selector.startsWith('[contenteditable=') ? [editor] : messages,
+                querySelectorAll: selector => selector.includes('[contenteditable=') ? [editor] : messages,
                 execCommand: (command, unused, text) => { editor.value = command === 'delete' ? '' : text; return true; }
             };
-            form.querySelectorAll = selector => selector === 'form' ? [form] : selector.startsWith('[contenteditable=') ? [editor] : messages;
+            form.querySelectorAll = selector => selector === 'form' ? [form] : selector.includes('[contenteditable=') ? [editor] : messages;
             function KeyboardEvent(type, properties) { this.type = type; Object.assign(this, properties); }
             function InputEvent(type, properties) { this.type = type; Object.assign(this, properties); }
 

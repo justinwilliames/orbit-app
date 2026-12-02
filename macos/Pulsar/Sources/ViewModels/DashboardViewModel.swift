@@ -331,7 +331,7 @@ final class DashboardViewModel {
     func toggleMute() async -> Bool {
         let current = settings?.muted ?? false
         let next = !current
-        _ = await saveSettings(muted: next)
+        _ = await saveSettings(voices: !next && settings?.voices == "mute" ? "all" : nil, muted: next)
         return next
     }
 

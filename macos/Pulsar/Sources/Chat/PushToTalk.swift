@@ -55,8 +55,10 @@ final class PushToTalk: ObservableObject {
     }
     func setMeetingMuted(_ muted: Bool) {
         meetingMuted = muted
-        if muted { cancel(); notice = "Muted: meeting" }
-        else if notice == "Muted: meeting" { notice = nil }
+        if muted {
+            let needsFeedback = state != .idle || showsHelp
+            cancel(); notice = "Muted: meeting"; showsHelp = needsFeedback
+        } else if notice == "Muted: meeting" { notice = nil; showsHelp = false }
     }
     private func checkPermissions() -> Bool {
         let microphone = permissions.microphone, speech = permissions.speech
@@ -67,7 +69,7 @@ final class PushToTalk: ObservableObject {
         permissionNeeded = microphone != .granted || speech != .granted
         if permissionNeeded {
             notice = permissionDenied
-                ? "Enable Microphone and Speech Recognition for Pulsar in System Settings → Privacy & Security, then try Voice again."
+                ? "Enable Microphone and Speech Recognition for Pulsar in System Settings → Privacy & Security, then try the hotkey again."
                 : "Voice uses your microphone and on-device speech recognition to turn speech into text. Audio is never saved."
             showsHelp = true
         }
@@ -84,7 +86,10 @@ final class PushToTalk: ObservableObject {
             }
             self.requestingPermission = false
             guard !Task.isCancelled, !self.meetingMuted else { return }
-            if self.checkPermissions() { self.showsHelp = false; self.press() }
+            if self.checkPermissions() {
+                self.notice = "Microphone ready. Hold your push-to-talk hotkey to dictate."
+                self.showsHelp = true
+            }
         }
     }
     func openPermissionSettings() {
@@ -128,8 +133,11 @@ final class PushToTalk: ObservableObject {
             guard let self else { return }
             do {
                 let text = try await self.recognizer.finish().trimmingCharacters(in: .whitespacesAndNewlines)
-                guard token == self.generation, !Task.isCancelled else { return }
-                guard !text.isEmpty else { self.state = .idle; self.notice = "No speech recognised. Check your microphone and try again."; self.showsHelp = true; return }
+                VoiceInputLog.event("transcript ready characters=\(text.count)")
+                guard token == self.generation, !Task.isCancelled else {
+                    VoiceInputLog.event("transcript route skipped: cancelled or superseded"); return
+                }
+                guard !text.isEmpty else { VoiceInputLog.event("transcript route skipped: empty"); self.state = .idle; self.notice = "No speech recognised. Check your microphone and try again."; self.showsHelp = true; return }
                 let notice = await self.route(text) { [weak self] reply in
                     guard let self, !self.replied.contains(token) else { return }
                     self.replied.insert(token)

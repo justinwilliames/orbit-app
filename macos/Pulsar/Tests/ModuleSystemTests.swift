@@ -235,7 +235,7 @@ final class ModuleSystemTests: XCTestCase {
     func testToolbarHasNativePresetPopupBesideSettingsAndNoTabs() throws {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
         let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
-        let coordinator = ModuleToolbar.Coordinator(store: store)
+        let coordinator = ModuleToolbar.Coordinator(store: store, viewModel: DashboardViewModel())
         coordinator.install(on: window)
         let bar = try XCTUnwrap(window.toolbar)
         let items = bar.items

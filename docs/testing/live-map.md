@@ -22,8 +22,11 @@ At most 32 intersecting obstacles are considered. Dense, blocked or expired rout
 fall back to straight links. There is no visibility-graph search.
 
 Working membership expires at its 90-second deadline even without a new disk
-write. Only speech schedules the map's animation clock; ordinary working sessions
-are static. Age labels update once per minute. Native pan, zoom, search,
+write. Map portraits stay static; speech animates only in the Agents module.
+Age labels update once per minute. Two-finger trackpad scroll pans in the same
+direction as a native flipped scroll document, honoring the system preference.
+Pinch zooms; mouse wheel and Command/Option-scroll zoom around the pointer with
+wheel up zooming in. Native pan, zoom, search,
 inline details and the compact list remain available.
 
 Compact and manually opened list rows use the same filtered membership as the
@@ -55,7 +58,17 @@ swift build -c release --build-system native --disable-sandbox --jobs 2 \
 
 `LiveMapTests` covers active membership and injected-clock expiry, a first work
 signal after one reader refresh, cache reuse, budget/cap fallbacks, geometry,
-input and the rendered absence of inactive rows and historical controls. Set
+input and the rendered absence of inactive rows and historical controls.
+Scroll regressions cover delivered precise deltas with both inversion flags,
+flipped NSScrollView document displacement, wheel and Command/Option-scroll
+pointer anchors, both wheel directions and pinch. Direct native wheel dispatch
+also compares NSScrollView movement when a WindowServer-backed test window is
+available; restricted runners skip that dispatch case and still run the document
+geometry comparison. VoiceHotfixTests feeds external daemon settings events to
+the installed toolbar host, and verifies in-module speaking/lip sync versus
+minimised, hidden, removed and collapsed module states, with no new window and
+an uninterrupted playback clock. The audio-start event is synthetic, so these
+tests do not require a physical audio output device. Set
 `PULSAR_UI_SNAPSHOTS` to a temporary directory for the isolated UI/counter test.
 The injected routing counter verifies repeated body evaluation does not reroute
 and that routing never executes on the main thread.

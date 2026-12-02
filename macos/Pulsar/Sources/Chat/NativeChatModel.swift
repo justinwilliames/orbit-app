@@ -29,6 +29,7 @@ enum NativeChatSettings {
 final class NativeChatModel: ObservableObject {
     static let shared = NativeChatModel()
     @Published var draft = ""
+    @Published private(set) var composerFocusRequest = 0
     @Published private(set) var openedLink: ChatOpenedLink?
     @Published private(set) var entries: [ChatEntry] = []
     @Published private(set) var busy = false
@@ -129,6 +130,12 @@ final class NativeChatModel: ObservableObject {
         draft = ""
         if busy { queued.append(text); queuedVoiceReplies.append(nil); return }
         submit(text)
+    }
+    func stageVoiceText(_ text: String, reply: @escaping (String) -> Void) {
+        VoiceInputLog.event("native composer staged for review")
+        stage(text)
+        openedLink = nil
+        composerFocusRequest += 1
     }
     func sendVoiceText(_ text: String, reply: @escaping (String) -> Void) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

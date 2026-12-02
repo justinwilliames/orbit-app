@@ -71,7 +71,7 @@ struct CommandCentreView: View {
                 }.background(DesignTokens.raised)
             }
         }
-        .background(ModuleToolbar(store: modules, openSettings: showSettings))
+        .background(ModuleToolbar(store: modules, openSettings: showSettings, viewModel: viewModel, meeting: meeting))
         .confirmationDialog("Leave setup unfinished?", isPresented: $confirmSkip, titleVisibility: .visible) {
             Button("Finish later") { onboardingSkipped = true; UISnapshotMode.defaults.set(true, forKey: "onboarding.skipConfirmed") }
             Button("Continue setup", role: .cancel) {}
@@ -93,7 +93,7 @@ struct CommandCentreView: View {
             case "Reload": reloadFocused()
             case "Orchestrator": modules.reveal(.chat)
             case "Missions", "Needs you": revealWaiting()
-            case "Voice": VoiceChatService.shared.toggleFromMenu()
+            case "Voice": Task { await viewModel.toggleMute() }
             case "Command Centre", "Live map": modules.reveal(.map)
             case "Slack": modules.reveal(.slack)
             default: break
@@ -135,7 +135,7 @@ struct CommandCentreView: View {
         case .missions: AnswerInboxView(initialAskID: inboxAskID, showCompleted: inboxShowCompleted)
         case .chat: OrchestratorChatSlot()
         case .slack: SlackPanel(model: slack)
-        case .map: RoutingFlowView(store: store, viewModel: viewModel, open: { node in SessionLink.open(node) })
+        case .map: RoutingFlowView(store: store, open: { node in SessionLink.open(node) })
         case .cast: CastTranscriptModule(viewModel: viewModel, meeting: meeting)
         case .systemHealth: SystemHealthView(embedded: true)
         }

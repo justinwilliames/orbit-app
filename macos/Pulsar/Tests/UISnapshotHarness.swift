@@ -1082,8 +1082,7 @@ final class UISnapshotHarness: XCTestCase {
                 transform.zoom(zoom, at: fit.screen(anchor), fitScale: fit.scale)
                 let window = try await mount(Canvas { context, dimensions in
                     LiveMapRenderer(scene: scene, rows: values, portraits: images, transform: transform,
-                        selected: nil, focused: nil, stale: false, waiting: [], now: Date(), time: 0,
-                        animate: false, speaking: nil, amplitude: 0, zoom: zoom).draw(context: &context, size: dimensions)
+                        selected: nil, focused: nil, stale: false, waiting: [], now: Date(), zoom: zoom).draw(context: &context, size: dimensions)
                 }.background(DesignTokens.surfaceAlt)
                     .accessibilityLabel("Live map. \(rows.count) agents. Zoom \(zoom) times Fit."), size: size)
                 let surface = "map-zoom-\(index + 1)"
@@ -1115,8 +1114,7 @@ final class UISnapshotHarness: XCTestCase {
         func content() -> some View {
             Canvas { context, dimensions in
                 LiveMapRenderer(scene: scene, rows: values, portraits: images, transform: transform,
-                    selected: nil, focused: nil, stale: false, waiting: [], now: now, time: now.timeIntervalSince1970,
-                    animate: false, speaking: nil, amplitude: 0).draw(context: &context, size: dimensions)
+                    selected: nil, focused: nil, stale: false, waiting: [], now: now).draw(context: &context, size: dimensions)
             }.background(DesignTokens.surfaceAlt)
         }
         let host = NSHostingView(rootView: AnyView(content()))

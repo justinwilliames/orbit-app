@@ -55,7 +55,7 @@ struct NativeChatView: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 10) {
-                    ChatComposer(text: $model.draft, send: model.sendDraft, interrupt: { if model.openedLink != nil { closeLink() } else { model.interrupt() } }, focused: visible && model.openedLink == nil)
+                    ChatComposer(text: $model.draft, send: model.sendDraft, interrupt: { if model.openedLink != nil { closeLink() } else { model.interrupt() } }, focused: visible && model.openedLink == nil, focusRequest: model.composerFocusRequest)
                         .frame(height: 64)
                         .background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
@@ -299,6 +299,7 @@ struct ChatComposer: NSViewRepresentable {
     var send: () -> Void
     var interrupt: () -> Void
     var focused = true
+    var focusRequest = 0
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let view = ChatComposerTextView()
@@ -321,8 +322,9 @@ struct ChatComposer: NSViewRepresentable {
             view.insertionPointColor = DesignTokens.nativeColour(.accentText)
         }
         view.send = send; view.interrupt = interrupt
-        if view.composerVisible != focused {
+        if view.composerVisible != focused || view.focusRequest != focusRequest {
             view.composerVisible = focused
+            view.focusRequest = focusRequest
             if focused { view.focusComposer() }
             else if view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
         }
@@ -350,6 +352,7 @@ final class ChatComposerTextView: NSTextView {
     var send: (() -> Void)?
     var interrupt: (() -> Void)?
     var composerVisible = false
+    var focusRequest = 0
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if composerVisible { focusComposer() }

@@ -7,6 +7,34 @@ private final class MapMagnifyEvent: NSEvent {
     override var magnification: CGFloat { 0.5 }
 }
 
+/// Synthetic delivered AppKit event; inversion describes how the device's raw
+/// deltas became these deltas, never a second preference adjustment for panning.
+private final class MapScrollEvent: NSEvent {
+    var precise = true
+    var inverted = false
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    var modifiers: NSEvent.ModifierFlags = []
+    var owner: NSWindow?
+    var point = CGPoint(x: 180, y: 120)
+    override var type: NSEvent.EventType { .scrollWheel }
+    override var hasPreciseScrollingDeltas: Bool { precise }
+    override var isDirectionInvertedFromDevice: Bool { inverted }
+    override var scrollingDeltaX: CGFloat { x }
+    override var scrollingDeltaY: CGFloat { y }
+    override var deltaX: CGFloat { x }
+    override var deltaY: CGFloat { y }
+    override var modifierFlags: NSEvent.ModifierFlags { modifiers }
+    override var locationInWindow: CGPoint { point }
+    override var window: NSWindow? { owner }
+    override var phase: NSEvent.Phase { [] }
+    override var momentumPhase: NSEvent.Phase { [] }
+}
+
+private final class MapScrollDocument: NSView {
+    override var isFlipped: Bool { true }
+}
+
 private final class MapDetailEvent: NSEvent {
     var owner: NSWindow?
     var kind: NSEvent.EventType = .keyDown
@@ -614,18 +642,12 @@ final class LiveMapTests: XCTestCase {
         XCTAssertFalse(LiveMapView.requiresList(CGSize(width: 1280, height: 800)))
     }
 
-    func testMapActivityClockExpiresAndStaticMapsNeverPollFrames() {
+    func testStaticMapOnlySchedulesMinuteAgesAndStopsWhenHidden() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let working = LiveSession(id: "working", title: "Working", state: .tool, startedAt: now, lastActivityAt: now.addingTimeInterval(-89))
-        let deadline = LiveMapActivity.deadline(rows: [working], waiting: [], stale: false, speaking: false, now: now)
-        XCTAssertEqual(deadline, now.addingTimeInterval(1))
-        let frames = Array(VisibilityTimelineSchedule(active: true, interval: 1.0 / 12, until: deadline).entries(from: now, mode: .normal))
-        XCTAssertLessThanOrEqual(frames.count, 14)
-        XCTAssertEqual(frames.last, deadline)
-        for (rows, waiting, stale) in [([LiveSession](), Set<String>(), false), ([working], ["working"], false), ([working], [], true)] {
-            XCTAssertEqual(LiveMapActivity.deadline(rows: rows, waiting: waiting, stale: stale, speaking: false, now: now), now)
-        }
-        XCTAssertEqual(LiveMapActivity.deadline(rows: [working], waiting: [], stale: false, speaking: false, now: deadline), deadline)
+        let visible = Array(VisibilityTimelineSchedule(active: true, interval: 60).entries(from: now, mode: .normal).prefix(2))
+        XCTAssertEqual(visible, [now, now.addingTimeInterval(60)])
+        let hidden = Array(VisibilityTimelineSchedule(active: false, interval: 60).entries(from: now, mode: .normal))
+        XCTAssertEqual(hidden, [now])
     }
 
     func testPanZoomCursorAnchorLimitsAndAutoFit() {
@@ -658,6 +680,95 @@ final class LiveMapTests: XCTestCase {
         model.stop()
     }
 
+    func testPrecisePanMatchesFlippedScrollDocumentGeometryForBothPreferences() async throws {
+        try await comparePrecisePanWithScrollDocument(dispatchWheel: false)
+    }
+
+    func testPrecisePanMatchesNativeScrollWheelForBothPreferences() async throws {
+        try await comparePrecisePanWithScrollDocument(dispatchWheel: true)
+    }
+
+    private func comparePrecisePanWithScrollDocument(dispatchWheel: Bool) async throws {
+        _ = NSApplication.shared
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        scroll.hasHorizontalScroller = true; scroll.hasVerticalScroller = true
+        let document = MapScrollDocument(frame: CGRect(x: 0, y: 0, width: 4000, height: 4000))
+        scroll.documentView = document; window.contentView = scroll
+        window.simulatedOcclusion = .visible; window.orderBack(nil)
+        scroll.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil; window.close() }
+        if dispatchWheel && window.windowNumber == 0 {
+            throw XCTSkip("Native wheel dispatch requires a WindowServer-backed window; restricted runners still verify flipped document geometry")
+        }
+        let model = LiveMapViewport()
+        let view = LiveMapInput.InputView(frame: scroll.bounds)
+        view.input = LiveMapInput(hit: { _ in false }, select: { _ in }, fit: {},
+            pan: { model.pan($0) }, zoom: { _, _ in XCTFail("Two-finger scroll must pan") }, coast: { _ in }, key: { _ in false })
+        for inverted in [false, true] {
+            for delta in [CGSize(width: 12, height: 24), CGSize(width: -18, height: -31)] {
+                scroll.contentView.scroll(to: CGPoint(x: 1800, y: 1800))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                let before = document.convert(CGPoint(x: 2000, y: 2000), to: scroll)
+                let offset = model.transform.offset
+                let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                    wheel1: Int32(delta.height), wheel2: Int32(delta.width), wheel3: 0))
+                let native = try XCTUnwrap(NSEvent(cgEvent: cg))
+                XCTAssertTrue(native.hasPreciseScrollingDeltas)
+                let event = MapScrollEvent(); event.owner = window
+                event.inverted = inverted; event.x = native.scrollingDeltaX; event.y = native.scrollingDeltaY
+                if dispatchWheel {
+                    scroll.scrollWheel(with: native)
+                    try await SafeSleep.sleep(.milliseconds(50))
+                } else {
+                    // Move the native clip's visible origin in document coordinates.
+                    // Content displacement has the opposite sign; both documents are flipped.
+                    let origin = scroll.contentView.bounds.origin
+                    scroll.contentView.scroll(to: CGPoint(x: origin.x - native.scrollingDeltaX,
+                                                          y: origin.y - native.scrollingDeltaY))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
+                let after = document.convert(CGPoint(x: 2000, y: 2000), to: scroll)
+                view.scrollWheel(with: event)
+                // Compare in the map's flipped (+y down) coordinates even though
+                // the enclosing NSScrollView itself uses unflipped coordinates.
+                let nativeX = after.x - before.x
+                let nativeY = scroll.isFlipped ? after.y - before.y : before.y - after.y
+                XCTAssertNotEqual(nativeX, 0); XCTAssertNotEqual(nativeY, 0)
+                XCTAssertEqual(model.transform.offset.x - offset.x, nativeX, accuracy: 0.01)
+                XCTAssertEqual(model.transform.offset.y - offset.y, nativeY, accuracy: 0.01)
+                XCTAssertEqual(model.transform.scale, 1)
+            }
+        }
+    }
+
+    func testWheelAndModifiedScrollZoomAtFlippedPointerForBothPreferences() {
+        let view = LiveMapInput.InputView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        let model = LiveMapViewport()
+        view.input = LiveMapInput(hit: { _ in false }, select: { _ in }, fit: {},
+            pan: { _ in XCTFail("Wheel/modifier scroll must zoom") }, zoom: { model.zoom($0, at: $1) }, coast: { _ in }, key: { _ in false })
+        for precise in [false, true] {
+            for inverted in [false, true] {
+                for modifiers: NSEvent.ModifierFlags in precise ? [.command, .option] : [[], .command, .option] {
+                    for deviceY: CGFloat in [2, -2] {
+                        let event = MapScrollEvent(); event.precise = precise; event.inverted = inverted
+                        event.modifiers = modifiers; event.y = deviceY * (inverted ? -1 : 1)
+                        let pointer = view.convert(event.locationInWindow, from: nil)
+                        let anchor = model.transform.world(pointer), scale = model.transform.scale
+                        view.scrollWheel(with: event)
+                        if deviceY > 0 { XCTAssertGreaterThan(model.transform.scale, scale) }
+                        else { XCTAssertLessThan(model.transform.scale, scale) }
+                        XCTAssertEqual(model.transform.world(pointer).x, anchor.x, accuracy: 0.001)
+                        XCTAssertEqual(model.transform.world(pointer).y, anchor.y, accuracy: 0.001)
+                    }
+                }
+            }
+        }
+        let before = model.transform.scale
+        view.magnify(with: MapMagnifyEvent())
+        XCTAssertGreaterThan(model.transform.scale, before)
+    }
+
     func testPinchScrollAndSliderShareAnimatedZoomAndLOD() async throws {
         let scene = LiveMapScene(rows: [row("root")] + (0..<5).map { row("child-\($0)", parent: "root") })
         let model = LiveMapViewport(), rect = CGRect(x: 0, y: 0, width: 1280, height: 800)
@@ -666,7 +777,7 @@ final class LiveMapTests: XCTestCase {
         let input = LiveMapInput(hit: { _ in false }, select: { _ in }, fit: {}, pan: { _ in },
             zoom: { model.zoom($0, at: $1, animated: true) }, coast: { _ in }, key: { _ in false })
         let view = LiveMapInput.InputView(); view.input = input
-        let scroll = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0))
+        let scroll = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 20, wheel2: 0, wheel3: 0))
         let scrollEvent = try XCTUnwrap(NSEvent(cgEvent: scroll))
         view.scrollWheel(with: scrollEvent)
         try await SafeSleep.sleep(.milliseconds(320))

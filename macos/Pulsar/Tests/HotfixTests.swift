@@ -58,8 +58,8 @@ final class HotfixTests: XCTestCase {
         XCTAssertEqual(inventory.count, 3)
         let presentation = try String(contentsOf: sources.appendingPathComponent("App/LaunchPresentation.swift"), encoding: .utf8)
         XCTAssertTrue(presentation.contains("if isUserAction { presenter.show(activate: true) }"))
-        // Callers are restricted to the explicit show and About actions.
-        let callerMethods = ["CommandCentreView.swift": "show", "AppDelegate.swift": "showAbout"]
+        // Explicit show/About actions and the opted-in hotkey HUD use the shared presenter.
+        let callerMethods = ["CommandCentreView.swift": "show", "AppDelegate.swift": "showAbout", "VoiceInputHUDController.swift": "refresh"]
         let functions = try NSRegularExpression(pattern: #"\bfunc\s+(\w+)\s*\("#)
         for case let file as URL in FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)! where file.pathExtension == "swift" {
             let code = try String(contentsOf: file, encoding: .utf8)

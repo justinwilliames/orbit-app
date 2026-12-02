@@ -1,58 +1,82 @@
 import SwiftUI
 
-/// Input state is text + shape as well as colour. The same control lives in the
-/// native toolbar and Voice menu; neither action changes speech-output mute.
-struct VoiceToolbarView: View {
-    @ObservedObject var talk: PushToTalk
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        Button { talk.toggle() } label: {
-            HStack(spacing: 6) {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !talk.isListening || reduceMotion)) { clock in
-                    let phase = clock.date.timeIntervalSinceReferenceDate * .pi * 3
-                    Image(systemName: talk.toolbarSymbol)
-                        .frame(width: 20, height: 20)
-                        .overlay {
-                            if talk.isListening {
-                                Circle().stroke(lineWidth: 1.5)
-                                    .scaleEffect(reduceMotion ? 1.1 : 1.05 + sin(phase) * 0.12)
-                            }
-                        }
-                }.frame(width: 24, height: 24)
-                Text(talk.toolbarLabel).font(.system(size: 13, weight: .medium))
-                if talk.isListening {
-                    HStack(alignment: .center, spacing: 2) {
-                        ForEach(0..<5) { index in
-                            Capsule().fill(index < Int(talk.inputLevel * 5) ? DesignTokens.accent : DesignTokens.textSecondary.opacity(0.3))
-                                .frame(width: 3, height: CGFloat(5 + index * 3))
-                        }
-                    }.accessibilityLabel("Input level \(Int(talk.inputLevel * 100)) percent")
-                }
-            }
-            .frame(height: 28)
-            .contentShape(Rectangle())
+/// Read daemon settings inside the hosted SwiftUI body. AppKit toolbar hosts outlive
+/// representable updates, so capturing a Bool there leaves external /settings changes stale.
+struct LiveVoiceToolbarView: View {
+    let viewModel: DashboardViewModel
+    @ObservedObject var meeting = MeetingAutoMute.shared
+    var toggle: (() -> Void)? = nil
+    var statusChanged: ((String) -> Void)? = nil
+    var control: VoiceToolbarView {
+        VoiceToolbarView(muted: viewModel.isMuted, meetingMuted: meeting.isMuted) {
+            if let toggle { toggle() }
+            else { Task { await viewModel.toggleMute() } }
         }
-        .buttonStyle(SecondaryButtonStyle(selected: talk.isListening))
-        .disabled(talk.state == .finishing || talk.meetingMuted)
-        .help(talk.meetingMuted ? "Muted: meeting" : "Click to talk; click again to finish and send")
-        .accessibilityLabel("Voice")
-        .accessibilityValue(talk.toolbarLabel)
-        .accessibilityIdentifier("voice-input")
-        .popover(isPresented: $talk.showsHelp) { VoiceInputHelp(talk: talk) }
+    }
+    var body: some View {
+        control.onChange(of: control.status, initial: true) { _, status in statusChanged?(status) }
+    }
+}
+
+/// The single toolbar voice control only gates agent speech output.
+struct VoiceToolbarView: View {
+    let muted: Bool
+    let meetingMuted: Bool
+    let toggle: () -> Void
+    var status: String { meetingMuted ? "Muted: meeting" : muted ? "Agents speak: off" : "Agents speak: on" }
+    var symbol: String { muted || meetingMuted ? "speaker.slash" : "speaker.wave.2" }
+    var body: some View {
+        Button(action: toggle) {
+            Label("Voice", systemImage: symbol)
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: 13, weight: .medium))
+                .frame(height: 28)
+        }
+        .buttonStyle(SecondaryButtonStyle(selected: !muted && !meetingMuted))
+        .disabled(meetingMuted)
+        .help(status)
+        .accessibilityLabel("Agents speak")
+        .accessibilityValue(status)
+        .accessibilityIdentifier("voice-output")
+    }
+}
+
+/// Dictation feedback belongs to the optional hotkey's floating HUD.
+struct VoiceInputHUD: View {
+    @ObservedObject var talk: PushToTalk
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: talk.hudSymbol)
+                Text(talk.hudLabel).font(.headline)
+                Spacer()
+                Button(talk.state == .idle ? "Dismiss" : "Cancel") {
+                    talk.cancel(); talk.showsHelp = false
+                }.buttonStyle(GhostButtonStyle())
+            }
+            if talk.isListening {
+                ProgressView(value: Double(talk.inputLevel)).accessibilityLabel("Microphone input level")
+                Text("Release the hotkey to insert a draft.").font(.caption)
+            }
+            if talk.showsHelp || talk.state == .preparing { VoiceInputHelp(talk: talk) }
+        }
+        .padding(14).frame(width: 340)
+        .background(DesignTokens.raised)
+        .accessibilityIdentifier("voice-input-hud")
     }
 }
 
 extension PushToTalk {
-    var toolbarLabel: String {
+    var hudLabel: String {
         if meetingMuted { return "Muted: meeting" }
         switch state {
-        case .idle: return "Voice off"
+        case .idle: return "Push-to-talk"
         case .preparing: return "Starting…"
         case .listening: return "Listening…"
         case .finishing: return "Processing…"
         }
     }
-    var toolbarSymbol: String {
+    var hudSymbol: String {
         if meetingMuted { return "mic.slash.fill" }
         switch state {
         case .idle: return "mic"
@@ -69,8 +93,9 @@ struct VoiceInputHelp: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(talk.permissionDenied ? "Enable voice access" : talk.permissionNeeded ? "Allow voice input" : "Voice input", systemImage: "mic")
                 .font(.headline)
-            Text(talk.notice ?? "Click Voice to start listening, then click again to send.")
+            Text(talk.notice ?? "Hold the push-to-talk hotkey, then release to insert a draft in Orchestrator chat. Review it and press Enter to send.")
                 .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+            VoiceRetainedDraftHelp(talk: talk)
             if talk.permissionNeeded {
                 if talk.permissionDenied {
                     Button("Open System Settings") { talk.openPermissionSettings() }.buttonStyle(SecondaryButtonStyle())
@@ -80,6 +105,20 @@ struct VoiceInputHelp: View {
                         .disabled(talk.requestingPermission)
                 }
             }
-        }.padding(16).frame(width: 300)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Keep retained drafts recoverable from the HUD when chat is hidden.
+private struct VoiceRetainedDraftHelp: View {
+    @ObservedObject var talk: PushToTalk
+    @ObservedObject private var recovery = VoiceDraftRecovery.shared
+    var body: some View {
+        if let draft = recovery.draft {
+            VoiceDraftToast(draft: draft) {
+                talk.showsHelp = false
+                recovery.insert()
+            }
+        }
     }
 }

@@ -7,7 +7,6 @@ struct LiveMapView: View {
     var missions = MissionBoard()
     let visible: Bool
     var open: (AgentNode) -> Void
-    var viewModel: DashboardViewModel? = nil
     @WindowObservedObject private var live = LiveSessionStore.shared
     @WindowObservedObject private var inbox = AnswerInbox.shared
     @StateObject private var viewport = LiveMapViewport()
@@ -26,10 +25,10 @@ struct LiveMapView: View {
     @State private var membershipSignature: [String] = []
     @FocusState private var searchFocus: Bool
     init(flow: RoutingFlowSnapshot, metadata: AgentMapSnapshot, missions: MissionBoard = MissionBoard(),
-         visible: Bool, open: @escaping (AgentNode) -> Void, viewModel: DashboardViewModel? = nil,
+         visible: Bool, open: @escaping (AgentNode) -> Void,
          routeCache: LiveMapRouteCache = LiveMapRouteCache()) {
         self.flow = flow; self.metadata = metadata; self.missions = missions
-        self.visible = visible; self.open = open; self.viewModel = viewModel
+        self.visible = visible; self.open = open
         _routes = StateObject(wrappedValue: LiveMapRoutes(cache: routeCache))
     }
     private struct Membership: Equatable {
@@ -76,7 +75,7 @@ struct LiveMapView: View {
                     selected: selected, focused: inputFocused ? focused : nil, stale: live.readerError != nil,
                     waiting: [],
                     visible: visible, routedEdges: routes.edges(for: routeKey),
-                    viewModel: viewModel, zoom: viewport.zoom)
+                    zoom: viewport.zoom)
                 .clipShape(Path(Self.graphViewport(proxy.size, topInset: 48 + bannerHeight)))
                 .accessibilityLabel("Live map. \(current.filter { $0.parentId == nil }.count) sessions · \(current.filter { $0.parentId != nil }.count) agents. Use Tab to move between agents and Enter for details.")
                 .accessibilityChildren {
@@ -324,42 +323,18 @@ private struct LiveMapCanvas: View {
     let waiting: Set<String>
     let visible: Bool
     let routedEdges: [LiveMapScene.Edge]?
-    let viewModel: DashboardViewModel?
     let zoom: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let now = Date()
-        let speaking = viewModel?.playback.speechAnimationActive == true
-        let category = speaking ? viewModel?.playback.audibleCategory : nil
-        let mouthImages = category.map { PortraitView.loadFrames(droneName: $0).map { Image(nsImage: $0) } } ?? []
-        let deadline = LiveMapActivity.deadline(rows: Array(rows.values), waiting: waiting,
-            stale: stale, speaking: speaking, now: now)
-        let active = visible && !reduceMotion && speaking && deadline > now
+        // Speech has a visual surface only in the Agents module. The map remains
+        // a static view of work, independent of audio playback and lip-sync ticks.
         TimelineView(VisibilityTimelineSchedule(active: visible, interval: 60)) { minute in
-            TimelineView(VisibilityTimelineSchedule(active: active, interval: speaking ? 1.0 / 60 : 1.0 / 12, until: deadline)) { clock in
-                    Canvas { context, size in
-                        LiveMapRenderer(scene: scene, rows: rows, portraits: portraits, transform: transform,
-                            selected: selected, focused: focused, stale: stale,
-                            waiting: waiting,
-                            now: active ? clock.date : minute.date,
-                            time: active ? clock.date.timeIntervalSinceReferenceDate : 0, animate: active && clock.date < deadline,
-                            speaking: category,
-                            amplitude: speaking ? CGFloat(viewModel?.lipSync.amplitude ?? 0) : 0, zoom: zoom,
-                            routedEdges: routedEdges, mouthImages: mouthImages).draw(context: &context, size: size)
-                    }
+            Canvas { context, size in
+                LiveMapRenderer(scene: scene, rows: rows, portraits: portraits, transform: transform,
+                    selected: selected, focused: focused, stale: stale, waiting: waiting,
+                    now: minute.date, zoom: zoom, routedEdges: routedEdges).draw(context: &context, size: size)
             }
         }
-    }
-}
-
-enum LiveMapActivity {
-    static func deadline(rows: [LiveSession], waiting: Set<String>, stale: Bool,
-                         speaking: Bool, now: Date) -> Date {
-        if speaking { return .distantFuture }
-        guard !stale else { return now }
-        return rows.filter { !waiting.contains($0.id) && $0.activity(now: now) == .working }
-            .map { $0.lastActivityAt.addingTimeInterval(90) }.max() ?? now
     }
 }
 

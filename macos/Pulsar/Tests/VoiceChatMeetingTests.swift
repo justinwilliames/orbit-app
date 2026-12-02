@@ -270,7 +270,7 @@ final class VoiceChatMeetingTests: XCTestCase {
         }
         let web = try String(contentsOf: package.appendingPathComponent("Sources/CommandCentre/ChiefOfStaffPanel.swift"), encoding: .utf8)
         let voice = try XCTUnwrap(web.components(separatedBy: "func stageVoiceText").last?.components(separatedBy: "func accept").first)
-        XCTAssertTrue(voice.contains("OrchestratorComposer.insertion(text)"))
+        XCTAssertTrue(voice.contains("OrchestratorComposer.voiceInsertion(payload)"))
         for forbidden in [".dispatch(", "makeFirstResponder", "NSPasteboard", "activate(", "orderFront", "sendAction"] { XCTAssertFalse(voice.contains(forbidden), forbidden) }
         let harness = try String(contentsOf: package.appendingPathComponent("Tests/DroneLifecycleTests.swift"), encoding: .utf8)
         XCTAssertFalse(harness.contains("unsetenv(\"PULSAR_STORAGE\")"))

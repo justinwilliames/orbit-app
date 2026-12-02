@@ -261,8 +261,7 @@ struct AgentBar: View {
 
     private var rail: some View {
         VStack(spacing: 10) {
-            AgentBarPortrait(viewModel: viewModel, category: category, visible: windowVisible && moduleVisible, size: 32)
-                .modifier(AgentBarPulse(active: windowVisible && moduleVisible && viewModel.playback.speechAnimationActive, reduceMotion: reduceMotion))
+            FaceView(category: "pulsar", size: 32)
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
                 Button { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                     FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)

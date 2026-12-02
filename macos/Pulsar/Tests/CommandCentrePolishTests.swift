@@ -137,6 +137,30 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertLessThan(width(128) + 260, 900)
     }
 
+    func testWindowToolbarRestoresOrbitDirectlyBeforeTitleAtMinimumWidth() async throws {
+        _ = NSApplication.shared
+        let name = "Pulsar.ToolbarBrand." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 120), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        defer { window.contentView = nil; window.close() }
+        window.contentView = NSHostingView(rootView: DesignTokens.surface)
+        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: DashboardViewModel())
+        coordinator.install(on: window); window.orderBack(nil)
+        try await SafeSleep.sleep(.milliseconds(80))
+        let items = try XCTUnwrap(window.toolbar?.items)
+        let mark = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.mark" }?.view)
+        let voice = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.voice" }?.view)
+        XCTAssertTrue(mark is NSHostingView<PulsarToolbarTitle>)
+        let rect = mark.convert(mark.bounds, to: nil)
+        XCTAssertLessThan(rect.maxX, voice.convert(voice.bounds, to: nil).minX)
+        XCTAssertLessThan(rect.minX, 160)
+        XCTAssertLessThanOrEqual(mark.frame.width, mark.fittingSize.width + 1)
+        let text = UISnapshotHarness.visibleText(in: window)
+        XCTAssertTrue(text.contains("pulsar"), text)
+        XCTAssertFalse(window.isOnAnyScreen)
+    }
+
     func testLegacyNativeToolbarKeepsWidthWhenBadgeChanges() async throws {
         _ = NSApplication.shared
         let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 520),
@@ -159,7 +183,6 @@ final class RedesignFoundationTests: XCTestCase {
         window.orderFront(nil)
         try await SafeSleep.sleep( .milliseconds(100))
         let items = try XCTUnwrap(window.toolbar?.items)
-        XCTAssertNil(items.first { $0.itemIdentifier.rawValue == "Pulsar.mark" }, "no logo item in the header")
         let navigation = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.areas" }?.view)
         XCTAssertNotNil(items.first { $0.itemIdentifier.rawValue == "Pulsar.controls" }?.view)
         let navRect = navigation.convert(navigation.bounds, to: nil)
@@ -703,7 +726,9 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertFalse(renderer.contains("repeatForever"))
         XCTAssertFalse(renderer.contains("context.rotate"))
         XCTAssertFalse(map.contains("\"atlas\""))
-        XCTAssertFalse(shell.contains("leading: AnyView(")) // the owner removed the logo from the header; the toolbar starts with navigation
+        let toolbar = try String(contentsOf: sources.appendingPathComponent("ModuleToolbar.swift"), encoding: .utf8)
+        XCTAssertTrue(toolbar.contains("BrandMark(size: Self.markCanvasSize)"))
+        XCTAssertTrue(toolbar.contains("PulsarToolbarTitle()"))
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
         XCTAssertTrue(strip.contains("CastStageView(viewModel: viewModel"))

@@ -52,7 +52,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
                                      bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
         return identifier
     }
-    private let websiteDataStore = UISnapshotMode.enabled ? WKWebsiteDataStore.nonPersistent() : ChiefOfStaffWebModel.persistentWebsiteDataStore()
+    private lazy var websiteDataStore = UISnapshotMode.enabled ? WKWebsiteDataStore.nonPersistent() : ChiefOfStaffWebModel.persistentWebsiteDataStore()
     var store: WKWebsiteDataStore { websiteDataStore }
     let chatProcessPool = WKProcessPool()
 
@@ -67,8 +67,22 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published private(set) var pasteNotice: String?
     @Published private(set) var contextSessionId: String?
     private var pendingContext: String?
-    @Published private(set) var pendingVoiceDraft: String?
+    @Published private(set) var pendingVoiceDraft: String? {
+        didSet {
+            VoiceDraftRecovery.shared.draft = pendingVoiceDraft
+            VoiceDraftRecovery.shared.insert = { [weak self] in self?.insertPendingVoiceDraft() }
+        }
+    }
     private var voiceReplyTask: Task<Void, Never>?
+    private var injectedVoicePage: VoiceComposerPage?
+    private var voiceCoordinator = ComposerCoordinator.shared
+
+    /// An isolated page port skips seat discovery, stores, watchers and live navigation.
+    init(voicePage: VoiceComposerPage, sessionURL: URL, coordinator: ComposerCoordinator) {
+        injectedVoicePage = voicePage; voiceCoordinator = coordinator
+        super.init()
+        self.sessionURL = sessionURL
+    }
     private(set) var documentGeneration = 0
 
     func openSession(_ url: URL) {
@@ -118,42 +132,83 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var chatActivityID = UUID().uuidString
     private var chatTitle = "Session"
 
-    /// Insert only, without activating a window, changing accounts or clicking Send.
+    /// Stage in the visible Orchestrator composer. Voice input is always staged for review, never sent.
     func stageVoiceText(_ text: String, reply: @escaping (String) -> Void) async -> String? {
-        do { try await ComposerCoordinator.shared.acquire() } catch { return "Voice draft wasn't inserted. Try again." }
-        defer { ComposerCoordinator.shared.release() }
-        guard let webView, !webView.isLoading, let url = webView.url, url == sessionURL, Self.isClaude(url),
-              !Self.isSignInPage(url) else {
+        if !text.isEmpty {
             pendingVoiceDraft = [pendingVoiceDraft, text].compactMap { $0 }.joined(separator: "\n")
-            return "Voice draft retained — open Orchestrator, then choose Insert voice draft."
         }
-        let generation = documentGeneration
-        let baseline = WebVoiceReply.Snapshot(try? await webView.evaluateJavaScript(WebVoiceReply.snapshotScript))
-        let inserted = try? await webView.evaluateJavaScript(OrchestratorComposer.insertion(text)) as? String
-        guard inserted == "inserted", generation == documentGeneration, webView.url == url else {
-            pendingVoiceDraft = [pendingVoiceDraft, text].compactMap { $0 }.joined(separator: "\n")
-            return "Voice draft retained — check the composer, then choose Insert voice draft."
+        guard let payload = pendingVoiceDraft else {
+            VoiceInputLog.event("composer route: empty draft")
+            return nil
         }
-        // Replacing an unsent voice draft's watch prevents two spoken summaries for one turn.
+        VoiceInputLog.event("composer coordinator acquire requested")
+        guard !Task.isCancelled, voiceCoordinator.tryAcquire() else {
+            VoiceInputLog.event("composer coordinator acquire failed: busy or cancelled")
+            return retainVoiceDraft(reason: "coordinator unavailable")
+        }
+        VoiceInputLog.event("composer coordinator acquired")
+        defer { voiceCoordinator.release() }
+        let page = injectedVoicePage ?? webView.map { web in
+            VoiceComposerPage(webView: web, generation: { [weak self] in self?.documentGeneration ?? -1 })
+        }
+        let currentURL = page?.url()
+        let same = VoiceConversation.same(currentURL, sessionURL)
+        VoiceInputLog.event("composer URL compare current=\(VoiceConversation.normalized(currentURL)) expected=\(VoiceConversation.normalized(sessionURL)) sameConversation=\(same)")
+        guard let page, !page.isLoading(), let url = currentURL, Self.isClaude(url), !Self.isSignInPage(url) else {
+            return retainVoiceDraft(reason: "page unavailable, loading or sign-in")
+        }
+        VoiceInputLog.event(same ? "composer route: same conversation" : "composer route: visible claude.ai composer fallback")
+        let generation = page.generation()
+        let baseline = WebVoiceReply.Snapshot(try? await page.evaluate(WebVoiceReply.snapshotScript))
+        VoiceInputLog.event("composer reply snapshot available=\(baseline != nil)")
+        guard !Task.isCancelled, generation == page.generation(), VoiceConversation.samePage(page.url(), url) else {
+            return retainVoiceDraft(reason: "document changed before insertion")
+        }
+        page.focus()
+        let inserted: String
+        do { inserted = try await page.evaluate(OrchestratorComposer.voiceInsertion(payload)) as? String ?? "invalid-result" }
+        catch {
+            VoiceInputLog.event("composer insertion result=evaluation-failed")
+            return retainVoiceDraft(reason: "insertion evaluation failed")
+        }
+        VoiceInputLog.event("composer insertion result=\(inserted) adapter=\(OrchestratorComposer.voiceAdapterVersion)")
+        guard inserted == "inserted", generation == page.generation(), VoiceConversation.samePage(page.url(), url) else {
+            return retainVoiceDraft(reason: "insertion \(inserted) or document changed")
+        }
+        // A second transcript can arrive during JS evaluation. Remove only the inserted prefix.
+        if pendingVoiceDraft == payload { pendingVoiceDraft = nil }
+        else if let pendingVoiceDraft, pendingVoiceDraft.hasPrefix(payload + "\n") {
+            self.pendingVoiceDraft = String(pendingVoiceDraft.dropFirst(payload.count + 1))
+        }
+        let notice = "Voice draft inserted — review and press Enter in Orchestrator chat."
+        VoiceInputLog.event("composer staged and focused for review")
+        // Replacing an unsent draft's watch prevents two spoken summaries for one turn.
         voiceReplyTask?.cancel()
-        if let baseline {
-            voiceReplyTask = Task { [weak self, weak webView] in
-                var watch = WebVoiceReply(text: text, baseline: baseline)
+        if let baseline, injectedVoicePage == nil {
+            voiceReplyTask = Task { [weak self] in
+                var watch = WebVoiceReply(text: payload, baseline: baseline)
                 while !Task.isCancelled {
                     do { try await SafeSleep.sleep(.seconds(1)) } catch { return }
-                    guard let self, let webView, self.webView === webView,
-                          self.documentGeneration == generation, webView.url == url, self.sessionURL == url else { return }
-                    guard let snapshot = WebVoiceReply.Snapshot(try? await webView.evaluateJavaScript(WebVoiceReply.snapshotScript)) else { continue }
+                    guard self != nil, page.generation() == generation, VoiceConversation.samePage(page.url(), url) else { return }
+                    guard let snapshot = WebVoiceReply.Snapshot(try? await page.evaluate(WebVoiceReply.snapshotScript)) else { continue }
                     if let text = watch.update(snapshot, now: Date()) { reply(text); return }
                 }
             }
         }
-        return "Voice draft inserted — review and send in Orchestrator chat."
+        pasteNotice = pendingVoiceDraft == nil ? notice : "Voice draft retained"
+        // Opening the Voice help popover on success would steal Enter from the composer.
+        return pendingVoiceDraft == nil ? nil : "Voice draft retained"
     }
+
+    private func retainVoiceDraft(reason: String) -> String {
+        VoiceInputLog.event("composer Voice draft retained: \(reason)")
+        pasteNotice = "Voice draft retained"
+        return "Voice draft retained"
+    }
+
     func insertPendingVoiceDraft() {
-        guard let text = pendingVoiceDraft else { return }
-        pendingVoiceDraft = nil
-        Task { pasteNotice = await stageVoiceText(text) { VoiceChatService.shared.enqueueReply($0) } }
+        guard pendingVoiceDraft != nil else { return }
+        Task { _ = await stageVoiceText("") { VoiceChatService.shared.enqueueReply($0) } }
     }
 
     func accept(_ context: String, sessionId: String, title: String = "Session") {
@@ -493,7 +548,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     // MARK: Navigation policy
 
     static func isClaude(_ url: URL) -> Bool {
-        guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return host == "claude.ai"
     }
 
@@ -776,7 +831,7 @@ struct ChiefOfStaffPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let notice = model.pasteNotice {
+            if let notice = model.pasteNotice, model.pendingVoiceDraft == nil {
                 HStack {
                     Text(notice).font(.caption).accessibilityIdentifier("orchestrator-draft-notice")
                     Spacer()
@@ -787,10 +842,7 @@ struct ChiefOfStaffPanel: View {
             PaneHealthBanner(pane: "Claude", signedIn: model.signedIn, failed: model.needsReconnect,
                 offline: model.offline, updatedAt: model.lastSuccessfulLoad) { model.goHome() }
             if let draft = model.pendingVoiceDraft {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(draft).pulsarText(.label).textSelection(.enabled)
-                    Button("Insert voice draft") { model.insertPendingVoiceDraft() }
-                }.padding(10)
+                VoiceDraftToast(draft: draft) { model.insertPendingVoiceDraft() }
             }
             if model.showSignInHint {
                 Text("Use email sign-in here — Google and Apple buttons may not work inside apps.")

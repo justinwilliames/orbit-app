@@ -78,6 +78,13 @@ lines, and live local sessions. Session and sub-agent rows route through
 `SessionLink` to Ask Orchestrator, staging their context in its composer without
 sending. Collapse or expand with ⌘⇧A.
 
+Speech animates the head and lip sync only inside the visible, expanded Agents
+module (Agent log). With the window minimised/hidden or that module removed or
+collapsed, speech is audio only. There is no floating speaking panel, hover
+nameplate, click-through tracker, panel-position setting or environment override.
+The menu bar glyph stays static (and may indicate mute). Voice controls follow
+the daemon's live `settings` event, including `say.sh --mute` / `--unmute`.
+
 ## Command Centre
 
 Every session, task and recovery card uses Ask Orchestrator: reveal the chat

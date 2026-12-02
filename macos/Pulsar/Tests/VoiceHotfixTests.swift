@@ -56,67 +56,161 @@ final class VoiceHotfixTests: XCTestCase {
         let before = ContinuousClock.now
         talk.toggle()
         XCTAssertEqual(talk.state, .preparing)
-        XCTAssertEqual(talk.toolbarLabel, "Starting…")
+        XCTAssertEqual(talk.hudLabel, "Starting…")
         XCTAssertLessThan(before.duration(to: .now), .milliseconds(100))
         try await waitFor { capture.startGate != nil }
         capture.startGate?.resume(); capture.startGate = nil
         try await waitFor { talk.isListening }
-        XCTAssertEqual(talk.toolbarSymbol, "mic.fill")
+        XCTAssertEqual(talk.hudSymbol, "mic.fill")
         capture.inputLevelChanged?(0.65); XCTAssertEqual(talk.inputLevel, 0.65)
         talk.toggle(); XCTAssertEqual(talk.state, .finishing)
-        XCTAssertEqual(talk.toolbarLabel, "Processing…"); XCTAssertEqual(talk.inputLevel, 0)
+        XCTAssertEqual(talk.hudLabel, "Processing…"); XCTAssertEqual(talk.inputLevel, 0)
         try await waitFor { capture.finishGate != nil }
         capture.finishGate?.resume(returning: "Fixture"); capture.finishGate = nil
         try await waitFor { talk.state == .idle }
-        XCTAssertEqual(talk.toolbarSymbol, "mic"); XCTAssertEqual(talk.toolbarLabel, "Voice off")
+        XCTAssertEqual(talk.hudSymbol, "mic"); XCTAssertEqual(talk.hudLabel, "Push-to-talk")
         XCTAssertEqual(permissions.microphoneRequests + permissions.speechRequests, 0)
     }
-    func testProductionButtonClickRendersFeedbackWithin100msOffscreen() async throws {
+    func testToolbarOnlyTogglesSpeechOutputOffscreen() async throws {
         _ = NSApplication.shared
-        let capture = VoiceCaptureFixture(); capture.holdStart = true
-        let talk = make(capture, VoicePermissionFixture())
-        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 240, height: 50), styleMask: [.borderless], backing: .buffered, defer: false)
+        let capture = VoiceCaptureFixture(), permissions = VoicePermissionFixture()
+        let talk = make(capture, permissions)
+        let storage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: storage) }
+        let config = PulsarConfig(storageRoot: storage)
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
         let defaultsName = "VoiceToolbarFixture." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), talk: talk)
-        let toolbar = NSToolbar(identifier: "voice-fixture")
-        let item = try XCTUnwrap(coordinator.toolbar(toolbar, itemForItemIdentifier: .init("Pulsar.voice"), willBeInsertedIntoToolbar: true))
-        let host = try XCTUnwrap(item.view)
-        window.contentView = host; window.orderFront(nil)
-        defer { capture.startGate?.resume(); talk.cancel(); window.contentView = nil; window.close() }
+        let model = DashboardViewModel()
+        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: model)
+        coordinator.voice = LiveVoiceToolbarView(viewModel: model, toggle: {
+            try? config.set("PULSAR_MUTED", value: config.isMuted ? "0" : "1")
+        })
+        window.contentView = NSHostingView(rootView: Color.clear)
+        coordinator.install(on: window); window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previous = NSApp.accessibilityAttributeValue(enhanced)
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
         defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
         try await SafeSleep.sleep(.milliseconds(50))
-        host.layoutSubtreeIfNeeded()
-        func find(_ object: AnyObject, depth: Int = 0) -> AnyObject? {
+        let items = try XCTUnwrap(window.toolbar?.items)
+        XCTAssertEqual(items.filter { $0.label == "Voice" }.count, 1)
+        let host = try XCTUnwrap(items.first { $0.label == "Voice" }?.view)
+        func find(_ object: AnyObject, _ identifier: String, depth: Int = 0) -> AnyObject? {
             guard depth < 30 else { return nil }
-            if object.accessibilityIdentifier?() == "voice-input" { return object }
+            if object.accessibilityIdentifier?() == identifier { return object }
             for child in object.accessibilityChildren?() ?? [] {
-                if let found = find(child as AnyObject, depth: depth + 1) { return found }
+                if let found = find(child as AnyObject, identifier, depth: depth + 1) { return found }
             }
             return nil
         }
-        let button = try XCTUnwrap(find(host))
-        let start = ContinuousClock.now
-        let clickedAt = Date()
+        let button = try XCTUnwrap(find(host, "voice-output"))
+        XCTAssertNil(find(host, "voice-input"))
         XCTAssertTrue(button.accessibilityPerformPress?() ?? false)
-        XCTAssertEqual(talk.state, .preparing)
-        try await SafeSleep.sleep(.milliseconds(1))
-        host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
-        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("starting"))
-        XCTAssertLessThan(start.duration(to: .now), .milliseconds(100))
-        print(String(format: "VOICE_PROOF click_to_render_ms=%.3f", Date().timeIntervalSince(clickedAt) * 1000))
+        XCTAssertTrue(config.isMuted)
+        XCTAssertTrue(button.accessibilityPerformPress?() ?? false)
+        XCTAssertFalse(config.isMuted)
+        XCTAssertEqual(talk.state, .idle); XCTAssertEqual(capture.starts, 0)
+        XCTAssertEqual(permissions.microphoneRequests + permissions.speechRequests, 0)
         XCTAssertFalse(window.isOnAnyScreen)
     }
+
+    func testProductionToolbarReflectsSpeechAndMeetingChanges() async throws {
+        _ = NSApplication.shared
+        let name = "Pulsar.VoiceToolbarUpdates." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = DashboardViewModel()
+        let meeting = MeetingAutoMute(defaults: defaults, apply: { _ in })
+        let store = ModuleLayoutStore(defaults: defaults)
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: Color.clear.background(
+            ModuleToolbar(store: store, openSettings: {}, viewModel: model, meeting: meeting)))
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        try await SafeSleep.sleep(.milliseconds(100))
+        func status() -> String? { window.toolbar?.items.first { $0.itemIdentifier.rawValue == "Pulsar.voice" }?.toolTip }
+        XCTAssertEqual(status(), "Agents speak: on")
+        // The exact event emitted by POST /settings (say.sh --mute/--unmute).
+        for muted in [true, false, true] {
+            let event = try XCTUnwrap(SSEEvent.decode(name: "settings", data: Data("{\"muted\":\(muted)}".utf8)))
+            model.applySSEUpdate([event])
+            XCTAssertEqual(model.isMuted, muted, "A single settings event updates the source")
+            try await waitFor { status() == (muted ? "Agents speak: off" : "Agents speak: on") }
+        }
+        meeting.update(MeetingSignals(microphone: true))
+        try await waitFor { status() == "Muted: meeting" }
+        meeting.enabled = false
+        try await waitFor { status() == "Agents speak: off" }
+        XCTAssertFalse(window.isOnAnyScreen)
+    }
+
+    func testSpeechOutputSymbolsAndMeetingStatus() {
+        let on = VoiceToolbarView(muted: false, meetingMuted: false, toggle: {})
+        let off = VoiceToolbarView(muted: true, meetingMuted: false, toggle: {})
+        let meeting = VoiceToolbarView(muted: false, meetingMuted: true, toggle: {})
+        XCTAssertEqual(on.symbol, "speaker.wave.2"); XCTAssertEqual(on.status, "Agents speak: on")
+        XCTAssertEqual(off.symbol, "speaker.slash"); XCTAssertEqual(off.status, "Agents speak: off")
+        XCTAssertEqual(meeting.symbol, "speaker.slash"); XCTAssertEqual(meeting.status, "Muted: meeting")
+    }
+
+    func testHotkeyDefaultsOffAndOptInRoutesToComposerWithoutSending() async throws {
+        let name = "VoiceHotkeyFixture." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let capture = VoiceCaptureFixture(), permissions = VoicePermissionFixture()
+        let model = NativeChatModel(resolve: { XCTFail("A draft must not launch CLI"); return nil })
+        let talk = PushToTalk(recognizer: capture, permissions: permissions,
+            route: { text, reply in model.stageVoiceText(text, reply: reply); return nil },
+            enqueue: { _ in XCTFail("Unsent drafts have no reply") })
+        let service = VoiceChatService(defaults: defaults, talk: talk)
+        XCTAssertFalse(service.hotkeyEnabled)
+        service.registerShortcut()
+        XCTAssertFalse(service.shortcutRegistered)
+        service.handleShortcut(pressed: true)
+        XCTAssertEqual(capture.starts, 0); XCTAssertEqual(talk.state, .idle)
+        XCTAssertTrue(model.draft.isEmpty)
+        defaults.set(true, forKey: VoiceChatSettings.hotkeyEnabledKey)
+        defaults.set(true, forKey: "voice.sendImmediately")
+        service.handleShortcut(pressed: true)
+        try await waitFor { talk.isListening }
+        service.handleShortcut(pressed: false)
+        try await waitFor { talk.state == .idle }
+        XCTAssertEqual(model.draft, "Public voice fixture")
+        XCTAssertTrue(model.entries.isEmpty); XCTAssertFalse(model.busy)
+        defaults.set(false, forKey: VoiceChatSettings.hotkeyEnabledKey)
+        service.registerShortcut()
+        service.handleShortcut(pressed: true)
+        XCTAssertEqual(capture.starts, 1); XCTAssertFalse(service.shortcutRegistered)
+        service.stop()
+    }
+
+    func testFloatingHUDShowsCaptureAndPermissionHelpWithoutToolbarOrFocus() async throws {
+        _ = NSApplication.shared
+        let capture = VoiceCaptureFixture(), permissions = VoicePermissionFixture()
+        permissions.microphone = .notDetermined
+        let talk = make(capture, permissions)
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 368, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        let hud = VoiceInputHUDController(talk: talk, makeWindow: { window })
+        hud.start(); defer { hud.stop() }
+        talk.press()
+        try await SafeSleep.sleep(.milliseconds(60))
+        XCTAssertTrue(window.isVisible); XCTAssertFalse(window.isKeyWindow)
+        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("allow microphone"))
+        XCTAssertNil(window.toolbar); XCTAssertFalse(window.isOnAnyScreen)
+        talk.showsHelp = false
+        try await SafeSleep.sleep(.milliseconds(20))
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testMeetingMuteCancelsAndBlocksInputUntilUnmute() async throws {
         let capture = VoiceCaptureFixture(), talk = make(capture, VoicePermissionFixture())
         talk.toggle(); try await waitFor { talk.isListening }
         talk.setMeetingMuted(true)
         XCTAssertEqual(talk.state, .idle); XCTAssertEqual(talk.inputLevel, 0)
-        XCTAssertEqual(talk.toolbarLabel, "Muted: meeting"); XCTAssertEqual(talk.toolbarSymbol, "mic.slash.fill")
+        XCTAssertEqual(talk.hudLabel, "Muted: meeting"); XCTAssertEqual(talk.hudSymbol, "mic.slash.fill")
         talk.toggle(); XCTAssertEqual(capture.starts, 1)
         talk.setMeetingMuted(false); talk.toggle(); try await waitFor { talk.isListening }
         talk.cancel()
@@ -145,8 +239,10 @@ final class VoiceHotfixTests: XCTestCase {
         XCTAssertTrue(talk.showsHelp); XCTAssertTrue(talk.permissionNeeded)
         XCTAssertLessThan(before.duration(to: .now), .milliseconds(100))
         XCTAssertEqual(capture.starts, 0); XCTAssertEqual(permissions.microphoneRequests, 0)
-        talk.allowMicrophone(); try await waitFor { talk.isListening }
+        talk.allowMicrophone(); try await waitFor { !talk.requestingPermission }
         XCTAssertEqual(permissions.microphoneRequests, 1); XCTAssertEqual(permissions.speechRequests, 1)
+        XCTAssertTrue(talk.showsHelp); XCTAssertEqual(capture.starts, 0)
+        talk.press(); try await waitFor { talk.isListening }
         XCTAssertFalse(talk.showsHelp); talk.cancel()
     }
     func testDeniedMicrophoneAndSpeechOpenTheirOwnSettingsPane() async throws {
@@ -272,8 +368,6 @@ final class VoiceHotfixTests: XCTestCase {
         XCTAssertFalse(vm.playback.speechAnimationActive, "Text fallback must not animate a silent speaker")
         vm.applySSEUpdate([.voiceActive(try speechEvent("clock", started: true))])
         XCTAssertTrue(vm.playback.speechAnimationActive); XCTAssertTrue(vm.lipSync.isActive)
-        let now = Date()
-        XCTAssertGreaterThan(LiveMapActivity.deadline(rows: [], waiting: [], stale: false, speaking: vm.playback.speechAnimationActive, now: now), now)
         vm.playback.elapsed = 0.1
         XCTAssertFalse(vm.playback.revealedText.isEmpty)
         let before = ContinuousClock.now
@@ -282,7 +376,97 @@ final class VoiceHotfixTests: XCTestCase {
         XCTAssertFalse(vm.playback.speechAnimationActive); XCTAssertFalse(vm.lipSync.isActive)
         XCTAssertEqual(vm.lipSync.amplitude, 0)
         XCTAssertEqual(vm.playback.stage.category, "pulsar")
-        XCTAssertEqual(LiveMapActivity.deadline(rows: [], waiting: [], stale: false, speaking: vm.playback.speechAnimationActive, now: now), now)
+    }
+
+    func testSpeechAnimatesOnlyVisibleAgentsAndNeverCreatesAWindow() async throws {
+        _ = NSApplication.shared
+        let name = "Pulsar.SpeechSurface." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = ModuleLayoutStore(defaults: defaults)
+        store.reveal(.cast)
+        if store.layout.collapsed.contains(.cast) { store.toggleCollapse(.cast) }
+        store.expand(.cast)
+        let model = DashboardViewModel()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        model.playback = PlaybackState(spokenHistoryURL: root.appendingPathComponent("speech.jsonl"))
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 900), styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+        window.simulatedOcclusion = .visible
+        let workspace = ModuleWorkspaceView(store: store) { id, visibility in
+            if id == .cast {
+                return NSHostingView(rootView: ModuleHostedContent(visibility: visibility,
+                    content: AgentBar(viewModel: model, sessions: LiveSessionStore.shared, embedded: true)))
+            }
+            return NSTextField(labelWithString: id.title)
+        }
+        window.contentView = workspace; window.orderBack(nil)
+        workspace.frame.size = CGSize(width: 700, height: 900); workspace.refresh()
+        defer { model.lipSync.stop(); window.orderOut(nil); window.contentView = nil; window.close() }
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        func speaking(_ object: AnyObject, depth: Int = 0) -> Bool {
+            guard depth < 35 else { return false }
+            let selector = NSSelectorFromString("accessibilityValue")
+            if object.accessibilityIdentifier?() == "cast-head-pulsar",
+               let native = object as? NSObject, native.responds(to: selector),
+               native.perform(selector)?.takeUnretainedValue() as? String == "Speaking" { return true }
+            return (object.accessibilityChildren?() ?? []).contains { speaking($0 as AnyObject, depth: depth + 1) }
+        }
+        try await SafeSleep.sleep(.milliseconds(100))
+        let windows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        // Feed the same audio-start event as the player's progressing clock.
+        // No physical audio device is needed in restricted/headless runners.
+        func startSpeech(_ id: String) throws {
+            var raw: [String: Any] = ["id": id, "type": "speak", "voice": "fixture", "agent": "pulsar",
+                "text": "Public audio fixture", "duration": 30, "envelope": [0.2, 1, 0.4], "chunk_ms": 1000,
+                "audio_started_at": Date().timeIntervalSince1970]
+            raw["queued"] = 0
+            let event = try JSONDecoder().decode(VoiceActiveEvent.self, from: JSONSerialization.data(withJSONObject: raw))
+            model.applySSEUpdate([.voiceActive(event)])
+        }
+        try startSpeech("visible")
+        try await waitFor { speaking(workspace) }
+        XCTAssertTrue(model.lipSync.isActive)
+        model.lipSync.sample(elapsed: 1.1); XCTAssertGreaterThan(model.lipSync.amplitude, 0)
+        XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
+
+        window.simulatedMiniaturized = true
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        try startSpeech("minimised")
+        let elapsed = model.playback.elapsed
+        try await SafeSleep.sleep(.milliseconds(80))
+        XCTAssertGreaterThan(model.playback.elapsed, elapsed, "The audio playback clock continues while minimised")
+        XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)
+        XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
+        window.simulatedMiniaturized = false
+        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        try await waitFor { speaking(workspace) }
+
+        store.expand(nil); store.toggleCollapse(.cast)
+        try startSpeech("collapsed")
+        try await SafeSleep.sleep(.milliseconds(60))
+        XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)
+        XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
+        store.hide(.cast)
+        try startSpeech("removed")
+        try await SafeSleep.sleep(.milliseconds(60))
+        XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)
+        XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
+        store.reveal(.cast)
+        if store.layout.collapsed.contains(.cast) { store.toggleCollapse(.cast) }
+        store.expand(.cast)
+        try await waitFor { speaking(workspace) }
+        window.orderOut(nil)
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        try startSpeech("hidden")
+        try await SafeSleep.sleep(.milliseconds(60))
+        XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)
+        XCTAssertEqual(Set(NSApp.windows.map(ObjectIdentifier.init)), windows)
+        XCTAssertFalse(window.isOnAnyScreen)
     }
 
     func testPlaybackDeadlineStopsWithoutEndEventAndIgnoresStaleEnds() async throws {
@@ -295,7 +479,7 @@ final class VoiceHotfixTests: XCTestCase {
         XCTAssertEqual(vm.lipSync.amplitude, 0); XCTAssertFalse(vm.lipSync.isActive)
     }
 
-    func testOffscreenToolbarEveryStateLightAndDark() async throws {
+    func testOffscreenHUDEveryStateLightAndDark() async throws {
         guard let path = ProcessInfo.processInfo.environment["PULSAR_VOICE_PROOF"] else { throw XCTSkip("Set PULSAR_VOICE_PROOF for offscreen captures") }
         _ = NSApplication.shared
         let directory = URL(fileURLWithPath: path)
@@ -315,14 +499,13 @@ final class VoiceHotfixTests: XCTestCase {
                 if state == "error" { try await waitFor { capture.starts == 1 && talk.state == .idle } }
                 if state == "meeting-muted" { talk.setMeetingMuted(true) }
                 // Render the actual production control and help content without an on-screen popover.
-                talk.showsHelp = false
-                let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 390, height: 230), styleMask: [.borderless], backing: .buffered, defer: false)
+                talk.showsHelp = state.hasPrefix("permission") || state == "error"
+                let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 390, height: 380), styleMask: [.borderless], backing: .buffered, defer: false)
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 12) {
-                    VoiceToolbarView(talk: talk)
-                    if state.hasPrefix("permission") || state == "error" { VoiceInputHelp(talk: talk) }
+                    VoiceInputHUD(talk: talk)
                     Spacer(minLength: 0)
-                }.padding(16).frame(width: 390, height: 230, alignment: .topLeading)
+                }.padding(16).frame(width: 390, height: 380, alignment: .topLeading)
                     .background(dark ? Color(NSColor.windowBackgroundColor) : Color.white)
                     .environment(\.colorScheme, dark ? .dark : .light))
                 window.contentView = host; window.orderFront(nil)
@@ -331,10 +514,69 @@ final class VoiceHotfixTests: XCTestCase {
                 let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: bitmap)
                 XCTAssertGreaterThan(UISnapshotHarness.pixelVariance(bitmap), 5)
-                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("\(state)-\(dark ? "dark" : "light").png"))
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("hud-\(state)-\(dark ? "dark" : "light").png"))
                 XCTAssertFalse(window.isOnAnyScreen)
                 window.contentView = nil; window.close()
                 capture.startGate?.resume(); capture.finishGate?.resume(returning: "Fixture"); talk.cancel()
+            }
+        }
+    }
+}
+
+@MainActor
+extension VoiceHotfixTests {
+    func testOffscreenSpeechToolbarAndSettingsLightAndDark() async throws {
+        guard let path = ProcessInfo.processInfo.environment["PULSAR_VOICE_PROOF"] else { throw XCTSkip("Set PULSAR_VOICE_PROOF for offscreen captures") }
+        _ = NSApplication.shared
+        let directory = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let name = "Pulsar.VoiceScreenshots." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        func save(_ view: NSView, _ name: String) throws {
+            view.layoutSubtreeIfNeeded(); view.displayIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            XCTAssertGreaterThan(UISnapshotHarness.pixelVariance(bitmap), 5)
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name + ".png"))
+        }
+        for dark in [false, true] {
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let suffix = dark ? "dark" : "light"
+            for state in ["on", "off", "meeting-muted"] {
+                let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 60), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+                window.appearance = appearance
+                window.contentView = NSHostingView(rootView: DesignTokens.surface.environment(\.colorScheme, dark ? .dark : .light))
+                let model = DashboardViewModel()
+                model.settings = try JSONDecoder().decode(DaemonSettings.self, from: Data("{\"muted\":\(state == "off")}".utf8))
+                let meeting = MeetingAutoMute(defaults: defaults, apply: { _ in })
+                meeting.update(MeetingSignals(microphone: state == "meeting-muted"))
+                let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: model)
+                coordinator.voice = LiveVoiceToolbarView(viewModel: model, meeting: meeting, toggle: {})
+                coordinator.install(on: window)
+                window.orderBack(nil)
+                try await SafeSleep.sleep(.milliseconds(80))
+                try save(try XCTUnwrap(window.contentView?.superview), "toolbar-\(state)-\(suffix)")
+                XCTAssertFalse(window.isOnAnyScreen)
+                window.contentView = nil; window.close()
+            }
+            for enabled in [false, true] {
+                defaults.set(enabled, forKey: VoiceChatSettings.hotkeyEnabledKey)
+                let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 250), styleMask: [.borderless], backing: .buffered, defer: false)
+                window.appearance = appearance
+                let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 16) {
+                    Text("Settings › Voice").font(.title2.weight(.semibold))
+                    PushToTalkHotkeySettingsView(defaults: defaults, shortcutChanged: {})
+                    Spacer(minLength: 0)
+                }.padding(24).frame(width: 640, height: 250).background(DesignTokens.surface)
+                    .environment(\.colorScheme, dark ? .dark : .light))
+                window.contentView = host; window.orderBack(nil)
+                try await SafeSleep.sleep(.milliseconds(60))
+                let text = UISnapshotHarness.visibleText(in: window)
+                XCTAssertTrue(text.contains("push-to-talk hotkey"), text)
+                try save(host, "settings-hotkey-\(enabled ? "on" : "off")-\(suffix)")
+                XCTAssertFalse(window.isOnAnyScreen)
+                window.contentView = nil; window.close()
             }
         }
     }
