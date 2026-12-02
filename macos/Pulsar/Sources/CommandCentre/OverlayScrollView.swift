@@ -4,10 +4,9 @@ import SwiftUI
 /// Full-width content with a floating thumb. The overlay never reserves a gutter.
 struct OverlayScrollView<Content: View>: View {
     @ViewBuilder var content: () -> Content
-    @StateObject private var scroll = OverlayScrollState()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var windowVisible = false
-    @Environment(\.colorSchemeContrast) private var contrast
+    /// Not observed here: publishing a scroll position must not rebuild the content. A lazy
+    /// stack re-estimates its height on every rebuild, which moves the scroll frame and loops.
+    @State private var scroll = OverlayScrollState()
 
     var body: some View {
         ScrollView {
@@ -17,26 +16,35 @@ struct OverlayScrollView<Content: View>: View {
         }
         .scrollIndicators(.hidden)
         .onHover { scroll.hovering = $0 }
-        .overlay(alignment: .topTrailing) {
-            GeometryReader { geometry in
-                let thumb = scroll.thumb(in: geometry.size.height)
-                if thumb.height > 0 {
-                    Capsule()
-                        .fill(contrast == .increased ? DesignTokens.textPrimary : DesignTokens.textTertiary.opacity(0.55))
-                        .frame(width: scroll.hovering ? 6 : 4, height: thumb.height)
-                        .contentShape(Rectangle())
-                        .offset(x: geometry.size.width - thumb.width - 2, y: thumb.minY)
-                        .opacity(scroll.visible ? 1 : 0)
-                        .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: DesignTokens.Motion.fast), value: scroll.visible)
-                        .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: DesignTokens.Motion.fast), value: scroll.hovering)
-                        .allowsHitTesting(scroll.visible)
-                        .gesture(DragGesture(minimumDistance: 0)
-                            .onChanged { scroll.drag(translation: $0.translation.height, height: geometry.size.height) }
-                            .onEnded { _ in scroll.endDrag() })
-                        .accessibilityLabel("Scroll")
-                        .accessibilityValue("\(Int(scroll.fraction * 100)) percent")
-                        .accessibilityAdjustableAction { scroll.scroll(to: scroll.fraction + ($0 == .increment ? 0.1 : -0.1)) }
-                }
+        .overlay(alignment: .topTrailing) { OverlayScrollThumb(scroll: scroll) }
+    }
+}
+
+private struct OverlayScrollThumb: View {
+    @ObservedObject var scroll: OverlayScrollState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var windowVisible = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            let thumb = scroll.thumb(in: geometry.size.height)
+            if thumb.height > 0 {
+                Capsule()
+                    .fill(contrast == .increased ? DesignTokens.textPrimary : DesignTokens.textTertiary.opacity(0.55))
+                    .frame(width: scroll.hovering ? 6 : 4, height: thumb.height)
+                    .contentShape(Rectangle())
+                    .offset(x: geometry.size.width - thumb.width - 2, y: thumb.minY)
+                    .opacity(scroll.visible ? 1 : 0)
+                    .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: DesignTokens.Motion.fast), value: scroll.visible)
+                    .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: DesignTokens.Motion.fast), value: scroll.hovering)
+                    .allowsHitTesting(scroll.visible)
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { scroll.drag(translation: $0.translation.height, height: geometry.size.height) }
+                        .onEnded { _ in scroll.endDrag() })
+                    .accessibilityLabel("Scroll")
+                    .accessibilityValue("\(Int(scroll.fraction * 100)) percent")
+                    .accessibilityAdjustableAction { scroll.scroll(to: scroll.fraction + ($0 == .increment ? 0.1 : -0.1)) }
             }
         }
         .background(FlowWindowVisibility { windowVisible = $0 })

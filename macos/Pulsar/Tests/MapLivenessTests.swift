@@ -88,4 +88,74 @@ final class MapLivenessTests: XCTestCase {
         row.isRunning = false
         XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: .init(presentationOf: .init(sessions: [row])), missions: .init()).isEmpty)
     }
+
+    /// Scroll positions are the thumb's business; they must not rebuild the content.
+    @MainActor func testScrollingDoesNotRebuildContent() async throws {
+        final class Count { var builds = 0 }
+        let count = Count()
+        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: OverlayScrollView {
+            let _ = (count.builds += 1)
+            LazyVStack { ForEach(0..<50) { Text("Row \($0)").frame(height: CGFloat(20 + ($0 % 5) * 14)) } }
+        })
+        window.contentView = host; window.orderBack(nil)
+        for _ in 0..<10 { host.layoutSubtreeIfNeeded(); try await SafeSleep.sleep(.milliseconds(20)) }
+        let before = count.builds
+        func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
+        let scroll = try XCTUnwrap(find(host))
+        for y in stride(from: 10, through: 100, by: 10) {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
+            try await SafeSleep.sleep(.milliseconds(20))
+        }
+        XCTAssertEqual(count.builds, before)
+        window.close()
+    }
+
+    /// The Agents module must come to rest: no body rebuilds once nothing changes.
+    @MainActor func testAgentsModuleSettlesWithHistory() async throws {
+        let model = DashboardViewModel()
+        model.playback = PlaybackState(spokenHistoryURL: try home().appendingPathComponent("speech.jsonl"))
+        model.playback.recentLines = (0..<50).map { index in
+            PlaybackState.SpokenLine(id: "l\(index)", timestamp: Date().addingTimeInterval(Double(-index) * 4000), category: "nova",
+                text: String(repeating: "Fixture line of work. ", count: 1 + index % 9), sessionRef: nil, sessionTitle: nil)
+        }
+        var rows: [LiveSession] = []
+        for index in 0..<21 {
+            var row = LiveSession(id: "s\(index)", title: "Session \(index)", startedAt: Date(), lastActivityAt: Date())
+            row.isRunning = true; row.state = .tool; row.status = String(repeating: "Status text ", count: 1 + index % 5)
+            rows.append(row)
+        }
+        for (width, height) in [(300.0, 520.0), (300, 700), (360, 900)] {
+            for error in [nil, "Session record unreadable. Showing stale data."] {
+                let store = LiveSessionStore(snapshot: LiveSessionsSnapshot(sessions: rows, readerError: error))
+                let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+                let host = NSHostingView(rootView: AgentBar(viewModel: model, sessions: store, embedded: true).frame(width: width, height: height))
+                window.contentView = host; window.orderBack(nil)
+                for _ in 0..<20 { host.layoutSubtreeIfNeeded(); try await SafeSleep.sleep(.milliseconds(25)) }
+                let start = ProcessInfo.processInfo.systemUptime, cpu = clock()
+                for _ in 0..<40 { host.layoutSubtreeIfNeeded(); try await SafeSleep.sleep(.milliseconds(50)) }
+                let share = Double(clock() - cpu) / Double(CLOCKS_PER_SEC) / (ProcessInfo.processInfo.systemUptime - start)
+                print("AGENTS_SETTLE \(Int(width))x\(Int(height)) error=\(error != nil) cpu=\(String(format: "%.1f", share * 100))%")
+                XCTAssertLessThan(share, 0.25)
+                // Rest at offsets inside the lazy content, where its height is only estimated.
+                func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+                for fraction in [0.15, 0.5, 0.85, 1.0] {
+                    for view in scrolls(host) {
+                        let room = max(0, (view.documentView?.bounds.height ?? 0) - view.contentView.bounds.height)
+                        view.contentView.scroll(to: NSPoint(x: 0, y: room * fraction)); view.reflectScrolledClipView(view.contentView)
+                    }
+                    // New work and a new line arrive while scrolled away from the top.
+                    model.playback.recentLines.insert(.init(id: UUID().uuidString, timestamp: Date(), category: "iris", text: "New fixture line of work that wraps onto a second row"), at: 0)
+                    model.playback.recentLines = Array(model.playback.recentLines.prefix(50))
+                    for _ in 0..<10 { host.layoutSubtreeIfNeeded(); try await SafeSleep.sleep(.milliseconds(25)) }
+                    let start = ProcessInfo.processInfo.systemUptime, cpu = clock()
+                    for _ in 0..<20 { host.layoutSubtreeIfNeeded(); try await SafeSleep.sleep(.milliseconds(50)) }
+                    let share = Double(clock() - cpu) / Double(CLOCKS_PER_SEC) / (ProcessInfo.processInfo.systemUptime - start)
+                    print("AGENTS_SCROLL \(Int(width))x\(Int(height)) error=\(error != nil) at=\(fraction) cpu=\(String(format: "%.1f", share * 100))%")
+                    XCTAssertLessThan(share, 0.25)
+                }
+                window.orderOut(nil); window.contentView = nil
+            }
+        }
+    }
 }
