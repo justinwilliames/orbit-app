@@ -312,8 +312,8 @@ struct MapZoomSurface: NSViewRepresentable {
                 case 53 where model.state.choice != .fit: model.fit(); return nil
                 case 123 where model.state.isZoomed: model.pan(by: CGSize(width: step, height: 0)); return nil
                 case 124 where model.state.isZoomed: model.pan(by: CGSize(width: -step, height: 0)); return nil
-                case 125 where model.state.isZoomed: model.pan(by: CGSize(width: 0, height: -step)); return nil
-                case 126 where model.state.isZoomed: model.pan(by: CGSize(width: 0, height: step)); return nil
+                case 125 where model.state.canPan: model.pan(by: CGSize(width: 0, height: -step)); return nil
+                case 126 where model.state.canPan: model.pan(by: CGSize(width: 0, height: step)); return nil
                 default: break
                 }
             }
@@ -356,6 +356,8 @@ struct MapZoomStage<Content: View>: View {
     @ObservedObject var model: MapZoomModel
     let geometry: MapGeometry
     var enabled = true
+    /// False when the owner places the controls itself, off the content.
+    var controls = true
     var focused: (String) -> Void = { _ in }
     var key: (NSEvent) -> Bool = { _ in false }
     @ViewBuilder var content: Content
@@ -370,7 +372,7 @@ struct MapZoomStage<Content: View>: View {
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
                 .clipped().contentShape(Rectangle())
                 .overlay { MapZoomSurface(model: model, enabled: enabled, focused: focused, key: key).accessibilityHidden(true) }
-                .overlay(alignment: .topTrailing) { MapZoomControls(model: model).padding(DesignTokens.Space.sm) }
+                .overlay(alignment: .topTrailing) { if controls { MapZoomControls(model: model).padding(DesignTokens.Space.sm) } }
                 .onChange(of: geometry, initial: true) { _, next in model.update(geometry: next, size: proxy.size) }
                 .onChange(of: proxy.size) { _, next in model.update(geometry: geometry, size: next) }
         }

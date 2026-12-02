@@ -10,8 +10,13 @@ struct StackedMapView: View {
     let isSeat: (LiveSession) -> Bool
     let ask: (LiveSession) -> Void
     var key: (NSEvent) -> Bool = { _ in false }
-    /// Owned by the zoom lane; the map is drawn in content points.
-    var viewport = MapViewport()
+    /// The map is shown and nothing lies over it.
+    var interactive = true
+    /// Keys the zoom passes on from anywhere inside the map. Tab and Return stay with the buttons.
+    var zoomKey: (NSEvent) -> Bool = { _ in false }
+    /// The strip under the map that holds the zoom controls, so they never sit on the work.
+    static let controlsHeight: CGFloat = 34
+    @StateObject private var zoom = MapZoomModel()
     @State private var cache = Cache()
     @State private var selected: String?
 
@@ -37,53 +42,49 @@ struct StackedMapView: View {
 
     var body: some View {
         let layout = cache.layout(StackedMapLayout.jobs(rows, isSeat: isSeat), size)
+        VStack(spacing: 0) {
+            MapZoomStage(model: zoom, geometry: layout.geometry, enabled: interactive, controls: false,
+                focused: { _ in selected = nil },
+                key: { event in
+                    if event.keyCode == 53, selected != nil { selected = nil; return true }
+                    return zoomKey(event)
+                }) { drawing(layout) }
+            .frame(width: size.width, height: size.height)
+            // The map's one keyboard and background-click surface, as in the idle map.
+            .background(LiveMapInput(hit: { _ in false }, select: { _ in selected = nil }, fit: {}, pan: { _ in }, zoom: { _, _ in },
+                coast: { _ in }, key: key, focusChanged: { _ in }).accessibilityHidden(true))
+            .background {
+                // The concept's lift: a little light in the middle of the panel, over the theme's own surface.
+                EllipticalGradient(colors: [dark ? tint.opacity(0.06) : DesignTokens.raised.opacity(0.8), .clear], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5).allowsHitTesting(false)
+            }
+            MapZoomControls(model: zoom).disabled(!interactive).padding(.trailing, DesignTokens.Space.sm)
+                .frame(width: size.width, height: Self.controlsHeight, alignment: .topTrailing)
+        }
+        .onAppear { LocalEvents.shared.record("map.render", surface: "map", props: ["nodes": rows.count + 1], sampleEvery: 1) }
+        .accessibilityElement(children: .contain).accessibilityLabel("Live map")
+    }
+    private func drawing(_ layout: StackedMapLayout) -> some View {
         let places = Dictionary(layout.items.map { ($0.id, $0.place) }, uniquingKeysWith: { first, _ in first })
         let quiet = Set(rows.filter { !busy($0) }.map(\.id))
-        ScrollViewReader { scroll in
-            VStack(spacing: 0) {
-            ScrollView(.vertical) {
-                ZStack(alignment: .topLeading) {
-                    Color.clear
-                    ForEach(layout.items.filter { $0.style != .nested }, id: \.id) { item in glow(item, quiet: quiet.contains(item.id)) }
-                    ForEach(layout.geometry.edges, id: \.id) { edge in
-                        stroke(edge, still: quiet.contains(edge.to), nested: edge.from != MapGeometry.pulsarID)
-                            .id(reduceMotion ? "\(edge.id)@\(places[edge.from] ?? "")>\(places[edge.to] ?? "")/\(layout.rows)\(layout.bare)" : edge.id).transition(.opacity)
-                    }
-                    ForEach(layout.items, id: \.id) { item in
-                        node(item).id(identity(item, layout)).transition(.opacity)
-                    }
-                    ForEach(layout.mores) { more in
-                        Text(layout.bare ? "+\(more.count)" : plural(more.count, "agent"))
-                            .font(.system(size: 11, weight: .medium)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
-                            .frame(width: more.frame.width, height: more.frame.height, alignment: layout.bare ? .leading : .center)
-                            .offset(x: more.frame.minX, y: more.frame.minY).transition(.opacity)
-                    }
-                }
-                .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
-                .animation(reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: 0.45), value: Places(layout))
+        return ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(layout.items.filter { $0.style != .nested }, id: \.id) { item in glow(item, quiet: quiet.contains(item.id)) }
+            ForEach(layout.geometry.edges, id: \.id) { edge in
+                stroke(edge, still: quiet.contains(edge.to), nested: edge.from != MapGeometry.pulsarID)
+                    .id(reduceMotion ? "\(edge.id)@\(places[edge.from] ?? "")>\(places[edge.to] ?? "")/\(layout.rows)\(layout.bare)" : edge.id).transition(.opacity)
             }
-            .scrollIndicators(layout.size.height > size.height + 1 ? .automatic : .hidden)
-            .scrollBounceBehavior(.basedOnSize)
-            .onAppear {
-                scroll.scrollTo(MapGeometry.pulsarID + "@centre", anchor: .center)
-                LocalEvents.shared.record("map.render", surface: "map", props: ["nodes": rows.count + 1], sampleEvery: 1)
+            ForEach(layout.items, id: \.id) { item in
+                node(item).id(identity(item, layout)).transition(.opacity)
             }
-            .onChange(of: layout) { old, new in if old.size.height != new.size.height { scroll.scrollTo(MapGeometry.pulsarID + "@centre", anchor: .center) } }
-            if layout.size.height > size.height + 1 {
-                // Its own strip, so the cue never sits on a face.
-                Image(systemName: "chevron.compact.down").font(.system(size: 14, weight: .semibold)).foregroundStyle(DesignTokens.textSecondary)
-                    .frame(maxWidth: .infinity).frame(height: 16).accessibilityHidden(true)
-            }
+            ForEach(layout.mores) { more in
+                Text(layout.bare ? "+\(more.count)" : plural(more.count, "agent"))
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                    .frame(width: more.frame.width, height: more.frame.height, alignment: layout.bare ? .leading : .center)
+                    .offset(x: more.frame.minX, y: more.frame.minY).transition(.opacity)
             }
         }
-        // The map's one keyboard and background-click surface, as in the idle map.
-        .background(LiveMapInput(hit: { _ in false }, select: { _ in selected = nil }, fit: {}, pan: { _ in }, zoom: { _, _ in },
-            coast: { _ in }, key: key, focusChanged: { _ in }).accessibilityHidden(true))
-        .background {
-            // The concept's lift: a little light in the middle of the panel, over the theme's own surface.
-EllipticalGradient(colors: [dark ? tint.opacity(0.06) : DesignTokens.raised.opacity(0.8), .clear], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5).allowsHitTesting(false)
-        }
-        .accessibilityElement(children: .contain).accessibilityLabel("Live map")
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: 0.45), value: Places(layout))
     }
     @ViewBuilder private func node(_ item: StackedMapLayout.Item) -> some View {
         switch item.style {
@@ -136,7 +137,6 @@ EllipticalGradient(colors: [dark ? tint.opacity(0.06) : DesignTokens.raised.opac
             if jobs > 0 { Text("Orchestrating " + plural(jobs, "job")).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
             else if rows.isEmpty { Text("Idle").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
         }.frame(width: frame.width, height: frame.height, alignment: .top)
-            .id(MapGeometry.pulsarID + "@centre")
             .padding(.leading, frame.minX).padding(.top, frame.minY)
     }
     private func words(_ row: LiveSession) -> String {

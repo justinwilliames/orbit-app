@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Pulsar
 
@@ -173,5 +175,58 @@ final class StackedMapTests: XCTestCase {
                 XCTAssertLessThan(min(abs(item.words.minY - item.node.centre.y), abs(item.words.maxY - item.node.centre.y)) - item.node.radius, 12)
             }
         }
+    }
+
+    // MARK: Mounted
+
+    private func row(_ id: String, _ parent: String? = nil) -> LiveSession {
+        var row = LiveSession(id: id, title: "Work " + id, startedAt: Date(), lastActivityAt: Date()); row.parentId = parent
+        row.state = .thinking
+        if parent == nil { row.isRunning = true; row.processBusy = true }
+        return row
+    }
+    @MainActor private func descendants<T: NSView>(_ view: NSView, _ type: T.Type) -> [T] { (view as? T).map { [$0] } ?? [] + view.subviews.flatMap { descendants($0, type) } }
+    @MainActor private func mount(_ store: LiveSessionStore, size: CGSize, visible: Bool = true) async throws -> (OffscreenTestWindow, NSHostingView<LiveMapView>) {
+        _ = NSApplication.shared
+        let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.simulatedOcclusion = .visible
+        let host = NSHostingView(rootView: LiveMapView(flow: .init(), metadata: .init(), visible: visible, open: { _ in }, sessionStore: store))
+        window.contentView = host; window.orderFront(nil)
+        for _ in 0..<10 { try await SafeSleep.sleep(.milliseconds(30)); host.layoutSubtreeIfNeeded() }
+        return (window, host)
+    }
+    @MainActor private func key(_ window: NSWindow, _ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+    }
+    @MainActor func testMapZoomsScrollsWhenTallAndLeavesButtonKeysAlone() async throws {
+        let rows = (0..<9).flatMap { [row("job\($0)"), row("job\($0)/agent-1", "job\($0)")] }
+        let (window, host) = try await mount(LiveSessionStore(snapshot: .init(sessions: rows)), size: CGSize(width: 423, height: 420))
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        XCTAssertEqual(descendants(host, LiveMapInput.InputView.self).count, 1)
+        let surface = try XCTUnwrap(descendants(host, MapZoomSurface.SurfaceView.self).first), zoom = try XCTUnwrap(surface.surface)
+        let model = zoom.model
+        XCTAssertTrue(zoom.enabled)
+        XCTAssertEqual(model.viewport.scale, 1); XCTAssertTrue(model.state.canPan)
+        XCTAssertGreaterThan(model.state.geometry.size.height, surface.bounds.height)
+        // The controls are under the map and inside the panel, so they cover neither work nor header.
+        let marker = try XCTUnwrap(model.controls), box = marker.convert(marker.bounds, to: surface)
+        XCTAssertGreaterThanOrEqual(box.minY, surface.bounds.maxY); XCTAssertTrue(host.bounds.contains(marker.convert(marker.bounds, to: host)))
+        let before = model.viewport.offset.height
+        window.makeFirstResponder(surface)
+        XCTAssertNil(surface.handle(try key(window, 125, "\u{F701}")), "Down scrolls a tall map at fit")
+        XCTAssertLessThan(model.viewport.offset.height, before)
+        XCTAssertNil(surface.handle(try key(window, 24, "=", .command))); XCTAssertEqual(model.viewport.scale, 1.25)
+        XCTAssertNil(surface.handle(try key(window, 29, "0", .command))); XCTAssertEqual(model.state.choice, .fit)
+        XCTAssertNotNil(surface.handle(try key(window, 48, "\t")), "Tab keeps moving between the buttons")
+        XCTAssertNotNil(surface.handle(try key(window, 36, "\r")))
+        XCTAssertNil(surface.handle(try key(window, 3, "f", .command)), "Search")
+        try await SafeSleep.sleep(.milliseconds(100)); host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(surface.surface?.enabled, false, "Search lies over the map")
+    }
+    @MainActor func testHiddenMapTakesNoGestures() async throws {
+        let (window, host) = try await mount(LiveSessionStore(snapshot: .init(sessions: [row("job")])), size: CGSize(width: 423, height: 420), visible: false)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        XCTAssertEqual(descendants(host, MapZoomSurface.SurfaceView.self).first?.surface?.enabled, false)
     }
 }

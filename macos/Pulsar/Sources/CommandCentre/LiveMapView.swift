@@ -79,10 +79,15 @@ struct LiveMapView: View {
                 if stacked && !listOnly {
                     let top = 48 + bannerHeight
                     StackedMapView(rows: current, byID: byID, portraits: images,
-                        size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - 34)), stale: staleHint,
+                        size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - StackedMapView.controlsHeight)), stale: staleHint,
                         isSeat: isSeat,
-                        ask: { openSession($0) }, key: { key($0, size: proxy.size) })
-                        .frame(width: proxy.size.width, height: max(120, proxy.size.height - top - 34))
+                        ask: { openSession($0) }, key: { key($0, size: proxy.size) },
+                        interactive: visible && !showsList && !searching,
+                        zoomKey: { event in
+                            let find = event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "f"
+                            return find ? key(event, size: proxy.size) : false
+                        })
+                        .frame(width: proxy.size.width, alignment: .top)
                         .padding(.top, top)
                 } else if !listOnly || current.isEmpty {
                 LiveMapCanvas(scene: scene, rows: byID, portraits: images, transform: viewport.transform,
@@ -134,7 +139,7 @@ struct LiveMapView: View {
                 }
                 if !listOnly {
                     VStack { Spacer(minLength: 0); footer(current, listOnly: false) }
-                        .padding(.leading, stacked || current.isEmpty ? 8 : 56).padding(.trailing, 8)
+                        .padding(.leading, stacked || current.isEmpty ? 8 : 56).padding(.trailing, stacked ? 108 : 8)
                         .frame(maxWidth: stacked || current.isEmpty ? .infinity : nil)
                 }
             }
