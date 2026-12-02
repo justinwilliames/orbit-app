@@ -107,6 +107,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     }
     func activity(now: Date, stale: Bool = false) -> Activity {
         if stale { return .stale }
+        // Mid-turn by the process's own word, however long the transcript is silent.
+        if processBusy == true && state != .waiting_on_user { return .working }
         if state == .ended { return .done }
         if state == .waiting_on_user { return .waiting }
         return now.timeIntervalSince(lastActivityAt) < 90 && (state == .thinking || state == .tool || isRunning) ? .working : .idle

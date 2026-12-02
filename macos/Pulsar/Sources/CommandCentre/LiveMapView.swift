@@ -281,6 +281,8 @@ struct LiveMapView: View {
         TextField("Find a session", text: $query).textFieldStyle(.roundedBorder).focused($searchFocus)
             .frame(maxWidth: 240).onSubmit { searching = false; searchFocus = false }
     }
+    /// Side-panel widths. Map focus is wider and always keeps the graph.
+    static let narrowPanel: CGFloat = 560
     static func requiresList(_ size: CGSize, topInset: CGFloat = 48) -> Bool {
         // Reserve usable space for controls and readable heads. Dense scenes stay
         // pannable: centred, minimum-size labels may extend beyond a fitted host.
@@ -309,7 +311,11 @@ struct LiveMapView: View {
     }
     private func updatePresentation(size: CGSize, animated: Bool) {
         let fitted = viewport.fitted(scene: scene, viewport: Self.fitViewport(size, topInset: 48 + bannerHeight))
-        listOnly = Self.requiresList(size, topInset: 48 + bannerHeight)
+        // The fit search found no scale at which the work fits beside a centred Pulsar:
+        // a cut-off map says less than the list.
+        let unfit = size.width < Self.narrowPanel && scene.nodes.count > 1 && fitted.scale < 0.01
+        listOnly = Self.requiresList(size, topInset: 48 + bannerHeight) || unfit
+        if unfit { return }
         viewport.update(fitted: fitted, animated: animated)
     }
     private func key(_ event: NSEvent, size: CGSize) -> Bool {
