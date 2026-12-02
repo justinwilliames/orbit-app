@@ -20,6 +20,7 @@ struct LiveMapView: View {
     @State private var focused: String?
     @State private var inputFocused = false
     @State private var showsList = false
+    @State private var listOnly = false
     @State private var searching = false
     @State private var query = ""
     @StateObject private var routes: LiveMapRoutes
@@ -29,10 +30,11 @@ struct LiveMapView: View {
     @FocusState private var searchFocus: Bool
     init(flow: RoutingFlowSnapshot, metadata: AgentMapSnapshot, missions: MissionBoard = MissionBoard(),
          visible: Bool, open: @escaping (AgentNode) -> Void,
-         routeCache: LiveMapRouteCache = LiveMapRouteCache()) {
+         routeCache: LiveMapRouteCache = LiveMapRouteCache(), sessionStore: LiveSessionStore = .shared) {
         self.flow = flow; self.metadata = metadata; self.missions = missions
         self.visible = visible; self.open = open
         _routes = StateObject(wrappedValue: LiveMapRoutes(cache: routeCache))
+        _live = WindowObservedObject(wrappedValue: sessionStore)
     }
     private struct Membership: Equatable {
         let flow: RoutingFlowSnapshot
@@ -68,7 +70,6 @@ struct LiveMapView: View {
         GeometryReader { proxy in
             let available = Self.fitViewport(proxy.size, topInset: 48 + bannerHeight)
             let routeKey = LiveMapRouteKey(signature: scene.signature + scene.nodes.map(\.id), scale: viewport.transform.scale, zoom: viewport.zoom, size: proxy.size)
-            let listOnly = Self.requiresList(proxy.size)
             let current = rows
             let byID = rowsByID
             let images = portraits
@@ -86,7 +87,7 @@ struct LiveMapView: View {
                     ForEach(scene.nodes.filter { $0.id == LiveMapGraph.centreID || byID[$0.id] != nil || scene.collapsedGroups[$0.id] != nil }) { node in
                         Button {
                             if scene.collapsedGroups[node.id] != nil {
-                                expandedGroups.insert(node.id); rebuild(current, viewport: available, animated: false)
+                                expandedGroups.insert(node.id); rebuild(current, size: proxy.size, animated: false)
                             } else { selected = node.id }
                         } label: {
                             Text(node.title + ". " + (byID[node.id]?.status ?? "Coordinating live work"))
@@ -96,10 +97,10 @@ struct LiveMapView: View {
                 LiveMapInput(hit: { scene.hit(viewport.transform.world($0), scale: viewport.transform.scale, zoom: viewport.zoom) != nil }, select: { point in
                     let id = scene.hit(viewport.transform.world(point), scale: viewport.transform.scale, zoom: viewport.zoom)?.id
                     if let id, scene.collapsedGroups[id] != nil {
-                        expandedGroups.insert(id); rebuild(current, viewport: available, animated: false)
+                        expandedGroups.insert(id); rebuild(current, size: proxy.size, animated: false)
                     } else { selected = id; focused = selected }
                 }, fit: { fit(available) }, pan: { viewport.pan($0) }, zoom: { viewport.zoom($0, at: $1, animated: visible && !reduceMotion) },
-                   coast: { viewport.coast(velocity: $0) }, key: { key($0, viewport: available) },
+                   coast: { viewport.coast(velocity: $0) }, key: { key($0, size: proxy.size) },
                    focusChanged: { inputFocused = $0 })
                     .accessibilityHidden(true)
                 }
@@ -126,12 +127,12 @@ struct LiveMapView: View {
                 }
             }
             .background(DesignTokens.surfaceAlt).clipped()
-            .onAppear { rebuild(current, viewport: available, animated: false) }
-            .onChange(of: signature) { _, _ in rebuild(current, viewport: available, animated: false) }
-            .onChange(of: bannerHeight) { _, _ in viewport.update(scene: scene, viewport: available, animated: false) }
+            .onAppear { rebuild(current, size: proxy.size, animated: false) }
+            .onChange(of: signature) { _, _ in rebuild(current, size: proxy.size, animated: false) }
+            .onChange(of: bannerHeight) { _, _ in updatePresentation(size: proxy.size, animated: false) }
             .onChange(of: proxy.size) { _, _ in
                 if listOnly { selected = nil; searching = false }
-                viewport.update(scene: scene, viewport: available, animated: false)
+                updatePresentation(size: proxy.size, animated: false)
             }
             .onChange(of: showsList) { _, _ in selected = nil }
             .onChange(of: searching) { _, value in if value { selected = nil } }
@@ -287,7 +288,11 @@ struct LiveMapView: View {
         TextField("Find a session", text: $query).textFieldStyle(.roundedBorder).focused($searchFocus)
             .frame(maxWidth: 240).onSubmit { searching = false; searchFocus = false }
     }
-    static func requiresList(_ size: CGSize) -> Bool { size.width < 680 || size.height < 360 }
+    static func requiresList(_ size: CGSize, topInset: CGFloat = 48) -> Bool {
+        // Reserve usable space for controls and readable heads. Dense scenes stay
+        // pannable: centred, minimum-size labels may extend beyond a fitted host.
+        size.width < 320 || size.height < topInset + 212
+    }
     static func graphViewport(_ size: CGSize, topInset: CGFloat = 48) -> CGRect {
         CGRect(x: 56, y: topInset, width: max(1, size.width - 64), height: max(1, size.height - 100 - topInset))
     }
@@ -300,12 +305,18 @@ struct LiveMapView: View {
         return target.insetBy(dx: -target.width / 8, dy: -target.height / 8)
     }
     private func fit(_ available: CGRect) { selected = nil; viewport.fit(scene: scene, viewport: available, animated: visible && !reduceMotion) }
-    private func rebuild(_ current: [LiveSession], viewport rect: CGRect, animated: Bool) {
+    private func rebuild(_ current: [LiveSession], size: CGSize, animated: Bool) {
         scene = LiveMapScene(rows: current, missions: missions, expanded: expandedGroups).reconciling(scene, at: Date())
         if selected != LiveMapGraph.centreID && !current.contains(where: { $0.id == selected }) { selected = nil }
-        viewport.update(scene: scene, viewport: rect, animated: animated)
+        updatePresentation(size: size, animated: animated)
     }
-    private func key(_ event: NSEvent, viewport rect: CGRect) -> Bool {
+    private func updatePresentation(size: CGSize, animated: Bool) {
+        let fitted = LiveMapTransform.fit(scene: scene, in: Self.fitViewport(size, topInset: 48 + bannerHeight))
+        listOnly = Self.requiresList(size, topInset: 48 + bannerHeight)
+        viewport.update(fitted: fitted, animated: animated)
+    }
+    private func key(_ event: NSEvent, size: CGSize) -> Bool {
+        let rect = Self.fitViewport(size, topInset: 48 + bannerHeight)
         let text = event.charactersIgnoringModifiers ?? ""
         if event.modifierFlags.contains(.command) && text == "f" { searching = true; searchFocus = true; return true }
         if event.keyCode == 53 { selected = nil; searching = false; searchFocus = false; return true }
@@ -319,7 +330,7 @@ struct LiveMapView: View {
         if event.keyCode == 36 {
             let id = focused ?? scene.nodes.first?.id
             if let id, scene.collapsedGroups[id] != nil {
-                expandedGroups.insert(id); rebuild(rows, viewport: rect, animated: false)
+                expandedGroups.insert(id); rebuild(rows, size: size, animated: false)
             } else { selected = id }
             return true
         }

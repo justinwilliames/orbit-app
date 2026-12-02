@@ -83,7 +83,7 @@ struct SettingsView: View {
         case .panels:
             Form {
                 Section("Workspace") {
-                    Text("Move or swap modules by dragging their headers. Restore hidden modules from View or + Modules.")
+                    Text("Drag a module header to move it; neighbouring modules slide aside. Use View → Move module for arrow-key movement, Return to drop, or Escape to cancel. Restore hidden modules from View or + Modules.")
                     Button("Reset layout") { ModuleLayoutStore.shared.apply(.default) }
                 }
                 Section("Web panels") { ModulePanelSettings(slack: .shared) }

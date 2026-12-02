@@ -446,7 +446,7 @@ final class VoiceHotfixTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
         try await waitFor { speaking(workspace) }
 
-        store.expand(nil); store.toggleCollapse(.cast)
+        store.expand(nil); store.toggleCollapse(.cast, narrow: workspace.isNarrow)
         try startSpeech("collapsed")
         try await SafeSleep.sleep(.milliseconds(60))
         XCTAssertFalse(speaking(workspace)); XCTAssertTrue(model.playback.isPlaying)

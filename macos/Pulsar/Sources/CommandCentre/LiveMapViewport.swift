@@ -12,12 +12,17 @@ final class LiveMapViewport: ObservableObject {
     private var zoomDestination: LiveMapTransform?
     var zoom: CGFloat { transform.scale / max(0.0001, fitScale) }
     func fit(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
-        let destination = LiveMapTransform.fit(scene: scene, in: viewport)
+        applyFit(LiveMapTransform.fit(scene: scene, in: viewport), animated: animated)
+    }
+    private func applyFit(_ destination: LiveMapTransform, animated: Bool) {
         if fitScale != destination.scale { fitScale = destination.scale }
         animate(to: destination, enabled: animated)
     }
     func update(scene: LiveMapScene, viewport: CGRect, animated: Bool) {
         if !transform.userAdjusted { fit(scene: scene, viewport: viewport, animated: animated) }
+    }
+    func update(fitted destination: LiveMapTransform, animated: Bool) {
+        if !transform.userAdjusted { applyFit(destination, animated: animated) }
     }
     func pan(_ delta: CGSize) { stop(); transform.pan(delta) }
     func zoom(_ factor: CGFloat, at point: CGPoint, animated: Bool = false) {

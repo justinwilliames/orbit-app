@@ -128,7 +128,7 @@ struct CommandCentreView: View {
             }
             checked = true
         }
-        .frame(minWidth: 900, minHeight: DesignTokens.Layout.minimumHeight)
+        .frame(minWidth: ModuleGeometry.minimumWindowWidth, minHeight: DesignTokens.Layout.minimumHeight)
     }
     @ViewBuilder private func moduleContent(_ id: ModuleID) -> some View {
         switch id {
@@ -170,9 +170,25 @@ struct CastTranscriptModule: View {
     let viewModel: DashboardViewModel
     var meeting: MeetingAutoMute = .shared
     var body: some View {
-        ScrollView {
-            AgentBar(viewModel: viewModel, sessions: .shared, embedded: true, meeting: meeting)
-                .frame(minHeight: 640)
+        GeometryReader { geometry in
+            if geometry.size.height < 200 {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        DroneFace(category: viewModel.playback.currentAgentCategory ?? "pulsar", size: 32)
+                        Text(DroneRegistry.speaker(for: viewModel.playback.currentAgentCategory ?? "pulsar").name)
+                            .font(.headline)
+                        Spacer()
+                    }
+                    Text(viewModel.playback.currentText ?? viewModel.playback.recentLines.first?.text ?? "No spoken lines yet")
+                        .font(.system(size: 13)).lineLimit(3).textSelection(.enabled)
+                    Spacer(minLength: 0)
+                }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                ScrollView {
+                    AgentBar(viewModel: viewModel, sessions: .shared, embedded: true, meeting: meeting)
+                        .frame(minHeight: 640)
+                }
+            }
         }.frame(minHeight: 0, maxHeight: .infinity).clipped()
     }
 }
@@ -486,7 +502,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         w.tabbingMode = .disallowed
         w.toolbarStyle = .unified
         w.titlebarAppearsTransparent = true
-        w.minSize = NSSize(width: 900, height: DesignTokens.Layout.minimumHeight)
+        w.minSize = NSSize(width: ModuleGeometry.minimumWindowWidth, height: DesignTokens.Layout.minimumHeight)
         installNavigationMenu()
         w.collectionBehavior = [.fullScreenPrimary, .managed]
         w.isReleasedWhenClosed = false
