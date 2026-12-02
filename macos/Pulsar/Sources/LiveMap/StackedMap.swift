@@ -29,7 +29,15 @@ struct StackedMapLayout: Equatable {
     var pulsar: CGRect = .zero
     var blocks: [Block] = []
     /// Faces or boxes plus text: everything that must not touch anything else.
-    var solids: [CGRect] { blocks.flatMap { [$0.box].filter { !$0.isEmpty } + $0.cells.map(\.frame) + ($0.more.map { [$0] } ?? []) } + [pulsar] }
+    var solids: [CGRect] {
+        var all: [CGRect] = [pulsar]
+        for block in blocks {
+            if !block.box.isEmpty { all.append(block.box) }
+            for cell in block.cells { all.append(cell.frame) }
+            if let more = block.more { all.append(more) }
+        }
+        return all
+    }
 
     static let margin: CGFloat = 12, gap: CGFloat = 22
     static let pulsarHeight: CGFloat = 112, boxHeight: CGFloat = 36, cellHeight: CGFloat = 70, stripHeight: CGFloat = 34, drop: CGFloat = 16, dotSize: CGFloat = 20, bow: CGFloat = 20
@@ -83,12 +91,12 @@ struct StackedMapLayout: Equatable {
         let midX = size.width / 2, hub = CGPoint(x: midX, y: top + 34)
         var result = Self(size: CGSize(width: size.width, height: max(size.height, natural)),
             pulsar: CGRect(x: midX - 70, y: top, width: 140, height: pulsarHeight))
-        func cells(_ job: Job, centre: CGFloat, top rowTop: CGFloat, room inner: CGFloat, collapsed: Bool, bow: CGFloat = 0, over: Bool = false) -> ([Cell], CGRect?, Int) {
+        func cells(_ job: Job, centre: CGFloat, top rowTop: CGFloat, room inner: CGFloat, collapsed: Bool, bow: CGFloat = 0, over: Bool = false, axis: CGFloat = 0) -> ([Cell], CGRect?, Int) {
             if collapsed {
                 // Wide: faces centred on the job. Tight: faces and count share the column.
                 let tight = inner < 260
-                let shown = min(max(1, tight ? Int((inner - 58) / 34) : Int((inner / 2 - 64) / 17)), job.agents.count), hidden = job.agents.count - shown
-                let left = tight ? centre - (CGFloat(shown) * 34 + 58) / 2 : centre - CGFloat(shown) * 17 + 2
+                let shown = min(max(1, tight ? min(3, Int((inner - 58) / 34)) : Int((inner / 2 - 64) / 17)), job.agents.count), hidden = job.agents.count - shown
+                let left = tight ? axis - CGFloat(shown) * 17 + 2 : centre - CGFloat(shown) * 17 + 2
                 let faces = job.agents.prefix(shown).enumerated().map { i, id in
                     CGRect(x: left + CGFloat(i) * 34, y: rowTop + 2, width: 30, height: 30)
                 }
@@ -113,12 +121,16 @@ struct StackedMapLayout: Equatable {
             let boxY = over ? y + tall - boxHeight : y
             // The dot on the job's axis with its words beside it; a tight column moves the dot
             // over so the words keep a readable width.
-            let right = left + width - 8, words: CGFloat = min(220, max(118, right - centre - dotSize / 2 - 8))
-            let dotX = min(centre, right - words - 8 - dotSize / 2)
+            let right = left + width - 8, words: CGFloat = min(240, max(118, right - centre - dotSize / 2 - 8))
+            let tightStrip = collapsed && inner < 260
+            let stripFaces: Int = max(1, min(3, job.agents.count, Int((inner - 58) / 34)))
+            let stripAxis: CGFloat = left + lane + 8 + CGFloat(stripFaces) * 17
+            let dotX: CGFloat = tightStrip ? stripAxis : min(centre, right - words - 8 - dotSize / 2)
+            let wide = tightStrip ? right - dotX - dotSize / 2 - 8 : words
             let dot = CGRect(x: dotX - dotSize / 2, y: boxY + (boxHeight - dotSize) / 2, width: dotSize, height: dotSize)
-            let box = CGRect(x: dot.minX, y: boxY, width: dotSize + 8 + words, height: boxHeight)
+            let box = CGRect(x: dot.minX, y: boxY, width: dotSize + 8 + wide, height: boxHeight)
             let rowTop = over ? boxY - drop - agentHeight : box.maxY + drop
-            let (made, more, hidden) = cells(job, centre: centre, top: rowTop, room: inner, collapsed: collapsed, bow: bend(job), over: over)
+            let (made, more, hidden) = cells(job, centre: centre, top: rowTop, room: inner, collapsed: collapsed, bow: bend(job), over: over, axis: dot.midX)
             let feeders = CGMutablePath()
             if !job.agents.isEmpty {
                 // Over a job the line stops under the label, never through it.
@@ -301,9 +313,10 @@ struct StackedMapView: View {
     }
     private func pulsar(_ frame: CGRect) -> some View {
         let jobs = rows.filter { !$0.isAgent && !isSeat($0) }.count
-        return VStack(spacing: 3) {
+        return VStack(spacing: 2) {
             face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: track)
-                .background { ZStack { Circle().stroke(warm.opacity(0.35), lineWidth: 1).frame(width: 74, height: 74); Circle().stroke(warm.opacity(0.18), lineWidth: 1).frame(width: 86, height: 86) } }
+                .background { ZStack { Circle().stroke(warm.opacity(0.35), lineWidth: 1).frame(width: 72, height: 72); Circle().stroke(warm.opacity(0.18), lineWidth: 1).frame(width: 80, height: 80) } }
+                .padding(.bottom, 9)
             Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             if jobs > 0 { Text("Orchestrating " + plural(jobs, "job")).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
             else if rows.isEmpty { Text("Idle").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
