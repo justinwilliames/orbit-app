@@ -282,7 +282,7 @@ struct LiveMapView: View {
             .frame(maxWidth: 240).onSubmit { searching = false; searchFocus = false }
     }
     /// Side-panel widths. Map focus is wider and always keeps the graph.
-    static let narrowPanel: CGFloat = 560
+    static let narrowPanel: CGFloat = 460
     static func requiresList(_ size: CGSize, topInset: CGFloat = 48) -> Bool {
         // Reserve usable space for controls and readable heads. Dense scenes stay
         // pannable: centred, minimum-size labels may extend beyond a fitted host.
