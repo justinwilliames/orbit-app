@@ -44,6 +44,9 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var status = "Ready"
     var startedAt: Date
     var lastActivityAt: Date
+    var lastTurnEndedAt: Date? = nil
+    var taskBrief: String? = nil
+    var externalWorker: Bool? = nil
     var isArchived = false
     var isExcluded = false
     var isRetired = false
@@ -74,7 +77,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         return activity(now: Date()) == .working ? 1 : 2
     }
 
-    var isAgent: Bool { id.contains("/agent-") || id.hasPrefix("worker-") || id.hasPrefix("codex-") }
+    var isAgent: Bool { externalWorker == true || id.contains("/agent-") || id.hasPrefix("worker-") || id.hasPrefix("codex-") }
     var openSessionId: String { isAgent ? (parentId ?? id) : id }
 
     enum Activity: String {
@@ -384,6 +387,10 @@ actor LiveSessions {
                         var evidence = sessions[id]?.recoveryEvidence ?? SessionRecoveryEvidence()
                         evidence.observe(raw, at: stamped, includeLoop: false)
                         sessions[id]?.recoveryEvidence = evidence
+                        if evidence.turnEnded && !evidence.exited {
+                            let previous = sessions[id]?.lastTurnEndedAt ?? .distantPast
+                            sessions[id]?.lastTurnEndedAt = max(previous, stamped)
+                        }
                     }
                 }
             }
@@ -594,6 +601,10 @@ actor LiveSessions {
            sessions[parent]?.isLive(at: now) != true { row.parentId = nil }
         row.account = row.account ?? launchAccounts[row.cliSessionId ?? row.id]
         row.live = !row.title.isEmpty && row.isLive(at: now)
+        if row.parentId != nil {
+            let brief = row.title == "Agent" ? (castEvidence[row.id]?.description ?? row.title) : row.title
+            row.taskBrief = String((brief.split(separator: "\n").first ?? "").prefix(160))
+        }
         if let cached = snapshotTitles[row.id], cached.title == row.title, cached.category == row.droneCategory {
             row.title = cached.display
         } else {
@@ -768,6 +779,13 @@ actor LiveSessions {
             let processes = await processProvider()
             if home == FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath(),
                let processError = await SessionProcessProbe.shared.readError { readerError = readerError ?? processError }
+            let workerCounts = Dictionary(grouping: processes.compactMap(\.workerID), by: { $0 }).mapValues(\.count)
+            func processID(_ process: SessionProcess) -> String {
+                if let worker = process.workerID, workerCounts[worker] == 1 { return worker }
+                if process.kind == .codex && process.ownerPID != nil { return process.fallbackID }
+                if let ref = process.sessionID { return cliOwners[ref] ?? Self.resolve(ref, in: sessions) ?? ref }
+                return process.fallbackID
+            }
             let previousProcesses = managedProcessIDs
             for id in managedProcessIDs { sessions[id]?.isRunning = false; sessions[id]?.cliPID = nil }
             managedProcessIDs.removeAll(keepingCapacity: true)
@@ -776,7 +794,7 @@ actor LiveSessions {
             processHeadless.removeAll(keepingCapacity: true)
             for process in processes {
                 let ref = process.sessionID
-                let id = process.workerID ?? ref.map { cliOwners[$0] ?? Self.resolve($0, in: sessions) ?? $0 } ?? process.fallbackID
+                let id = processID(process)
                 managedProcessIDs.insert(id)
                 processHeadless[id] = process.headless
                 processSessionTitles[id] = process.sessionTitle
@@ -792,9 +810,27 @@ actor LiveSessions {
                 if row.state == .ended { row.state = .idle }
                 sessions[id] = row
             }
+            let processOwners = Dictionary(uniqueKeysWithValues: processes.map { process in
+                let id = processID(process)
+                return (process.pid, id)
+            })
+            for process in processes where process.kind == .codex {
+                guard let pid = process.ownerPID, let parent = processOwners[pid], let id = processOwners[process.pid] else { continue }
+                sessions[id]?.parentId = parent
+                sessions[id]?.externalWorker = true
+                sessions[id]?.state = .tool
+                if let prompt = process.prompt {
+                    sessions[id]?.title = prompt
+                    castEvidence[id] = CastEvidence(description: prompt)
+                    if let row = sessions[id] { sessions[id]?.droneCategory = category(for: row) }
+                }
+            }
             let telemetryError = await SessionProcessProbe.shared.readError
             let telemetryOK = home != FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath() || telemetryError == nil
             for id in previousProcesses.subtracting(managedProcessIDs) where telemetryOK {
+                if sessions[id]?.externalWorker == true {
+                    sessions[id]?.state = .ended
+                }
                 if var evidence = sessions[id]?.recoveryEvidence {
                     if evidence.midTurn { evidence.processDiedAt = now }
                     evidence.exited = true; evidence.exitAt = now
@@ -1054,6 +1090,7 @@ actor LiveSessions {
                     var evidence = castEvidence[id] ?? CastEvidence()
                     evidence.type = meta["agentType"] as? String ?? evidence.type
                     evidence.description = (meta["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
+                    if let brief = evidence.description { row.title = String(brief.split(separator: "\n").first ?? "Agent") }
                     castEvidence[id] = evidence
                 }
                 row.droneCategory = category(for: row, explicit: isSubagent ? nil : row.droneCategory)
@@ -1214,6 +1251,7 @@ actor LiveSessions {
         let role = message["role"] as? String ?? type
         guard ["assistant", "user", "session_end", "result"].contains(role) || type == "session_end" else { return }
         signalAt[id] = timestamp
+        if recovery.turnEnded && !recovery.exited { row.lastTurnEndedAt = max(row.lastTurnEndedAt ?? .distantPast, timestamp) }
         if row.lastActivityAt == .distantPast { row.startedAt = timestamp }
         row.lastActivityAt = max(row.lastActivityAt, timestamp)
         if let category = raw["agent"] as? String, DroneRegistry.drones.contains(where: { $0.category == category }) { row.droneCategory = category }
@@ -1327,7 +1365,8 @@ actor LiveSessions {
             row.permissionRequested = true
             row.tool = row.pendingToolCall?.tool ?? row.tool
             row.status = "Waiting on you" + (row.pendingToolCall.map { " · " + $0.label } ?? " · Permission requested")
-        case "Stop", "SubagentStop", "SessionEnd", "CodexStop": row.state = .ended; row.tool = nil; row.status = "Done"
+        case "Stop": row.lastTurnEndedAt = now; row.state = .ended; row.tool = nil; row.status = "Done"
+        case "SubagentStop", "SessionEnd", "CodexStop": row.state = .ended; row.tool = nil; row.status = "Done"
         case "PreToolUse":
             row.tool = body["tool_name"] as? String
             row.permissionRequested = nil

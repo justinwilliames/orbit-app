@@ -29,7 +29,7 @@ struct LiveMapRouteLayout: Hashable, Sendable {
         }
         bounds += display.nodes.compactMap(\.nameFrame) + display.counts.map(\.frame)
         if let core = display.nodes.first(where: { $0.node.id == LiveMapGraph.centreID }) {
-            bounds.append(CGRect(x: core.face.midX - 112 / scale, y: core.face.maxY + 8 / scale, width: 224 / scale, height: 44 / scale))
+            bounds.append(CGRect(x: core.face.midX - 56 / scale, y: core.face.maxY + 8 / scale, width: 112 / scale, height: 44 / scale))
         }
         obstacles = bounds.map(Box.init)
         clearance = LiveMapScene.keyline(size: LiveMapScene.satelliteSize, scale: scale) + 1 / scale

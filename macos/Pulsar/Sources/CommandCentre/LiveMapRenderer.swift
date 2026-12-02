@@ -33,11 +33,15 @@ struct LiveMapRenderer {
         // Explicit painter order: every connector below every card, then ALL heads,
         // then ALL labels. No later session card can cover an earlier agent.
         for edge in (routedEdges ?? display.edges) where edge.visible(in: world, stroke: width(LiveMapScene.satelliteSize)) {
-            context.stroke(edge.path, with: .color(DesignTokens.textSecondary),
+            var edgeContext = context
+            edgeContext.opacity *= scene.opacity(edge.child, at: now)
+            edgeContext.stroke(edge.path, with: .color(DesignTokens.textSecondary),
                            lineWidth: width(LiveMapScene.satelliteSize))
         }
         for item in visible {
             guard let frame = item.card else { continue }
+            var context = context
+            context.opacity *= scene.opacity(item.node.id, at: now)
             let state = rows[item.node.id].map(activity) ?? .idle, color = color(item.node, state)
             let path = RoundedRectangle(cornerRadius: 12, style: .continuous).path(in: frame)
             var shadow = context
@@ -56,8 +60,8 @@ struct LiveMapRenderer {
             let face = item.face
             let state = rows[node.id].map(activity) ?? .idle, color = color(node, state)
             var local = context
-            local.opacity *= item.opacity
-            if state == .done { local.opacity = 0.55 }
+            local.opacity *= item.opacity * scene.opacity(node.id, at: now)
+            if state == .done { local.opacity *= 0.55 }
             let shape = AvatarShape().path(in: face)
             local.fill(shape, with: .color(DesignTokens.raised))
             local.drawLayer { faceContext in
@@ -83,8 +87,14 @@ struct LiveMapRenderer {
         for sector in sectors where sector.heading.intersects(world) {
             text(sector.title, in: sector.heading, font: .system(size: 10 / transform.scale, weight: .bold), color: DesignTokens.accentText, context: &context)
         }
-        for item in visible { labels(item, context: &context) }
+        for item in visible {
+            var local = context
+            local.opacity *= scene.opacity(item.node.id, at: now)
+            labels(item, context: &local)
+        }
         for count in display.counts where count.frame.intersects(world) {
+            var context = context
+            context.opacity *= scene.opacity(count.owner, at: now)
             context.fill(Path(roundedRect: count.frame, cornerRadius: count.frame.height / 2), with: .color(DesignTokens.raised))
             text("+\(count.hidden) agents", in: count.frame, font: .system(size: 10 / transform.scale, weight: .semibold), color: DesignTokens.textSecondary, context: &context)
         }
@@ -98,9 +108,9 @@ struct LiveMapRenderer {
         let core = node.id == LiveMapGraph.centreID, unit = 1 / transform.scale
         let state = row.map(activity) ?? .idle
         if core {
-            text(node.title, in: CGRect(x: face.midX - 112 * unit, y: face.maxY + 8 * unit, width: 224 * unit, height: 24 * unit),
+            text(node.title, in: CGRect(x: face.midX - 56 * unit, y: face.maxY + 8 * unit, width: 112 * unit, height: 24 * unit),
                  font: .system(size: 14 * unit, weight: .semibold), color: DesignTokens.text, context: &context)
-            status(stale ? .stale : .working, in: CGRect(x: face.midX - 80 * unit, y: face.maxY + 32 * unit, width: 160 * unit, height: 18 * unit), context: &context)
+            status(stale ? .stale : (node.title == "Idle" ? .idle : .working), in: CGRect(x: face.midX - 80 * unit, y: face.maxY + 32 * unit, width: 160 * unit, height: 18 * unit), context: &context)
         } else if let frame = item.card {
             text(node.title, in: CGRect(x: frame.minX + 64, y: frame.minY + 16, width: 220, height: frame.height - 88),
                  font: .system(size: max(15, 12 * unit), weight: .semibold), color: DesignTokens.text, context: &context)

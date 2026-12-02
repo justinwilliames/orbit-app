@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-/// Only the process's own argv/environment are evidence. Never walk shell ancestry.
+/// Identity comes from argv/environment; process ancestry only attaches external workers.
 struct SessionProcess: Equatable, Sendable {
     enum Kind: String, Sendable { case claude, codex }
     var pid: Int
@@ -15,6 +15,8 @@ struct SessionProcess: Equatable, Sendable {
     var seat: String? = nil
     var remoteControl = false
     var sessionTitle: String?
+    var ownerPID: Int? = nil
+    var prompt: String? = nil
     var fallbackID: String { "cli-\(kind.rawValue)-\(pid)" }
 
     static func parse(pid: Int, arguments: [String], environment: [String: String] = [:]) -> SessionProcess? {
@@ -43,9 +45,23 @@ struct SessionProcess: Equatable, Sendable {
         let newChild = arguments.contains("-p") || arguments.contains("--print") || arguments.contains("--bg") || arguments.contains("--desktop")
         let ref = explicit ?? (kind == .claude && !newChild ? inherited : nil)
         let name = flag(["--name"]) ?? environment["PULSAR_CODEX_NAME"]?.replacingOccurrences(of: "_", with: " ")
-        return SessionProcess(pid: pid, kind: kind, sessionID: ref, name: name,
+        let prompt = kind == .codex ? (Self.codexPrompt(arguments) ?? (arguments.contains("review") ? "Review changes" : nil)) : nil
+        var parsed = SessionProcess(pid: pid, kind: kind, sessionID: ref, name: name,
             headless: !arguments.contains("--desktop"), workerID: environment["PULSAR_CODEX_WORKER_ID"], hasExplicitIdentity: explicit != nil, seat: environment["PULSAR_SEAT"],
             remoteControl: arguments.contains(where: { $0 == "--remote-control" || $0.hasPrefix("--remote-control=") || $0 == "--rc" || $0 == "remote-control" || $0 == "rc" }))
+        parsed.prompt = prompt
+        return parsed
+    }
+    static func codexPrompt(_ arguments: [String]) -> String? {
+        let values: Set<String> = ["-m", "--model", "-C", "--cd", "-c", "--config", "-s", "--sandbox", "-a", "--ask-for-approval", "--output-last-message", "-o", "--image", "-i", "--profile", "-p", "--color"]
+        var skip = false, positional: [String] = []
+        for argument in arguments.dropFirst() {
+            if skip { skip = false; continue }
+            if values.contains(argument) { skip = true; continue }
+            if argument.hasPrefix("-") || ["exec", "e", "resume", "review"].contains(argument) { continue }
+            positional.append(argument)
+        }
+        return positional.last.map { String(($0.split(separator: "\n").first ?? "").prefix(160)) }
     }
     /// Claude's per-PID registry ties generated IDs to their real process. Match
     /// the process start as well as PID so a leftover record cannot survive PID reuse.
@@ -119,6 +135,19 @@ actor SessionProcessProbe {
         return Darwin.kill(Int32(process.pid), SIGKILL) == 0
     }
 
+    static func attachingWorkers(_ processes: [SessionProcess], parents: [Int: Int]) -> [SessionProcess] {
+        let ids = Set(processes.map(\.pid))
+        return processes.map { process in
+            guard process.kind == .codex else { return process }
+            var next = process, cursor = parents[process.pid], seen: Set<Int> = [process.pid]
+            while let pid = cursor, pid > 1, seen.insert(pid).inserted {
+                if ids.contains(pid) { next.ownerPID = pid; break }
+                cursor = parents[pid]
+            }
+            return next
+        }
+    }
+
     func processes() -> [SessionProcess] {
         guard Date().timeIntervalSince(lastScan) >= 2 else { return cached }
         guard let listing = ProcessTable.read(), !listing.isEmpty else {
@@ -152,6 +181,8 @@ actor SessionProcessProbe {
             }
             return process
         }
+        let parents = Dictionary(uniqueKeysWithValues: listing.map { ($0.pid, $0.parent) })
+        cached = Self.attachingWorkers(cached, parents: parents)
         lastScan = Date()
         return cached
     }

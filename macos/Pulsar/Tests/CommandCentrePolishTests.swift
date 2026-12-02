@@ -720,7 +720,7 @@ final class CommandCentreMarkTests: XCTestCase {
         let strip = try String(contentsOf: sources.appendingPathComponent("AgentBar.swift"), encoding: .utf8)
         XCTAssertTrue(map.contains("LiveMapView(flow: snapshot"))
         let scene = try String(contentsOf: sources.appendingPathComponent("LiveMapScene.swift"), encoding: .utf8)
-        XCTAssertTrue(scene.contains("AgentPresentation.shared.personasEnabled ? \"Pulsar Orchestrator\""))
+        XCTAssertTrue(scene.contains("AgentPresentation.shared.personasEnabled ? \"Pulsar\""))
         // The core has no autonomous rotation/animation; finite traffic owns the clock.
         let renderer = try String(contentsOf: sources.appendingPathComponent("LiveMapRenderer.swift"), encoding: .utf8)
         XCTAssertFalse(renderer.contains("repeatForever"))

@@ -50,6 +50,109 @@ private final class MapDetailEvent: NSEvent {
 
 @MainActor
 final class LiveMapTests: XCTestCase {
+    func testOrchestratorBetweenTurnsOwnsLiveChildAndBackgroundWork() {
+        var owner = row("seat"); owner.state = .idle; owner.lastActivityAt = now.addingTimeInterval(-900)
+        var child = row("seat/agent-cpu", parent: owner.id, title: "CPU fix"); child.isRunning = false
+        let flow = RoutingFlowSnapshot(team: SessionSource(id: owner.id, title: "Orchestrator"))
+        let active = LiveMapGraph.rows(flow: flow, live: .init(sessions: [owner, child]), missions: .init(), at: now)
+        XCTAssertEqual(active.filter { $0.parentId == nil }.count, 1)
+        XCTAssertEqual(active.filter { $0.parentId != nil }.count, 1)
+        XCTAssertEqual(LiveMapGraph.rows(flow: flow, live: .init(sessions: [owner]), missions: .init(), at: now).count, 1)
+        owner.recoveryEvidence = SessionRecoveryEvidence(backgroundJobs: ["shell"])
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: .init(sessions: [owner]), missions: .init(), at: now).count, 1)
+        owner.recoveryEvidence = nil; owner.lastTurnEndedAt = now
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: .init(sessions: [owner]), missions: .init(), at: now.addingTimeInterval(299.999)).count, 1)
+        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: .init(sessions: [owner]), missions: .init(), at: now.addingTimeInterval(300)).isEmpty)
+    }
+
+    func testInstanceLabelsFanAndExpandableTypeCount() async throws {
+        var children = [row("cpu", parent: "parent", title: "CPU fix"), row("ui", parent: "parent", title: "UI fix"), row("build", parent: "parent", title: "Build fix"), row("review", parent: "parent", title: "Review"), row("ops", parent: "parent", title: "Platform")]
+        for i in children.indices { children[i].droneCategory = i < 3 ? "nova" : i == 3 ? "sentinel" : "atlas" }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let process = try XCTUnwrap(SessionProcess.parse(pid: 100, arguments: ["claude", "--resume", "parent"]))
+        let engine = LiveSessions(home: root, processProvider: { [process] })
+        await engine.refreshAndWait(now: now)
+        for child in children {
+            await engine.hook("SubagentStart", body: ["session_id": "parent", "agent_id": child.id, "description": child.title, "category": child.droneCategory!], now: now)
+        }
+        let published = await engine.snapshot(now: now)
+        let fromReader = LiveMapScene(rows: LiveMapGraph.rows(flow: .init(), live: published, missions: .init(), at: now))
+        XCTAssertEqual(Set(fromReader.nodes.filter { $0.category == "nova" }.map(\.title)), ["Nova · CPU fix", "Nova · UI fix", "Nova · Build fix"])
+        await engine.stop()
+        let scene = LiveMapScene(rows: [row("parent")] + children)
+        XCTAssertEqual(scene.nodes.filter { $0.parent == "parent" }.count, 5)
+        XCTAssertEqual(Set(scene.nodes.filter { $0.category == "nova" }.map(\.title)), ["Nova · CPU fix", "Nova · UI fix", "Nova · Build fix"])
+        for i in 3..<9 { var child = row("nova-\(i)", parent: "parent", title: "Task \(i)"); child.droneCategory = "nova"; children.append(child) }
+        let collapsed = LiveMapScene(rows: [row("parent")] + children)
+        let group = try XCTUnwrap(collapsed.nodes.first { $0.title == "Nova ×9" })
+        XCTAssertEqual(collapsed.collapsedGroups[group.id]?.count, 9)
+        let expanded = LiveMapScene(rows: [row("parent")] + children, expanded: [group.id])
+        XCTAssertEqual(expanded.nodes.filter { $0.parent == "parent" }.count, 11)
+        XCTAssertEqual(expanded.presentation(scale: 1, zoom: 1).nodes.filter { $0.node.parent == "parent" }.count, 11)
+    }
+
+    func testSnapshotDiffNeverLosesCentreAndFadesEachInstance() throws {
+        var scene = LiveMapScene(rows: [])
+        let viewport = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        for index in 0..<8 {
+            let at = now.addingTimeInterval(Double(index))
+            let rows = index.isMultiple(of: 2) ? [row("parent"), row("child", parent: "parent")] : []
+            scene = LiveMapScene(rows: rows).reconciling(scene, at: at)
+            for elapsed in [0.0, 0.1, 0.399, 0.4] {
+                let frame = at.addingTimeInterval(elapsed)
+                let core = try XCTUnwrap(scene.nodes.first { $0.id == LiveMapGraph.centreID })
+                XCTAssertEqual(scene.opacity(core.id, at: frame), 1)
+                let fit = LiveMapTransform.fit(scene: scene, in: viewport)
+                XCTAssertEqual(fit.screen(CGPoint(x: core.face.midX, y: core.face.midY)), CGPoint(x: viewport.midX, y: viewport.midY))
+                XCTAssertGreaterThan(scene.nodes.filter { scene.opacity($0.id, at: frame) > 0 }.count, 0)
+            }
+            scene = scene.settled()
+            XCTAssertEqual(scene.nodes.count, rows.count + 1)
+        }
+        XCTAssertEqual(scene.nodes.first?.title, "Idle")
+        let active = LiveMapScene(rows: [row("parent")])
+        let leaving = LiveMapScene(rows: []).reconciling(active, at: now)
+        XCTAssertEqual(leaving.opacity("parent", at: now.addingTimeInterval(0.2)), 0.5, accuracy: 0.001)
+        let arriving = active.reconciling(LiveMapScene(rows: []), at: now)
+        XCTAssertEqual(arriving.opacity("parent", at: now.addingTimeInterval(0.2)), 0.5, accuracy: 0.001)
+    }
+
+    func testFailedAndEmptyFetchRetainLastStateWithTenSecondStaleClock() {
+        var health = LiveMapFetchState()
+        let snapshot = LiveSessionsSnapshot(sessions: [row("parent")])
+        XCTAssertEqual(health.receive(snapshot, at: now), snapshot)
+        XCTAssertNil(health.receive(.init(readerError: "offline"), at: now))
+        XCTAssertEqual(health.lastSnapshot, snapshot)
+        XCTAssertFalse(health.stale(at: now.addingTimeInterval(9.999)))
+        XCTAssertTrue(health.stale(at: now.addingTimeInterval(10)))
+        XCTAssertNil(health.receive(.init(), at: now.addingTimeInterval(11)))
+        XCTAssertEqual(health.lastSnapshot, snapshot)
+        var idle = row("parent"); idle.state = .idle
+        XCTAssertNotNil(health.receive(.init(sessions: [idle]), at: now.addingTimeInterval(12)))
+        XCTAssertFalse(health.stale(at: now.addingTimeInterval(30)))
+        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: health.lastSnapshot!, missions: .init(), at: now).isEmpty)
+    }
+
+    func testCodexProcessTreeAppearsUnderLaunchingSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = try XCTUnwrap(SessionProcess.parse(pid: 100, arguments: ["claude", "--resume", "parent-fixture"]))
+        let worker = try XCTUnwrap(SessionProcess.parse(pid: 300, arguments: ["codex", "exec", "--model", "sample", "Build CPU fix\nMore detail"]))
+        let processes = SessionProcessProbe.attachingWorkers([owner, worker], parents: [300: 200, 200: 100, 100: 1])
+        XCTAssertEqual(processes[1].ownerPID, 100)
+        let engine = LiveSessions(home: root, processProvider: { processes })
+        await engine.refreshAndWait(now: now)
+        let snapshot = await engine.snapshot()
+        let child = try XCTUnwrap(snapshot.sessions.first { $0.cliPID == 300 })
+        XCTAssertEqual(child.parentId, "parent-fixture")
+        XCTAssertEqual(child.title, "Build CPU fix")
+        XCTAssertEqual(child.castCategory, "nova")
+        let rows = LiveMapGraph.rows(flow: .init(), live: snapshot, missions: .init(), at: now)
+        XCTAssertEqual(rows.count, 2)
+        await engine.stop()
+    }
+
     func testRelativeAgesAtEveryUnitBoundaryAndSharedSessionLabels() {
         let cases: [(Double, String)] = [
             (-1, "just now"), (0, "just now"), (59.999, "just now"), (60, "1m ago"),
@@ -130,11 +233,13 @@ final class LiveMapTests: XCTestCase {
         XCTAssertFalse(bottom.contains("stale sample"), bottom)
         XCTAssertFalse(bottom.contains("waiting on you"), bottom)
         // Actual wall-clock expiry without another published reader snapshot.
-        var expiring = snapshot.sessions[0]; expiring.lastActivityAt = Date().addingTimeInterval(-89.8)
+        var expiring = snapshot.sessions[0]; expiring.state = .idle; expiring.lastTurnEndedAt = Date().addingTimeInterval(-299.8)
         LiveSessionStore.shared.installUISnapshot(.init(sessions: [expiring]))
         try await SafeSleep.sleep(.milliseconds(450))
         try await settleMap(window)
-        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("no active sessions"))
+        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("idle"))
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("no active sessions"))
+        XCTAssertEqual(mapDescendants(host).compactMap { $0 as? LiveMapInput.InputView }.count, 1, "The idle centre stays painted even in a compact column")
     }
 
     func testGraphDetailsDismissAndNeverSurviveCompactOrListMode() async throws {
@@ -270,11 +375,11 @@ final class LiveMapTests: XCTestCase {
         func ids(_ at: Date) -> Set<String> {
             Set(LiveMapGraph.rows(flow: .init(), live: snapshot, missions: .init(), at: at).map(\.id))
         }
-        XCTAssertEqual(ids(now), ["working", "child"])
-        XCTAssertEqual(ids(now.addingTimeInterval(89.999)), ["working", "child"])
-        XCTAssertTrue(ids(now.addingTimeInterval(90)).isEmpty)
-        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: snapshot, missions: .init(), waiting: ["working"], at: now).isEmpty)
-        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: .init(sessions: snapshot.sessions, readerError: "stale"), missions: .init(), at: now).isEmpty)
+        XCTAssertEqual(ids(now), ["working", "child", "old"])
+        XCTAssertEqual(ids(now.addingTimeInterval(89.999)), ["working", "child", "old"])
+        XCTAssertEqual(ids(now.addingTimeInterval(900)), ["working", "child", "old"])
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: snapshot, missions: .init(), waiting: ["working"], at: now).map(\.id), ["old"])
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: .init(sessions: snapshot.sessions, readerError: "stale"), missions: .init(), at: now).count, 3)
     }
 
     func testStartsWithinOneReaderRefreshAndExpiresWithInjectedClock() async throws {
@@ -289,10 +394,11 @@ final class LiveMapTests: XCTestCase {
         let working = await engine.snapshot()
         XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: working, missions: .init(), at: now).count, 1)
         XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: working, missions: .init(), at: now.addingTimeInterval(89.999)).count, 1)
-        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: working, missions: .init(), at: now.addingTimeInterval(90)).isEmpty)
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: working, missions: .init(), at: now.addingTimeInterval(900)).count, 1)
         await engine.hook("Stop", body: ["session_id": "clock-fixture"], now: now.addingTimeInterval(1))
         let stopped = await engine.snapshot()
-        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: stopped, missions: .init(), at: now.addingTimeInterval(1)).isEmpty)
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: stopped, missions: .init(), at: now.addingTimeInterval(1)).count, 1)
+        XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: stopped, missions: .init(), at: now.addingTimeInterval(301)).isEmpty)
         await engine.stop()
     }
 
@@ -528,7 +634,7 @@ final class LiveMapTests: XCTestCase {
             "seat": SessionSource(id: "seat", title: "Seat", isRunning: true),
             "scheduled": SessionSource(id: "scheduled", title: "Scheduled", isRunning: true, isScheduled: true)])
         let rows = LiveMapGraph.rows(flow: flow, live: LiveSessionsSnapshot(sessions: [row("hook"), row("seat")]), missions: MissionBoard(), at: now)
-        XCTAssertEqual(Set(rows.map(\.id)), ["hook"])
+        XCTAssertEqual(Set(rows.map(\.id)), ["hook", "seat"])
         XCTAssertTrue(LiveMapGraph.rows(flow: flow, live: .init(), missions: .init(), at: now.addingTimeInterval(600)).isEmpty)
         var retained = row("unlinked"); retained.isRunning = false; retained.lastActivityAt = now.addingTimeInterval(-14 * 60)
         let failed = LiveSessionsSnapshot(sessions: [retained], readerError: "Reader unavailable")
@@ -555,7 +661,7 @@ final class LiveMapTests: XCTestCase {
             }
             for size in [CGSize(width: 1280, height: 800), CGSize(width: 680, height: 500)] {
                 let viewport = CGRect(origin: .zero, size: size)
-                let fit = LiveMapTransform.fit(scene.bounds, in: viewport)
+                let fit = LiveMapTransform.fit(scene: scene, in: viewport)
                 let display = scene.presentation(scale: fit.scale, zoom: 1)
                 for (index, item) in display.nodes.enumerated() {
                     XCTAssertTrue(viewport.contains(fit.screen(item.node.frame)), "\(fixture): clipped \(item.node.id)")
@@ -565,10 +671,10 @@ final class LiveMapTests: XCTestCase {
                         XCTAssertFalse(face.intersects(fit.screen(other.face)), "\(fixture): LOD faces overlap")
                     }
                 }
-                let fitted = fit.screen(scene.bounds)
+                let fitted = fit.screen(scene.centredBounds(scale: fit.scale, zoom: 1))
                 XCTAssertLessThanOrEqual(fitted.width, viewport.width * 0.801)
                 XCTAssertLessThanOrEqual(fitted.height, viewport.height * 0.801)
-                XCTAssertEqual(max(fitted.width / viewport.width, fitted.height / viewport.height), 0.8, accuracy: 0.001)
+                XCTAssertGreaterThan(max(fitted.width / viewport.width, fitted.height / viewport.height), 0.6)
             }
         }
     }
@@ -625,8 +731,11 @@ final class LiveMapTests: XCTestCase {
             let display = scene.presentation(scale: model.transform.scale, zoom: model.zoom)
             let painted = model.transform.screen(scene.visibleBounds(scale: model.transform.scale, zoom: model.zoom))
             XCTAssertTrue(clip.insetBy(dx: -0.01, dy: -0.01).contains(painted), "\(fixture): default fit clips visible geometry")
-            XCTAssertEqual(max(painted.width / available.width, painted.height / available.height), 0.8, accuracy: 0.02, fixture)
-            XCTAssertGreaterThan(max(painted.width / size.width, painted.height / size.height), 0.72, fixture)
+            XCTAssertEqual(max(model.transform.screen(scene.centredBounds(scale: model.transform.scale, zoom: model.zoom)).width / available.width, model.transform.screen(scene.centredBounds(scale: model.transform.scale, zoom: model.zoom)).height / available.height), 0.8, accuracy: 0.08, fixture)
+            let core = try XCTUnwrap(display.nodes.first { $0.node.id == LiveMapGraph.centreID })
+            let centre = model.transform.screen(CGPoint(x: core.face.midX, y: core.face.midY))
+            XCTAssertEqual(centre.x, available.midX, accuracy: 0.01)
+            XCTAssertEqual(centre.y, available.midY, accuracy: 0.01)
             let footer = CGRect(x: 0, y: clip.maxY + 8, width: size.width, height: size.height - clip.maxY - 8)
             for edge in display.edges {
                 for (a, b) in zip(edge.points, edge.points.dropFirst()) {
@@ -939,7 +1048,7 @@ enum CompactMapFixture {
             rows.append(stale)
         }
         var staleWork = rows[0]; staleWork.id = "stale-work"; staleWork.title = "Stale sample work"
-        staleWork.lastActivityAt = now.addingTimeInterval(-90); rows.append(staleWork)
+        staleWork.state = .idle; staleWork.lastTurnEndedAt = now.addingTimeInterval(-300); rows.append(staleWork)
         var idle = rows[0]; idle.id = "idle"; idle.title = "Idle sample"; idle.state = .idle; rows.append(idle)
         return .init(sessions: rows)
     }

@@ -1,11 +1,26 @@
 # Live map
 
 The expanded module uses one native Canvas; compact mode presents a native list.
-Both use the same membership from LiveSessions: a thinking/tool signal under 90 seconds old plus a live process.
-In-process sub-agents may use their working parent's process evidence. Idle,
-waiting, finished, retired, archived, excluded and stale rows are absent. Inbox
-attention remains in Needs you. An empty map explains that work will appear when
-it starts. There is no historical map mode or activity index.
+Both use the same membership from LiveSessions: mid-turn sessions, turns completed
+within five minutes, and sessions owning live agents or background jobs. Process
+evidence is required; children can use their parent's process. The Orchestrator
+seat stays visible for its entire process lifetime, including between turns.
+Other idle, waiting, finished, retired, archived and excluded rows stay hidden.
+Inbox attention remains in Needs you. Pulsar is always centred, labelled Idle
+when no work is active. There is no historical map mode or activity index.
+
+Membership changes reconcile stable node identities and positions. Arrivals and
+departures crossfade independently over 400 ms, also with Reduce Motion. Only the
+fade interval schedules animation ticks; settled maps return to minute ticks.
+Failed or empty reads retain the last graph and show a small stale hint after ten
+seconds. Valid snapshots containing idle sessions still remove expired work.
+
+Each sub-agent instance has its own node and first-line task label. Same-category
+siblings fan together; more than six collapse into a named count, expandable by
+click (or keyboard activation). Codex CLI descendants attach to the nearest
+session ancestor through the OS process tree, retaining their own identity and
+first prompt line. Task kind supplies their cast category. Probe/service processes
+are excluded. Argv data is bounded and stays local.
 
 `LiveMapScene.presentation` prepares geometry and straight border-to-border links
 only. Drawing, hit testing and inline details cannot invoke the router.
@@ -21,8 +36,7 @@ route. Bounding boxes reject distant obstacles before exact segment intersection
 At most 32 intersecting obstacles are considered. Dense, blocked or expired routes
 fall back to straight links. There is no visibility-graph search.
 
-Working membership expires at its 90-second deadline even without a new disk
-write. Map portraits stay static; speech animates only in the Agents module.
+The five-minute completed-turn grace expires even without a new disk write. Map portraits stay static; speech animates only in the Agents module.
 Age labels update once per minute. Two-finger trackpad scroll pans in the same
 direction as a native flipped scroll document, honoring the system preference.
 Pinch zooms; mouse wheel and Command/Option-scroll zoom around the pointer with

@@ -11,6 +11,9 @@ struct LiveMapView: View {
     @WindowObservedObject private var inbox = AnswerInbox.shared
     @StateObject private var viewport = LiveMapViewport()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fetchState = LiveMapFetchState()
+    @State private var staleHint = false
+    @State private var expandedGroups: Set<String> = []
     @State private var scene = LiveMapScene(rows: [])
     @State private var selected: String?
     @State private var bannerHeight: CGFloat = 0
@@ -44,7 +47,8 @@ struct LiveMapView: View {
         let locals = Set(needs.compactMap { $0.target.session_local_id })
         let cli = Set(needs.compactMap { $0.target.cli_session_id })
         let waiting = Set(live.snapshot.sessions.filter { locals.contains($0.id) || cli.contains($0.cliSessionId ?? $0.id) }.map(\.id))
-        let next = LiveMapGraph.rows(flow: flow, live: live.snapshot, missions: missions, waiting: waiting)
+        guard let snapshot = fetchState.receive(live.snapshot, at: Date()) else { return }
+        let next = LiveMapGraph.rows(flow: flow, live: snapshot, missions: missions, waiting: waiting)
         if rows != next {
             rows = next
             rowsByID = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0) })
@@ -63,30 +67,37 @@ struct LiveMapView: View {
     var body: some View {
         GeometryReader { proxy in
             let available = Self.fitViewport(proxy.size, topInset: 48 + bannerHeight)
-            let routeKey = LiveMapRouteKey(signature: scene.signature, scale: viewport.transform.scale, zoom: viewport.zoom, size: proxy.size)
+            let routeKey = LiveMapRouteKey(signature: scene.signature + scene.nodes.map(\.id), scale: viewport.transform.scale, zoom: viewport.zoom, size: proxy.size)
             let listOnly = Self.requiresList(proxy.size)
             let current = rows
             let byID = rowsByID
             let images = portraits
             let signature = membershipSignature
             ZStack(alignment: .topLeading) {
-                if !listOnly && !current.isEmpty {
+                if !listOnly || current.isEmpty {
                 LiveMapCanvas(scene: scene, rows: byID, portraits: images, transform: viewport.transform,
-                    selected: selected, focused: inputFocused ? focused : nil, stale: live.readerError != nil,
+                    selected: selected, focused: inputFocused ? focused : nil, stale: staleHint,
                     waiting: [],
                     visible: visible, routedEdges: routes.edges(for: routeKey),
                     zoom: viewport.zoom)
                 .clipShape(Path(Self.graphViewport(proxy.size, topInset: 48 + bannerHeight)))
                 .accessibilityLabel("Live map. \(current.filter { $0.parentId == nil }.count) sessions · \(current.filter { $0.parentId != nil }.count) agents. Use Tab to move between agents and Enter for details.")
                 .accessibilityChildren {
-                    ForEach(scene.nodes.filter { $0.id == LiveMapGraph.centreID || byID[$0.id] != nil }) { node in
-                        Button { selected = node.id } label: {
+                    ForEach(scene.nodes.filter { $0.id == LiveMapGraph.centreID || byID[$0.id] != nil || scene.collapsedGroups[$0.id] != nil }) { node in
+                        Button {
+                            if scene.collapsedGroups[node.id] != nil {
+                                expandedGroups.insert(node.id); rebuild(current, viewport: available, animated: false)
+                            } else { selected = node.id }
+                        } label: {
                             Text(node.title + ". " + (byID[node.id]?.status ?? "Coordinating live work"))
                         }.buttonStyle(GhostButtonStyle())
                     }
                 }
                 LiveMapInput(hit: { scene.hit(viewport.transform.world($0), scale: viewport.transform.scale, zoom: viewport.zoom) != nil }, select: { point in
-                    selected = scene.hit(viewport.transform.world(point), scale: viewport.transform.scale, zoom: viewport.zoom)?.id; focused = selected
+                    let id = scene.hit(viewport.transform.world(point), scale: viewport.transform.scale, zoom: viewport.zoom)?.id
+                    if let id, scene.collapsedGroups[id] != nil {
+                        expandedGroups.insert(id); rebuild(current, viewport: available, animated: false)
+                    } else { selected = id; focused = selected }
                 }, fit: { fit(available) }, pan: { viewport.pan($0) }, zoom: { viewport.zoom($0, at: $1, animated: visible && !reduceMotion) },
                    coast: { viewport.coast(velocity: $0) }, key: { key($0, viewport: available) },
                    focusChanged: { inputFocused = $0 })
@@ -100,7 +111,8 @@ struct LiveMapView: View {
                 if listOnly {
                     VStack(spacing: 8) {
                         topControls(listOnly: true).padding(.top, 8)
-                        list(current).frame(maxHeight: .infinity)
+                        if current.isEmpty { Spacer(minLength: 0) }
+                        else { list(current).frame(maxHeight: .infinity) }
                         footer(current, listOnly: true)
                     }.padding(.horizontal, 8).padding(.top, bannerHeight)
                 } else if showsList { list(current).frame(width: min(304, max(160, proxy.size.width - 64)), height: max(80, min(400, proxy.size.height - 104)))
@@ -128,6 +140,20 @@ struct LiveMapView: View {
                     viewport.jump(to: node, scene: scene, viewport: available); focused = node.id
                 }
             }
+            .task(id: scene.animationEnd) {
+                guard let end = scene.animationEnd else { return }
+                let delay = max(0, end.timeIntervalSinceNow)
+                do { try await SafeSleep.sleep(.milliseconds(Int64(ceil(delay * 1000)))) } catch { return }
+                guard !Task.isCancelled else { return }
+                scene = scene.settled()
+            }
+            .task(id: fetchState.unhealthySince) {
+                staleHint = false
+                guard let since = fetchState.unhealthySince else { return }
+                let delay = max(0, since.addingTimeInterval(10).timeIntervalSinceNow)
+                do { try await SafeSleep.sleep(.milliseconds(Int64(ceil(delay * 1000)))) } catch { return }
+                staleHint = fetchState.stale(at: Date())
+            }
             .task(id: routeKey) {
                 await routes.update(scene: scene, key: routeKey)
             }
@@ -135,7 +161,7 @@ struct LiveMapView: View {
                 refreshRows()
                 guard visible else { return }
                 // Expire at the exact working boundary even without another disk event.
-                for expiry in Set(rows.map { $0.lastActivityAt.addingTimeInterval(90) }).sorted() {
+                for expiry in Set(rows.compactMap { $0.lastTurnEndedAt ?? ($0.recoveryEvidence?.turnEnded == true ? $0.lastActivityAt : nil) }.map { $0.addingTimeInterval(LiveMapGraph.grace) }).sorted() {
                     let remaining = expiry.timeIntervalSinceNow
                     guard !Task.isCancelled else { return }
                     if remaining > 0 {
@@ -147,12 +173,6 @@ struct LiveMapView: View {
             .onDisappear { viewport.stop(); selected = nil }
             .onChange(of: visible) { _, value in if !value { viewport.stop(); selected = nil } }
         }
-        .overlay(alignment: .top) {
-            if let error = live.readerError {
-                LiveReaderBanner(error: error, freshness: live.freshnessLabel) { live.retry() }
-                    .background(GeometryReader { geometry in Color.clear.preference(key: LiveMapBannerHeight.self, value: geometry.size.height) })
-            }
-        }
         .onPreferenceChange(LiveMapBannerHeight.self) { if bannerHeight != $0 { bannerHeight = $0 } }
         .background {
             Button("Search live map") { searching = true; searchFocus = true }.keyboardShortcut("f", modifiers: .command)
@@ -161,7 +181,8 @@ struct LiveMapView: View {
     }
     private func footer(_ current: [LiveSession], listOnly: Bool) -> some View {
         VStack(spacing: 4) {
-            if current.isEmpty { Text("No active sessions. The map will appear when work starts.").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if current.isEmpty && listOnly { Label("Idle", systemImage: "circle").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+            if staleHint { Text("Stale · showing last update").font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
             if !listOnly {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) { mapLegend }
@@ -232,6 +253,7 @@ struct LiveMapView: View {
     }
     private func openSession(_ row: LiveSession?) {
         guard let ref = row?.openSessionId ?? flow.team?.id else { return }
+        if let node = metadata.requestNodes.first(where: { $0.id == ref }) { open(node); return }
         if let row { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: ref) }
         else if let node = metadata.requestNodes.first(where: { $0.id == ref }) { SessionLink.chat(node.context) }
         else { SessionLink.open(ref) }
@@ -279,7 +301,7 @@ struct LiveMapView: View {
     }
     private func fit(_ available: CGRect) { selected = nil; viewport.fit(scene: scene, viewport: available, animated: visible && !reduceMotion) }
     private func rebuild(_ current: [LiveSession], viewport rect: CGRect, animated: Bool) {
-        scene = LiveMapScene(rows: current, missions: missions)
+        scene = LiveMapScene(rows: current, missions: missions, expanded: expandedGroups).reconciling(scene, at: Date())
         if selected != LiveMapGraph.centreID && !current.contains(where: { $0.id == selected }) { selected = nil }
         viewport.update(scene: scene, viewport: rect, animated: animated)
     }
@@ -294,7 +316,13 @@ struct LiveMapView: View {
             focused = ids[next]
             return true
         }
-        if event.keyCode == 36 { selected = focused ?? scene.nodes.first?.id; return true }
+        if event.keyCode == 36 {
+            let id = focused ?? scene.nodes.first?.id
+            if let id, scene.collapsedGroups[id] != nil {
+                expandedGroups.insert(id); rebuild(rows, viewport: rect, animated: false)
+            } else { selected = id }
+            return true
+        }
         if text == "+" || text == "=" { viewport.zoom(1.2, at: CGPoint(x: rect.midX, y: rect.midY), animated: visible && !reduceMotion); return true }
         if text == "-" { viewport.zoom(1 / 1.2, at: CGPoint(x: rect.midX, y: rect.midY), animated: visible && !reduceMotion); return true }
         return false
@@ -328,7 +356,7 @@ private struct LiveMapCanvas: View {
     var body: some View {
         // Speech has a visual surface only in the Agents module. The map remains
         // a static view of work, independent of audio playback and lip-sync ticks.
-        TimelineView(VisibilityTimelineSchedule(active: visible, interval: 60)) { minute in
+        TimelineView(VisibilityTimelineSchedule(active: visible, interval: scene.fades.isEmpty ? 60 : 1.0 / 30)) { minute in
             Canvas { context, size in
                 LiveMapRenderer(scene: scene, rows: rows, portraits: portraits, transform: transform,
                     selected: selected, focused: focused, stale: stale, waiting: waiting,

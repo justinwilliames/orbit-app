@@ -71,7 +71,7 @@ import XCTest
         AgentPresentation.shared.personasEnabled = false
         let scene = LiveMapScene(rows: [row()])
         XCTAssertEqual(scene.nodes.first { $0.id == LiveMapGraph.centreID }?.title, "Orchestrator")
-        XCTAssertEqual(scene.nodes.first { $0.id == row().id }?.title, "Software Engineer")
+        XCTAssertEqual(scene.nodes.first { $0.id == row().id }?.title, "Software Engineer · Fixture mission")
         let rolesSignature = scene.signature
         AgentPresentation.shared.personasEnabled = true
         XCTAssertNotEqual(LiveMapScene.signature([row()], missions: .init()), rolesSignature)
