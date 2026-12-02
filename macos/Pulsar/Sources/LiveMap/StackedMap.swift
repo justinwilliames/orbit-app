@@ -300,10 +300,10 @@ struct StackedMapView: View {
     @Environment(\.colorScheme) private var scheme
     private var dark: Bool { scheme == .dark }
     /// The approved concept's accents: work is teal, Pulsar's halo is warm, lines stay quiet.
-    private var tint: Color { dark ? Color(red: 79 / 255, green: 220 / 255, blue: 196 / 255) : Color(red: 12 / 255, green: 143 / 255, blue: 125 / 255) }
-    private var warm: Color { dark ? Color(red: 1, green: 178 / 255, blue: 94 / 255) : Color(red: 196 / 255, green: 106 / 255, blue: 23 / 255) }
-    private var line: Color { dark ? Color(red: 190 / 255, green: 200 / 255, blue: 215 / 255).opacity(0.34) : Color(red: 52 / 255, green: 58 / 255, blue: 70 / 255).opacity(0.36) }
-    private var track: Color { (dark ? Color.white : Color.black).opacity(0.14) }
+    private var tint: Color { DesignTokens.success }
+    private var warm: Color { DesignTokens.warning }
+    private var line: Color { DesignTokens.textSecondary.opacity(0.45) }
+    private var track: Color { DesignTokens.textSecondary.opacity(0.25) }
     private func face(_ category: String, _ frame: CGRect, ring: Color) -> some View {
         ZStack {
             Circle().fill(DesignTokens.raised)
