@@ -728,7 +728,7 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertFalse(map.contains("\"atlas\""))
         let toolbar = try String(contentsOf: sources.appendingPathComponent("ModuleToolbar.swift"), encoding: .utf8)
         XCTAssertTrue(toolbar.contains("BrandMark(size: Self.markCanvasSize)"))
-        XCTAssertTrue(toolbar.contains("PulsarToolbarTitle()"))
+        XCTAssertTrue(toolbar.contains("PulsarToolbarTitle(windowWidth:"))
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
         XCTAssertTrue(strip.contains("CastStageView(viewModel: viewModel"))

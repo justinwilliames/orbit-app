@@ -7,7 +7,7 @@ enum UISnapshotMode {
     static let isolatedHome = FileManager.default.temporaryDirectory
         .appendingPathComponent("pulsar-ui-snapshots-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
     static let defaults: UserDefaults = enabled
-        ? UserDefaults(suiteName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")! : .standard
+        ? MemoryDefaults.suite("Pulsar.UISnapshots")! : .standard
 }
 
 /// XCTest's main bundle is the test runner. Snapshot reviews use the app recipe's

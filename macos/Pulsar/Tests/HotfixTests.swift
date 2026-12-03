@@ -485,7 +485,7 @@ final class HotfixTests: XCTestCase {
         XCTAssertTrue(code.contains("recentLines.enumerated()"))
         XCTAssertFalse(code.contains("recentLines.reversed()"))
         let overlay = try String(contentsOf: sources.appendingPathComponent("CommandCentre/OverlayScrollView.swift"), encoding: .utf8)
-        XCTAssertTrue(overlay.contains(".scrollIndicators(.hidden)"))
+        XCTAssertTrue(overlay.contains(".scrollIndicators(.never)"), "Never: hidden bars still take width when a mouse is attached")
         XCTAssertTrue(overlay.contains("accessibilityReduceMotion"))
         XCTAssertTrue(overlay.contains(".increased ? DesignTokens.textPrimary"))
     }
