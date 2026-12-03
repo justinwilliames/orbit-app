@@ -151,24 +151,43 @@ enum ModuleLayoutReader {
             (list[index] as? String).map(known.contains) == true ? [list[index], list[index + 1]] : []
         }
     }
-    static func views(_ data: Data) -> [SavedView]? {
+    /// Rows this version can't read are handed back untouched, so saving never erases them.
+    static func views(_ data: Data) -> (views: [SavedView], unread: [Any])? {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let rows = root["views"] as? [Any] else { return nil }
-        var seen = Set<String>()
-        return rows.compactMap { row in
-            guard let row = row as? [String: Any], let name = row["name"] as? String, !name.isEmpty,
-                  let object = row["layout"] as? [String: Any], seen.insert(name).inserted,
-                  let json = try? JSONSerialization.data(withJSONObject: object), let value = layout(json) else { return nil }
-            return SavedView(name: name, layout: value)
+        var seen = Set<String>(), views: [SavedView] = [], unread: [Any] = []
+        for row in rows {
+            if let object = row as? [String: Any], let name = object["name"] as? String, !name.isEmpty, !seen.contains(name),
+               let value = (object["layout"] as? [String: Any]).flatMap(layout(object:)) {
+                seen.insert(name); views.append(SavedView(name: name, layout: value))
+            } else { unread.append(row) }
         }
+        return (views, unread)
     }
-    static func data(_ views: [SavedView]) -> Data? {
-        let rows = views.compactMap { view -> [String: Any]? in
-            guard let json = try? JSONEncoder().encode(view.layout),
-                  let object = try? JSONSerialization.jsonObject(with: json) else { return nil }
-            return ["name": view.name, "layout": object]
+    /// The list before views were versioned: one object keyed by name.
+    static func legacy(_ data: Data) -> (views: [SavedView], unread: [String: Any]) {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return ([], [:]) }
+        var views: [SavedView] = [], unread: [String: Any] = [:]
+        for (name, value) in root.sorted(by: { $0.key < $1.key }) {
+            if let value = (value as? [String: Any]).flatMap(layout(object:)) { views.append(SavedView(name: name, layout: value)) }
+            else { unread[name] = value }
         }
-        return try? JSONSerialization.data(withJSONObject: ["version": 1, "views": rows], options: [.sortedKeys])
+        return (views, unread)
+    }
+    private static func layout(object: [String: Any]) -> ModuleLayout? {
+        (try? JSONSerialization.data(withJSONObject: object)).flatMap(layout)
+    }
+    private static func object(_ layout: ModuleLayout) -> Any? {
+        (try? JSONEncoder().encode(layout)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+    }
+    static func data(_ views: [SavedView], unread: [Any] = []) -> Data? {
+        let rows: [Any] = views.compactMap { view in object(view.layout).map { ["name": view.name, "layout": $0] } }
+        return try? JSONSerialization.data(withJSONObject: ["version": 1, "views": rows + unread] as [String: Any], options: [.sortedKeys])
+    }
+    static func legacyData(_ views: [SavedView], unread: [String: Any]) -> Data? {
+        var root = unread
+        for view in views { root[view.name] = object(view.layout) }
+        return try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
     }
 }
 
@@ -187,6 +206,8 @@ final class ModuleLayoutStore: ObservableObject {
     var savedPresets: [String: ModuleLayout] { Dictionary(savedViews.map { ($0.name, $0.layout) }) { first, _ in first } }
     /// The saved view in use, or nil while a built-in one is.
     private(set) var selectedView: String?
+    private var unreadViews: [Any] = []
+    private var unreadPresets: [String: Any] = [:]
     /// The last view deleted in this run, so the Views menu can bring it back.
     private(set) var deletedView: (view: SavedView, index: Int, selected: Bool)?
     /// True only while a whole view is being applied: its one animated rearrangement.
@@ -219,26 +240,31 @@ final class ModuleLayoutStore: ObservableObject {
         layout = !removed && restored?.isValid == true ? restored! : .preset(.default)
         if removed { selectedPreset = .default }
         if restored == nil { selectedPreset = .default }
+        let older: (views: [SavedView], unread: [String: Any]) = defaults.data(forKey: Self.storageKey + ".presets").map(ModuleLayoutReader.legacy) ?? (views: [], unread: [:])
+        unreadPresets = older.unread
         if let stored = defaults.data(forKey: Self.storageKey + ".views") {
-            if let views = ModuleLayoutReader.views(stored) { savedViews = views }
-            else {
+            if let list = ModuleLayoutReader.views(stored) {
+                savedViews = list.views; unreadViews = list.unread
+            } else {
                 // Keep what can't be read; the next save writes a fresh list beside it.
                 defaults.set(stored, forKey: Self.storageKey + ".views.unreadable")
-                savedViews = Self.legacyViews(presets)
             }
-        } else { savedViews = Self.legacyViews(presets) }
+        }
+        // Both lists are always written together, so a name only in the older one was saved
+        // by an older version of the app.
+        let names = Set(savedViews.map(\.name))
+        savedViews += older.views.filter { !names.contains($0.name) }
+        if let current = defaults.data(forKey: Self.storageKey), restored == nil {
+            defaults.set(current, forKey: Self.storageKey + ".unreadable")
+        }
         if let name = defaults.string(forKey: Self.storageKey + ".selectedView"), selectedPreset == nil,
            savedViews.contains(where: { $0.name == name }) { selectedView = name }
         if removed && selection != nil { persist() }
     }
-    private static func legacyViews(_ presets: [String: ModuleLayout]) -> [SavedView] {
-        presets.mapValues(\.addingHealthIfNeeded).filter { $0.value.isValid }
-            .map { SavedView(name: $0.key, layout: $0.value) }.sorted { $0.name < $1.name }
-    }
     private func persistViews() {
-        if let data = ModuleLayoutReader.data(savedViews) { defaults.set(data, forKey: Self.storageKey + ".views") }
+        if let data = ModuleLayoutReader.data(savedViews, unread: unreadViews) { defaults.set(data, forKey: Self.storageKey + ".views") }
         // Also in the older form, so going back a version keeps them.
-        if let data = try? JSONEncoder().encode(savedPresets) { defaults.set(data, forKey: Self.storageKey + ".presets") }
+        if let data = ModuleLayoutReader.legacyData(savedViews, unread: unreadPresets) { defaults.set(data, forKey: Self.storageKey + ".presets") }
         persist()
         changed?()
     }
@@ -344,20 +370,22 @@ final class ModuleLayoutStore: ObservableObject {
     /// The arrangement on screen stays as it is; only the saved copy goes.
     func deleteView(_ name: String) {
         guard let index = savedViews.firstIndex(where: { $0.name == name }) else { return }
-        deletedView = (savedViews.remove(at: index), index, selectedView == name)
+        let deleted = (view: savedViews.remove(at: index), index: index, selected: selectedView == name)
+        deletedView = deleted
         if selectedView == name { selectedView = nil }
         persistViews()
         let undo = undoManager?()
         undo?.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restoreDeletedView() }
+            MainActor.assumeIsolated { target.restore(deleted) }
         }
         undo?.setActionName("Delete view")
     }
-    func restoreDeletedView() {
-        guard let deleted = deletedView, !savedViews.contains(where: { $0.name == deleted.view.name }) else { return }
+    func restoreDeletedView() { if let deletedView { restore(deletedView) } }
+    private func restore(_ deleted: (view: SavedView, index: Int, selected: Bool)) {
+        if deletedView?.view.name == deleted.view.name { deletedView = nil }
+        guard !savedViews.contains(where: { $0.name == deleted.view.name }) else { return }
         savedViews.insert(deleted.view, at: min(deleted.index, savedViews.count))
         if deleted.selected && selectedPreset == nil && selectedView == nil { selectedView = deleted.view.name }
-        deletedView = nil
         persistViews()
     }
     @discardableResult func beginMove(_ id: ModuleID) -> Bool {

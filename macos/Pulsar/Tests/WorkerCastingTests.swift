@@ -83,4 +83,27 @@ extension WorkerCastingTests {
         }
         XCTAssertEqual(seen, ["nova"])
     }
+
+    func testTaskTextNeverShowsCommandsCodeOrPaths() {
+        for raw in ["git commit -m fix", "npm run build -- --watch", "if x > 3 { return", "swift test --jobs 2"] { XCTAssertEqual(UserFacingText.task(raw), "", raw) }
+        XCTAssertEqual(UserFacingText.task("Clean ~/notes then report"), "Clean a file then report")
+        XCTAssertEqual(UserFacingText.task("Look in /tmp for logs"), "Look in a file for logs")
+        for plain in ["Make the gallery", "Git history clean-up", "Swift tests for the parser", "If the build fails, say so", "Fix follow-up dates", "git merge the two branches"] {
+            XCTAssertEqual(UserFacingText.task(plain), plain)
+        }
+    }
+    func testBriefIsThePromptAloneEvenWhenCutShort() {
+        let tail = #""},"cwd":"/sample/fix","gitBranch":"fix/parser"}"#
+        XCTAssertEqual(LiveSessions.brief(in: #"{"message":{"role":"user","content":"Draft the \"spring\" note\nplainly"# + tail), "Draft the \"spring\" note\nplainly")
+        XCTAssertEqual(LiveSessions.brief(in: #"{"message":{"role":"user","content":[{"type":"text","text":"Pull figures"}]"# + tail), "Pull figures")
+        XCTAssertEqual(LiveSessions.brief(in: #"{"message":{"role":"user","content":"Review caf\u00"#), "Review caf")
+        XCTAssertNil(LiveSessions.brief(in: #"{"message":{"role":"user","content":""# + tail))
+    }
+    func testARealDesktopQuestionIsNeverHiddenByRunningAgents() {
+        var row = LiveSession(id: "local_sample", cliSessionId: nil, title: "Sample", startedAt: Date(), lastActivityAt: Date())
+        row.state = .waiting_on_user; row.desktopNeedsUser = true
+        XCTAssertEqual(LiveSession.waitingOn(row, agents: 2), "Waiting on 2 agents")
+        row.desktopQuestion = true
+        XCTAssertNil(LiveSession.waitingOn(row, agents: 2))
+    }
 }

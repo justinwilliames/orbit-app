@@ -17,6 +17,7 @@ struct CommandCentreView: View {
     @State private var savePreset = false
     @State private var presetName = ""
     @State private var renamingView: String?
+    @State private var showRequests = false
     @AppStorage("onboarding.complete") private var onboardingComplete = false
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
     @State private var onboardingPanel: OnboardingPanel?
@@ -82,6 +83,17 @@ struct CommandCentreView: View {
             }.disabled(!modules.canName(presetName, renaming: renamingView))
             EventButton(id: "CommandCentreView.cancel", surface: "CommandCentreView", "Cancel", role: .cancel) { presetName = "" }
         } message: { Text("Keeps which modules show, where they sit and their sizes. Names must be different from each other.") }
+        .sheet(isPresented: $showRequests) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Needs you").font(.headline)
+                    Spacer()
+                    EventButton(id: "CommandCentreView.close_requests", surface: "CommandCentreView", "Close") { showRequests = false }
+                        .buttonStyle(SecondaryButtonStyle()).keyboardShortcut(.cancelAction)
+                }.padding(16)
+                AnswerInboxView(compact: true)
+            }.frame(width: 460, height: 560).background(DesignTokens.surface)
+        }
         .sheet(item: $headlessLogs.selected, onDismiss: { headlessLogs.close() }) { row in
             HeadlessSessionLogPane(model: headlessLogs, row: row)
         }
@@ -145,6 +157,10 @@ struct CommandCentreView: View {
     }
     private func revealWaiting() {
         modules.reveal(.missions)
+        // Missions is a log: questions and permission prompts are answered here.
+        if AnswerInbox.shared.snapshot.attentionCount(LiveSessionStore.shared.snapshot, permissions: PermissionCenter.shared.pending, recoveryCount: StallRecoveryService.shared.cards.count, hasProposal: ModelWatchService.shared.proposal != nil, healthCount: SystemHealthModel.shared.snapshot.alerts.count, snoozed: AnswerInbox.shared.snoozed) > 0 {
+            showRequests = true
+        }
         NotificationCenter.default.post(name: AnswerInboxView.focusWaiting, object: nil)
     }
     private func revealEnvironmentRoute() {

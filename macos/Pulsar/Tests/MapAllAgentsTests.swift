@@ -138,7 +138,7 @@ final class MapAllAgentsTests: XCTestCase {
     func testATaskIsPlainWordsOrNothing() {
         for (raw, wanted) in [
             ("#", ""), ("##", ""), ("# ", ""), ("---", ""), ("***", ""), ("> ", ""), ("- ", ""), ("1.", ""), ("", ""), ("  \n\n", ""),
-            ("#!/bin/zsh\nset -e", "set -e"), ("# Fix the map", "Fix the map"), ("### Task: fix it", "Task: fix it"), ("#\nCheck the build", "Check the build"),
+            ("#!/bin/zsh\nset -e", ""), ("# Fix the map", "Fix the map"), ("### Task: fix it", "Task: fix it"), ("#\nCheck the build", "Check the build"),
             ("- Check the build", "Check the build"), ("* [ ] Check the build", "Check the build"), ("2. Check the build", "Check the build"), ("> Check the build", "Check the build"),
             ("Read [the guide](https://example.com/a) first", "Read the guide first"), ("**Check** the `build`", "Check the build"), ("See https://example.com/x now", "See now"),
             ("#team-updates", ""), ("#team-updates: Post the summary", "Post the summary"), ("Post the summary in #team-updates", "Post the summary in team-updates"),

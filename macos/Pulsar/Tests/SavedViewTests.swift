@@ -121,6 +121,48 @@ final class SavedViewTests: XCTestCase {
             XCTAssertEqual(Set(try JSONDecoder().decode([String: ModuleLayout].self, from: defaults.data(forKey: key + ".presets")!).keys), ["A", "B", "C"])
         }
     }
+    func testNothingIsLostGoingBackAVersionAndForwardAgain() throws {
+        try store { store, defaults in
+            store.savePreset("A")
+            // The older app knows only .presets: it adds one view.
+            var old = try XCTUnwrap(JSONSerialization.jsonObject(with: defaults.data(forKey: key + ".presets")!) as? [String: Any])
+            old["X"] = old["A"]; old["Newer"] = ["columns": "unknown shape"]
+            defaults.set(try JSONSerialization.data(withJSONObject: old), forKey: key + ".presets")
+            let again = ModuleLayoutStore(defaults: defaults)
+            XCTAssertEqual(again.savedViews.map(\.name), ["A", "X"])
+            again.savePreset("B")
+            let presets = try XCTUnwrap(JSONSerialization.jsonObject(with: defaults.data(forKey: key + ".presets")!) as? [String: Any])
+            XCTAssertEqual(Set(presets.keys), ["A", "X", "B", "Newer"])
+            XCTAssertEqual(ModuleLayoutStore(defaults: defaults).savedViews.map(\.name), ["A", "X", "B"])
+            again.deleteView("X")
+            XCTAssertEqual(ModuleLayoutStore(defaults: defaults).savedViews.map(\.name), ["A", "B"], "a delete sticks")
+        }
+    }
+    func testAnUnreadableRowSurvivesTheNextSaveAndAnUnreadableLayoutIsKept() throws {
+        try store { store, defaults in
+            store.savePreset("A")
+            var root = try XCTUnwrap(JSONSerialization.jsonObject(with: defaults.data(forKey: key + ".views")!) as? [String: Any])
+            root["views"] = (root["views"] as! [Any]) + [["name": "Future", "layout": ["shape": 9]]]
+            defaults.set(try JSONSerialization.data(withJSONObject: root), forKey: key + ".views")
+            let next = ModuleLayoutStore(defaults: defaults)
+            next.savePreset("B")
+            let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: defaults.data(forKey: key + ".views")!) as? [String: Any])
+            XCTAssertEqual((saved["views"] as? [[String: Any]])?.compactMap { $0["name"] as? String }, ["A", "B", "Future"])
+            let junk = Data("{".utf8)
+            defaults.set(junk, forKey: key)
+            _ = ModuleLayoutStore(defaults: defaults)
+            XCTAssertEqual(defaults.data(forKey: key + ".unreadable"), junk)
+        }
+    }
+    func testUndoingTwoDeletesBringsBothBack() {
+        store { store, _ in
+            let undo = UndoManager(); undo.groupsByEvent = false; store.undoManager = { undo }
+            for name in ["One", "Two", "Three"] { store.savePreset(name) }
+            for name in ["One", "Two"] { undo.beginUndoGrouping(); store.deleteView(name); undo.endUndoGrouping() }
+            undo.undo(); undo.undo()
+            XCTAssertEqual(store.savedViews.map(\.name), ["One", "Two", "Three"])
+        }
+    }
     func testEverySavedViewFitsSmallWindowsAndSwitchingIsOneRearrangement() throws {
         try store { store, _ in
             arrange(store); store.savePreset("Mine")

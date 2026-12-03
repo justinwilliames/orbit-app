@@ -100,6 +100,18 @@ final class WorkLogTests: XCTestCase {
         XCTAssertNil(log.rows.last?.updatedAt)
     }
 
+    func testReadIsBoundedAndNeverWaitsOnASpecialFile() throws {
+        let folder = try home(), file = folder.appendingPathComponent("work-log.json")
+        guard case .missing = WorkLogStore.read(file) else { return XCTFail("missing") }
+        XCTAssertEqual(mkfifo(file.path, 0o600), 0)
+        let start = Date()
+        guard case .bad = WorkLogStore.read(file) else { return XCTFail("fifo") }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        let big = folder.appendingPathComponent("big.json")
+        XCTAssertTrue(FileManager.default.createFile(atPath: big.path, contents: Data(count: WorkLogStore.sizeLimit + 1)))
+        guard case .bad(let message) = WorkLogStore.read(big) else { return XCTFail("big") }
+        XCTAssertTrue(message.contains("too large"))
+    }
     func testOnlySafeWebLinksOpen() {
         XCTAssertEqual(WorkLog.safeLink("https://example.com/a")?.absoluteString, "https://example.com/a")
         XCTAssertNotNil(WorkLog.safeLink("http://example.com"))

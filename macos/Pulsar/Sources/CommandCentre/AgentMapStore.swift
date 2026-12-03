@@ -227,7 +227,7 @@ struct AgentMapSnapshot: Equatable, Sendable {
             if let row = active[node.id] {
                 node.title = row.displayTitle
                 switch row.state {
-                case .waiting_on_user: node.state = .waiting
+                case .waiting_on_user: node.state = row.waitingOn == nil ? .waiting : .running
                 case .thinking, .tool: node.state = .running
                 case .idle:
                     if node.state == .running || node.state == .stalled { node.state = .idle }

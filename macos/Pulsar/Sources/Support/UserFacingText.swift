@@ -35,12 +35,13 @@ enum UserFacingText {
         return found
     }
     private static let tasks: NSCache<NSString, NSString> = { let cache = NSCache<NSString, NSString>(); cache.countLimit = 512; return cache }()
-    private static let code = try! NSRegularExpression(pattern: #"^(#!|//|/\*|\$ |<[/!?A-Za-z]|@\w+[ (]|[\[{(]|(public |private |static |final |@\w+ )*(func|let|var|struct|class|enum|import|def|const|function|return|export) +[\w{*"]+ *([(:={<;]|$|from )|\d+[ \t]*(→|\t))|[{};]$|=>|\w\(\w*\)|[!=]=|\w+\([^)]*:"#)
+    private static let code = try! NSRegularExpression(pattern: #"^(#!|//|/\*|\$ |<[/!?A-Za-z]|@\w+[ (]|[\[{(]|(public |private |static |final |@\w+ )*(func|let|var|struct|class|enum|import|def|const|function|return|export) +[\w{*"]+ *([(:={<;]|$|from )|\d+[ \t]*(→|\t))|[{};]$|=>|\w\(\w*\)|[!=]=|\w+\([^)]*:|^(git (add|branch|checkout|clone|commit|diff|fetch|log|merge|pull|push|rebase|stash|status|worktree)|(npm|npx|yarn|pnpm) (run|install|i|ci|test|exec))\b(?! (the|a|an|and|to|for)\b)|^[a-z][\w.\-]* (.* )?--?[A-Za-z][\w\-]*( |=|$)|^(if|for|while|guard|switch|else)\b.*\{|[{;] *(return|let|var|const)\b"#)
     private static let marks: [(NSRegularExpression, String)] = [
         (#"^([#>*+\-–•·|=_~\s]+|\d+[.)]\s+|\[[ xX]\]\s*)+"#, ""),   // headings, quotes, lists, rules
         (#"!?\[([^\]]*)\]\([^)]*\)"#, "$1"), (#"<?https?://[^\s>)]+>?"#, ""),
         (#"`([^`]*)`"#, "$1"), (#"\*{1,3}([^*]+)\*{1,3}"#, "$1"), (#"(?<!\w)_([^_]+)_(?!\w)"#, "$1"), (#"[`*]+"#, ""),
         (#"(?<![\w.])(~?/|\.{1,2}/)?(?:[\w.\-]+/)+[\w.\-]*\.?\w*|(?<![\w.])[\w\-]+\.(swift|md|jsonl?|py|sh|html?|css|jsx?|tsx?|ya?ml|txt|png|csv|log|plist)\b"#, "a file"),
+        (#"(?<![\w.])~/[\w.\-]+|(?<![\w.])/(tmp|var|usr|etc|opt|bin|home|private|Users|Library|Applications|Volumes)\b[\w./\-]*"#, "a file"),
     ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
     private static func matches(_ pattern: NSRegularExpression, _ text: String) -> Bool { pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
     private static func plain(_ line: String) -> String {

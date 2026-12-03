@@ -599,7 +599,7 @@ actor LiveSessions {
             sessions[key]?.state = .ended; sessions[key]?.isRunning = false
             sessions[key]?.recoveryEvidence = SessionRecoveryEvidence()
             sessions[key]?.recoveryEvidence?.intentionallyStopped = true
-            sessions[key]?.pendingToolCall = nil; sessions[key]?.permissionRequested = nil; sessions[key]?.desktopNeedsUser = nil
+            sessions[key]?.pendingToolCall = nil; sessions[key]?.permissionRequested = nil; sessions[key]?.desktopNeedsUser = nil; sessions[key]?.desktopQuestion = nil
             sessions[key]?.permissionClearedAt = Date(); sessions[key]?.status = "Done"
             signalAt[key] = Date()
         }
@@ -1370,7 +1370,8 @@ actor LiveSessions {
                 // Process argv can retain --remote-control after Desktop turns it off.
                 row.bridgeSessionId = record.remoteControl ? record.bridgeSessionId : nil
                 row.desktopNeedsUser = false
-                row.desktopQuestion = record.awaitingPerson ? true : nil
+                let answered = row.permissionClearedAt.map { (record.lastActivityAt ?? .distantPast) <= $0 } ?? false
+                row.desktopQuestion = record.awaitingPerson && !answered ? true : nil
                 row.cliSessionId = record.cliIDs.first
                 let orchestrator = config.chiefOfStaffSessionId.map { seat in
                     ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains(seat)
@@ -1756,6 +1757,7 @@ actor LiveSessions {
             guard let record = attentionRecords[id], var row = sessions[id] else { continue }
             if let cleared = row.permissionClearedAt, (record.lastActivityAt ?? .distantPast) <= cleared { continue }
             row.state = .waiting_on_user; row.desktopNeedsUser = true
+            row.desktopQuestion = record.awaitingPerson ? true : nil
             row.status = row.pendingToolCall.map { "Waiting on you · " + $0.label } ?? record.status ?? "Waiting on you"
             sessions[id] = row
             changedIDs.insert(id)
@@ -1891,10 +1893,28 @@ actor LiveSessions {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: 16_384) else { return nil }
-        let text = String(decoding: data, as: UTF8.self)
-        // The first record can be longer than this, so its text is taken as it stands.
-        guard let start = text.range(of: #""role":"user""#), let content = text.range(of: #""content":"#, range: start.upperBound..<text.endIndex) else { return nil }
-        return String(text[content.upperBound...].prefix(WorkerCasting.promptLimit)).replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\\"", with: "\"")
+        return brief(in: String(decoding: data, as: UTF8.self))
+    }
+    /// The prompt's own words from a record that may be cut short: never the fields around it.
+    static func brief(in text: String) -> String? {
+        guard let user = text.range(of: #""role":"user""#),
+              let content = text.range(of: #""content":"#, range: user.upperBound..<text.endIndex) else { return nil }
+        var rest = text[content.upperBound...].drop(while: \.isWhitespace)
+        if rest.first == "[" {
+            guard let words = rest.range(of: #""text":"#) else { return nil }
+            rest = rest[words.upperBound...].drop(while: \.isWhitespace)
+        }
+        guard rest.first == "\"" else { return nil }
+        var raw = "", escaped = false
+        for character in rest.dropFirst().prefix(WorkerCasting.promptLimit) {
+            if escaped { escaped = false } else if character == "\\" { escaped = true } else if character == "\"" { break }
+            raw.append(character)
+        }
+        // Drop an escape cut in half at the end.
+        for drop in 0...min(6, raw.count) {
+            if let decoded = try? JSONDecoder().decode(String.self, from: Data(("\"" + raw.dropLast(drop) + "\"").utf8)) { return decoded.isEmpty ? nil : decoded }
+        }
+        return nil
     }
 
     private func parse(_ data: Data, id: String, now: Date) {
@@ -2061,7 +2081,7 @@ actor LiveSessions {
         row.droneCategory = category(for: row)
         if let parent = sessions[owner], id != owner { row.isExcluded = parent.isExcluded; row.isArchived = parent.isArchived }
         if ["PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "SessionStart", "Stop", "SubagentStop", "SessionEnd", "CodexStop"].contains(event) {
-            row.pendingToolCall = nil; row.permissionRequested = nil; row.desktopNeedsUser = nil; row.permissionClearedAt = now
+            row.pendingToolCall = nil; row.permissionRequested = nil; row.desktopNeedsUser = nil; row.desktopQuestion = nil; row.permissionClearedAt = now
         }
         switch event {
         case "Notification", "PermissionRequest":

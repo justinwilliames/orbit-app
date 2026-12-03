@@ -118,7 +118,7 @@ struct WorkLog: Equatable, Sendable {
 final class WorkLogStore: ObservableObject {
     static let shared = WorkLogStore(home: UISnapshotMode.enabled
         ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser)
-    static let sizeLimit = 1_048_576
+    nonisolated static let sizeLimit = 1_048_576
     @Published private(set) var log: WorkLog?
     /// Set when the latest file could not be read; `log` then holds the last good list.
     @Published private(set) var problem: String?
@@ -133,25 +133,37 @@ final class WorkLogStore: ObservableObject {
 
     func start() {
         guard watcher == nil else { return }
-        watcher = WorkLogWatcher(home: home, file: file) { [weak self] in
-            Task { @MainActor in self?.reload() }
+        // Read on the watcher's queue; a missing file stays the empty state.
+        watcher = WorkLogWatcher(home: home, file: file) { [weak self, file] in
+            let loaded = Self.read(file)
+            Task { @MainActor in self?.apply(loaded) }
         }
-        reload()
     }
 
-    func reload() {
+    func reload() { apply(Self.read(file)) }
+
+    enum Loaded: Sendable { case missing, good(WorkLog), bad(String) }
+    /// A regular file, never waited on, and never more than the limit.
+    nonisolated static func read(_ file: URL) -> Loaded {
+        let descriptor = Darwin.open(file.path, O_RDONLY | O_NONBLOCK)
+        guard descriptor >= 0 else { return errno == ENOENT ? .missing : .bad("The work log can’t be opened.") }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .bad("The work log can’t be opened.") }
+        guard info.st_size <= Int64(sizeLimit) else { return .bad("The work log is too large to read.") }
         do {
-            guard FileManager.default.fileExists(atPath: file.path) else {
-                publish(nil, nil)
-                return
-            }
-            let data = try Data(contentsOf: file)
-            guard data.count <= Self.sizeLimit else { throw WorkLog.Unreadable("The work log is too large to read.") }
-            publish(try WorkLog.decode(data), nil)
+            let data = try handle.read(upToCount: sizeLimit + 1) ?? Data()
+            guard data.count <= sizeLimit else { return .bad("The work log is too large to read.") }
+            return .good(try WorkLog.decode(data))
         } catch let error as WorkLog.Unreadable {
-            publish(log, error.errorDescription)
-        } catch {
-            publish(log, "The work log can’t be opened.")
+            return .bad(error.errorDescription ?? "The work log can’t be read.")
+        } catch { return .bad("The work log can’t be opened.") }
+    }
+    private func apply(_ loaded: Loaded) {
+        switch loaded {
+        case .missing: publish(nil, nil)
+        case .good(let next): publish(next, nil)
+        case .bad(let message): publish(log, message)
         }
     }
 
