@@ -259,7 +259,7 @@ final class MapAllAgentsTests: XCTestCase {
         } } }
     }
     @MainActor func testCostOfSixteenAgents() async throws {
-        guard ProcessInfo.processInfo.environment["PULSAR_MAP_COST"] != nil else { throw XCTSkip("Set PULSAR_MAP_COST") }
+        guard ProcessInfo.processInfo.environment["PULSAR_MAP_ALL_COST"] != nil else { throw XCTSkip("Set PULSAR_MAP_ALL_COST") }
         _ = NSApplication.shared
         func cpu() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u); return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }
         for size in [CGSize(width: 423, height: 486), CGSize(width: 1600, height: 780)] {
