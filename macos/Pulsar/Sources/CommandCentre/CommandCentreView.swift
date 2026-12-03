@@ -203,9 +203,11 @@ struct CastTranscriptModule: View {
                     Spacer(minLength: 0)
                 }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                ScrollView {
+                // A fixed size from the module. Left to size itself the panel takes its height from
+                // the lazy transcript's estimates, and every new line re-estimates it without end.
+                OverlayScrollView {
                     AgentBar(viewModel: viewModel, sessions: .shared, embedded: true, meeting: meeting)
-                        .frame(minHeight: 640)
+                        .frame(width: geometry.size.width, height: max(640, geometry.size.height))
                 }
             }
         }.frame(minHeight: 0, maxHeight: .infinity).clipped()

@@ -14,7 +14,9 @@ struct OverlayScrollView<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(OverlayScrollProbe(state: scroll))
         }
-        .scrollIndicators(.hidden)
+        // Not .hidden: with a mouse that still shows bars, and SwiftUI then reserves width for one
+        // this view removes, back and forth, when the content nearly fits.
+        .scrollIndicators(.never)
         .onHover { scroll.hovering = $0 }
         .overlay(alignment: .topTrailing) { OverlayScrollThumb(scroll: scroll) }
     }

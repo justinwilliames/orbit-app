@@ -443,7 +443,7 @@ struct LiveMapListViewport<Content: View>: View {
                             Color.clear.preference(key: LiveMapListContentHeight.self, value: geometry.size.height)
                         })
                 }
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.never)
                 .frame(maxHeight: .infinity).clipped()
                 .overlay(alignment: .topTrailing) {
                     GeometryReader { geometry in
