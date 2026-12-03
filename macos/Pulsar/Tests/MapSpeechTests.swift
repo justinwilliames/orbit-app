@@ -139,8 +139,9 @@ private final class SpeechClock {
         try await settle(rig)
         func half(_ left: Bool) throws -> Data {
             let image = try XCTUnwrap(rig.host.bitmapImageRepForCachingDisplay(in: rig.host.bounds)); rig.host.cacheDisplay(in: rig.host.bounds, to: image)
-            let cg = try XCTUnwrap(image.cgImage), w = cg.width / 2
-            return try XCTUnwrap(NSBitmapImageRep(cgImage: XCTUnwrap(cg.cropping(to: CGRect(x: left ? 0 : w + 180, y: 0, width: w - 180, height: cg.height)))).tiffRepresentation)
+            // 90 points either side of the middle, in this display's pixels.
+            let cg = try XCTUnwrap(image.cgImage), w = cg.width / 2, gap = 90 * cg.width / Int(rig.host.bounds.width)
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: XCTUnwrap(cg.cropping(to: CGRect(x: left ? 0 : w + gap, y: 0, width: w - gap, height: cg.height)))).tiffRepresentation)
         }
         let left = try half(true), right = try half(false)
         rig.model.applySSEUpdate([try event("speak", "nova", rig.clock)]); rig.clock.advance(by: 1.2); try await settle(rig)

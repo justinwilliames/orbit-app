@@ -176,6 +176,11 @@ final class ArtifactCardTests: XCTestCase {
         let card = try XCTUnwrap(model.entries.first { $0.kind == .artifact })
         for _ in 0..<4 { try await settle(host) }
         let button = try XCTUnwrap(accessible(host).first { $0.accessibilityIdentifier?() == "chat-artifact-card" })
+        func cardOnScreen() throws -> CGRect {
+            try XCTUnwrap(accessible(host).first { $0.accessibilityIdentifier?() == "chat-artifact-card" }?.accessibilityFrame())
+        }
+        let seen = try cardOnScreen(), height = clip.documentView?.frame.height ?? 0
+        XCTAssertGreaterThan(seen.height, 0)
         let origin = clip.bounds.origin
         XCTAssertGreaterThan(origin.y, 0, "Exercise a scrolled transcript, not just its origin")
         // Invoke the shipping SwiftUI button without showing or clicking a window.
@@ -188,7 +193,11 @@ final class ArtifactCardTests: XCTestCase {
         XCTAssertTrue(close.accessibilityPerformPress?() ?? false)
         try await settle(host)
         XCTAssertNil(model.openedLink)
-        XCTAssertEqual(clip.bounds.origin, origin)
+        // What the reader sees stays put. Lazy rows above may be remeasured (they are with
+        // always-visible scroll bars), and the offset must move by exactly that much.
+        XCTAssertEqual(try cardOnScreen(), seen)
+        let remeasured = (clip.documentView?.frame.height ?? 0) - height
+        XCTAssertEqual(clip.bounds.origin, CGPoint(x: origin.x, y: origin.y + remeasured))
         XCTAssertFalse(window.isOnAnyScreen)
     }
     func testLivePublishedArtifactProducesVisibleCard() async throws {
