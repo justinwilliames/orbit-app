@@ -268,6 +268,14 @@ enum ClaudeAddOns {
        still guard launches; queued requests show their reason. Never bypass
        permissions or credentials. Check interrupted launches before retrying.
        The permanent-seat rule above still applies.
+
+    9. Give the Orchestrator seat its work log: Pulsar's Missions shows only
+       `~/.claude/pulsar/work-log.json`, and the Orchestrator writes it. Tell the
+       seat to read `~/.claude/skills/pulsar/ORCHESTRATOR.md` now, write the first
+       log with the §5 rules (an empty `rows` list is fine), and start the one
+       recurring check-in in §7, about every 30 minutes, in its own session. Confirm
+       the file exists before reporting setup done; if the check-in could not
+       start, say so.
     """
 
     // MARK: - Helpers

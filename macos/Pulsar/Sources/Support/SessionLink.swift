@@ -48,6 +48,15 @@ enum SessionLink {
         ChiefOfStaffWebModel.shared.accept(contextLine(title: title, status: status), sessionId: sessionID, title: UserFacingText.line(title, fallback: "Session"))
     }
 
+    /// Starts a message about one piece of work. The user finishes and sends it.
+    static func aboutLine(_ title: String) -> String {
+        "About " + title.split(whereSeparator: \.isWhitespace).joined(separator: " ") + ": "
+    }
+    @MainActor static func about(_ title: String) {
+        present()
+        ChiefOfStaffWebModel.shared.accept(aboutLine(title), sessionId: "", title: title)
+    }
+
     @MainActor static func chat(_ context: SessionContext) {
         ask(title: context.title, status: context.ask, sessionID: context.id)
     }

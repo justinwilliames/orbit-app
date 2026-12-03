@@ -10,39 +10,17 @@ extension WorkloadCardItem {
     }
 }
 
-struct ProgramsBoard: View {
-    @ObservedObject var connection: ClaudeConnection = .shared
-    @ObservedObject var store: AgentMapStore
-    @ObservedObject var presentation: WorkloadPresentation
-    var waitingRequest = 0
-    var initialAskID: String?
-    var showCompleted = false
-    var body: some View {
-        Group {
-            VStack(alignment: .leading, spacing: 0) {
-                AnswerInboxView(waitingRequest: waitingRequest, initialAskID: initialAskID, showCompleted: showCompleted)
-            }
-        }
-    }
-}
-
-struct MissionInspector: View {
-    let mission: Mission
-    @ObservedObject var presentation: WorkloadPresentation
-    var body: some View { AnswerInboxView() }
-}
-
 struct MissionSettingsView: View {
     @AppStorage("missions.asksLog") private var asksLog = "~/.claude/pulsar/asks-log.md"
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Missions").font(.headline)
-            EventButton(id: "MissionsView.choose_extra_missions_file", surface: "missions", "Choose extra missions file…") {
+            EventButton(id: "MissionsView.choose_extra_missions_file", surface: "missions", "Choose asks history file…") {
                 let panel = NSOpenPanel(); panel.canChooseDirectories = false
                 panel.allowsMultipleSelection = false
                 if panel.runModal() == .OK, let url = panel.url { asksLog = url.path }
             }
-            Text("Only requests sent by Orchestrator appear in Needs you.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            Text("Missions shows the work log the Orchestrator writes. Requests that need your answer are in the menu bar under Needs you.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Text("Outward approvals always require a preview and explicit confirmation.").font(.caption)
         }
     }

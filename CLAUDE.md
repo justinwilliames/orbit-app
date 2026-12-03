@@ -108,8 +108,9 @@ native full screen) and back to menu-bar-only when it closes.
   commit user data: the repo is public.
 - State transitions (→ blocked, → waiting, running → done) are spoken via `POST /speak`
   with the orchestrator's drone; at most once a minute per session.
-- **Missions → Needs you** shows only user actions explicitly pushed by the Orchestrator with `pulsar-needs`. Permission, recovery and health evidence stay in feeds.
-  Missions Send uses a desktop session's recorded Remote Control bridge in an isolated, offscreen
+- **Missions** (`WorkLogView`) shows only `~/.claude/pulsar/work-log.json`, which the Orchestrator rewrites about every 30 minutes (`docs/work-log.md`). It never fills from sessions, asks or prompts.
+- **Menu bar → Needs you** shows only user actions explicitly pushed by the Orchestrator with `pulsar-needs`. Permission, recovery and health evidence stay in feeds.
+  Its Send uses a desktop session's recorded Remote Control bridge in an isolated, offscreen
   WKWebView and the owning account's web store (Default retains the existing claude.ai login;
   named accounts have separate stores). Only a UI tap can authorize delivery. A versioned DOM
   shape check gates composer insertion/submission; an exact new user turn must appear before

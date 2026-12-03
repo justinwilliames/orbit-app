@@ -24,14 +24,11 @@ struct CommandCentreView: View {
     private let meeting: MeetingAutoMute
     @State private var confirmSkip = false
     private let initialTab: Tab?
-    private let inboxAskID: String?
-    private let inboxShowCompleted: Bool
 
     init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
          viewModel: DashboardViewModel, initialTab: Tab? = nil, presentation: WorkloadPresentation? = nil,
-         inboxAskID: String? = nil, inboxShowCompleted: Bool = false, meeting: MeetingAutoMute = .shared) {
+         meeting: MeetingAutoMute = .shared) {
         self.meeting = meeting
-        self.inboxAskID = inboxAskID; self.inboxShowCompleted = inboxShowCompleted
         self.store = store; self.slack = slack; self.setup = setup; self.viewModel = viewModel; self.initialTab = initialTab
     }
     static func clampSplit(_ w: CGFloat, window: CGFloat) -> CGFloat {
@@ -138,7 +135,7 @@ struct CommandCentreView: View {
     }
     @ViewBuilder private func moduleContent(_ id: ModuleID) -> some View {
         switch id {
-        case .missions: AnswerInboxView(initialAskID: inboxAskID, showCompleted: inboxShowCompleted)
+        case .missions: WorkLogView()
         case .chat: OrchestratorChatSlot()
         case .slack: SlackPanel(model: slack)
         case .map: RoutingFlowView(store: store, open: { node in SessionLink.open(node) })

@@ -297,8 +297,7 @@ final class UISnapshotHarness: XCTestCase {
         let vm = DashboardViewModel(), slack = SlackWebModel(), setup = SetupModel()
         for (surface, fixture, isDark, size) in [
             ("command-centre-8x3", "8x3", false, CGSize(width: 1280, height: 800)),
-            ("modules-default", "3", false, CGSize(width: 1280, height: 800)),
-            ("missions-answer-selected", "3", true, CGSize(width: 1440, height: 900))
+            ("modules-default", "3", false, CGSize(width: 1280, height: 800))
         ] {
             dark = isDark
             ModuleLayoutStore.shared.apply(.default)
@@ -312,10 +311,6 @@ final class UISnapshotHarness: XCTestCase {
             XCTAssertEqual(mapText.contains("scroll for more"), overflow, mapText)
             XCTAssertEqual(mapText.contains("scroll live work"), overflow, mapText)
             print("LIVE_LIST_PROOF surface=\(surface) overflow=\(overflow) viewport=\(scroll.contentView.bounds.height) content=\(scroll.documentView!.bounds.height)")
-            if surface == "missions-answer-selected" {
-                XCTAssertTrue(Self.pressAccessibilityButton("Ocean", in: try XCTUnwrap(workspace.modules[.missions]).content))
-                try await settle(window)
-            }
             try await capture(window, surface: surface, size: size, fixture: "Native live-list continuation; public \(fixture) fixture; shipping Default layout")
             dispose(window)
         }
@@ -426,7 +421,7 @@ final class UISnapshotHarness: XCTestCase {
                     ("transcript", AnyView(CastTranscriptModule(viewModel: vm)), CGSize(width: 360, height: 720)),
                     ("popover-roster", AnyView(RosterView()), CGSize(width: 480, height: 900)),
                     ("settings-general", AnyView(SettingsView(viewModel: vm, updater: updater, store: store)), CGSize(width: 700, height: 650)),
-                    ("missions", AnyView(AnswerInboxView()), CGSize(width: 700, height: 700)),
+                    ("missions", AnyView(WorkLogView()), CGSize(width: 700, height: 700)),
                     ("map", AnyView(RoutingFlowView(store: store)), CGSize(width: 900, height: 700))
                 ] {
                     let proof = try await mount(content, size: size)
@@ -843,14 +838,6 @@ final class UISnapshotHarness: XCTestCase {
                     if preset == .default && size.width == 1280 {
                         try await capture(window, surface: "modules-default", size: size, fixture: "Shipping Default preset; public fixture")
                     }
-                    if preset == .default && size.width == 1440 {
-                        let missions = try XCTUnwrap(workspace.modules[.missions])
-                        XCTAssertTrue(Self.pressAccessibilityButton("Ocean", in: missions.content))
-                        try await settle(window)
-                        XCTAssertTrue(Self.visibleText(in: window, roots: [missions]).contains("selected"))
-                        try await capture(window, surface: "missions-answer-selected", size: size,
-                            fixture: "Native accessibility press chooses Ocean; radio selected; Send answer enabled; no submission")
-                    }
                     modules.hide(.slack)
                     try await settle(window)
                     try await capture(window, surface: "modules-native-preset-" + slug(preset.rawValue), size: size,
@@ -861,8 +848,7 @@ final class UISnapshotHarness: XCTestCase {
             }
             modules.apply(.default)
             let questionSize = CGSize(width: 1280, height: 800)
-            let question = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
-                inboxAskID: "sample-ask-8"), size: questionSize, titled: true)
+            let question = try await mount(AnswerInboxView(initialAskID: "sample-ask-8"), size: questionSize, titled: true)
             try await capture(question, surface: "missions-question-full", size: questionSize,
                 fixture: "Last decision shown inline; complete question, radio choices and Send action; normal 1280 workspace")
             dispose(question)
@@ -890,7 +876,7 @@ final class UISnapshotHarness: XCTestCase {
                 decisionScroll.reflectScrolledClipView(decisionScroll.contentView)
                 try await settle(window)
                 try await capture(window, surface: "cast-decisions-end", size: size,
-                    fixture: "Independent Missions scroll at bottom while Cast stays expanded; keyboard test answers every ask")
+                    fixture: "Independent Missions scroll at bottom while Cast stays expanded; work log rows")
             }
             NotificationCenter.default.post(name: AnswerInboxView.focusWaiting, object: "sample-ask-1")
             try await settle(window)
@@ -903,8 +889,6 @@ final class UISnapshotHarness: XCTestCase {
             // Reuse the shipping window: this also proves live switching keeps native hosts mounted.
             let workspaceBefore = try XCTUnwrap(descendants(window.contentView!).compactMap { $0 as? ModuleWorkspaceView }.first)
             let hostsBefore = workspaceBefore.modules.mapValues { ObjectIdentifier($0.content) }
-            XCTAssertTrue(Self.pressAccessibilityButton("Ocean", in: missionModule.content))
-            try await settle(window)
             for theme in ColourTheme.allCases {
                 ThemeStore.shared.selected = theme
                 try await settle(window)
@@ -980,7 +964,7 @@ final class UISnapshotHarness: XCTestCase {
                     detail: "Stuck · hung tool · Three recovery attempts failed. Ask Orchestrator to review.",
                     stuck: true, canResume: false)
             ])
-            let needs = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+            let needs = try await mount(AnswerInboxView(), size: size, titled: true)
             try await capture(needs, surface: "missions-recovery", size: size, fixture: "Recovery signals remain feed-only; no user action cards")
             dispose(needs)
             try await captureAttentionBadge("recovery", expected: 0, vm: vm, store: store)
@@ -993,7 +977,7 @@ final class UISnapshotHarness: XCTestCase {
                 outcomes: [], monthly: false))
             XCTAssertTrue(proposal.testsPassed)
             watch.installUISnapshot(proposal)
-            let apply = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+            let apply = try await mount(AnswerInboxView(), size: size, titled: true)
             try await capture(apply, surface: "missions-model-watch-apply", size: size, fixture: "Read-only generated routing proposal; Slack hidden; Apply never clicked")
             dispose(apply)
             try await captureAttentionBadge("model-watch", expected: 0, vm: vm, store: store)
@@ -1017,7 +1001,7 @@ final class UISnapshotHarness: XCTestCase {
             XCTAssertFalse(chatText.contains("always allow"))
             XCTAssertTrue(chatText.contains("sample overview"), chatText)
             dispose(inline)
-            let waiting = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+            let waiting = try await mount(AnswerInboxView(), size: size, titled: true)
             try await capture(waiting, surface: "missions-permission-waiting", size: size, fixture: "Permission feed alone creates no Missions row")
             dispose(waiting)
             try await captureAttentionBadge("permission", expected: 0, vm: vm, store: store)
@@ -1390,6 +1374,15 @@ final class UISnapshotHarness: XCTestCase {
             }
         }
         AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: missions ? fixtureAsks() : []))
+        let workLog = WorkLogStore.shared.file, stamp = ISO8601DateFormatter().string(from: now)
+        try FileManager.default.createDirectory(at: workLog.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let rows: [[String: Any]] = [
+            ["id": "palette", "title": "Sample palette", "state": "needs_you", "line": "Two options are ready", "updatedAt": stamp, "needs": "Which sample palette should the cards use?"],
+            ["id": "export", "title": "Notebook export", "state": "working", "line": "Archiving the sample notes", "updatedAt": stamp]
+        ]
+        try JSONSerialization.data(withJSONObject: ["version": 1, "curatedAt": stamp, "rows": missions ? rows : []])
+            .write(to: workLog, options: .atomic)
+        WorkLogStore.shared.reload()
         NativeChatModel.shared.installUISnapshot(fixture == "0" ? [] : [
             ChatEntry(kind: .user, text: "Review the sample plan."),
             ChatEntry(kind: .assistant, text: "The sample plan is ready. " + UISnapshotWebPage.reviewSummary(snapshot: AnswerInbox.shared.snapshot, live: live, snoozed: AnswerInbox.shared.snoozed))
@@ -1451,8 +1444,7 @@ final class UISnapshotHarness: XCTestCase {
             LiveSessionStore.shared.installUISnapshot(state == "disconnected-empty" ? LiveSessionsSnapshot() : cachedSessions)
             ClaudeConnection.shared.accept(UISnapshotMode.connectionStatus(connected: !state.hasPrefix("disconnected")))
             DaemonHealth.shared.failure = state == "daemon-down" ? "Daemon down. Local listener unavailable. Retry to restart." : nil
-            let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm,
-                initialTab: .programs, inboxAskID: first.id, inboxShowCompleted: true), size: size, titled: true)
+            let window = try await mount(AnswerInboxView(initialAskID: first.id, showCompleted: true), size: size, titled: true)
             defer { dispose(window) }
             try await capture(window, surface: "missions-" + state, size: size, fixture: "explicit inbox state: " + state + "; unrelated Slack module hidden")
         }
@@ -1751,7 +1743,10 @@ final class UISnapshotHarness: XCTestCase {
             if let label = object.accessibilityLabel?() { result.append(label) }
             if let value = object as? NSObject, value.responds(to: NSSelectorFromString("accessibilityValue")),
                let text = value.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String { result.append(text) }
-            for child in object.accessibilityChildren?() ?? [] { result += labels(child as AnyObject, depth: depth + 1) }
+            // A native list builds its accessibility rows only for a real client, so walk its row views.
+            let children = object is NSTableView || object is NSTableRowView || object is NSTableCellView
+                ? (object as! NSView).subviews : object.accessibilityChildren?() ?? []
+            for child in children { result += labels(child as AnyObject, depth: depth + 1) }
             return result
         }
         // Native Settings tabs and unified toolbar controls are siblings of contentView.
@@ -1764,7 +1759,7 @@ final class UISnapshotHarness: XCTestCase {
         if surface.hasSuffix("-live") { expected = ["orchestrator"] }
         else if surface == "modules-native-expanded-map" { expected = ["live map", "last successful update", "session", "agent"] }
         else if surface == "modules-hidden-orchestrator" { expected = ["hidden modules", "restore orchestrator"] }
-        else if surface == "cast-decisions-end" { expected = ["missions", "needs you", ModuleID.cast.title.lowercased(), "live map", "parked"] }
+        else if surface == "cast-decisions-end" { expected = ["missions", "needs you", ModuleID.cast.title.lowercased(), "live map"] }
         else if surface.hasPrefix("modules-") {
             let store = ModuleLayoutStore.shared
             let visible = store.expanded.map { [$0] } ?? store.layout.columns.flatMap { $0 }.filter { !store.layout.hidden.contains($0) }
@@ -1811,7 +1806,7 @@ final class UISnapshotHarness: XCTestCase {
         else if surface == "mission-detail" { expected = ["full answer panel", "which sample palette", "ocean", "forest"] }
         else if surface.hasPrefix("missions") {
             expected = ["needs you"]
-            if surface == "missions" || surface == "missions-columns-end" { expected += ["which sample palette", "waiting on you", "ocean"] }
+            if surface == "missions" { expected += ["updated", "which sample palette", "working"] }
             if ["missions-recovery", "missions-model-watch-apply", "missions-permission-waiting"].contains(surface) {
                 expected += ["needs you · 0", "nothing needs you"]
                 for forbidden in ["needs you · session recovery", "let it continue", "stop it", "evidence and unified diff", "allow once", "exact scope:"] where text.contains(forbidden) {
@@ -1846,21 +1841,21 @@ final class UISnapshotHarness: XCTestCase {
         else if surface == "menubar-badge-count" { expected = ["8"] }
         else if surface == "menubar-badge-unavailable" { expected = ["unavailable"] }
         else if surface.hasPrefix("menubar-answer-") {
-            expected = ["needs you", "team", "settings", "missions"]
+            expected = ["needs you", "team", "settings", "requests"]
             if surface.hasSuffix("-01") {
                 if surface.contains("refused") { expected += ["refused · the ask changed, review the new version", "review", "revised cards", "needs you · 8"] }
                 else { expected += ["needs you · 7"] }
             }
         }
         else if surface.hasPrefix("menubar-review-") {
-            expected = ["needs you", "team", "settings", "missions"]
+            expected = ["needs you", "team", "settings", "requests"]
             if surface.hasSuffix("-01") {
                 expected += ["waiting on you", "review"]
                 if surface.contains("sample-ask-8-") { expected += ["all labels visible", "ocean", "forest"] }
             }
         }
         else if surface.hasPrefix("menubar-needs-you") {
-            expected = ["needs you", "team", "settings", "missions"]
+            expected = ["needs you", "team", "settings", "requests"]
             if surface.hasSuffix("-01") { expected += ["which sample palette", "waiting on you", "review", "can't speak", "voice model not installed", "connected"] }
         }
         else if surface.hasPrefix("menubar-team") {

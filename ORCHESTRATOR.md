@@ -1,6 +1,6 @@
 # Pulsar Orchestrator rules
 
-Version: 3 (2026-12-02)
+Version: 4 (2026-12-03)
 
 These rules ship with Pulsar and are installed beside the pulsar skill as
 `~/.claude/skills/pulsar/ORCHESTRATOR.md`. Pulsar's SessionStart hook tells the
@@ -52,7 +52,7 @@ ask here; do not delegate live execution.
   line-by-line diff against <last version>".
 - Check that diff before relaying. A line changed without being asked is a defect:
   send it back and fix it; never show it.
-- Keep the last approved text of each live draft (in the Missions feed or a
+- Keep the last approved text of each live draft (in an ask or a
   handover) so there is always a baseline to diff against.
 
 ## 4. Respect the user's time and hands
@@ -69,11 +69,66 @@ ask here; do not delegate live execution.
 - **Check the local time** (`date`) before writing anything that implies a time of
   day, and after compaction. Shutting down does not mean it is night.
 
-## 5. Missions feed
+## 5. Missions: the work log
+
+Missions is a short log of ongoing work. It shows only what the Orchestrator
+writes to `~/.claude/pulsar/work-log.json`; Pulsar never fills it from sessions,
+agents, asks or prompts. Rewrite the whole file about every 30 minutes (see §7),
+and at once when the user answers something or a piece of work finishes.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Always `1`. |
+| `curatedAt` | When you checked and wrote the log: ISO 8601 with a time zone. |
+| `rows[].id` | Short, stable and unique. Keep it the same between rewrites. |
+| `rows[].title` | The piece of work, in plain words. Under 6 words. |
+| `rows[].state` | `needs_you`, `working`, `waiting` or `done`. |
+| `rows[].line` | Where it stands now. Under 16 words. |
+| `rows[].updatedAt` | When this row last changed: ISO 8601 with a time zone. |
+| `rows[].needs` | Only for `needs_you`: the exact thing the user must do or decide. |
+| `rows[].link` | Optional `https` page that clicking the row opens. |
+
+- One row per piece of work, never per session, agent or prompt.
+- `needs_you` only when nothing can move without the user: a go-live yes, a choice
+  only they can make, a prompt on their Mac. First try to answer it yourself from
+  files, docs, the web or connected tools. Aim for 3 or fewer.
+- A question for anyone else is `waiting`, never `needs_you`.
+- Check every row against its real state before writing it. Never guess.
+- Remove a `done` row 24 hours after it finished.
+- Never put personal data, private messages or secrets in it.
+- Nothing in progress is a valid log: write `"rows": []`.
+
+Write a temporary file in the same folder, then rename it over the old one, so
+Pulsar never reads half a file. Put the real rows in this example:
+
+```sh
+python3 - <<'PY'
+import datetime, json, os, pathlib, tempfile
+now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+rows = [
+    {"id": "palette", "title": "Sample palette", "state": "needs_you", "line": "Two options are ready.",
+     "needs": "Choose ocean or forest.", "updatedAt": now},
+    {"id": "export", "title": "Notebook export", "state": "working", "line": "Building the archive step.",
+     "updatedAt": now, "link": "https://example.com/export"},
+    {"id": "calendar", "title": "Calendar sync", "state": "waiting", "line": "Waiting for the calendar team.",
+     "updatedAt": now},
+    {"id": "search", "title": "Search filters", "state": "done", "line": "Released and checked.", "updatedAt": now},
+]
+folder = pathlib.Path.home() / ".claude" / "pulsar"
+folder.mkdir(parents=True, exist_ok=True)
+handle, temporary = tempfile.mkstemp(dir=folder, prefix=".work-log-")
+with os.fdopen(handle, "w") as file:
+    json.dump({"version": 1, "curatedAt": now, "rows": rows}, file, indent=2)
+os.replace(temporary, folder / "work-log.json")
+PY
+```
+
+## 6. Asks: Needs you in the menu bar
 
 Only the Orchestrator decides what needs the user. `pulsar-needs` is the only
-way to put an action in front of the user in Missions / Needs you. Setup installs
-it beside `pulsar-spawn` in the skill scripts and links it into the local bin.
+way to put an answerable request under Needs you in the menu bar. It does not
+add a Missions row; keep that work's `needs_you` row in the work log too. Setup
+installs it beside `pulsar-spawn` in the skill scripts and links it into the local bin.
 
 ```sh
 pulsar-needs add --id palette --title "Choose palette" --question "Ocean or forest?" --option Ocean --option Forest --session <session-id>
@@ -110,11 +165,17 @@ transcripts never create asks. FYI launch and recovery notices do not count.
   in feeds and event logs only.
 - Never log scheduled-task runs or retired seats as asks.
 
-## 6. Hygiene, every check-in
+## 7. Hygiene, every check-in
 
-- Keep the feed lean: mark a row done the moment its result is verified, and
-  collapse repeat rows for the same work into its latest status. Pulsar's own
-  display rules hide old done and parked rows; this is the data side.
+- Keep one recurring check-in running in this Orchestrator session, about every 30
+  minutes, with whatever recurring tool the session has (for example `/loop 30m`).
+  Start it on the first turn after setup and again if it stops. Never start a second
+  one. If no such tool exists, curate on every turn and tell the user once that
+  the log only refreshes while you are working.
+- Rewrite the work log (§5) at every check-in, even when nothing changed, so
+  `curatedAt` stays current. Pulsar marks the log out of date after 45 minutes.
+- Resolve an ask the moment its result is verified, and collapse repeat asks for
+  the same work into its latest status.
 - Archive finished sessions: PR merged or closed and idle 2+ days, or reported done
   and idle 3+ days. Never archive anything running, a section's area session, the
   two seats, a session with an open ask, or anything pinned. **Never delete.**
@@ -123,14 +184,14 @@ transcripts never create asks. FYI launch and recovery notices do not count.
   mark-done queue): re-check the never-touch guards before each action, write each
   result, then clear the item with an atomic write (temp file, then rename).
 
-## 7. Build liveness
+## 8. Build liveness
 
 If a build session has queued work, confirm something is actually running at each
 check-in: a `codex`, `xctest` or `xcodebuild` process, or a transcript write in the
 last 10 minutes. Idle with a backlog is a stall: message it to relaunch and confirm
 the process ids.
 
-## 8. Approval gates
+## 9. Approval gates
 
 Stop and ask the user before any of these:
 
@@ -138,7 +199,7 @@ Stop and ask the user before any of these:
 - Installing, quitting or restarting apps, or changing permission modes, Remote
   Control, sign-ins or credentials.
 - Deciding anything the user has marked as theirs.
-- Deleting anything. Archiving under §6 is allowed.
+- Deleting anything. Archiving under §7 is allowed.
 
 ## Changing this file
 
