@@ -499,8 +499,9 @@ struct StackedMapLayout: Equatable {
             let used = Set(seats.jobs.values)
             let free = (0..<(rows * ring.count)).filter { !used.contains($0) }.sorted { a, b in
                 func inner(_ slot: Int) -> Int { let c = cell(slot).col; return cols == 2 || c == 1 || c == 2 ? 0 : 1 }
-                // Jobs take the first cells, so these are the last.
-                return (cell(a).row, inner(a), -a) < (cell(b).row, inner(b), -b)
+                // Jobs take the first cells, so these are the last; above first, across from the first job.
+                func late(_ slot: Int) -> Int { slot % ring.count < 2 ? 1 : 0 }
+                return (cell(a).row, inner(a), late(a), cell(a).above ? 0 : 1, a) < (cell(b).row, inner(b), late(b), cell(b).above ? 0 : 1, b)
             }
             let sat = (seats.agents[job.id] ?? [:]).values, (need, tall) = extent(job)
             var rooms: [Int: Int] = [:], deep: [Int: Int] = [:]
@@ -516,10 +517,17 @@ struct StackedMapLayout: Equatable {
                 // A cell somebody sits in stays until they have gone.
                 let held = Set(sat.filter { $0 >= 3_000_000 && [x, y].contains($0 / 100_000 % 10) }.map { $0 / 1_000_000 - 3 })
                 let cells = free.filter(held.contains) + free.filter { !held.contains($0) }
-                var fields = [wing(1, x, y, split), wing(-1, x, y, split)].filter { !$0.rows.isEmpty }
-                for count in 0...cells.count {
-                    if count > 0 { fields.append(around(cells[count - 1], count, x, y, split)) }
-                    if count >= held.count, fields.reduce(0, { $0 + $1.rows.reduce(0) { $0 + $1.open.count } }) >= need, seated(job, fields) != nil { return fields }
+                // One row in each of a few cells before a second row in one, while nobody sits in a second.
+                for single in job.nested.isEmpty && x == y && !sat.contains(where: { $0 >= 3_000_000 && $0 / 1000 % 100 > 0 }) ? [true, false] : [false] {
+                    var fields = [wing(1, x, y, split), wing(-1, x, y, split)].filter { !$0.rows.isEmpty }
+                    for count in 0...cells.count {
+                        if count > 0 {
+                            var next = around(cells[count - 1], count, x, y, split)
+                            if single { next.rows = Array(next.rows.prefix(1)) }
+                            fields.append(next)
+                        }
+                        if count >= held.count, fields.reduce(0, { $0 + $1.rows.reduce(0) { $0 + $1.open.count } }) >= need, seated(job, fields) != nil { return fields }
+                    }
                 }
                 return nil
             }
