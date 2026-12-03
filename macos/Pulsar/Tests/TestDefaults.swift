@@ -60,7 +60,8 @@ final class TestDefaultsRuleTests: XCTestCase {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         where file.pathExtension == "swift" && file.lastPathComponent != "TestDefaults.swift" {
-            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("UserDefaults(" + "suiteName:"), file.lastPathComponent)
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for real in ["UserDefaults(" + "suiteName:", ".init(" + "suiteName:", "addSuite(" + "named"] { XCTAssertFalse(text.contains(real), file.lastPathComponent) }
         }
     }
     func testItBehavesLikeSettingsAndLeavesNothingBehind() {

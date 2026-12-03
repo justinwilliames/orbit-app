@@ -69,7 +69,7 @@ final class PushToTalk: ObservableObject {
         permissionNeeded = microphone != .granted || speech != .granted
         if permissionNeeded {
             notice = permissionDenied
-                ? "Enable Microphone and Speech Recognition for Pulsar in System Settings → Privacy & Security, then try the hotkey again."
+                ? "Enable Microphone and Speech Recognition for \(AppName.full) in System Settings → Privacy & Security, then try the hotkey again."
                 : "Voice uses your microphone and on-device speech recognition to turn speech into text. Audio is never saved."
             showsHelp = true
         }

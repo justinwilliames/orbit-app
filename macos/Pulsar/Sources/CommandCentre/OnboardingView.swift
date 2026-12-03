@@ -119,7 +119,7 @@ final class OnboardingModel: ObservableObject {
                 _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             } catch {}
             await refresh()
-            if !status.notificationsGranted { failures[.notifications] = "Allow Pulsar in System Settings → Notifications, or choose Skip." }
+            if !status.notificationsGranted { failures[.notifications] = "Allow \(AppName.full) in System Settings → Notifications, or choose Skip." }
         }
     }
 
@@ -131,7 +131,7 @@ final class OnboardingModel: ObservableObject {
             defer { requesting.remove(.microphone) }
             _ = await AVCaptureDevice.requestAccess(for: .audio)
             await refresh()
-            if !status.microphoneGranted { failures[.microphone] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, or choose Skip." }
+            if !status.microphoneGranted { failures[.microphone] = "Allow \(AppName.full) in System Settings → Privacy & Security → Microphone, or choose Skip." }
         }
     }
 }
@@ -400,8 +400,8 @@ struct OnboardingView: View {
                 case .claude: model.failures[step] = "Connect Claude Code in Terminal. Pulsar checks the connection automatically."
                 case .seats: model.failures[step] = "Create both workspace sessions. Pulsar detects them automatically."
                 case .integration: model.failures[step] = "Connect again to repair missing hooks, skills or the Chief of Staff plugin."
-                case .notifications: model.failures[step] = "Allow Pulsar in System Settings → Notifications, or Skip."
-                case .microphone: model.failures[step] = "Allow Pulsar in System Settings → Privacy & Security → Microphone, or Skip."
+                case .notifications: model.failures[step] = "Allow \(AppName.full) in System Settings → Notifications, or Skip."
+                case .microphone: model.failures[step] = "Allow \(AppName.full) in System Settings → Privacy & Security → Microphone, or Skip."
                 case .team: model.failures[step] = "Open the Claude app panel and finish signing in. Pulsar checks automatically."
                 case .slack: model.failures[step] = "Connect Slack now or add it later in Settings."
                 case .voice: model.failures[step] = "Download voice to continue."

@@ -166,6 +166,7 @@ jobs:
 
           cp "${{ steps.locate.outputs.binary_path }}" "$APP_PATH/Contents/MacOS/Pulsar"
           cp macos/Pulsar/Info.plist "$APP_PATH/Contents/Info.plist"
+          cp -R macos/Pulsar/Resources/en.lproj "$APP_PATH/Contents/Resources/"
           # Stamp the shipped version into the bundle so the app self-reports the
           # release version (not the stale repo default) and Sparkle compares like
           # for like (bundle CFBundleVersion vs appcast sparkle:version).
