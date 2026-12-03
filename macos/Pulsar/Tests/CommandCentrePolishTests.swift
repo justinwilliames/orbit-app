@@ -157,7 +157,7 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertLessThan(rect.minX, 160)
         XCTAssertLessThanOrEqual(mark.frame.width, mark.fittingSize.width + 1)
         let text = UISnapshotHarness.visibleText(in: window)
-        XCTAssertTrue(text.contains("pulsar"), text)
+        XCTAssertTrue(text.contains("orbit"), text)
         XCTAssertFalse(window.isOnAnyScreen)
     }
 

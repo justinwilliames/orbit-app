@@ -109,6 +109,7 @@ printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 # and the portrait PNGs. CI's package-dmg.yml copies these; the local build
 # previously skipped them, producing an icon-less /Applications bundle.
 mkdir -p "$APP_BUNDLE/Contents/Resources"
+cp -R "$APP_DIR/Resources/en.lproj" "$APP_BUNDLE/Contents/Resources/"
 cp "$APP_DIR/Sources/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 if [ -d "$REPO_ROOT/assets/portraits" ]; then
   mkdir -p "$APP_BUNDLE/Contents/Resources/assets"

@@ -13,10 +13,10 @@ enum OnboardingStep: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
     var title: String {
         switch self {
-        case .welcome: return "Welcome to Pulsar"
+        case .welcome: return "Welcome to " + AppName.short
         case .claude: return "Connect Claude Code"
         case .seats: return "Create your workspace"
-        case .integration: return "Connect Pulsar to Claude Code"
+        case .integration: return "Connect Orbit to Claude Code"
         case .voice: return "Download voice"
         case .notifications: return "Notifications (optional)"
         case .microphone: return "Microphone (optional)"
@@ -169,7 +169,7 @@ struct OnboardingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if !settings {
-                Text("Set up Pulsar").font(.system(size: DesignTokens.TypeSize.heading, weight: .semibold))
+                Text("Set up " + AppName.short).font(.system(size: DesignTokens.TypeSize.heading, weight: .semibold))
                 Text("Step \(model.current.rawValue + 1) of \(OnboardingStep.allCases.count)").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             ForEach(settings ? OnboardingStep.allCases : [model.current]) { step in

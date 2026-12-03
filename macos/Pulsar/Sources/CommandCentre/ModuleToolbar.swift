@@ -175,7 +175,7 @@ struct ModuleToolbar: NSViewRepresentable {
             bar.centeredItemIdentifiers = [.init("Pulsar.modules")]
             bar.delegate = self; bar.displayMode = .iconOnly; bar.allowsUserCustomization = false
             toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
-            window.title = "Pulsar"; window.titleVisibility = .hidden
+            window.title = AppName.full; window.titleVisibility = .hidden
         }
         private var renderedTheme: ColourTheme?
         func refreshColours(theme: ColourTheme) {
@@ -188,8 +188,12 @@ struct ModuleToolbar: NSViewRepresentable {
         func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
             if identifier.rawValue == "Pulsar.mark" {
                 let item = NSToolbarItem(itemIdentifier: identifier)
-                item.label = "Pulsar"
-                let host = NSHostingView(rootView: PulsarToolbarTitle())
+                item.label = AppName.short
+                let host = NSHostingView(rootView: PulsarToolbarTitle(windowWidth: toggles.windowWidth))
+                toggles.widthChanged = { [weak host] width in
+                    guard let host, (host.rootView.windowWidth >= PulsarToolbarTitle.fullNameWidth) != (width >= PulsarToolbarTitle.fullNameWidth) else { return }
+                    host.rootView = PulsarToolbarTitle(windowWidth: width); host.frame.size = host.fittingSize
+                }
                 host.frame.size = host.fittingSize
                 item.view = host; item.isBordered = false; item.visibilityPriority = .high
                 return item
@@ -259,6 +263,8 @@ final class ModuleToggleBar: NSSegmentedControl {
     let store: ModuleLayoutStore
     private var layoutChange: AnyCancellable?
     private var showsLabels: Bool?
+    private(set) var windowWidth: CGFloat = 0
+    var widthChanged: ((CGFloat) -> Void)?
     init(store: ModuleLayoutStore) {
         self.store = store
         super.init(frame: .zero)
@@ -285,6 +291,7 @@ final class ModuleToggleBar: NSSegmentedControl {
         if let window { updateLabels(windowWidth: window.frame.width) }
     }
     func updateLabels(windowWidth: CGFloat) {
+        self.windowWidth = windowWidth; widthChanged?(windowWidth)
         let labels = windowWidth >= Self.labelWidth
         guard showsLabels != labels else { return }
         showsLabels = labels
@@ -317,15 +324,18 @@ struct PulsarToolbarTitle: View {
     // Account for that padding without cropping or replacing the asset.
     static let markCanvasSize = font.capHeight * 1024 / 423
     static let markWidth = font.capHeight * 667 / 423
+    /// The full name needs room beside the module toggles.
+    static let fullNameWidth: CGFloat = 1100
+    var windowWidth: CGFloat = 0
     var body: some View {
         HStack(alignment: .center, spacing: 7) {
             BrandMark(size: Self.markCanvasSize)
                 .frame(width: Self.markWidth, height: Self.font.capHeight)
-            Text("Pulsar").font(.system(size: 13, weight: .semibold))
+            Text(windowWidth >= Self.fullNameWidth ? AppName.full : AppName.short).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
         }
         .foregroundStyle(DesignTokens.textPrimary)
         .frame(height: 28)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Orbit Pulsar")
+        .accessibilityLabel(AppName.full)
     }
 }

@@ -75,11 +75,11 @@ struct PopoverRootView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Pulsar").font(.headline)
+                Text(AppName.full).font(.headline).lineLimit(1)
                 Spacer()
                 ConnectionStatusView(status: viewModel.connectionStatus)
                 EventButton(id: "PopoverRootView.nsapp_terminate", surface: "PopoverRootView") { NSApp.terminate(nil) } label: { Image(systemName: "power") }
-                    .buttonStyle(GhostButtonStyle()).help("Quit Pulsar")
+                    .buttonStyle(GhostButtonStyle()).help("Quit \(AppName.short)")
             }
             HStack(spacing: 4) {
                 ForEach(DashboardTab.allCases, id: \.self) { tab in
@@ -123,7 +123,7 @@ struct PopoverRootView: View {
             case .settings:
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Claude Code, voice health, panels and integrations").font(.headline)
-                    Text("Configure Pulsar in Settings.").foregroundStyle(DesignTokens.textSecondary)
+                    Text("Configure Orbit in Settings.").foregroundStyle(DesignTokens.textSecondary)
                     EventButton(id: "PopoverRootView.open_settings", surface: "PopoverRootView", "Open Settings", action: showSettings).buttonStyle(PrimaryButtonStyle())
                     Spacer()
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
