@@ -27,10 +27,10 @@ final class StackedMapTests: XCTestCase {
             if !bounds.contains(rect) { return fail("Outside: \(rect)") }
             for other in solids.dropFirst(i + 1) where rect.insetBy(dx: 0.5, dy: 0.5).intersects(other.insetBy(dx: 0.5, dy: 0.5)) { return fail("Overlap: \(rect) \(other)") }
         }
-        // Every agent is drawn once or counted once.
+        // Every agent is drawn once. None is counted instead.
         let agents = map.nodes.filter { $0.kind == .agent }, total = jobs.reduce(0) { $0 + $1.total }
         if Set(map.nodes.map(\.id)).count != map.nodes.count { return fail("Drawn twice") }
-        if agents.count + map.nodes.reduce(0, { $0 + $1.hiddenAgents }) != total { return fail("Lost an agent") }
+        if agents.count != total || map.nodes.contains(where: { $0.hiddenAgents != 0 }) { return fail("Lost an agent") }
         if map.nodes != layout.items.map(\.node) { return fail("Drawn nodes differ from the geometry") }
         // Started by an agent: under that agent, never under the job.
         for job in jobs { for (starter, kids) in job.nested { for kid in kids { if let node = agents.first(where: { $0.id == kid }), node.parent != starter { return fail("Flattened \(kid)") } } } }
@@ -42,7 +42,7 @@ final class StackedMapTests: XCTestCase {
             guard let first = points.first, let last = points.last, let from = byID[edge.from], let to = byID[edge.to] else { return fail("Edge \(edge.id) has no ends") }
             if abs(hypot(last.x - to.centre.x, last.y - to.centre.y) - to.radius) > 1 { return fail("Edge \(edge.id) misses its child") }
             if !from.frame.insetBy(dx: -9, dy: -9).contains(first) { return fail("Edge \(edge.id) starts away from its parent") }
-            for (id, rect) in map.nodes.map({ ($0.id, $0.frame) }) + layout.mores.map({ ("more", $0.frame) }) where id != edge.from && id != edge.to {
+            for (id, rect) in map.nodes.map({ ($0.id, $0.frame) }) where id != edge.from && id != edge.to {
                 if points.contains(where: { rect.insetBy(dx: 0.5, dy: 0.5).contains($0) }) { return fail("\(edge.id) through \(id) \(rect)") }
             }
             for item in words where points.contains(where: { item.words.insetBy(dx: 1, dy: 1).contains($0) }) { return fail("\(edge.id) through the words of \(item.id)") }
@@ -152,7 +152,7 @@ final class StackedMapTests: XCTestCase {
     }
     func testFifteenAgentsAreAllNamedWhenThereIsRoom() {
         let set = jobs(15), layout = StackedMapLayout.make(jobs: set, size: CGSize(width: 1512, height: 818))
-        XCTAssertEqual(layout.items.filter { $0.style == .agent }.count, 15); XCTAssertTrue(layout.mores.isEmpty)
+        XCTAssertEqual(layout.items.filter { $0.style == .agent }.count, 15)
     }
     func testLayoutIsCheapAndOnlyRecomputedOnChange() {
         let cache = StackedMapView.Cache(), set = jobs(25, own: 3, nested: true)

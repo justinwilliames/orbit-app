@@ -132,6 +132,7 @@ actor RoutingFlowReader {
         let droneCategory: String?
         var isContainer = false
         var needsUser = false
+        var awaitingPerson = false
         var containerReferences: [String] = []
         var remoteControl = false
         var bridgeSessionId: String? = nil
@@ -617,6 +618,7 @@ actor RoutingFlowReader {
                 droneCategory: raw["agent"] as? String,
                 isContainer: ["isGroup", "isArea", "isGroupHost", "isAreaHost", "isContainer", "isGroupSession", "isAreaSession", "isSectionHost"].contains { raw[$0] as? Bool == true },
                 needsUser: ["needs_input", "review_ready", "needs_action", "waiting", "blocked"].contains(category ?? "") || raw["interruptedAwaitingPerson"] as? Bool == true,
+                awaitingPerson: raw["interruptedAwaitingPerson"] as? Bool == true,
                 containerReferences: [(raw["spawnedFrom"] as? [String: Any])?["sessionId"] as? String,
                     (raw["previousSpawnedFrom"] as? [String: Any])?["sessionId"] as? String,
                     (raw["startChain"] as? [String: Any])?["firstSessionId"] as? String].compactMap { $0 },

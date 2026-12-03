@@ -92,6 +92,10 @@ enum DroneRegistry {
     /// One assignment for every session surface. Swift's randomized Hasher is unsuitable here.
     static func assignedCategory(id: String, title: String = "", type: String? = nil,
                                  description: String? = nil, toolMix: [String] = [], explicit: String? = nil) -> String {
+        if id.contains("/agent-") || id.hasPrefix("worker-") || id.hasPrefix("codex-") {
+            if let explicit = explicit?.lowercased(), WorkerCasting.generalists.contains(explicit) { return explicit }
+            return WorkerCasting.choose(.init(description: [title, description ?? ""].joined(separator: " "), type: type, tools: Set(toolMix))).category
+        }
         if let explicit, drone(for: explicit) != nil { return explicit.lowercased() }
         let context = ([title, type ?? "", description ?? ""] + toolMix).joined(separator: " ").lowercased()
         let candidates = drones.filter { $0.category != "pulsar" }
