@@ -6,6 +6,8 @@ struct RoutingFlowView: View {
     @ObservedObject var connection: ClaudeConnection = .shared
     private let reader = RoutingFlowReader.shared
     @WindowObservedObject var store: AgentMapStore
+    /// Who is speaking, for the one face that talks.
+    var viewModel: DashboardViewModel?
     var open: (AgentNode) -> Void = { SessionLink.open($0) }
     @State private var snapshot = RoutingFlowSnapshot()
     @Environment(\.webPanelVisible) private var moduleVisible
@@ -18,7 +20,7 @@ struct RoutingFlowView: View {
         ClaudeConnectionGate(connection: connection, feature: .commandCentre) { connectedContent }
     }
     private var connectedContent: some View {
-        LiveMapView(flow: snapshot.includingDrones(store.snapshot), metadata: store.snapshot, missions: store.missions, visible: visible, open: open)
+        LiveMapView(flow: snapshot.includingDrones(store.snapshot), metadata: store.snapshot, missions: store.missions, visible: visible, open: open, viewModel: viewModel)
         .background(FlowWindowVisibility { windowVisible = $0; store.windowVisibilityChanged($0) })
         .onAppear { mounted = true }
         .onDisappear { mounted = false }

@@ -32,12 +32,15 @@ struct LiveMapView: View {
     @FocusState private var searchFocus: Bool
     init(flow: RoutingFlowSnapshot, metadata: AgentMapSnapshot, missions: MissionBoard = MissionBoard(),
          visible: Bool, open: @escaping (AgentNode) -> Void,
-         routeCache: LiveMapRouteCache = LiveMapRouteCache(), sessionStore: LiveSessionStore = .shared) {
+         routeCache: LiveMapRouteCache = LiveMapRouteCache(), sessionStore: LiveSessionStore = .shared,
+         viewModel: DashboardViewModel? = nil) {
+        self.viewModel = viewModel
         self.flow = flow; self.metadata = metadata; self.missions = missions
         self.visible = visible; self.open = open
         _routes = StateObject(wrappedValue: LiveMapRoutes(cache: routeCache))
         _live = WindowObservedObject(wrappedValue: sessionStore)
     }
+    private let viewModel: DashboardViewModel?
     private struct Membership: Equatable {
         let flow: RoutingFlowSnapshot
         let live: LiveSessionsSnapshot
@@ -98,7 +101,9 @@ struct LiveMapView: View {
                         zoomKey: { event in
                             let find = event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "f"
                             return find ? key(event, size: proxy.size) : false
-                        }, reading: reading, metadata: metadata, flow: flow)
+                        }, reading: reading, voice: viewModel,
+                        talking: visible ? viewModel.flatMap { SpeakingFace.id($0.playback, rows: current, isSeat: isSeat) }.map { id in current.contains { $0.id == id && isSeat($0) } ? MapGeometry.pulsarID : id } : nil,
+                        metadata: metadata, flow: flow)
                         .equatable()
                         .frame(width: proxy.size.width, alignment: .top)
                         .padding(.top, top)

@@ -136,7 +136,7 @@ struct CommandCentreView: View {
         case .missions: AnswerInboxView(initialAskID: inboxAskID, showCompleted: inboxShowCompleted)
         case .chat: OrchestratorChatSlot()
         case .slack: SlackPanel(model: slack)
-        case .map: RoutingFlowView(store: store, open: { node in SessionLink.open(node) })
+        case .map: RoutingFlowView(store: store, viewModel: viewModel, open: { node in SessionLink.open(node) })
         case .cast: CastTranscriptModule(viewModel: viewModel, meeting: meeting)
         case .systemHealth: SystemHealthView(embedded: true)
         }

@@ -85,7 +85,9 @@ struct PortraitView: View {
     private var squircle: AvatarShape { AvatarShape() }
 
     var body: some View {
-        Group {
+        // One stable container. Around a bare condition the probe below is made anew by each branch,
+        // and the one it replaces reports the window gone, so a portrait mounted as its line began never talked.
+        ZStack {
             if animated && windowVisible && !reduceMotion {
                 TimelineView(VisibilityTimelineSchedule(active: true, interval: 1.0 / 30)) { clock in
                     portrait(at: clock.date)

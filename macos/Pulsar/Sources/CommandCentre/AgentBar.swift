@@ -195,7 +195,7 @@ struct AgentBar: View {
                             }
                             EventButton(id: "AgentBar.sessionlink_ask", surface: "cast") { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                                 HStack(alignment: .top, spacing: 8) {
-                                    FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
+                                    AgentRowFace(viewModel: viewModel, row: row, category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32, visible: windowVisible && moduleVisible, sessions: sessions)
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
                                             Text(UserFacingText.line(row.displayTitle)).font(.caption.bold()).lineLimit(1)
@@ -272,7 +272,7 @@ struct AgentBar: View {
             FaceView(category: "pulsar", size: 32)
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
                 EventButton(id: "AgentBar.sessionlink_ask_2", surface: "cast") { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
-                    FaceView(category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32)
+                    AgentRowFace(viewModel: viewModel, row: row, category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32, visible: windowVisible && moduleVisible, sessions: sessions)
                         .modifier(AgentBarPulse(active: windowVisible && moduleVisible && activity(row, now: Date()) == .waiting, reduceMotion: reduceMotion))
                 }.eventTarget(row.id).buttonStyle(GhostButtonStyle()).help(UserFacingText.line(row.displayTitle + ": " + row.status))
                     .accessibilityLabel(SessionTitle.plain(row.displayTitle) + ". " + activity(row, now: Date()).rawValue)
