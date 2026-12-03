@@ -23,7 +23,6 @@ struct CommandCentreView: View {
     @State private var onboardingPanel: OnboardingPanel?
     @State private var checked = false
     private let meeting: MeetingAutoMute
-    @State private var confirmSkip = false
     private let initialTab: Tab?
 
     init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
@@ -40,7 +39,7 @@ struct CommandCentreView: View {
             DaemonRecoveryBanner()
             if onboardingSkipped && !onboardingComplete {
                 HStack {
-                    Text("Finish connecting Pulsar to unlock live work.").font(.caption)
+                    Text("Finish connecting Orbit to unlock live work.").font(.caption)
                     Spacer()
                     EventButton(id: "CommandCentreView.finish_setup", surface: "CommandCentreView", "Finish setup") { onboardingSkipped = false }
                 }.padding(8).background(DesignTokens.surfaceAlt)
@@ -60,7 +59,6 @@ struct CommandCentreView: View {
                 VStack {
                     if checked {
                         ScrollView {
-                            HStack { Spacer(); EventButton(id: "CommandCentreView.finish_later", surface: "CommandCentreView", "Finish later") { confirmSkip = true } }.padding(12)
                             OnboardingView(setup: setup, slack: slack, store: store,
                                 openPulsarTeam: { modules.reveal(.chat); onboardingPanel = .team },
                                 openSlack: { modules.reveal(.slack); onboardingPanel = .slack }, finish: finishOnboarding)
@@ -70,11 +68,7 @@ struct CommandCentreView: View {
                 }.background(DesignTokens.raised)
             }
         }
-        .background(ModuleToolbar(store: modules, openSettings: showSettings, viewModel: viewModel, meeting: meeting))
-        .confirmationDialog("Leave setup unfinished?", isPresented: $confirmSkip, titleVisibility: .visible) {
-            EventButton(id: "CommandCentreView.finish_later_2", surface: "CommandCentreView", "Finish later") { onboardingSkipped = true; UISnapshotMode.defaults.set(true, forKey: "onboarding.skipConfirmed") }
-            EventButton(id: "CommandCentreView.continue_setup", surface: "CommandCentreView", "Continue setup", role: .cancel) {}
-        } message: { Text("Live work stays locked until you connect Claude Code. Resume with Finish setup at any time.") }
+        .background(ModuleToolbar(store: modules, openSettings: showSettings, viewModel: viewModel, meeting: meeting, inSetup: !onboardingComplete && !onboardingSkipped))
         .alert(renamingView == nil ? "Save view" : "Rename view", isPresented: $savePreset) {
             TextField("View name", text: $presetName)
             EventButton(id: "CommandCentreView.save", surface: "CommandCentreView", renamingView == nil ? "Save" : "Rename") {

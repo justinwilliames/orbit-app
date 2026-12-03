@@ -189,7 +189,7 @@ struct OnboardingView: View {
                     } else {
                         EventButton(id: "OnboardingView.open_live_work", surface: "setup", "Open live work") {
                             guard complete else { return }
-                            UISnapshotMode.defaults.set(true, forKey: "onboarding.complete")
+                            SetupRecord.finish(defaults: UISnapshotMode.defaults, home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser)
                             finish()
                         }.buttonStyle(PrimaryButtonStyle()).disabled(!complete)
                     }

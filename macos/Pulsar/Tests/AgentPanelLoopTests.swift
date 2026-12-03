@@ -91,6 +91,58 @@ final class AgentPanelLoopTests: XCTestCase {
             }
         }
     }
+    /// The reported case: moving a module with a full Agents panel on screen.
+    func testDraggingEveryModuleWithAFullAgentsPanelSettles() async throws {
+        _ = NSApplication.shared
+        let dog = Watchdog(); dog.mark("setup"); dog.start(limit: 8); defer { dog.stop() }
+        for style in ["Always", "WhenScrolling"] {
+            UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": style], forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain) }
+            let model = model(50), store = ModuleLayoutStore(defaults: TestDefaults.suite("drag." + UUID().uuidString)!)
+            let workspace = ModuleWorkspaceView(store: store) { id, visibility in
+                id == .cast ? NSHostingView.frameSized(rootView: AnyView(ModuleHostedContent(visibility: visibility, content: CastTranscriptModule(viewModel: model)))) : NSView()
+            }
+            let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 852), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.simulatedOcclusion = .visible
+            window.contentView = workspace; window.orderFront(nil)
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
+            workspace.layoutSubtreeIfNeeded()
+            for (round, id) in [ModuleID.cast, .chat, .map, .missions, .cast, .systemHealth, .cast].enumerated() where !store.layout.hidden.contains(id) {
+                dog.mark("\(style) drag \(id)")
+                let frame = try XCTUnwrap(workspace.modules[id]).frame
+                workspace.beginPointerMove(id, at: CGPoint(x: frame.minX + 30, y: frame.minY + 10))
+                if round == 2 { model.applySSEUpdate([try line("mid", "speak", 25, "nova")]) }
+                for step in 0..<24 {
+                    workspace.queuePointerMove(to: CGPoint(x: 40 + CGFloat(step) * 50, y: 60 + CGFloat((step * 137) % 740))); workspace.flushPointerMove()
+                    try await SafeSleep.sleep(.milliseconds(8)); workspace.layoutSubtreeIfNeeded(); dog.mark("\(style) drag \(id) \(step)")
+                }
+                workspace.endPointerMove(at: CGPoint(x: 200 + CGFloat(round) * 150, y: 120 + CGFloat(round) * 90))
+                for width in stride(from: 1280, through: 920, by: -45) { window.setContentSize(CGSize(width: width, height: 852 - (1280 - width) / 2)); workspace.layoutSubtreeIfNeeded(); dog.mark("resize") }
+                if round == 2 { model.applySSEUpdate([try line("mid", "ended", 25, "nova")]) }
+            }
+            for id in ModuleID.allCases { store.toggle(id); workspace.layoutSubtreeIfNeeded(); try await SafeSleep.sleep(.milliseconds(10)); dog.mark("toggle"); store.toggle(id) }
+            for name in store.viewNames { store.applyView(name); workspace.layoutSubtreeIfNeeded(); dog.mark("view " + name) }
+        }
+    }
+    func testModulesSitOnWholePixelsAt1xAnd2x() {
+        _ = NSApplication.shared
+        for scale: CGFloat in [1, 2] {
+            for width in stride(from: 901.0, through: 1921, by: 37) {
+                let store = ModuleLayoutStore(defaults: TestDefaults.suite("px." + UUID().uuidString)!)
+                store.resizeColumns(0, delta: 0.0137, initial: store.layout.widths)
+                let workspace = ModuleWorkspaceView(store: store) { _, _ in NSView() }
+                let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 777), styleMask: [.borderless], backing: .buffered, defer: true)
+                window.pinnedBackingScale = scale; window.contentView = workspace
+                workspace.frame = CGRect(x: 0, y: 0, width: width, height: 777); workspace.layoutSubtreeIfNeeded()
+                for (id, module) in workspace.modules where !module.isHidden {
+                    for edge in [module.frame.minX, module.frame.minY, module.frame.maxX, module.frame.maxY] {
+                        XCTAssertEqual(edge * scale, (edge * scale).rounded(), accuracy: 1e-6, "\(id) at \(width) @\(scale)x")
+                    }
+                }
+                window.contentView = nil
+            }
+        }
+    }
     func testPicture() async throws {
         guard let folder = ProcessInfo.processInfo.environment["PULSAR_FILL_SHOTS"] else { throw XCTSkip("opt-in") }
         for (width, height) in [(276, 836), (299, 420), (334, 860)] {

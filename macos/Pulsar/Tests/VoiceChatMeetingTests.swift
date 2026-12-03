@@ -137,7 +137,7 @@ final class VoiceChatMeetingTests: XCTestCase {
     @MainActor
     func testMeetingSignalsMuteImmediatelyAndDebounceForThirtySeconds() throws {
         let name = "VoiceMeetingFixture.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         var now = Date(timeIntervalSince1970: 100), applied: [Bool] = []
         let meeting = MeetingAutoMute(defaults: defaults, now: { now }, apply: { applied.append($0) })
@@ -155,7 +155,7 @@ final class VoiceChatMeetingTests: XCTestCase {
         XCTAssertFalse(MeetingDeviceMonitor.hasOtherInputProcess([42], ownPID: 42))
         XCTAssertTrue(MeetingDeviceMonitor.hasOtherInputProcess([42, 73], ownPID: 42))
         let name = "VoiceMeetingFixture.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         var applied: [Bool] = []
         let meeting = MeetingAutoMute(defaults: defaults, apply: { applied.append($0) })
@@ -167,7 +167,7 @@ final class VoiceChatMeetingTests: XCTestCase {
     @MainActor
     func testSignalTogglesAndCalendarPermissionOnlyAfterOptIn() async {
         let name = "VoiceMeetingFixture.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let meeting = MeetingAutoMute(defaults: defaults, apply: { _ in })
         var requests = 0
@@ -181,7 +181,7 @@ final class VoiceChatMeetingTests: XCTestCase {
     @MainActor
     func testCalendarOptOutWinsOverPendingPermissionRequest() async {
         let name = "VoiceMeetingFixture.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let meeting = MeetingAutoMute(defaults: defaults, apply: { _ in })
         var permission: CheckedContinuation<Bool, Never>?

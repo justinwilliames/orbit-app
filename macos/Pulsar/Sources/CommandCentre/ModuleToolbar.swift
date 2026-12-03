@@ -147,13 +147,15 @@ struct ModuleToolbar: NSViewRepresentable {
     let openSettings: () -> Void
     let viewModel: DashboardViewModel
     @ObservedObject var meeting = MeetingAutoMute.shared
+    /// Setup has the window to itself: only the app's name stays in the toolbar.
+    var inSetup = false
     func makeCoordinator() -> Coordinator { Coordinator(store: store, viewModel: viewModel, meeting: meeting) }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         let theme = ThemeStore.shared.selected
         context.coordinator.actions.settings = openSettings
         DispatchQueue.main.async { [weak view, coordinator = context.coordinator] in
-            if let window = view?.window { coordinator.install(on: window); coordinator.refreshColours(theme: theme) }
+            if let window = view?.window { coordinator.install(on: window); coordinator.refreshColours(theme: theme); coordinator.show(setup: inSetup) }
         }
     }
     @MainActor final class Coordinator: NSObject, NSToolbarDelegate {
@@ -176,6 +178,15 @@ struct ModuleToolbar: NSViewRepresentable {
             bar.delegate = self; bar.displayMode = .iconOnly; bar.allowsUserCustomization = false
             toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
             window.title = AppName.full; window.titleVisibility = .hidden
+        }
+        private(set) var showingSetup = false
+        func show(setup: Bool) {
+            guard showingSetup != setup, let toolbar else { return }
+            showingSetup = setup
+            let wanted = setup ? [NSToolbarItem.Identifier("Pulsar.mark")] : toolbarDefaultItemIdentifiers(toolbar)
+            while !toolbar.items.isEmpty { toolbar.removeItem(at: toolbar.items.count - 1) }
+            for (index, identifier) in wanted.enumerated() { toolbar.insertItem(withItemIdentifier: identifier, at: index) }
+            toolbar.centeredItemIdentifiers = setup ? [] : [.init("Pulsar.modules")]
         }
         private var renderedTheme: ColourTheme?
         func refreshColours(theme: ColourTheme) {

@@ -7,7 +7,7 @@ final class ModuleDragTests: XCTestCase {
     override func setUp() async throws { _ = NSApplication.shared }
     private func isolated(_ body: (ModuleLayoutStore, UserDefaults) throws -> Void) rethrows {
         let name = "PulsarTests.drag." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         try body(ModuleLayoutStore(defaults: defaults), defaults)
     }
@@ -153,7 +153,7 @@ final class ModuleDragTests: XCTestCase {
     }
     func testMenuAccessibilityReturnPresetCancellationAndResizeCoalescing() async throws {
         let name = "PulsarTests.dragUI." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
         _ = NSApplication.shared

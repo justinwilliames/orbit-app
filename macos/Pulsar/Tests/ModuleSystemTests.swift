@@ -8,7 +8,7 @@ import XCTest
 final class ModuleSystemTests: XCTestCase {
     private func isolatedStore() -> (ModuleLayoutStore, UserDefaults, String) {
         let name = "PulsarTests.modules." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite(name)!
         defaults.removePersistentDomain(forName: name)
         return (ModuleLayoutStore(defaults: defaults), defaults, name)
     }
@@ -163,7 +163,7 @@ final class ModuleSystemTests: XCTestCase {
         store.resizeColumns(0, delta: 0.07, initial: store.layout.widths)
         store.resizeRows(.missions, .cast, firstHeight: 240, secondHeight: 120)
         store.persist(); store.savePreset("Review")
-        let restored = ModuleLayoutStore(defaults: UserDefaults(suiteName: name)!)
+        let restored = ModuleLayoutStore(defaults: TestDefaults.suite(name)!)
         XCTAssertEqual(restored.layout, store.layout)
         XCTAssertEqual(restored.savedPresets["Review"], store.layout)
         restored.apply(.mapFocus); restored.applySaved("Review")

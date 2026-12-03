@@ -101,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppLedger.start()
         _ = OrchestratorSender.shared // Migrate stale composer journal presentation on launch.
         AppDelegate.shared = self
+        if !UISnapshotMode.enabled { SetupRecord.restore(defaults: .standard, home: FileManager.default.homeDirectoryForCurrentUser) }
         agentStore.onChange = { snap in
             let n = snap.needs.count
             NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil

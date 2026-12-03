@@ -215,7 +215,7 @@ final class SystemHealthTests: XCTestCase {
         let migrated = old.addingHealthIfNeeded
         XCTAssertTrue(migrated.isValid); XCTAssertTrue(migrated.hidden.contains(.systemHealth)); XCTAssertTrue(migrated.hidden.contains(.slack))
         let name = "PulsarTests.health." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
         store.reveal(.systemHealth); store.drop(.systemHealth, at: .insert(column: 0, before: .missions))
@@ -230,7 +230,7 @@ final class SystemHealthTests: XCTestCase {
     func testReviewRevealsHiddenCollapsedHealthWithoutRearrangingAndHighlightsEachSection() async throws {
         _ = NSApplication.shared
         let name = "PulsarTests.health-review." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults), model = SystemHealthModel()
         store.drop(.systemHealth, at: .insert(column: 0, before: .missions))
@@ -270,7 +270,7 @@ final class SystemHealthTests: XCTestCase {
     @MainActor
     func testReviewFallsBackToSheetWhenHealthHasNoUsableWorkspace() {
         let name = "PulsarTests.health-sheet." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults), model = SystemHealthModel()
         model.review("Pulsar footprint", store: store)

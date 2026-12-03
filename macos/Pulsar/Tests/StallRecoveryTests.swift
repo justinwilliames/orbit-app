@@ -281,7 +281,7 @@ final class StallRecoveryTests: XCTestCase {
         XCTAssertEqual(process.seat, "orchestrator"); XCTAssertTrue(process.remoteControl)
     }
     func testRecoveryDefaultsOffInFreshPreferences() throws {
-        let suite = "fixture-" + UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let suite = "fixture-" + UUID().uuidString, defaults = try XCTUnwrap(TestDefaults.suite( suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertFalse(defaults.bool(forKey: StallRecovery.setting))
     }

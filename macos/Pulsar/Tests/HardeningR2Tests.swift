@@ -380,7 +380,7 @@ extension HardeningR2Tests {
     func testLongSpeechKeepsAgentBarWidth() async throws {
         let model = DashboardViewModel()
         let suite = "AgentBarTests-" + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let category = DroneRegistry.drones.first { $0.category != "pulsar" }!.category
         for _ in 0..<4 {

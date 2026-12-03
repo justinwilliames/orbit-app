@@ -214,7 +214,7 @@ final class SessionLauncherTests: XCTestCase {
         await launcher.processPending(enabled: false)
         XCTAssertEqual(try result(home).status, .queued)
         let calls = await fake.launches(); XCTAssertTrue(calls.isEmpty)
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = TestDefaults.suite(UUID().uuidString)!
         XCTAssertTrue(SessionLauncherService.automaticStarts(defaults: defaults))
         defaults.set(true, forKey: SessionLauncherService.approvalSetting)
         XCTAssertFalse(SessionLauncherService.automaticStarts(defaults: defaults))

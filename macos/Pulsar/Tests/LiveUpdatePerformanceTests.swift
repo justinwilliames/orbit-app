@@ -117,7 +117,7 @@ final class LiveUpdatePerformanceTests: XCTestCase {
     func testOcclusionHidesContentAndReopenRetainsHosts() async throws {
         _ = NSApplication.shared
         let name = "Pulsar.WindowVisibility.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let defaults = try XCTUnwrap(TestDefaults.suite(name))
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
         let sessions = LiveSessionStore()

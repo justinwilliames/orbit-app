@@ -12,7 +12,7 @@ final class ModuleFillTests: XCTestCase {
     }
     private func store(_ body: (ModuleLayoutStore, UserDefaults) throws -> Void) rethrows {
         let name = "PulsarTests.fill." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         try body(ModuleLayoutStore(defaults: defaults), defaults)
     }

@@ -184,7 +184,7 @@ final class NativeChatTests: XCTestCase {
     @MainActor
     func testSettingsOverrideAndTransportFailuresFailClosed() throws {
         let suite = "NativeChatTests." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(NativeChatSettings.enabled(in: defaults), NativeChatSettings.defaultEnabled)
         defaults.set(true, forKey: NativeChatSettings.fallbackKey); XCTAssertFalse(NativeChatSettings.enabled(in: defaults))

@@ -276,7 +276,7 @@ final class MissionsTests: XCTestCase {
     }
     func testSettingsAndWordBoundarySummary() {
         let suite = "missions-tests-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestDefaults.suite(suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(MissionSettings.load(defaults), MissionSettings())
         defaults.set(6, forKey: "missions.doneHideHours"); defaults.set(7, forKey: "missions.parkedDays")

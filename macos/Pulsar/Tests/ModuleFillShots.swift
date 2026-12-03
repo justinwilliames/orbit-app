@@ -8,7 +8,7 @@ final class ModuleFillShots: XCTestCase {
     func testPictures() async throws {
         guard let folder = ProcessInfo.processInfo.environment["PULSAR_FILL_SHOTS"] else { throw XCTSkip("opt-in") }
         _ = NSApplication.shared
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PulsarTests.fill.shots"))
+        let defaults = try XCTUnwrap(TestDefaults.suite("PulsarTests.fill.shots"))
         let looks: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua),
             ("contrast-light", .accessibilityHighContrastAqua), ("contrast-dark", .accessibilityHighContrastDarkAqua)]
         let states: [(String, Set<ModuleID>)] = [("reported", [.map, .systemHealth, .slack]), ("all-on", []),

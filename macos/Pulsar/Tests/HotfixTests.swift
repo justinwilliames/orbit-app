@@ -551,7 +551,7 @@ final class HotfixTests: XCTestCase {
         model.playback = PlaybackState(spokenHistoryURL: history)
         let sessions = LiveSessionStore()
         let suite = "Pulsar.AgentBarTests." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "agentBar.expanded")
         var mounts = 0

@@ -329,7 +329,7 @@ final class ModelWatchTests: XCTestCase {
     @MainActor
     func testStartupWeeklyMonthlyAndDisabledWatchUseOnlyFakeCatalog() async throws {
         let root = try home(), suite = "model-watch-tests-" + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let fake = FakeModelCatalog(), review = RoutingReview(home: root)
         let store = ModelWatchService(catalog: fake, defaults: defaults, review: review)

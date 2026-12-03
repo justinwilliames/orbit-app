@@ -81,7 +81,7 @@ final class ArtifactCardTests: XCTestCase {
     }
     func testFallbackKeySelectsModuleAndIgnoresRetiredBetaKey() throws {
         let suite = "ArtifactSettings." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertFalse(NativeChatSettings.enabled(in: defaults), "claude.ai is the default Orchestrator chat")
         defaults.set(true, forKey: NativeChatSettings.key)
@@ -94,7 +94,7 @@ final class ArtifactCardTests: XCTestCase {
     func testFallbackPreferenceActuallySwitchesTheMountedChatModule() async throws {
         _ = NSApplication.shared
         let suite = "ArtifactModule." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let connection = ClaudeConnection()
         connection.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))

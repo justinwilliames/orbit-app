@@ -8,7 +8,7 @@ final class SavedViewTests: XCTestCase {
     private let key = ModuleLayoutStore.storageKey
     private func store(_ body: (ModuleLayoutStore, UserDefaults) throws -> Void) rethrows {
         let name = "PulsarTests.views." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         try body(ModuleLayoutStore(defaults: defaults), defaults)
     }
@@ -208,7 +208,7 @@ final class SavedViewTests: XCTestCase {
         }
     }
     func testToolbarHasSaveViewBesideTheViewsMenuShowingTheCurrentName() async throws {
-        let name = "PulsarTests.viewbar." + UUID().uuidString, defaults = UserDefaults(suiteName: name)!
+        let name = "PulsarTests.viewbar." + UUID().uuidString, defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
         let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1400, height: 600), styleMask: [.titled], backing: .buffered, defer: false)

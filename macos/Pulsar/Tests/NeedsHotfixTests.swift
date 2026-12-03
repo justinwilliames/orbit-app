@@ -38,7 +38,7 @@ final class NeedsHotfixTests: XCTestCase {
     }
     func testPresetsWidthsMigrationCustomPreservationAndReset() throws {
         let name = "NeedsHotfix.layout." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
         XCTAssertEqual(store.layout, .preset(.default))

@@ -319,7 +319,8 @@ final class ModuleWorkspaceView: NSView {
             let collapsed = store.expanded == nil && presentation.collapsed.contains(id)
             module.setContentVisible(shown && !collapsed)
             module.header.update(collapsed: collapsed, expanded: store.expanded == id)
-            if let destination = store.expanded == id ? full : geometry.modules[id] {
+            // Whole pixels: a module on a fraction of one is resampled, and its text goes soft on 1x displays.
+            if let exact = store.expanded == id ? full : geometry.modules[id], case let destination = onPixels(exact) {
                 if module.frame != destination {
                     let oldPosition = module.layer?.presentation()?.position ?? module.layer?.position
                     let oldBounds = module.layer?.presentation()?.bounds ?? module.layer?.bounds
@@ -355,6 +356,15 @@ final class ModuleWorkspaceView: NSView {
         }
         rebuildDividers(geometry.modules)
         if !lift.isHidden { addSubview(lift, positioned: .above, relativeTo: nil) }
+    }
+    private func onPixels(_ rect: CGRect) -> CGRect {
+        let scale = window?.backingScaleFactor ?? 1
+        func snap(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+        return CGRect(x: snap(rect.minX), y: snap(rect.minY), width: snap(rect.maxX) - snap(rect.minX), height: snap(rect.maxY) - snap(rect.minY))
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        arrange(animated: false)
     }
     private func rebuildDividers(_ frames: [ModuleID: CGRect]) {
         // Reuse tracking views too: replacing a divider while mouseDragged is active
@@ -475,7 +485,7 @@ final class ModuleWorkspaceView: NSView {
         guard let id = store.moving,
               let frame = ModuleGeometry.frames(layout: store.layout, size: bounds.size, columns: dragColumns).modules[id] else { return }
         preview.fillsSlot = !keyboardMoving
-        preview.frame = frame; preview.isHidden = false
+        preview.frame = onPixels(frame); preview.isHidden = false
         if let location = store.layout.location(id) { previewTarget = ModuleSlot(column: location.column, index: location.index) }
     }
     func endPointerMove(at point: CGPoint) {

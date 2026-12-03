@@ -264,7 +264,8 @@ final class NeedsYouActionTests: XCTestCase {
         try press("Finish setup", in: host)
         XCTAssertFalse(defaults.bool(forKey: "onboarding.skipped"))
         try await settle(host)
-        XCTAssertTrue(labels(host).contains("Finish later"), "Setup must be visible after the action")
+        XCTAssertTrue(labels(host).contains("Welcome to Orbit") || labels(host).contains("Checking setup…"), "Setup must be visible after the action")
+        XCTAssertFalse(labels(host).contains("Finish later"))
         XCTAssertFalse(window.isOnAnyScreen)
     }
 

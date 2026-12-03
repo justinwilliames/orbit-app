@@ -165,7 +165,7 @@ import XCTest
     func testOnboardingNumberingRequiredVoiceAndCannotSkipConnection() {
         XCTAssertEqual(OnboardingStep.allCases.map { $0.rawValue + 1 }, Array(1...9))
         XCTAssertFalse(OnboardingStep.voice.optional)
-        let defaults = UserDefaults(suiteName: "PolishLaneTests.\(UUID().uuidString)")!
+        let defaults = TestDefaults.suite("PolishLaneTests.\(UUID().uuidString)")!
         let model = OnboardingModel(defaults: defaults)
         model.skip(.claude); model.skip(.voice)
         XCTAssertTrue(model.skipped.isEmpty)
