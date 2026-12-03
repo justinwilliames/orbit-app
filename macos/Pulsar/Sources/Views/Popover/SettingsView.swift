@@ -84,7 +84,7 @@ struct SettingsView: View {
             Form {
                 Section("Workspace") {
                     Text("Drag a module header to move it; neighbouring modules slide aside. Use View → Move module for arrow-key movement, Return to drop, or Escape to cancel. Restore hidden modules from View or + Modules.")
-                    Toggle("Show waiting on others in Missions", isOn: Binding(get: { UISnapshotMode.defaults.bool(forKey: "missions.showWaitingOnOthers") }, set: { UISnapshotMode.defaults.set($0, forKey: "missions.showWaitingOnOthers") }))
+                    Toggle("Show waiting on others in Needs you", isOn: Binding(get: { UISnapshotMode.defaults.bool(forKey: "missions.showWaitingOnOthers") }, set: { UISnapshotMode.defaults.set($0, forKey: "missions.showWaitingOnOthers") }))
                     EventButton(id: "SettingsView.reset_layout", surface: "settings", "Reset layout") { ModuleLayoutStore.shared.reset() }
                 }
                 Section("Web panels") { ModulePanelSettings(slack: .shared) }

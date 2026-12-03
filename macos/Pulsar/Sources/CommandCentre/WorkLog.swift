@@ -1,0 +1,215 @@
+import Darwin
+import Foundation
+
+/// One piece of work, as the Orchestrator wrote it. Never derived from sessions or asks.
+struct WorkLogRow: Identifiable, Equatable, Sendable {
+    enum State: String, CaseIterable, Sendable {
+        case needsYou = "needs_you", working, waiting, done
+        /// The word beside the symbol on each row.
+        var word: String {
+            switch self {
+            case .needsYou: return "Needs you"
+            case .working: return "Working"
+            case .waiting: return "Waiting"
+            case .done: return "Done"
+            }
+        }
+        var heading: String {
+            switch self {
+            case .needsYou: return "Needs you"
+            case .working: return "Working"
+            case .waiting: return "Waiting on others"
+            case .done: return "Done today"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .needsYou: return "hand.raised.fill"
+            case .working: return "arrow.triangle.2.circlepath"
+            case .waiting: return "hourglass"
+            case .done: return "checkmark.circle.fill"
+            }
+        }
+    }
+    var id: String
+    var title: String
+    var state: State
+    var line: String
+    var updatedAt: Date?
+    var link: URL?
+    var needs: String?
+}
+
+struct WorkLog: Equatable, Sendable {
+    static let staleAfter: TimeInterval = 45 * 60
+    static let doneFor: TimeInterval = 24 * 3600
+    var curatedAt: Date
+    var rows: [WorkLogRow]
+    /// Rows that could not be read. The rest of the list still shows.
+    var skipped = 0
+
+    func rows(_ state: WorkLogRow.State, now: Date) -> [WorkLogRow] {
+        rows.filter { row in
+            row.state == state && (state != .done || row.updatedAt.map { now.timeIntervalSince($0) < Self.doneFor } != false)
+        }
+    }
+    func isStale(now: Date) -> Bool { now.timeIntervalSince(curatedAt) > Self.staleAfter }
+    func header(now: Date, calendar: Calendar = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar; formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_GB")
+        guard isStale(now: now) else {
+            formatter.dateFormat = "HH:mm"
+            return "Updated \(formatter.string(from: curatedAt)) by Orchestrator"
+        }
+        formatter.dateFormat = calendar.isDate(curatedAt, inSameDayAs: now) ? "HH:mm" : "d MMM, HH:mm"
+        return "Not updated since \(formatter.string(from: curatedAt))"
+    }
+
+    struct Unreadable: LocalizedError, Equatable {
+        var errorDescription: String?
+        init(_ text: String) { errorDescription = text }
+    }
+
+    static func decode(_ data: Data) throws -> WorkLog {
+        guard let raw = try? JSONSerialization.jsonObject(with: data) else {
+            throw Unreadable("The work log is incomplete or isn’t valid JSON.")
+        }
+        guard let root = raw as? [String: Any] else { throw Unreadable("The work log isn’t in the expected format.") }
+        // `version` is the documented key; `schema` is accepted as a synonym.
+        guard (root["version"] ?? root["schema"]) as? Int == 1 else {
+            throw Unreadable("This version of Pulsar can’t read the work log’s format.")
+        }
+        guard let curatedAt = MissionParser.date(root["curatedAt"]) else {
+            throw Unreadable("The work log doesn’t say when it was last updated.")
+        }
+        guard let values = root["rows"] as? [Any] else { throw Unreadable("The work log has no list of work.") }
+        var seen = Set<String>(), log = WorkLog(curatedAt: curatedAt, rows: [])
+        for value in values {
+            guard let row = row(value), seen.insert(row.id).inserted else { log.skipped += 1; continue }
+            log.rows.append(row)
+        }
+        return log
+    }
+
+    private static func row(_ value: Any) -> WorkLogRow? {
+        guard let value = value as? [String: Any] else { return nil }
+        func text(_ key: String) -> String? {
+            let words = (value[key] as? String)?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return words?.isEmpty == false ? words : nil
+        }
+        guard let id = text("id"), let title = text("title"),
+              let state = (value["state"] as? String).flatMap(WorkLogRow.State.init) else { return nil }
+        return WorkLogRow(id: id, title: title, state: state, line: text("line") ?? "",
+            updatedAt: MissionParser.date(value["updatedAt"]), link: text("link").flatMap(safeLink),
+            needs: state == .needsYou ? text("needs") : nil)
+    }
+
+    /// The preview link policy, narrowed to web pages: no files, no app schemes, no embedded sign-in.
+    static func safeLink(_ raw: String) -> URL? {
+        guard let url = MissionPreview.url(raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.host?.isEmpty == false, url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+}
+
+/// Reads `~/.claude/pulsar/work-log.json` and nothing else, when the file changes.
+@MainActor
+final class WorkLogStore: ObservableObject {
+    static let shared = WorkLogStore(home: UISnapshotMode.enabled
+        ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser)
+    static let sizeLimit = 1_048_576
+    @Published private(set) var log: WorkLog?
+    /// Set when the latest file could not be read; `log` then holds the last good list.
+    @Published private(set) var problem: String?
+    let file: URL
+    private let home: URL
+    private var watcher: WorkLogWatcher?
+
+    init(home: URL) {
+        self.home = home
+        file = home.appendingPathComponent(".claude/pulsar/work-log.json")
+    }
+
+    func start() {
+        guard watcher == nil else { return }
+        watcher = WorkLogWatcher(home: home, file: file) { [weak self] in
+            Task { @MainActor in self?.reload() }
+        }
+        reload()
+    }
+
+    func reload() {
+        do {
+            guard FileManager.default.fileExists(atPath: file.path) else {
+                publish(nil, nil)
+                return
+            }
+            let data = try Data(contentsOf: file)
+            guard data.count <= Self.sizeLimit else { throw WorkLog.Unreadable("The work log is too large to read.") }
+            publish(try WorkLog.decode(data), nil)
+        } catch let error as WorkLog.Unreadable {
+            publish(log, error.errorDescription)
+        } catch {
+            publish(log, "The work log can’t be opened.")
+        }
+    }
+
+    private func publish(_ next: WorkLog?, _ message: String?) {
+        if log != next { log = next }
+        if problem != message { problem = message }
+    }
+}
+
+/// Watches the folder (for temp-file renames) and the file (for in-place writes).
+/// A missing folder is found through its nearest existing parents. No polling.
+private final class WorkLogWatcher: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "Pulsar.workLog", qos: .utility)
+    private let home: URL, file: URL
+    private let changed: @Sendable () -> Void
+    // Confined to queue.
+    private var sources: [DispatchSourceFileSystemObject] = []
+    private var pending: DispatchWorkItem?
+    private var signature: [Int64] = []
+
+    init(home: URL, file: URL, changed: @escaping @Sendable () -> Void) {
+        self.home = home; self.file = file; self.changed = changed
+        queue.async { [weak self] in self?.arm() }
+    }
+    deinit { sources.forEach { $0.cancel() } }
+
+    private func arm() {
+        sources.forEach { $0.cancel() }
+        sources = []
+        let folder = file.deletingLastPathComponent()
+        var paths = [file, folder]
+        // The home and .claude folders change often, so watch them only while the log's folder is missing.
+        if !FileManager.default.fileExists(atPath: folder.path) { paths += [folder.deletingLastPathComponent(), home] }
+        for path in paths {
+            let descriptor = Darwin.open(path.path, O_EVTONLY)
+            guard descriptor >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
+                eventMask: [.write, .extend, .rename, .delete, .revoke], queue: queue)
+            source.setCancelHandler { Darwin.close(descriptor) }
+            source.setEventHandler { [weak self] in self?.schedule() }
+            sources.append(source)
+            source.resume()
+        }
+        // Compare after arming, so a write during re-arming is never missed.
+        var info = stat()
+        let next = stat(file.path, &info) == 0
+            ? [Int64(info.st_ino), Int64(info.st_size), Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec)] : []
+        if next != signature { signature = next; changed() }
+    }
+
+    private func schedule() {
+        guard pending == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pending = nil
+            self.arm()
+        }
+        pending = work
+        queue.asyncAfter(deadline: .now() + 0.2, execute: work)
+    }
+}

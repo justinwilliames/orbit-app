@@ -46,8 +46,12 @@ Supported categories include `pulsar`, `vector`, `voyager`, `sentinel`, `nova`, 
 
 ## User actions and workspace layouts
 
-`pulsar-needs` is the only way to put an action in front of the user in
-Missions / Needs you. Setup installs it beside `pulsar-spawn` and links both
+Missions shows only the work log the Orchestrator writes to
+`~/.claude/pulsar/work-log.json` about every 30 minutes. The schema, states and
+an example writer are in `ORCHESTRATOR.md` §5.
+
+`pulsar-needs` is the only way to put an answerable request under Needs you in
+the menu bar. Setup installs it beside `pulsar-spawn` and links both
 commands into the local bin. Use:
 
 ```sh

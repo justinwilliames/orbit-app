@@ -65,7 +65,7 @@ struct AnswerInboxView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(compact ? "Missions" : "Needs you · \(needsCount)").font(.headline)
+                Text(compact ? "Requests" : "Needs you · \(needsCount)").font(.headline)
                     // Focus the navigation target, never the container of all controls.
                     .focusable().focused($keyboardFocused)
                 Spacer()

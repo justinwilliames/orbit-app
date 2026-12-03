@@ -571,8 +571,8 @@ final class SessionLauncherTests: XCTestCase {
             }
             XCTAssertFalse(text.contains("#if DEBUG"))
         }
-        let missions = try String(contentsOf: source.appendingPathComponent("CommandCentre/MissionsView.swift"), encoding: .utf8)
-        XCTAssertTrue(missions.contains("AnswerInboxView("), "Missions must retain readable asks while disconnected")
+        let popover = try String(contentsOf: source.appendingPathComponent("Views/Popover/PopoverRootView.swift"), encoding: .utf8)
+        XCTAssertTrue(popover.contains("AnswerInboxView("), "The menu bar must retain readable asks while disconnected")
         let inbox = try String(contentsOf: source.appendingPathComponent("CommandCentre/AnswerInbox.swift"), encoding: .utf8)
         XCTAssertTrue(inbox.contains("guard connection.connected else"), "Answer writes still require Claude connection")
     }
