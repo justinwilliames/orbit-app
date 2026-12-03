@@ -33,7 +33,7 @@ struct VoiceToolbarView: View {
                 .padding(.horizontal, 8).frame(height: 28)
         }
         // The toolbar supplies the glass; a fill of its own would be glass on glass.
-        .buttonStyle(.borderless).foregroundStyle(DesignTokens.text)
+        .buttonStyle(GhostButtonStyle())
         .disabled(meetingMuted)
         .help(status)
         .accessibilityLabel("Agents speak")
