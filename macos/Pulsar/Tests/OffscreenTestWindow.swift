@@ -19,6 +19,10 @@ final class OffscreenTestWindow: NSWindow {
         collectionBehavior = [.transient, .ignoresCycle]
     }
 
+    /// Pixel measurements must not depend on which display is attached.
+    var pinnedBackingScale: CGFloat?
+    override var backingScaleFactor: CGFloat { pinnedBackingScale ?? super.backingScaleFactor }
+
     /// Exercise visible/occluded scheduling without ever putting pixels on a display.
     var simulatedOcclusion: NSWindow.OcclusionState?
     var simulatedMiniaturized: Bool?

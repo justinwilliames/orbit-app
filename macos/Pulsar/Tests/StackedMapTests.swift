@@ -196,10 +196,11 @@ final class StackedMapTests: XCTestCase {
         return row
     }
     @MainActor private func descendants<T: NSView>(_ view: NSView, _ type: T.Type) -> [T] { (view as? T).map { [$0] } ?? [] + view.subviews.flatMap { descendants($0, type) } }
-    @MainActor private func mount(_ store: LiveSessionStore, size: CGSize, visible: Bool = true) async throws -> (OffscreenTestWindow, NSHostingView<LiveMapView>) {
+    @MainActor private func mount(_ store: LiveSessionStore, size: CGSize, visible: Bool = true, backingScale: CGFloat? = nil) async throws -> (OffscreenTestWindow, NSHostingView<LiveMapView>) {
         _ = NSApplication.shared
         let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.simulatedOcclusion = .visible
+        window.pinnedBackingScale = backingScale
         let host = NSHostingView(rootView: LiveMapView(flow: .init(), metadata: .init(), visible: visible, open: { _ in }, sessionStore: store))
         window.contentView = host; window.orderFront(nil)
         for _ in 0..<10 { try await SafeSleep.sleep(.milliseconds(30)); host.layoutSubtreeIfNeeded() }
@@ -291,7 +292,7 @@ final class StackedMapTests: XCTestCase {
     /// The pixels words are drawn with, against the pixels they are shown at.
     @MainActor func testWordsAreDrawnAtTheSizeTheyAreShown() async throws {
         let store = LiveSessionStore(snapshot: .init(sessions: [row("job"), row("job/agent-1", "job")]))
-        let (window, host) = try await mount(store, size: CGSize(width: 423, height: 560))
+        let (window, host) = try await mount(store, size: CGSize(width: 423, height: 560), backingScale: 2)
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
         func settle() async throws { for _ in 0..<12 { try await SafeSleep.sleep(.milliseconds(30)); host.layoutSubtreeIfNeeded() } }
         func words() -> [(shown: CGFloat, drawn: CGFloat, pixels: CGFloat)] {
