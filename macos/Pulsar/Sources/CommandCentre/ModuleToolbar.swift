@@ -34,6 +34,8 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var inheritedViewItems: [NSMenuItem] = []
     static let saveRequested = Notification.Name("Pulsar.saveModulePreset")
     init(store: ModuleLayoutStore) { self.store = store }
+    /// The current view's name, with a quiet mark once the layout differs from it.
+    static func viewTitle(_ store: ModuleLayoutStore) -> String { store.currentViewName + (store.isEdited ? " · edited" : "") }
     func installViewMenu(in mainMenu: NSMenu) {
         let item = mainMenu.item(withTitle: "View") ?? NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = item.submenu ?? NSMenu(title: "View")
@@ -46,15 +48,18 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     func populate(_ menu: NSMenu) {
         menu.removeAllItems()
         if menu.title == "Modules popup" { addToggles(to: menu); return }
-        if menu.title == "Layout popup" { menu.addItem(withTitle: "Layout", action: nil, keyEquivalent: "") }
-        for (index, preset) in ModulePreset.allCases.enumerated() {
-            let item = add(preset.rawValue, key: "\(index + 1)", route: "preset:" + preset.rawValue, to: menu)
-            item.state = store.selectedPreset == preset ? .on : .off
+        if menu.title == "Layout popup" { menu.addItem(withTitle: Self.viewTitle(store), action: nil, keyEquivalent: "") }
+        for (index, name) in store.viewNames.enumerated() {
+            let item = add(name, key: index < 9 ? "\(index + 1)" : "", route: "view:" + name, to: menu)
+            item.state = store.currentViewName == name ? .on : .off
         }
-        for name in store.savedPresets.keys.sorted() { add(name, route: "saved:" + name, to: menu) }
         menu.addItem(.separator())
-        add("Save current as preset…", route: "save", to: menu)
-        add("Reset layout", route: "reset", to: menu)
+        add("Save view…", route: "save", to: menu)
+        add("Update current view", route: "update", to: menu)
+        add("Rename current view…", route: "rename", to: menu)
+        add("Delete current view", route: "delete", to: menu)
+        if let deleted = store.deletedView { add("Undo delete of “\(deleted.view.name)”", route: "undelete", to: menu) }
+        add("Reset to default", route: "reset", to: menu)
         if menu.title == "Layout popup" || menu.title == "Layout overflow" { return }
         menu.addItem(.separator())
         addToggles(to: menu)
@@ -98,6 +103,8 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.representedObject as? String {
         case "return": return store.expanded != nil
+        case "update": return store.selectedView != nil && store.isEdited
+        case "rename", "delete": return store.selectedView != nil
         case "move": return store.expanded == nil && store.moving == nil && !store.layout.hidden.contains(store.focused)
         default: return true
         }
@@ -108,12 +115,16 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
     func perform(_ route: String) {
         if route.hasPrefix("preset:"), let preset = ModulePreset(rawValue: String(route.dropFirst(7))) { store.apply(preset) }
-        else if route.hasPrefix("saved:") { store.applySaved(String(route.dropFirst(6))) }
+        else if route.hasPrefix("view:") { store.applyView(String(route.dropFirst(5))) }
         else if route.hasPrefix("toggle:"), let id = ModuleID(rawValue: String(route.dropFirst(7))) { store.toggle(id) }
         else if route.hasPrefix("show:"), let id = ModuleID(rawValue: String(route.dropFirst(5))) { store.reveal(id) }
         else {
             switch route {
             case "save": NotificationCenter.default.post(name: Self.saveRequested, object: nil)
+            case "update": store.updateCurrentView()
+            case "rename": NotificationCenter.default.post(name: Self.saveRequested, object: store.selectedView)
+            case "delete": if let name = store.selectedView { store.deleteView(name) }
+            case "undelete": store.restoreDeletedView()
             case "voice": toggleVoice?()
             case "reset": store.reset()
             case "move": store.moveRequested?(store.focused)
@@ -128,6 +139,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
     @objc func openSettings() { perform("settings") }
+    @objc func saveView() { perform("save") }
 }
 
 struct ModuleToolbar: NSViewRepresentable {
@@ -148,8 +160,9 @@ struct ModuleToolbar: NSViewRepresentable {
         let actions: ModuleMenu
         var voice: LiveVoiceToolbarView
         private var toolbar: NSToolbar?
-        private let identifiers = ["Pulsar.voice", "Pulsar.layout", "Pulsar.settings"].map { NSToolbarItem.Identifier($0) }
+        private let identifiers = ["Pulsar.voice", "Pulsar.saveView", "Pulsar.layout", "Pulsar.settings"].map { NSToolbarItem.Identifier($0) }
         private let toggles: ModuleToggleBar
+        private var viewTitle: AnyCancellable?
         init(store: ModuleLayoutStore, viewModel: DashboardViewModel, meeting: MeetingAutoMute = .shared) {
             actions = ModuleMenu(store: store)
             toggles = ModuleToggleBar(store: store)
@@ -190,20 +203,35 @@ struct ModuleToolbar: NSViewRepresentable {
             }
             guard let index = identifiers.firstIndex(of: identifier) else { return nil }
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = ["Voice", "Layout", "Settings"][index]
+            item.label = ["Voice", "Save view", "Layout", "Settings"][index]
             item.paletteLabel = item.label; item.toolTip = item.label
             if index == 1 {
+                item.title = "Save view"; item.isBordered = true
+                item.toolTip = "Save this arrangement as a view"
+                item.target = actions; item.action = #selector(ModuleMenu.saveView)
+            } else if index == 2 {
                 let popup = NSPopUpButton(frame: .zero, pullsDown: true)
                 popup.bezelStyle = .toolbar
-                popup.addItem(withTitle: "Layout")
+                popup.addItem(withTitle: ModuleMenu.viewTitle(actions.store))
                 let menu = popup.menu!
                 menu.title = "Layout popup"
                 actions.populate(menu)
                 menu.delegate = actions
-                popup.setAccessibilityLabel("Layout presets")
+                popup.setAccessibilityLabel("Views")
+                item.toolTip = "Views"
                 popup.sizeToFit()
+                popup.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
+                viewTitle = actions.store.objectWillChange.receive(on: DispatchQueue.main).sink { [weak popup, weak store = actions.store] in
+                    MainActor.assumeIsolated {
+                        guard let popup, let store, let first = popup.item(at: 0) else { return }
+                        let title = ModuleMenu.viewTitle(store)
+                        guard first.title != title else { return }
+                        first.title = title; popup.synchronizeTitleAndSelectedItem(); popup.sizeToFit()
+                        popup.setAccessibilityValueDescription(title)
+                    }
+                }
                 item.view = popup
-                item.menuFormRepresentation = actions.overflowMenu("Layout", title: "Layout overflow")
+                item.menuFormRepresentation = actions.overflowMenu("Views", title: "Layout overflow")
             } else if index == 0 {
                 var liveVoice = voice
                 liveVoice.statusChanged = { [weak item] status in item?.toolTip = status }
@@ -227,7 +255,7 @@ struct ModuleToolbar: NSViewRepresentable {
 @MainActor
 final class ModuleToggleBar: NSSegmentedControl {
     /// Below this window width only symbols fit beside the other toolbar items.
-    static let labelWidth: CGFloat = 1240
+    static let labelWidth: CGFloat = 1380
     let store: ModuleLayoutStore
     private var layoutChange: AnyCancellable?
     private var showsLabels: Bool?

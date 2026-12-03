@@ -16,6 +16,7 @@ struct CommandCentreView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var savePreset = false
     @State private var presetName = ""
+    @State private var renamingView: String?
     @AppStorage("onboarding.complete") private var onboardingComplete = false
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
     @State private var onboardingPanel: OnboardingPanel?
@@ -76,17 +77,21 @@ struct CommandCentreView: View {
             EventButton(id: "CommandCentreView.finish_later_2", surface: "CommandCentreView", "Finish later") { onboardingSkipped = true; UISnapshotMode.defaults.set(true, forKey: "onboarding.skipConfirmed") }
             EventButton(id: "CommandCentreView.continue_setup", surface: "CommandCentreView", "Continue setup", role: .cancel) {}
         } message: { Text("Live work stays locked until you connect Claude Code. Resume with Finish setup at any time.") }
-        .alert("Save current as preset", isPresented: $savePreset) {
-            TextField("Preset name", text: $presetName)
-            EventButton(id: "CommandCentreView.save", surface: "CommandCentreView", "Save") { modules.savePreset(presetName); presetName = "" }
-                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || ModulePreset.allCases.contains { $0.rawValue == presetName.trimmingCharacters(in: .whitespacesAndNewlines) })
+        .alert(renamingView == nil ? "Save view" : "Rename view", isPresented: $savePreset) {
+            TextField("View name", text: $presetName)
+            EventButton(id: "CommandCentreView.save", surface: "CommandCentreView", renamingView == nil ? "Save" : "Rename") {
+                if let renamingView { modules.renameView(renamingView, to: presetName) } else { modules.savePreset(presetName) }
+                presetName = ""
+            }.disabled(!modules.canName(presetName, renaming: renamingView))
             EventButton(id: "CommandCentreView.cancel", surface: "CommandCentreView", "Cancel", role: .cancel) { presetName = "" }
-        }
+        } message: { Text("Keeps which modules show, where they sit and their sizes. Names must be different from each other.") }
         .sheet(item: $headlessLogs.selected, onDismiss: { headlessLogs.close() }) { row in
             HeadlessSessionLogPane(model: headlessLogs, row: row)
         }
         .overlay(alignment: .bottomTrailing) { DownloadToast() }
-        .onReceive(NotificationCenter.default.publisher(for: ModuleMenu.saveRequested)) { _ in savePreset = true }
+        .onReceive(NotificationCenter.default.publisher(for: ModuleMenu.saveRequested)) { note in
+            renamingView = note.object as? String; presetName = renamingView ?? ""; savePreset = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: Self.navigate)) { note in
             guard let route = note.object as? String else { return }
             switch route {

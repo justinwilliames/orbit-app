@@ -302,6 +302,7 @@ final class ModuleFillTests: XCTestCase {
             let modules = items.first { $0.label == "Modules" }?.menuFormRepresentation?.submenu
             XCTAssertEqual(modules?.items.map(\.title), ModuleID.toggleOrder.map { "Show " + $0.title })
             let layout = items.first { $0.label == "Layout" }?.menuFormRepresentation?.submenu
+            XCTAssertEqual(items.first { $0.label == "Layout" }?.menuFormRepresentation?.title, "Views")
             XCTAssertEqual(layout?.items.prefix(3).map(\.title), ModulePreset.allCases.map(\.rawValue))
             let voice = items.first { $0.label == "Voice" }?.menuFormRepresentation
             XCTAssertNotNil(voice?.target); XCTAssertEqual(voice?.title, "Agents speak")

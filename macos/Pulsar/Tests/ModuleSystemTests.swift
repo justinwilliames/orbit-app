@@ -379,7 +379,7 @@ final class ModuleSystemTests: XCTestCase {
         XCTAssertTrue(items.first(where: { $0.label == "Layout" })?.view is NSPopUpButton)
         let menu = try XCTUnwrap((items.first(where: { $0.label == "Layout" })?.view as? NSPopUpButton)?.menu)
         (menu.delegate as? ModuleMenu)?.menuNeedsUpdate(menu)
-        XCTAssertEqual(menu.items.prefix(ModulePreset.allCases.count + 1).map(\.title), ["Layout"] + ModulePreset.allCases.map(\.rawValue))
+        XCTAssertEqual(menu.items.prefix(ModulePreset.allCases.count + 1).map(\.title), ["Default"] + ModulePreset.allCases.map(\.rawValue))
         XCTAssertFalse(window.isVisible)
     }
     func testFrameControlsUseMinimumTargetsAndFiveFaceSizes() {

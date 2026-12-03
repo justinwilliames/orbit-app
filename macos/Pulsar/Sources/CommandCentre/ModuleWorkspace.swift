@@ -236,6 +236,7 @@ final class ModuleWorkspaceView: NSView {
         lift.isHidden = true; addSubview(lift)
         store.moveRequested = { [weak self] id in self?.beginKeyboardMove(id) }
         store.changed = { [weak self] in self?.refresh() }
+        store.undoManager = { [weak self] in self?.window?.undoManager }
         store.revealPresentation = { [weak self] id in
             guard let self, let window = self.window, window.isVisible, !window.isMiniaturized,
                   let module = self.modules[id] else { return false }
@@ -271,7 +272,7 @@ final class ModuleWorkspaceView: NSView {
     func refresh() {
         (enclosingScrollView as? ModuleWorkspaceScrollView)?.updateDocumentSize()
         if store.moving == nil && (!lift.isHidden || keyboardMoving) { resetMovePresentation() }
-        let animate = (store.moving != nil || settling || lastExpanded != store.expanded || (lastArrangement.map { $0.columns != store.layout.columns || $0.hidden != store.layout.hidden || $0.collapsed != store.layout.collapsed } ?? false)) && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
+        let animate = (store.moving != nil || settling || store.switching || lastExpanded != store.expanded || (lastArrangement.map { $0.columns != store.layout.columns || $0.hidden != store.layout.hidden || $0.collapsed != store.layout.collapsed } ?? false)) && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
         lastExpanded = store.expanded; lastArrangement = store.layout
         arrange(animated: animate)
     }

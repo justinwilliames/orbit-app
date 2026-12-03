@@ -99,6 +99,79 @@ struct ModuleLayout: Codable, Equatable {
     }
 }
 
+/// A layout the user named. Stored as a versioned list so order and shortcuts are stable.
+struct SavedView: Equatable {
+    var name: String
+    var layout: ModuleLayout
+}
+
+/// Reads a layout written by any version of the app: modules this build doesn't know are
+/// ignored, and modules the saved layout doesn't have appear at their default place.
+enum ModuleLayoutReader {
+    static func layout(_ data: Data) -> ModuleLayout? {
+        if let strict = try? JSONDecoder().decode(ModuleLayout.self, from: data) {
+            let value = strict.addingHealthIfNeeded
+            if value.isValid { return value }
+        }
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let columns = object["columns"] as? [[String]], columns.count == 3 else { return nil }
+        let known = Set(ModuleID.allCases.map(\.rawValue))
+        guard columns.flatMap({ $0 }).contains(where: known.contains) else { return nil }
+        // Only repair what a different version explains; duplicates are corruption.
+        let flat = columns.flatMap { $0 }
+        guard Set(flat).count == flat.count else { return nil }
+        let preset = ModuleLayout.preset(.default)
+        var kept = columns.map { $0.filter(known.contains) }
+        var hidden = ((object["hidden"] as? [String]) ?? []).filter(known.contains)
+        let missing = ModuleID.allCases.filter { !flat.contains($0.rawValue) }
+        for id in missing {
+            kept[preset.location(id)?.column ?? 2].append(id.rawValue)
+            if preset.hidden.contains(id) { hidden.append(id.rawValue) }
+        }
+        object["columns"] = kept; object["hidden"] = hidden
+        object["collapsed"] = ((object["collapsed"] as? [String]) ?? []).filter(known.contains)
+        object["weights"] = pairs(object["weights"], known)
+        object["filled"] = missing.isEmpty ? object["filled"] : nil
+        if var narrow = object["narrow"] as? [String: Any] {
+            let order = ((narrow["order"] as? [String]) ?? []).filter(known.contains)
+            narrow["order"] = order + ModuleNarrowLayout.standard.order.map(\.rawValue).filter { !order.contains($0) }
+            narrow["collapsed"] = ((narrow["collapsed"] as? [String]) ?? []).filter(known.contains)
+                + missing.filter(ModuleNarrowLayout.standard.collapsed.contains).map(\.rawValue)
+            narrow["minimumHeights"] = pairs(narrow["minimumHeights"], known)
+            object["narrow"] = narrow
+        }
+        guard let repaired = try? JSONSerialization.data(withJSONObject: object),
+              let value = try? JSONDecoder().decode(ModuleLayout.self, from: repaired), value.isValid else { return nil }
+        return value
+    }
+    /// Swift writes dictionaries keyed by an enum as [key, value, key, value].
+    private static func pairs(_ raw: Any?, _ known: Set<String>) -> [Any] {
+        guard let list = raw as? [Any] else { return [] }
+        return stride(from: 0, to: list.count - 1, by: 2).flatMap { index -> [Any] in
+            (list[index] as? String).map(known.contains) == true ? [list[index], list[index + 1]] : []
+        }
+    }
+    static func views(_ data: Data) -> [SavedView]? {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rows = root["views"] as? [Any] else { return nil }
+        var seen = Set<String>()
+        return rows.compactMap { row in
+            guard let row = row as? [String: Any], let name = row["name"] as? String, !name.isEmpty,
+                  let object = row["layout"] as? [String: Any], seen.insert(name).inserted,
+                  let json = try? JSONSerialization.data(withJSONObject: object), let value = layout(json) else { return nil }
+            return SavedView(name: name, layout: value)
+        }
+    }
+    static func data(_ views: [SavedView]) -> Data? {
+        let rows = views.compactMap { view -> [String: Any]? in
+            guard let json = try? JSONEncoder().encode(view.layout),
+                  let object = try? JSONSerialization.jsonObject(with: json) else { return nil }
+            return ["name": view.name, "layout": object]
+        }
+        return try? JSONSerialization.data(withJSONObject: ["version": 1, "views": rows], options: [.sortedKeys])
+    }
+}
+
 enum ModuleDrop: Equatable {
     case swap(ModuleID)
     case insert(column: Int, before: ModuleID?)
@@ -110,7 +183,16 @@ final class ModuleLayoutStore: ObservableObject {
     static let shared = ModuleLayoutStore()
     static let storageKey = "modules.layout.v1"
     @Published private(set) var layout: ModuleLayout
-    @Published private(set) var savedPresets: [String: ModuleLayout]
+    @Published private(set) var savedViews: [SavedView] = []
+    var savedPresets: [String: ModuleLayout] { Dictionary(savedViews.map { ($0.name, $0.layout) }) { first, _ in first } }
+    /// The saved view in use, or nil while a built-in one is.
+    private(set) var selectedView: String?
+    /// The last view deleted in this run, so the Views menu can bring it back.
+    private(set) var deletedView: (view: SavedView, index: Int, selected: Bool)?
+    /// True only while a whole view is being applied: its one animated rearrangement.
+    private(set) var switching = false
+    /// Window undo, when there is a window.
+    var undoManager: (() -> UndoManager?)?
     @Published private(set) var expanded: ModuleID?
     @Published var focused: ModuleID = .missions { didSet { ExceptionCapture.shared.updateContext() } }
     private(set) var moveOrigin: ModuleLayout?
@@ -129,7 +211,7 @@ final class ModuleLayoutStore: ObservableObject {
         selectedPreset = defaults.string(forKey: Self.storageKey + ".selected").flatMap(ModulePreset.init(rawValue:))
         presetWidths = (defaults.dictionary(forKey: Self.storageKey + ".widths") as? [String: [Double]] ?? [:])
             .filter { ModulePreset(rawValue: $0.key) != nil }
-        let restored = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode(ModuleLayout.self, from: $0).addingHealthIfNeeded }
+        let restored = defaults.data(forKey: Self.storageKey).flatMap(ModuleLayoutReader.layout)
         let presets = defaults.data(forKey: Self.storageKey + ".presets").flatMap { try? JSONDecoder().decode([String: ModuleLayout].self, from: $0) } ?? [:]
         let selection = defaults.string(forKey: Self.storageKey + ".selected")
         let retired = ModuleLayout(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24], collapsed: [.cast], hidden: [.systemHealth])
@@ -137,10 +219,31 @@ final class ModuleLayoutStore: ObservableObject {
         layout = !removed && restored?.isValid == true ? restored! : .preset(.default)
         if removed { selectedPreset = .default }
         if restored == nil { selectedPreset = .default }
-        savedPresets = presets.mapValues(\.addingHealthIfNeeded).filter { $0.value.isValid }
+        if let stored = defaults.data(forKey: Self.storageKey + ".views") {
+            if let views = ModuleLayoutReader.views(stored) { savedViews = views }
+            else {
+                // Keep what can't be read; the next save writes a fresh list beside it.
+                defaults.set(stored, forKey: Self.storageKey + ".views.unreadable")
+                savedViews = Self.legacyViews(presets)
+            }
+        } else { savedViews = Self.legacyViews(presets) }
+        if let name = defaults.string(forKey: Self.storageKey + ".selectedView"), selectedPreset == nil,
+           savedViews.contains(where: { $0.name == name }) { selectedView = name }
         if removed && selection != nil { persist() }
     }
+    private static func legacyViews(_ presets: [String: ModuleLayout]) -> [SavedView] {
+        presets.mapValues(\.addingHealthIfNeeded).filter { $0.value.isValid }
+            .map { SavedView(name: $0.key, layout: $0.value) }.sorted { $0.name < $1.name }
+    }
+    private func persistViews() {
+        if let data = ModuleLayoutReader.data(savedViews) { defaults.set(data, forKey: Self.storageKey + ".views") }
+        // Also in the older form, so going back a version keeps them.
+        if let data = try? JSONEncoder().encode(savedPresets) { defaults.set(data, forKey: Self.storageKey + ".presets") }
+        persist()
+        changed?()
+    }
     func persist() {
+        defaults.set(selectedView, forKey: Self.storageKey + ".selectedView")
         if let selectedPreset {
             presetWidths[selectedPreset.rawValue] = layout.widths
             defaults.set(selectedPreset.rawValue, forKey: Self.storageKey + ".selected")
@@ -151,7 +254,7 @@ final class ModuleLayoutStore: ObservableObject {
     private func update(_ body: (inout ModuleLayout) -> Void, persist: Bool = true) {
         let before = layout
         body(&layout)
-        if ModuleID.allCases.contains(where: { before.location($0)?.column != layout.location($0)?.column }) { layout.filled = nil }
+        if !switching, ModuleID.allCases.contains(where: { before.location($0)?.column != layout.location($0)?.column }) { layout.filled = nil }
         for id in ModuleID.allCases {
             let wasOpen = !before.hidden.contains(id) && !before.collapsed.contains(id)
             let isOpen = !layout.hidden.contains(id) && !layout.collapsed.contains(id)
@@ -166,41 +269,96 @@ final class ModuleLayoutStore: ObservableObject {
         if persist { self.persist() }
         changed?()
     }
-    func apply(_ preset: ModulePreset) {
+    // MARK: Views
+
+    static let builtInViews = ModulePreset.allCases.map(\.rawValue)
+    var viewNames: [String] { Self.builtInViews + savedViews.map(\.name) }
+    var currentViewName: String { selectedView ?? selectedPreset?.rawValue ?? "Custom" }
+    /// Built-in views remember their own widths, so widths alone are not an edit there.
+    var isEdited: Bool {
+        if let selectedView, let saved = savedViews.first(where: { $0.name == selectedView }) { return saved.layout != layout }
+        guard let selectedPreset else { return false }
+        var base = ModuleLayout.preset(selectedPreset), now = layout
+        base.widths = []; now.widths = []; base.filled = nil; now.filled = nil
+        return base != now
+    }
+    private func switchTo(preset: ModulePreset?, saved: SavedView?, remember: Bool = true) {
         cancelMove()
         expanded = nil
-        persist()
-        selectedPreset = preset
-        update {
-            $0 = .preset(preset)
-            if let widths = presetWidths[preset.rawValue] {
-                var candidate = $0; candidate.widths = widths
-                if candidate.isValid { $0 = candidate }
+        if remember { persist() }
+        selectedPreset = preset; selectedView = saved?.name
+        switching = true; defer { switching = false }
+        update { value in
+            if let saved { value = saved.layout; return }
+            guard let preset else { return }
+            value = .preset(preset)
+            if remember, let widths = presetWidths[preset.rawValue] {
+                var candidate = value; candidate.widths = widths
+                if candidate.isValid { value = candidate }
             }
         }
         presetApplied.send()
     }
+    func apply(_ preset: ModulePreset) { switchTo(preset: preset, saved: nil) }
     func reset() {
-        cancelMove()
-        selectedPreset = .default
         presetWidths[ModulePreset.default.rawValue] = ModuleLayout.preset(.default).widths
-        expanded = nil
-        update { $0 = .preset(.default) }
-        presetApplied.send()
+        switchTo(preset: .default, saved: nil, remember: false)
     }
     func applySaved(_ name: String) {
-        cancelMove()
-        guard let saved = savedPresets[name] else { return }
-        persist(); selectedPreset = nil
-        expanded = nil; update { $0 = saved }
-        presetApplied.send()
+        guard let saved = savedViews.first(where: { $0.name == name }) else { return }
+        switchTo(preset: nil, saved: saved)
+    }
+    func applyView(_ name: String) {
+        if let preset = ModulePreset(rawValue: name) { apply(preset) } else { applySaved(name) }
+    }
+    /// A view name people can tell apart from the others.
+    func canName(_ raw: String, renaming: String? = nil) -> Bool {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && name.count <= 60 && !viewNames.contains { $0 != renaming && $0.caseInsensitiveCompare(name) == .orderedSame }
     }
     func savePreset(_ name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !ModulePreset.allCases.contains(where: { $0.rawValue == name }) else { return }
-        savedPresets[name] = layout
-        if let data = try? JSONEncoder().encode(savedPresets) { defaults.set(data, forKey: Self.storageKey + ".presets") }
-        changed?()
+        guard !name.isEmpty, ModulePreset(rawValue: name) == nil else { return }
+        cancelMove()
+        if let index = savedViews.firstIndex(where: { $0.name == name }) { savedViews[index].layout = layout }
+        else { savedViews.append(SavedView(name: name, layout: layout)) }
+        // Leaving a built-in view: keep its widths before the new view takes over.
+        persist()
+        selectedPreset = nil; selectedView = name
+        persistViews()
+    }
+    func updateCurrentView() {
+        guard let selectedView, let index = savedViews.firstIndex(where: { $0.name == selectedView }) else { return }
+        cancelMove()
+        savedViews[index].layout = layout
+        persistViews()
+    }
+    @discardableResult func renameView(_ name: String, to raw: String) -> Bool {
+        let next = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canName(next, renaming: name), let index = savedViews.firstIndex(where: { $0.name == name }) else { return false }
+        savedViews[index].name = next
+        if selectedView == name { selectedView = next }
+        persistViews()
+        return true
+    }
+    /// The arrangement on screen stays as it is; only the saved copy goes.
+    func deleteView(_ name: String) {
+        guard let index = savedViews.firstIndex(where: { $0.name == name }) else { return }
+        deletedView = (savedViews.remove(at: index), index, selectedView == name)
+        if selectedView == name { selectedView = nil }
+        persistViews()
+        let undo = undoManager?()
+        undo?.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated { target.restoreDeletedView() }
+        }
+        undo?.setActionName("Delete view")
+    }
+    func restoreDeletedView() {
+        guard let deleted = deletedView, !savedViews.contains(where: { $0.name == deleted.view.name }) else { return }
+        savedViews.insert(deleted.view, at: min(deleted.index, savedViews.count))
+        if deleted.selected && selectedPreset == nil && selectedView == nil { selectedView = deleted.view.name }
+        deletedView = nil
+        persistViews()
     }
     @discardableResult func beginMove(_ id: ModuleID) -> Bool {
         guard expanded == nil, !layout.hidden.contains(id), moving == nil else { return false }
