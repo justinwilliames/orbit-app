@@ -73,7 +73,7 @@ struct WorkLog: Equatable, Sendable {
 
     static func decode(_ data: Data) throws -> WorkLog {
         guard let raw = try? JSONSerialization.jsonObject(with: data) else {
-            throw Unreadable("The work log is incomplete or isn’t valid JSON.")
+            throw Unreadable("The work log is incomplete or damaged.")
         }
         guard let root = raw as? [String: Any] else { throw Unreadable("The work log isn’t in the expected format.") }
         // `version` is the documented key; `schema` is accepted as a synonym.

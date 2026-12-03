@@ -287,6 +287,11 @@ final class WorkLogTests: XCTestCase {
             try await settle(host)
         }
         XCTAssertEqual(about, ["Sample palette"])
+        if let output = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output).appendingPathComponent("keyboard-selected.png"))
+        }
     }
 
     func testLongTextWrapsInsteadOfTruncatingAtNarrowWidth() async throws {
