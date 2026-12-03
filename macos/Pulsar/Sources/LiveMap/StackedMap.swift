@@ -21,6 +21,9 @@ struct StackedMapView: View, Equatable {
     var reading = MapReading()
     /// Node id of whoever is speaking.
     var speaker: String?
+    /// Whose face talks, and what it talks with. Set only while a line is playing.
+    var voice: DashboardViewModel?
+    var talking: String?
     /// What the closures above answer from. Compared last, and only when all else is the same.
     var metadata = AgentMapSnapshot()
     var flow = RoutingFlowSnapshot()
@@ -55,7 +58,7 @@ struct StackedMapView: View, Equatable {
     private func identity(_ item: StackedMapLayout.Item, _ layout: StackedMapLayout) -> String { reduceMotion ? "\(item.id)@\(item.place)/\(layout.rows)\(layout.bare)" : item.id }
 
     var body: some View {
-        let jobs = StackedMapLayout.jobs(rows, isSeat: isSeat), layout = cache.layout(jobs, size)
+        let jobs = StackedMapLayout.jobs(rows, isSeat: isSeat, working: busy), layout = cache.layout(jobs, size)
         VStack(spacing: 0) {
             MapZoomStage(model: zoom, geometry: layout.geometry, enabled: interactive, controls: false,
                 focused: { _ in selected = nil },
@@ -98,7 +101,7 @@ struct StackedMapView: View, Equatable {
     /// The first changes nothing here, and drawing every node again is what it would cost.
     static func == (a: Self, b: Self) -> Bool {
         a.moment == b.moment && a.reading == b.reading && a.size == b.size && a.stale == b.stale && a.interactive == b.interactive
-            && a.speaker == b.speaker && a.theme == b.theme && a.personas == b.personas && a.portraits.count == b.portraits.count
+            && a.speaker == b.speaker && a.talking == b.talking && a.theme == b.theme && a.personas == b.personas && a.portraits.count == b.portraits.count
             && a.rows == b.rows && a.flow == b.flow && a.metadata == b.metadata
     }
     private func drawing(_ layout: StackedMapLayout, jobs: [StackedMapLayout.Job]) -> some View {
@@ -106,37 +109,31 @@ struct StackedMapView: View, Equatable {
         let quiet = Set(rows.filter { !busy($0) }.map(\.id))
         return ZStack(alignment: .topLeading) {
             Color.clear
-            ForEach(layout.items.filter { $0.style != .nested }, id: \.id) { item in glow(item, quiet: quiet.contains(item.id)) }
+            ForEach(layout.items.filter { $0.style != .tiny }, id: \.id) { item in glow(item, quiet: quiet.contains(item.id)) }
             ForEach(layout.geometry.edges, id: \.id) { edge in
                 stroke(edge, still: quiet.contains(edge.to), nested: edge.from != MapGeometry.pulsarID)
                     .id(reduceMotion ? "\(edge.id)@\(places[edge.from] ?? "")>\(places[edge.to] ?? "")/\(layout.rows)\(layout.bare)" : edge.id).transition(.opacity)
             }
             ForEach(layout.items, id: \.id) { item in
-                node(item).id(identity(item, layout)).transition(.opacity)
-            }
-            ForEach(layout.mores) { more in
-                Text(more.all ? plural(more.count, "agent") : "+\(more.count) more")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
-                    .frame(width: more.frame.width, height: more.frame.height, alignment: layout.bare ? .leading : .center)
-                    .offset(x: more.frame.minX, y: more.frame.minY).transition(.opacity)
+                node(item, jobs).id(identity(item, layout)).transition(.opacity)
             }
         }
         .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
         // Ease only when the work changes; a resize follows the pointer.
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: 0.45), value: jobs)
     }
-    @ViewBuilder private func node(_ item: StackedMapLayout.Item) -> some View {
+    @ViewBuilder private func node(_ item: StackedMapLayout.Item, _ jobs: [StackedMapLayout.Job]) -> some View {
         switch item.style {
-        case .pulsar: pulsar(item.node.frame)
+        case .pulsar: pulsar(item.node.frame, count: StackedMapLayout.count(jobs))
         case .job: if let row = byID[item.id] { box(row, item) }
-        case .agent: if let row = byID[item.id] { agent(row, item) }
-        case .small, .nested: if let row = byID[item.id] { bare(row, item) }
+        case .agent, .compact, .named: if let row = byID[item.id] { agent(row, item) }
+        case .small, .tiny: if let row = byID[item.id] { bare(row, item) }
         }
     }
     /// Light behind whoever is working. Further from Pulsar, less of it.
     @ViewBuilder private func glow(_ item: StackedMapLayout.Item, quiet: Bool) -> some View {
         let pulsar = item.style == .pulsar, colour = pulsar ? warm : tint
-        let radius: CGFloat = pulsar ? 125 : item.style == .job ? 95 : item.style == .agent ? 52 : 30
+        let radius: CGFloat = pulsar ? 125 : item.style == .job ? 95 : item.style == .agent ? 52 : item.style == .compact || item.style == .named ? 40 : 30
         let strength: Double = pulsar ? (dark ? 0.22 : 0.17) : item.style == .job ? (dark ? 0.17 : 0.13) : (dark ? 0.20 : 0.13)
         if !quiet {
             Circle().fill(RadialGradient(colors: [colour.opacity(strength), colour.opacity(strength * 0.35), colour.opacity(0)], center: .center, startRadius: 0, endRadius: radius))
@@ -162,22 +159,23 @@ struct StackedMapView: View, Equatable {
     private var line: Color { DesignTokens.textSecondary.opacity(dark ? 0.34 : 0.40) }
     private var track: Color { DesignTokens.textSecondary.opacity(0.28) }
     /// Fading is folded into each part, as for the lines.
-    private func face(_ category: String, _ frame: CGRect, ring: Color, dim: Double = 1) -> some View {
+    private func face(_ category: String, _ frame: CGRect, ring: Color, dim: Double = 1, talks: Bool = false) -> some View {
         ZStack {
             // A faded portrait covers its own backing, which would show through it.
             if dim == 1 || portraits[category] == nil { Circle().fill(DesignTokens.raised.opacity(dim)) }
             if let image = portraits[category] { image.resizable().scaledToFill().clipShape(Circle()).opacity(dim) }
+            if talks, !reduceMotion, personas, let voice { TalkingPortrait(viewModel: voice, category: category).clipShape(Circle()) }
             Circle().strokeBorder(ring.opacity(dim), lineWidth: 1.5)
         }.frame(width: frame.width, height: frame.height)
     }
-    private func pulsar(_ frame: CGRect) -> some View {
-        let jobs = rows.filter { !$0.isAgent && !isSeat($0) }.count
-        return VStack(spacing: 2) {
-            face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: track)
+    /// He says how many are drawn around him: every session and every agent.
+    private func pulsar(_ frame: CGRect, count: String?) -> some View {
+        VStack(spacing: 2) {
+            face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: track, talks: talking == MapGeometry.pulsarID)
                 .background { ZStack { Circle().stroke(warm.opacity(0.35), lineWidth: 1).frame(width: 72, height: 72); Circle().stroke(warm.opacity(0.18), lineWidth: 1).frame(width: 80, height: 80) } }
                 .padding(.top, 8).padding(.bottom, 9)
             Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-            if jobs > 0 { Text("Orchestrating " + plural(jobs, "job")).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
+            if let count { Text(count).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
             else if rows.isEmpty { Text("Idle").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
         }.frame(width: frame.width, height: frame.height, alignment: .top)
             .padding(.leading, frame.minX).padding(.top, frame.minY)
@@ -186,23 +184,28 @@ struct StackedMapView: View, Equatable {
         if stale { return "Late" }
         let state = row.activity(now: Date())
         let label = row.mapLabel(state)
-        if state != .working || label != "Working" { return label }
         if let quiet = row.quietLabel(now: Date()) { return quiet }
-        let own = UserFacingText.line(row.isAgent ? SessionTitle.plain(String((row.taskBrief ?? row.title).split(separator: "\n").first ?? "")) : row.status)
-        return own.isEmpty || own == "Thinking" || own == "Agent" ? label : own
+        guard busy(row), label == "Working" || state == .idle else { return label }
+        let own = UserFacingText.line(SessionTitle.plain(UserFacingText.task(row.isAgent ? row.taskBrief ?? row.title : row.status)), fallback: "")
+        return own.isEmpty || own == "Thinking" || own == "Agent" ? (state == .idle ? "Working" : label) : own
     }
     private func box(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
         let quiet = !busy(row), frame = item.node.frame, dim = row.quietLabel(now: Date()) == nil ? 1 : 0.6
         return EventButton(id: "StackedMap.job", surface: "map") { selected = row.id } label: {
             ZStack(alignment: .topLeading) {
-                ZStack {
-                    Circle().fill(DesignTokens.raised.opacity(dim))
-                    Circle().strokeBorder(track.opacity(dim), lineWidth: 1.2)
-                    Circle().fill((quiet ? DesignTokens.textSecondary : tint).opacity(dim)).frame(width: 8, height: 8)
+                Group {
+                    if let seat = row.castSeat { face(seat, CGRect(x: 0, y: 0, width: 24, height: 24), ring: ring(row), dim: dim, talks: talking == row.id) }
+                    else {
+                        ZStack {
+                            Circle().fill(DesignTokens.raised.opacity(dim))
+                            Circle().strokeBorder((quiet ? track : tint.opacity(0.75)).opacity(dim), lineWidth: 1.2)
+                            Image(systemName: "macwindow").font(.system(size: 11, weight: .medium)).foregroundStyle((quiet ? DesignTokens.textSecondary : tint).opacity(dim))
+                        }.frame(width: 24, height: 24)
+                    }
                 }.frame(width: 2 * item.node.radius, height: 2 * item.node.radius)
                     .offset(x: item.node.centre.x - item.node.radius - frame.minX, y: item.node.centre.y - item.node.radius - frame.minY)
                 VStack(alignment: item.words.midX < item.node.centre.x ? .trailing : .leading, spacing: 1) {
-                    Text(LiveMapGraph.title(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                    Text((row.castSeat.map { DroneRegistry.speaker(for: $0).name + " · " } ?? "") + LiveMapGraph.title(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
                     Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
                 }.opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: item.words.midX < item.node.centre.x ? .trailing : .leading)
                     .offset(x: item.words.minX - frame.minX, y: item.words.minY - frame.minY)
@@ -211,42 +214,37 @@ struct StackedMapView: View, Equatable {
             .offset(x: frame.minX, y: frame.minY)
     }
     /// Working now, by the same rule as the words under the name.
-    private func busy(_ row: LiveSession) -> Bool { row.activity(now: Date(), stale: stale) == .working && row.quietLabel(now: Date()) == nil }
+    private func busy(_ row: LiveSession) -> Bool {
+        guard !stale, row.quietLabel(now: Date()) == nil else { return false }
+        // An agent mid-turn writes nothing for minutes while a tool runs. It is not idle.
+        return row.activity(now: Date()) == .working || row.isAgent && row.state == .tool
+    }
     private func ring(_ row: LiveSession) -> Color {
-        row.hasPendingAttention || row.state == .waiting_on_user ? DesignTokens.warning : busy(row) ? tint.opacity(0.75) : track
+        row.waitingOn == nil && (row.hasPendingAttention || row.state == .waiting_on_user) ? DesignTokens.warning : busy(row) ? tint.opacity(0.75) : track
     }
-    private func count(_ hidden: Int, dim: Double = 1) -> some View {
-        Text("+\(hidden)").font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(DesignTokens.textSecondary.opacity(dim))
-            .padding(.horizontal, 4).background(DesignTokens.raised.opacity(dim), in: Capsule()).overlay(Capsule().strokeBorder(track.opacity(dim), lineWidth: 1)).fixedSize()
-    }
-    private func spoken(_ row: LiveSession, _ hidden: Int) -> String {
-        LiveMapGraph.title(row) + ". " + words(row) + (hidden > 0 ? ". " + plural(hidden, "agent") + " of its own" : "")
-    }
+    private func spoken(_ row: LiveSession) -> String { LiveMapGraph.title(row) + ". " + words(row) }
     private func agent(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
         let frame = item.node.frame, size = 2 * item.node.radius, dim = row.quietLabel(now: Date()) == nil ? 1 : 0.55
-        let portrait = face(row.castCategory, CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim)
-            .overlay(alignment: item.above ? .bottomTrailing : .topTrailing) { if item.node.hiddenAgents > 0 { count(item.node.hiddenAgents, dim: dim).offset(x: 8) } }
+        let portrait = face(row.castCategory, CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
         let text = VStack(spacing: 1) {
             Text(DroneRegistry.speaker(for: row.castCategory).name).font(.system(size: 11, weight: .medium)).lineLimit(1)
-            Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
+            // Short of room, the task is in the hover text.
+            if item.style != .named { Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
         }.opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: item.above ? .bottom : .top)
         return EventButton(id: "StackedMap.agent", surface: "map") { selected = row.id } label: {
             VStack(spacing: 2) { if item.above { text; portrait } else { portrait; text } }
                 .frame(width: frame.width, height: frame.height).contentShape(Rectangle())
-        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row)).accessibilityLabel(spoken(row, item.node.hiddenAgents))
+        }.buttonStyle(StackedNodeStyle()).help(spoken(row)).accessibilityLabel(spoken(row))
             .popover(isPresented: shows(row.id)) { detail(row) }
             .offset(x: frame.minX, y: frame.minY)
     }
-    /// A face with no words: in a stack, or started by the agent it sits beside.
+    /// A face with no words: no room for them. Name and task are in the hover text.
     private func bare(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
-        let frame = item.node.frame, size = 2 * item.node.radius, hidden = item.node.hiddenAgents, nested = item.style == .nested
-        let dim = (row.quietLabel(now: Date()) == nil ? 1 : 0.55) * (nested ? 0.75 : 0.9)
+        let frame = item.node.frame, size = 2 * item.node.radius, dim = (row.quietLabel(now: Date()) == nil ? 1 : 0.55) * 0.9
         return EventButton(id: "StackedMap.agent_face", surface: "map") { selected = row.id } label: {
-            ZStack {
-                face(row.castCategory, CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim)
-                    .overlay(alignment: item.above ? .topTrailing : .bottomTrailing) { if hidden > 0, !nested { count(hidden, dim: dim) } }
-            }.frame(width: frame.width, height: frame.height, alignment: item.above ? .bottom : .top).contentShape(Rectangle())
-        }.buttonStyle(StackedNodeStyle()).help(spoken(row, hidden)).accessibilityLabel(spoken(row, hidden))
+            face(row.castCategory, CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
+                .frame(width: frame.width, height: frame.height).contentShape(Rectangle())
+        }.buttonStyle(StackedNodeStyle()).help(spoken(row)).accessibilityLabel(spoken(row))
             .popover(isPresented: shows(row.id)) { detail(row) }
             .offset(x: frame.minX, y: frame.minY)
     }
@@ -256,7 +254,7 @@ struct StackedMapView: View, Equatable {
     private func detail(_ row: LiveSession) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) { FaceView(category: row.castCategory, size: 32); Text(LiveMapGraph.title(row)).font(.headline).lineLimit(2) }
-            Text(UserFacingText.line(row.status)).font(.callout).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
+            Text(words(row)).font(.callout).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
             LiveMapStateLabel(activity: row.activity(now: Date(), stale: stale), label: row.mapLabel(row.activity(now: Date(), stale: stale)))
             EventButton(id: "StackedMap.ask_orchestrator", surface: "map", "Ask Orchestrator") { selected = nil; ask(row) }.buttonStyle(SecondaryButtonStyle())
         }.padding(16).frame(width: 268)

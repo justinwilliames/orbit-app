@@ -37,6 +37,21 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var permissionRequested: Bool? = nil
     var desktopNeedsUser: Bool? = nil
     var hasPendingAttention: Bool { permissionRequested == true || desktopNeedsUser == true }
+    /// The desktop app stopped mid-turn to ask. Its summary of a finished turn is not a question.
+    var desktopQuestion: Bool? = nil
+    /// A question or permission prompt is open right now.
+    var asksNow: Bool {
+        permissionRequested == true || desktopQuestion == true || tool == "AskUserQuestion" || pendingToolCall?.tool == "AskUserQuestion"
+            || recoveryEvidence?.realPermissionPrompt == true || recoveryEvidence?.toolNames.values.contains("AskUserQuestion") == true
+    }
+    /// The turn ended and its own work goes on: what it waits for, which is not the user.
+    var waitingOn: String? = nil
+    /// Set as rows are published. The actor's own state, which the permission path reads, is untouched.
+    static func waitingOn(_ row: LiveSession, agents: Int) -> String? {
+        guard !row.isAgent, row.processBusy != true, !row.asksNow, [.waiting_on_user, .idle, .ended].contains(row.state) else { return nil }
+        if agents > 0 { return "Waiting on " + plural(agents, "agent") }
+        return row.runsCommand == true && row.state == .waiting_on_user ? "Running a command" : nil
+    }
     var permissionClearedAt: Date? = nil
     var waitingDetail: String {
         pendingToolCall.map { $0.label } ?? (tool.map { $0 + ": " + status } ?? status)
@@ -69,7 +84,12 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
 
     var routeLine: String { modelRoute?.line ?? "Model unknown: route not recorded" }
 
-    var castCategory: String { DroneRegistry.assignedCategory(id: id, title: title, explicit: droneCategory) }
+    /// Named by the person for this session, not guessed from its work.
+    var castSeat: String? = nil
+    var castCategory: String {
+        guard isAgent else { return DroneRegistry.assignedCategory(id: id, title: title, explicit: droneCategory) }
+        return droneCategory.flatMap { WorkerCasting.generalists.contains($0) ? $0 : nil } ?? WorkerCasting.category(of: taskBrief ?? title)
+    }
     var displayTitle: String {
         id.contains("/agent-") ? DroneRegistry.speaker(for: castCategory).name : SessionTitle.display(title)
     }
@@ -111,6 +131,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         if stale { return .stale }
         // Mid-turn by the process's own word, however long the transcript is silent.
         if (processBusy == true || runsCommand == true) && state != .waiting_on_user { return .working }
+        if waitingOn != nil && state == .waiting_on_user { return .working }
         if state == .ended { return .done }
         if state == .waiting_on_user { return .waiting }
         return now.timeIntervalSince(lastActivityAt) < 90 && (state == .thinking || state == .tool || isRunning) ? .working : .idle
@@ -127,6 +148,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     /// The map's word for this row. A command left running is not the agent working.
     func mapLabel(_ activity: Activity) -> String {
         if let quiet = quietLabel(now: Date()) { return quiet }
+        if let waitingOn, activity != .stale, activity != .waiting { return waitingOn }
         return runsCommand == true && processBusy != true && activity == .working ? "Running a command" : activity.rawValue
     }
     static let liveWindow: TimeInterval = 600
@@ -186,12 +208,12 @@ struct SessionWireRow: Codable, Equatable, Sendable {
         mission = row.mission
         modelRoute = row.modelRoute
         title = row.title
-        droneCategory = row.droneCategory
-        state = row.state
+        droneCategory = row.isAgent ? row.castCategory : row.droneCategory
+        state = row.waitingOn != nil && row.state == .waiting_on_user ? .thinking : row.state
         tool = row.tool
         pendingToolCall = row.pendingToolCall
         permissionRequested = row.permissionRequested
-        desktopNeedsUser = row.desktopNeedsUser
+        desktopNeedsUser = row.waitingOn != nil ? false : row.desktopNeedsUser
         permissionClearedAt = row.permissionClearedAt
         status = row.status
         startedAt = row.startedAt
@@ -362,13 +384,13 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
             source.title = row.displayTitle
             source.isRunning = row.isRunning || row.activity(now: Date()) == .working
             source.lastActivityAt = row.lastActivityAt
-            source.status = row.state == .waiting_on_user ? "Waiting on you" : (row.isRetired ? "retired seat · " + row.status : row.status)
+            source.status = row.waitingOn ?? (row.state == .waiting_on_user ? "Waiting on you" : (row.isRetired ? "retired seat · " + row.status : row.status))
             source.isRetired = row.isRetired
             source.isArchived = false
             source.isHeadless = row.isHeadless
             source.account = row.account
             source.parentID = row.parentId
-            source.droneCategory = row.droneCategory
+            source.droneCategory = row.isAgent ? row.castCategory : row.droneCategory
             return (row.id, source)
         })
         result.hops = result.hops.filter { $0.partyID.map { result.sources[$0] != nil } == true }
@@ -404,7 +426,7 @@ enum SessionStatusSentence {
         case let name? where name.hasPrefix("mcp__"):
             sentence = "Using \(name.components(separatedBy: "__").dropFirst().first ?? "local") tools"
         default:
-            sentence = assistant.split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? "Thinking"
+            sentence = UserFacingText.task(assistant).split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? "Thinking"
         }
         let clean = sentence.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return shortened(clean.isEmpty ? "Thinking" : clean, limit: 80)
@@ -656,6 +678,27 @@ actor LiveSessions {
         var description: String?
         var explicit: String?
         var tools = Set<String>()
+        /// A worker's brief, its first tool calls, and whether what it was sent to do is known yet.
+        var prompt: String?
+        var firstTools = Set<String>()
+        var toolCalls = 0
+        var briefed = false
+        mutating func used(_ tool: String) {
+            guard toolCalls < WorkerCasting.toolLimit else { return }
+            toolCalls += 1; firstTools.insert(String(tool.prefix(120)))
+        }
+    }
+    /// A worker keeps its face for its whole run.
+    private var castDecided: [String: String] = [:]
+    private func workerCategory(for row: LiveSession) -> String {
+        if let decided = castDecided[row.id] { return decided }
+        let evidence = castEvidence[row.id] ?? CastEvidence()
+        if let explicit = evidence.explicit?.lowercased(), WorkerCasting.generalists.contains(explicit) { return explicit }
+        let known = evidence.description ?? (row.title == "Agent" ? nil : row.title)
+        if known == nil, evidence.prompt == nil, let shown = row.droneCategory, WorkerCasting.generalists.contains(shown) { return shown }
+        let choice = WorkerCasting.choose(.init(description: known, prompt: evidence.prompt, type: evidence.type, tools: evidence.firstTools))
+        if evidence.briefed, choice.clear || evidence.toolCalls >= WorkerCasting.toolLimit { castDecided[row.id] = choice.category }
+        return choice.category
     }
     private var castEvidence: [String: CastEvidence] = [:]
     private struct CategoryKey: Hashable {
@@ -664,6 +707,7 @@ actor LiveSessions {
     /// Keyword matching is pure; refreshes repeat it for every record, so cache by input.
     private var categoryCache: [CategoryKey: String] = [:]
     private func category(for row: LiveSession, explicit: String? = nil) -> String {
+        if row.isAgent { return workerCategory(for: row) }
         let evidence = castEvidence[row.id] ?? CastEvidence()
         let key = CategoryKey(id: row.id, title: row.title, type: evidence.type, description: evidence.description,
                               tools: evidence.tools, explicit: explicit ?? evidence.explicit)
@@ -1079,8 +1123,20 @@ actor LiveSessions {
         return makeSnapshot(now: now)
     }
 
+    /// Running agents by the session they belong to, however deep.
+    private var agentCounts: [String: Int] = [:]
+    private func countAgents(now: Date) {
+        agentCounts.removeAll(keepingCapacity: true)
+        for row in sessions.values where row.isAgent && (row.state == .thinking || row.state == .tool) {
+            guard row.externalWorker == true || row.state == .tool || now.timeIntervalSince(row.lastActivityAt) < LiveSession.quietLimit else { continue }
+            var owner = row.parentId, seen = Set<String>()
+            while let id = owner, seen.insert(id).inserted, let step = sessions[id], step.isAgent { owner = step.parentId }
+            if let owner { agentCounts[owner, default: 0] += 1 }
+        }
+    }
     private func makeSnapshot(now: Date) -> LiveSessionsSnapshot {
-        LiveSessionsSnapshot(sessions: sessions.values.map { presentationRow($0, now: now) }
+        countAgents(now: now)
+        return LiveSessionsSnapshot(sessions: sessions.values.map { presentationRow($0, now: now) }
             .filter { !$0.title.isEmpty }.sorted { $0.id < $1.id },
             castWork: castWork.filter { now.timeIntervalSince($0.timestamp) < 7200 }, readerError: readerError, eventObservedAt: eventObservedAt)
     }
@@ -1105,8 +1161,9 @@ actor LiveSessions {
         row.account = row.account ?? launchAccounts[row.cliSessionId ?? row.id]
         row.live = !row.title.isEmpty && row.isLive(at: now)
         if row.parentId != nil {
-            let brief = row.title == "Agent" ? (castEvidence[row.id]?.description ?? row.title) : row.title
-            row.taskBrief = String((brief.split(separator: "\n").first ?? "").prefix(160))
+            let evidence = castEvidence[row.id]
+            let brief = row.title == "Agent" ? (evidence?.description ?? evidence?.prompt ?? row.title) : row.title
+            row.taskBrief = String(UserFacingText.task(brief).prefix(160))
         }
         if let cached = snapshotTitles[row.id], cached.title == row.title, cached.category == row.droneCategory {
             row.title = cached.display
@@ -1116,14 +1173,19 @@ actor LiveSessions {
             row.title = display
         }
         row.elapsed = 0
+        row.waitingOn = LiveSession.waitingOn(row, agents: agentCounts[row.id] ?? 0)
+        if let wait = row.waitingOn { row.status = wait }
         return row
     }
 
     private func incrementalSnapshot(ids: Set<String>, now: Date) -> LiveSessionsSnapshot {
         guard sessions.count == lastPublished.sessions.count,
               lastPublished.sessions.allSatisfy({ sessions[$0.id] != nil }) else { return makeSnapshot(now: now) }
-        var next = lastPublished
+        countAgents(now: now)
+        var next = lastPublished, ids = ids
         let updated = next.sessions.map { previous in
+            // Its agents came or went though nothing of its own did.
+            if !previous.isAgent, let row = sessions[previous.id], LiveSession.waitingOn(row, agents: agentCounts[row.id] ?? 0) != previous.waitingOn { ids.insert(previous.id) }
             if ids.contains(previous.id), let row = sessions[previous.id] { return presentationRow(row, now: now) }
             return previous
         }
@@ -1288,11 +1350,11 @@ actor LiveSessions {
                     sessions[newID] = migrated
                     signalAt[newID] = signalAt[key]
                     assistantSentences[newID] = assistantSentences[key]
-                    castEvidence[newID] = castEvidence[key]
+                    castEvidence[newID] = castEvidence[key]; castDecided[newID] = castDecided[key]
                     transcriptTitles[newID] = transcriptTitles[key]
                     promptSummaries[newID] = promptSummaries[key]
                 }
-                signalAt[key] = nil; assistantSentences[key] = nil; castEvidence[key] = nil
+                signalAt[key] = nil; assistantSentences[key] = nil; castEvidence[key] = nil; castDecided[key] = nil
             }
             for record in records {
                 var row = sessions[record.id] ?? LiveSession(id: record.id, cliSessionId: record.cliIDs.first,
@@ -1308,12 +1370,14 @@ actor LiveSessions {
                 // Process argv can retain --remote-control after Desktop turns it off.
                 row.bridgeSessionId = record.remoteControl ? record.bridgeSessionId : nil
                 row.desktopNeedsUser = false
+                row.desktopQuestion = record.awaitingPerson ? true : nil
                 row.cliSessionId = record.cliIDs.first
                 let orchestrator = config.chiefOfStaffSessionId.map { seat in
                     ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains(seat)
                 } ?? false
                 if let explicit = record.droneCategory ?? config.drones[record.id] ?? (orchestrator ? "pulsar" : nil) {
                     castEvidence[row.id, default: CastEvidence()].explicit = explicit
+                    row.castSeat = explicit
                 }
                 row.droneCategory = category(for: row)
                 row.isArchived = record.isArchived
@@ -1382,7 +1446,7 @@ actor LiveSessions {
                 sessions[id]?.state = .tool
                 if let prompt = process.prompt {
                     sessions[id]?.title = prompt
-                    castEvidence[id] = CastEvidence(description: prompt)
+                    castEvidence[id] = CastEvidence(description: prompt, briefed: true)
                     if let row = sessions[id] { sessions[id]?.droneCategory = category(for: row) }
                 }
             }
@@ -1521,6 +1585,7 @@ actor LiveSessions {
             signalAt = signalAt.filter { retained.contains($0.key) }
             assistantSentences = assistantSentences.filter { retained.contains($0.key) }
             castEvidence = castEvidence.filter { retained.contains($0.key) }
+            castDecided = castDecided.filter { retained.contains($0.key) }
             transcriptTitles = transcriptTitles.filter { retained.contains($0.key) }
             promptSummaries = promptSummaries.filter { retained.contains($0.key) }
             snapshotTitles = snapshotTitles.filter { retained.contains($0.key) }
@@ -1671,6 +1736,8 @@ actor LiveSessions {
                     agentStarters[id] = (meta["parentAgentId"] as? String).flatMap { $0.isEmpty ? nil : ($0.hasPrefix("agent-") ? $0 : "agent-" + $0) }
                     evidence.type = meta["agentType"] as? String ?? evidence.type
                     evidence.description = (meta["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
+                    // The brief opens the transcript. One small read per agent.
+                    if !evidence.briefed, !meta.isEmpty { evidence.briefed = true; evidence.prompt = Self.brief(url) ?? evidence.prompt }
                     if let brief = evidence.description { row.title = String(brief.split(separator: "\n").first ?? "Agent") }
                     castEvidence[id] = evidence
                 }
@@ -1820,6 +1887,16 @@ actor LiveSessions {
         }
     }
 
+    private static func brief(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 16_384) else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
+        // The first record can be longer than this, so its text is taken as it stands.
+        guard let start = text.range(of: #""role":"user""#), let content = text.range(of: #""content":"#, range: start.upperBound..<text.endIndex) else { return nil }
+        return String(text[content.upperBound...].prefix(WorkerCasting.promptLimit)).replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\\"", with: "\"")
+    }
+
     private func parse(_ data: Data, id: String, now: Date) {
         let auditStart = auditAppends ? Date() : nil
         guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
@@ -1897,15 +1974,17 @@ actor LiveSessions {
                 row.status = finished ? "Done" : "Stopped"
             }
             else if let outcome = blocks.last(where: { $0["type"] as? String == "tool_result" }) {
-                let text = outcome["content"] as? String ?? ""
-                row.status = outcome["is_error"] as? Bool == true ? "Tool reported an error" : SessionStatusSentence.make(tool: nil, assistant: text)
+                // What a tool returned is evidence, not what the session is doing: never its status.
+                row.status = outcome["is_error"] as? Bool == true ? "Tool reported an error" : assistantSentences[id] ?? "Thinking"
             }
         }
         let description = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
         var evidence = castEvidence[id] ?? CastEvidence()
         evidence.type = raw["agent_type"] as? String ?? evidence.type
-        if evidence.description == nil, !description.isEmpty { evidence.description = String(description.prefix(4000)) }
+        if id.contains("/agent-") { if evidence.prompt == nil, role == "user", !description.isEmpty { evidence.prompt = String(description.prefix(WorkerCasting.promptLimit)) } }
+        else if evidence.description == nil, !description.isEmpty { evidence.description = String(description.prefix(4000)) }
         evidence.explicit = raw["agent"] as? String ?? evidence.explicit
+        if let tool = row.tool, castDecided[id] == nil { evidence.used(tool) }
         if let tool = row.tool { evidence.tools.insert(String(tool.prefix(120))); if evidence.tools.count > 32 { evidence.tools = Set(evidence.tools.sorted().prefix(32)) } }
         castEvidence[id] = evidence
         row.droneCategory = category(for: row)
@@ -1974,7 +2053,8 @@ actor LiveSessions {
         var evidence = castEvidence[id] ?? CastEvidence()
         evidence.type = body["agent_type"] as? String ?? body["subagent_type"] as? String ?? evidence.type
         evidence.description = (body["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
-        evidence.explicit = body["category"] as? String ?? evidence.explicit
+        // A worker's start hook sends a guess, matched on any name in its brief, paths included.
+        if !row.isAgent { evidence.explicit = body["category"] as? String ?? evidence.explicit }
         if let tool = body["tool_name"] as? String { evidence.tools.insert(String(tool.prefix(120))); if evidence.tools.count > 32 { evidence.tools = Set(evidence.tools.sorted().prefix(32)) } }
         castEvidence[id] = evidence
         if let description = body["description"] as? String ?? body["title"] as? String, !description.isEmpty, id != owner { row.title = String(description.prefix(160)) }
@@ -2015,7 +2095,8 @@ actor LiveSessions {
                 child.lastActivityAt = now; child.state = .thinking
                 var childEvidence = castEvidence[childID] ?? CastEvidence()
                 childEvidence.type = input["subagent_type"] as? String ?? childEvidence.type
-                childEvidence.description = (input["prompt"] as? String).map { String($0.prefix(4000)) } ?? childEvidence.description
+                childEvidence.prompt = (input["prompt"] as? String).map { String($0.prefix(WorkerCasting.promptLimit)) } ?? childEvidence.prompt
+                childEvidence.description = (input["description"] as? String).map { String($0.prefix(4000)) } ?? childEvidence.description
                 castEvidence[childID] = childEvidence
                 child.droneCategory = category(for: child)
                 sessions[childID] = child

@@ -22,7 +22,7 @@ enum LiveMapGraph {
             let background = row.isRunning && row.processBusy == nil && row.recoveryEvidence?.backgroundJobs.isEmpty == false
             return !row.isExcluded && !row.isArchived && !row.isRetired
                 && row.recoveryEvidence?.exited != true && row.recoveryEvidence?.intentionallyStopped != true
-                && (background || (!row.hasPendingAttention && row.state != .waiting_on_user && !waiting.contains(row.id)))
+                && (background || ((row.waitingOn != nil || !row.hasPendingAttention && row.state != .waiting_on_user) && !waiting.contains(row.id)))
                 && flow.sources[row.id].map { !$0.excludedFromFlow && !$0.isRetired && !$0.isTucked && !$0.isSuperseded } != false
         }
         func hasProcess(_ row: LiveSession) -> Bool {
@@ -96,7 +96,7 @@ enum LiveMapGraph {
         return rows.values.sorted { $0.id < $1.id }
     }
     static func title(_ row: LiveSession) -> String {
-        let task = SessionTitle.plain(String((row.taskBrief ?? row.title).split(separator: "\n").first ?? ""))
+        let raw = row.taskBrief ?? row.title, task = SessionTitle.plain(row.id.contains("/fan-") ? raw : UserFacingText.task(raw))
         if row.id.contains("/fan-") { return task }
         if row.parentId != nil {
             let name = DroneRegistry.speaker(for: row.castCategory).name
