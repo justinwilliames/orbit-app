@@ -55,6 +55,14 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     /// Agents only: when its owner's last message reached it, and when it last handed work back.
     var briefedAt: Date? = nil
     var handedBackAt: Date? = nil
+    private static let restingWords: Set<String> = ["idle", "ready", "done", "stopped", "running", "completed", "stale", "ended", "waiting on you", "review_ready", "blocked"]
+    /// What a working row says it does, or nil when it isn't working. A status is the last record's
+    /// word and can be older than the process's own: resting words never describe work.
+    static func workingWords(_ row: LiveSession, now: Date) -> String? {
+        guard row.activity(now: now) == .working else { return nil }
+        guard restingWords.contains(row.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else { return row.status }
+        return row.waitingOn ?? (row.runsCommand == true && row.processBusy != true ? "Running a command" : "Working")
+    }
     var permissionClearedAt: Date? = nil
     var waitingDetail: String {
         pendingToolCall.map { $0.label } ?? (tool.map { $0 + ": " + status } ?? status)
@@ -138,7 +146,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         if waitingOn != nil { return .working }
         if state == .ended { return .done }
         if state == .waiting_on_user { return .waiting }
-        return now.timeIntervalSince(lastActivityAt) < 90 && (state == .thinking || state == .tool || isRunning) ? .working : .idle
+        // Recent activity is a guess, for when the process says nothing.
+        return now.timeIntervalSince(lastActivityAt) < 90 && (state == .thinking || state == .tool || (isRunning && processBusy != false)) ? .working : .idle
     }
 
     /// An agent mid-thought writes nothing. Without an end marker it stays this long, and says
@@ -1180,6 +1189,7 @@ actor LiveSessions {
         row.elapsed = 0
         row.waitingOn = LiveSession.waitingOn(row, agents: agentCounts[row.id] ?? 0)
         if let wait = row.waitingOn { row.status = wait }
+        else if !row.isAgent, let words = LiveSession.workingWords(row, now: now) { row.status = words }
         return row
     }
 

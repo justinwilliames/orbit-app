@@ -27,7 +27,7 @@ enum UserFacingText {
         for line in String(raw.prefix(2000)).split(whereSeparator: \.isNewline).prefix(40) {
             let text = line.trimmingCharacters(in: .whitespaces)
             if text.hasPrefix("```") || text.hasPrefix("~~~") { fenced.toggle(); continue }
-            guard !fenced, !matches(code, text) else { continue }
+            guard !fenced, !matches(code, text), !matches(harness, text) else { continue }
             found = plain(text)
             if !found.isEmpty { break }
         }
@@ -36,6 +36,8 @@ enum UserFacingText {
     }
     private static let tasks: NSCache<NSString, NSString> = { let cache = NSCache<NSString, NSString>(); cache.countLimit = 512; return cache }()
     private static let code = try! NSRegularExpression(pattern: #"^(#!|//|/\*|\$ |<[/!?A-Za-z]|@\w+[ (]|[\[{(]|(public |private |static |final |@\w+ )*(func|let|var|struct|class|enum|import|def|const|function|return|export) +[\w{*"]+ *([(:={<;]|$|from )|\d+[ \t]*(→|\t))|[{};]$|=>|\w\(\w*\)|[!=]=|\w+\([^)]*:|^(git (add|branch|checkout|clone|commit|diff|fetch|log|merge|pull|push|rebase|stash|status|worktree)|(npm|npx|yarn|pnpm) (run|install|i|ci|test|exec))\b(?! (the|a|an|and|to|for)\b)|^[a-z][\w.\-]* (.* )?--?[A-Za-z][\w\-]*( |=|$)|^(if|for|while|guard|switch|else)\b.*\{|[{;] *(return|let|var|const)\b"#)
+    /// Lines agents print for their own rules, not about the work.
+    private static let harness = try! NSRegularExpression(pattern: #"^(\*\*)?(delegation triage|re-?triage|caveman mode)\b|^\[(intelligent-delegation|session title check|session gaps)|^<system-reminder"#, options: .caseInsensitive)
     private static let marks: [(NSRegularExpression, String)] = [
         (#"^([#>*+\-–•·|=_~\s]+|\d+[.)]\s+|\[[ xX]\]\s*)+"#, ""),   // headings, quotes, lists, rules
         (#"!?\[([^\]]*)\]\([^)]*\)"#, "$1"), (#"<?https?://[^\s>)]+>?"#, ""),

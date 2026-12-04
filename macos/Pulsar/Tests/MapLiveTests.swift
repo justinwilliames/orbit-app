@@ -56,6 +56,33 @@ final class MapLiveTests: XCTestCase {
         XCTAssertEqual(shown([parent, child]), [], "a quiet agent holds nothing up")
     }
 
+    // MARK: Words
+
+    /// 4 Dec: a scheduled session working by its process's own word was labelled "Idle", the last record's word.
+    func testAWorkingRowNeverShowsARestingWord() {
+        for status in ["Idle", "Ready", "Done", "Stopped", "Running", "completed", "idle", "Waiting on you"] {
+            for busy in [true, false] {
+                var row = session("local_a", .idle, busy: busy); row.status = status; if !busy { row.runsCommand = true }
+                XCTAssertEqual(shown([row]), ["local_a"])
+                XCTAssertEqual(LiveSession.workingWords(row, now: now), busy ? "Working" : "Running a command", status)
+            }
+        }
+        var plain = session("local_a", .idle, busy: true); plain.status = "Editing the sample notes"
+        XCTAssertEqual(LiveSession.workingWords(plain, now: now), "Editing the sample notes")
+        var asking = session("local_a", .waiting_on_user); asking.status = "Waiting on you"
+        XCTAssertNil(LiveSession.workingWords(asking, now: now), "a real wait keeps its own words")
+        XCTAssertNil(LiveSession.workingWords(session("local_a", .idle, busy: false), now: now))
+    }
+    func testHarnessLinesAreNeverAStatus() {
+        for line in ["Delegation triage: in-session, one lane.", "Delegation triage: fan-out — 3 chunks.", "Re-triage: scope grew.", "[intelligent-delegation] active",
+                     "<system-reminder>", "CAVEMAN MODE ACTIVE", "[session title check] fine"] {
+            XCTAssertEqual(UserFacingText.task(line), "", line)
+            XCTAssertEqual(SessionStatusSentence.make(tool: nil, assistant: line), "Thinking", line)
+            XCTAssertEqual(UserFacingText.task(line + "\nCheck the sample build"), "Check the sample build", line)
+        }
+        for plain in ["Triage the open issues", "Delegate the review", "Session title rules: rewrite them"] { XCTAssertEqual(UserFacingText.task(plain), plain) }
+    }
+
     // MARK: Pings
 
     private func geometry(_ pairs: [(String, String)]) -> MapGeometry {

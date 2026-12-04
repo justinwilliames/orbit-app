@@ -186,7 +186,7 @@ struct StackedMapView: View, Equatable {
         let label = row.mapLabel(state)
         if let quiet = row.quietLabel(now: Date()) { return quiet }
         guard busy(row), label == "Working" || state == .idle else { return label }
-        let own = UserFacingText.line(SessionTitle.plain(UserFacingText.task(row.isAgent ? row.taskBrief ?? row.title : row.status)), fallback: "")
+        let own = UserFacingText.line(SessionTitle.plain(UserFacingText.task(row.isAgent ? row.taskBrief ?? row.title : LiveSession.workingWords(row, now: Date()) ?? row.status)), fallback: "")
         return own.isEmpty || own == "Thinking" || own == "Agent" ? (state == .idle ? "Working" : label) : own
     }
     private func box(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
