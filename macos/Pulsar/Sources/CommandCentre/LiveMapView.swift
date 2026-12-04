@@ -198,16 +198,6 @@ struct LiveMapView: View {
             .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, inbox: inbox.snapshot, visible: visible,
                                  failed: live.readerError != nil, loaded: live.updatedAt != nil)) {
                 refreshRows()
-                guard visible else { return }
-                // Expire at the exact working boundary even without another disk event.
-                for expiry in Set(rows.compactMap { $0.lastTurnEndedAt ?? ($0.recoveryEvidence?.turnEnded == true ? $0.lastActivityAt : nil) }.map { $0.addingTimeInterval(LiveMapGraph.grace) }).sorted() {
-                    let remaining = expiry.timeIntervalSinceNow
-                    guard !Task.isCancelled else { return }
-                    if remaining > 0 {
-                        do { try await SafeSleep.sleep(.milliseconds(Int64(ceil(remaining * 1000)))) } catch { return }
-                        refreshRows()
-                    }
-                }
             }
             .onDisappear { viewport.stop(); selected = nil }
             .onChange(of: visible) { _, value in if !value { viewport.stop(); selected = nil } }

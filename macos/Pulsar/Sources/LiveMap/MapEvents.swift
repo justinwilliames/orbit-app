@@ -8,12 +8,14 @@ import Foundation
 /// - Job started by Pulsar: a `start` routing hop, or a new row whose parent is a command seat.
 /// - Message down to a job: an `out` hop (delivered or queued sends from the command seats).
 /// - Message up from a job: an `incoming` hop.
-/// - Hand-back from an agent: its row ends with "Done" (its stop hook or its hand-over tool).
+/// - Message down to an agent: its owner's delivered send, on the agent's row (`briefedAt`).
+/// - Hand-back from an agent, interim or final: its owner's notice of it (`handedBackAt`), or its row
+///   ends with "Done" (its stop hook or its hand-over tool). Both tell of one hand-back, drawn once.
 /// - Finished: an agent or worker row ends; a job's process exits or it is archived.
 ///
 /// Feeds that do not exist, so nothing is drawn for them
 /// - Messages or briefs to and from Codex and other external workers (start and finish only).
-/// - Messages a job sends to its own running agent, and agent to agent messages.
+/// - Messages between two agents of one owner.
 /// - Progress inside a turn, and a job ending a turn: neither is a message to anyone drawn here.
 /// - Job to job messages that bypass the command seats.
 struct MapEvents {
@@ -23,11 +25,15 @@ struct MapEvents {
     static let freshness: TimeInterval = 60
     private static let memory: TimeInterval = 900
 
-    private struct Seen { var startedAt: Date; var ended: Bool; var exited: Bool; var at: Date }
+    private struct Seen { var startedAt: Date; var ended: Bool; var exited: Bool; var at: Date; var briefed: Date?; var handed: Date? }
+    /// Two records of the same hand-back arrive within this.
+    private static let sameHandback: TimeInterval = 45
     private var lastRead: Date?
     private var rowsSince: Date?, hopsSince: Date?
     private var seen: [String: Seen] = [:]
     private var emitted: [String: Date] = [:]
+    /// One record of a hand-back seen; the other, of the same one, is not drawn again.
+    private var unpaired: [String: (byRow: Bool, at: Date)] = [:]
     /// The last drawn edge into each node: a finished agent can leave the map in the same reading.
     private var lastEdges: [String: (edge: MapGeometry.Edge, at: Date)] = [:]
 
@@ -96,7 +102,7 @@ struct MapEvents {
                 let before = seen[row.id]
                 let ended = row.state == .ended
                 let exited = row.isArchived || (ended && row.recoveryEvidence?.exited == true)
-                seen[row.id] = Seen(startedAt: row.startedAt, ended: ended, exited: exited, at: now)
+                seen[row.id] = Seen(startedAt: row.startedAt, ended: ended, exited: exited, at: now, briefed: row.briefedAt, handed: row.handedBackAt)
                 guard !baseline, let edge = lastEdges[row.id]?.edge else { continue }
                 if !ended, fresh(row.startedAt, since: since), descends(row, from: edge.from) {
                     if before == nil {
@@ -106,11 +112,23 @@ struct MapEvents {
                     }
                 }
                 guard let before else { continue }
+                if let at = row.briefedAt, at != before.briefed, fresh(at, since: since), descends(row, from: edge.from) {
+                    emit("brief:\(row.id):\(at.timeIntervalSince1970)", edge, .brief, at, to: &emitted)
+                    unpaired[row.id] = nil
+                }
+                if let at = row.handedBackAt, at != before.handed, fresh(at, since: since), descends(row, from: edge.from) {
+                    if let other = unpaired[row.id], other.byRow, abs(at.timeIntervalSince(other.at)) < Self.sameHandback { unpaired[row.id] = nil }
+                    else {
+                        emit("handed:\(row.id):\(at.timeIntervalSince1970)", edge, .result, at, to: &emitted)
+                        unpaired[row.id] = (false, at)
+                    }
+                }
                 let run = "\(row.id):\(row.startedAt.timeIntervalSince1970)"
                 if row.isAgent, ended, !before.ended {
                     if row.externalWorker != true, row.id.contains("/agent-"), row.status == "Done",
                        row.recoveryEvidence?.intentionallyStopped != true, descends(row, from: edge.from) {
-                        emit("handback:" + run, edge, .result, now, to: &emitted)
+                        if let other = unpaired[row.id], !other.byRow, now.timeIntervalSince(other.at) < Self.sameHandback { unpaired[row.id] = nil }
+                        else { emit("handback:" + run, edge, .result, now, to: &emitted); unpaired[row.id] = (true, now) }
                     }
                     emit("finished:" + run, edge, .finished, now, to: &emitted)
                 } else if !row.isAgent, exited, !before.exited {
@@ -122,6 +140,7 @@ struct MapEvents {
         // Anything still listed stays remembered; the rest only outlives its own freshness.
         for hop in hops ?? [] where emitted["hop:" + hop.id] != nil { emitted["hop:" + hop.id] = now }
         emitted = emitted.filter { now.timeIntervalSince($0.value) < Self.memory }
+        unpaired = unpaired.filter { now.timeIntervalSince($0.value.at) < Self.memory }
         seen = seen.filter { now.timeIntervalSince($0.value.at) < Self.memory }
         return events
     }

@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Live process evidence plus current work, children and a bounded turn grace.
+/// Who is working now: mid-turn, running a tool or command, or holding a live background job.
+/// A finished turn leaves at once; an owner stays for a child that is working.
 enum LiveMapGraph {
-    static let grace: TimeInterval = 300
     static let centreID = "pulsar-orchestrator"
     static func rows(flow: RoutingFlowSnapshot, live: LiveSessionsSnapshot, missions: MissionBoard,
                      waiting: Set<String> = [], at now: Date = Date()) -> [LiveSession] {
@@ -37,24 +37,23 @@ enum LiveMapGraph {
         func working(_ row: LiveSession) -> Bool {
             guard eligible(row), hasProcess(row) else { return false }
             // Pulsar is already the centre; its own session is a node only while it works.
-            if seat(row) && row.isRunning { return row.processBusy != false || row.runsCommand == true }
+            // With no word from the process, only its own open turn says it works.
+            if seat(row) && row.isRunning {
+                return row.processBusy == true || row.runsCommand == true || (row.processBusy == nil && (row.state == .thinking || row.state == .tool))
+            }
             if row.parentId != nil {
                 // Open tool calls stay until they end; a silent thought leaves at its limit.
                 if row.isAgent, row.externalWorker != true, row.state == .thinking, now.timeIntervalSince(row.lastActivityAt) >= LiveSession.quietLimit { return false }
-                return row.state != .ended && (row.state == .thinking || row.state == .tool || row.isRunning) }
+                return row.state != .ended && (row.state == .thinking || row.state == .tool || row.runsCommand == true || (row.externalWorker == true && row.isRunning)) }
             // The process says whether a turn is running; transcripts only guess.
             if let busy = row.processBusy { return busy || row.runsCommand == true }
             let evidence = row.recoveryEvidence
             let background = evidence.map { !$0.backgroundJobs.isEmpty || $0.toolNames.values.contains { ["Agent", "Task", "Monitor"].contains($0) } } == true
             let midTurn = row.state == .thinking || row.state == .tool || evidence?.midTurn == true
-            let age = now.timeIntervalSince(row.lastTurnEndedAt ?? row.lastActivityAt)
-            let turnFinished = row.lastTurnEndedAt != nil || evidence?.turnEnded == true
-            let completedTurn = row.state != .ended || row.lastTurnEndedAt != nil
-            let recent = completedTurn && turnFinished && age >= -0.001 && age < grace
-            return background || midTurn || recent
+            return background || midTurn
         }
         var rows = all.filter { working($0.value) }
-        // A live child keeps its owning session visible between turns.
+        // A working child keeps its owning session visible between turns.
         for child in Array(rows.values) {
             var parent = child.parentId, seen = Set<String>()
             while let id = parent, seen.insert(id).inserted, let owner = all[id], eligible(owner), hasProcess(owner) {

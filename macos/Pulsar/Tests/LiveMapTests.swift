@@ -53,11 +53,11 @@ final class LiveMapTests: XCTestCase {
         let active = LiveMapGraph.rows(flow: flow, live: .init(sessions: [owner, child]), missions: .init(), at: now)
         XCTAssertEqual(active.filter { $0.parentId == nil }.count, 1)
         XCTAssertEqual(active.filter { $0.parentId != nil }.count, 1)
-        XCTAssertEqual(LiveMapGraph.rows(flow: flow, live: .init(sessions: [owner]), missions: .init(), at: now).count, 1)
+        XCTAssertEqual(LiveMapGraph.rows(flow: flow, live: .init(sessions: [owner]), missions: .init(), at: now).count, 0, "Between turns Pulsar is only the centre")
         owner.recoveryEvidence = SessionRecoveryEvidence(backgroundJobs: ["shell"])
         XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: .init(sessions: [owner]), missions: .init(), at: now).count, 1)
         owner.recoveryEvidence = nil; owner.lastTurnEndedAt = now
-        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: .init(sessions: [owner]), missions: .init(), at: now.addingTimeInterval(299.999)).count, 1)
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: .init(sessions: [owner]), missions: .init(), at: now).count, 0, "A finished turn leaves at once")
         XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: .init(sessions: [owner]), missions: .init(), at: now.addingTimeInterval(300)).isEmpty)
     }
 
@@ -393,7 +393,7 @@ final class LiveMapTests: XCTestCase {
         XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: working, missions: .init(), at: now.addingTimeInterval(900)).count, 1)
         await engine.hook("Stop", body: ["session_id": "clock-fixture"], now: now.addingTimeInterval(1))
         let stopped = await engine.snapshot()
-        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: stopped, missions: .init(), at: now.addingTimeInterval(1)).count, 1)
+        XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: stopped, missions: .init(), at: now.addingTimeInterval(1)).count, 0)
         XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: stopped, missions: .init(), at: now.addingTimeInterval(301)).isEmpty)
         await engine.stop()
     }
@@ -505,7 +505,8 @@ final class LiveMapTests: XCTestCase {
                 let text = UISnapshotHarness.visibleText(in: window)
                 XCTAssertEqual(text.contains("scroll for more"), overflowing, text)
                 XCTAssertTrue(text.contains("live footer"), text)
-                XCTAssertEqual(scroll.scrollerStyle, .overlay)
+                // Its style follows the attached mouse; what matters is that no bar shows or takes width.
+                XCTAssertEqual(document.bounds.width, scroll.contentView.bounds.width, accuracy: 0.5)
                 XCTAssertFalse(scroll.hasVerticalScroller)
                 XCTAssertEqual(text.contains("scroll live work"), overflowing, text)
                 // The footer consumes 40 points plus the stack's 8-point gap;

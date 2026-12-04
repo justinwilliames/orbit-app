@@ -52,6 +52,9 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         if agents > 0 { return "Waiting on " + plural(agents, "agent") }
         return row.runsCommand == true && row.state == .waiting_on_user ? "Running a command" : nil
     }
+    /// Agents only: when its owner's last message reached it, and when it last handed work back.
+    var briefedAt: Date? = nil
+    var handedBackAt: Date? = nil
     var permissionClearedAt: Date? = nil
     var waitingDetail: String {
         pendingToolCall.map { $0.label } ?? (tool.map { $0 + ": " + status } ?? status)
@@ -131,7 +134,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         if stale { return .stale }
         // Mid-turn by the process's own word, however long the transcript is silent.
         if (processBusy == true || runsCommand == true) && state != .waiting_on_user { return .working }
-        if waitingOn != nil && state == .waiting_on_user { return .working }
+        // Its agents or command carry the turn on, whatever its own last state was.
+        if waitingOn != nil { return .working }
         if state == .ended { return .done }
         if state == .waiting_on_user { return .waiting }
         return now.timeIntervalSince(lastActivityAt) < 90 && (state == .thinking || state == .tool || isRunning) ? .working : .idle
@@ -743,6 +747,7 @@ actor LiveSessions {
                 || row.isHeadless != old.isHeadless || row.remoteControl != old.remoteControl
                 || row.recoverySeat != old.recoverySeat || row.isArchived != old.isArchived
                 || row.isExcluded != old.isExcluded || row.isRetired != old.isRetired
+                || row.briefedAt != old.briefedAt || row.handedBackAt != old.handedBackAt
                 || row.hasPendingAttention != old.hasPendingAttention { return true }
             if row.state == .waiting_on_user && row.pendingToolCall != old.pendingToolCall { return true }
         }
@@ -1863,6 +1868,74 @@ actor LiveSessions {
         return fractionalDates.date(from: string) ?? dates.date(from: string)
     }
 
+    private var pendingBriefs: [String: (agent: String, down: Bool)] = [:]
+    private var seenMail: [Int] = []
+    private var lastMail: [String: (kind: String, at: Date)] = [:]
+    private static let notification = try! NSRegularExpression(pattern: "<task-notification>(.*?)</task-notification>", options: .dotMatchesLineSeparators)
+    /// Messages between an owner and its agents, as the owner's transcript records them. Only the
+    /// moment is kept, on the agent's own row; never a word of the message.
+    private func readAgentMail(_ raw: [String: Any], id: String) {
+        let type = raw["type"] as? String
+        guard let at = date(raw["timestamp"]) else { return }
+        func agentRow(_ raw: String) -> String? {
+            let key = raw.hasPrefix("agent-") ? raw : "agent-" + raw
+            let rows = sessions.keys.filter { $0.hasSuffix("/" + key) }
+            return rows.count == 1 ? rows.first : nil
+        }
+        func mark(_ id: String, _ moment: WritableKeyPath<LiveSession, Date?>) {
+            guard var row = sessions[id] else { return }
+            row[keyPath: moment] = max(row[keyPath: moment] ?? .distantPast, at)
+            sessions[id] = row
+        }
+        let message = raw["message"] as? [String: Any] ?? [:]
+        let blocks = message["content"] as? [[String: Any]] ?? []
+        for block in blocks {
+            if block["type"] as? String == "tool_use", block["name"] as? String == "SendMessage", let tool = block["id"] as? String,
+               let to = (block["input"] as? [String: Any])?["to"] as? String {
+                if to == "main", id.contains("/agent-") { pendingBriefs[tool] = (id, false) }
+                else if to.range(of: "^(agent-)?a[0-9a-f]{8,}$", options: .regularExpression) != nil { pendingBriefs[tool] = (to, true) }
+                if pendingBriefs.count > 256 { pendingBriefs.removeAll() }
+            } else if block["type"] as? String == "tool_result", let tool = block["tool_use_id"] as? String,
+                      let sent = pendingBriefs.removeValue(forKey: tool), block["is_error"] as? Bool != true, Self.accepted(block["content"]) {
+                if sent.down { if let row = agentRow(sent.agent) { mark(row, \.briefedAt) } }
+                else { mark(sent.agent, \.handedBackAt) }
+            }
+        }
+        let text: String
+        switch type {
+        case "queue-operation": guard raw["operation"] as? String == "enqueue" else { return }; text = raw["content"] as? String ?? ""
+        case "user": text = message["content"] as? String ?? blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+        default: return
+        }
+        guard text.contains("<task-notification>") else { return }
+        for match in Self.notification.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = Range(match.range(at: 1), in: text) else { continue }
+            let body = String(text[range])
+            func tag(_ name: String) -> String? {
+                guard let open = body.range(of: "<\(name)>"), let close = body.range(of: "</\(name)>", range: open.upperBound..<body.endIndex) else { return nil }
+                return String(body[open.upperBound..<close.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            // "Agent … finished" and "Agent … is waiting on its own background work" both hand something back.
+            guard let task = tag("task-id"), tag("status") == "completed", tag("summary")?.hasPrefix("Agent ") == true, let row = agentRow(task) else { continue }
+            // The same notice is written when queued and again when it is read.
+            var hasher = Hasher(); hasher.combine(task); hasher.combine(body.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+            let print = hasher.finalize(), kind = tag("summary")?.contains("waiting on its own") == true ? "interim" : "done"
+            if seenMail.contains(print) { continue }
+            seenMail.append(print); if seenMail.count > 256 { seenMail.removeFirst(128) }
+            if let last = lastMail[row], last.kind == kind, abs(at.timeIntervalSince(last.at)) < 5 { continue }
+            lastMail[row] = (kind, at); if lastMail.count > 512 { lastMail.removeAll() }
+            mark(row, \.handedBackAt)
+        }
+    }
+    /// Queued, delivered or woken: the agent has it. A refusal says otherwise.
+    private static func accepted(_ content: Any?) -> Bool {
+        let text = (content as? String) ?? (content as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? ""
+        if let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any], let success = object["success"] as? Bool { return success }
+        let lower = text.lowercased()
+        return !["error", "failed", "not found", "not delivered", "undelivered"].contains { lower.contains($0) }
+            && ["delivered", "queued", "resuming"].contains { lower.contains($0) }
+    }
+
     private func readAgentOwnership(_ raw: [String: Any], id: String) {
         if !id.contains("/agent-") {
             let result = raw["toolUseResult"] as? [String: Any] ?? [:]
@@ -1922,6 +1995,7 @@ actor LiveSessions {
         guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         readTitle(raw, id: id)
         readAgentOwnership(raw, id: id)
+        readAgentMail(raw, id: id)
         guard var row = sessions[id] else { return }
         if let cwd = raw["cwd"] as? String, cwd.hasPrefix("/") { row.cwd = cwd; sessions[id]?.cwd = cwd }
         // CLI lifecycle records can close a row, but never advance conversation
