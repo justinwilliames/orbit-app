@@ -1,3 +1,5 @@
+import Combine
+import SwiftUI
 import XCTest
 @testable import Pulsar
 
@@ -99,12 +101,63 @@ final class UserWaitsTests: XCTestCase {
         XCTAssertEqual(UserWaits(log: empty, sessions: [quiet]).count, 0)
         XCTAssertEqual(panes(empty, [quiet]).agents, [])
     }
+    /// The Dock badge, the menu bar and the popover, from the stores the panes use.
+    @MainActor func testTheDockBadgeMenuBarAndPopoverShowTheMissionsCount() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("waits-" + UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let dead = session("local_dead", running: false) { $0.desktopNeedsUser = true; $0.desktopQuestion = true }
+        let asking = session("local_live", title: "Sample export", running: true, ago: 5) { $0.permissionRequested = true }
+        let needs: [String: Any] = ["id": "palette", "title": "Sample palette", "state": "needs_you", "needs": "Choose one."]
+        let cases: [([[String: Any]]?, [LiveSession], Int)] = [(nil, [dead], 0), ([], [dead], 0), (nil, [dead, asking], 1), ([needs], [dead], 1), ([needs], [dead, asking], 2)]
+        for (index, (rows, sessions, expected)) in cases.enumerated() {
+            let log = WorkLogStore(home: home.appendingPathComponent("\(index)"))
+            if let rows {
+                try FileManager.default.createDirectory(at: log.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: ["version": 1, "curatedAt": ISO8601DateFormatter().string(from: now), "rows": rows] as [String: Any]).write(to: log.file)
+            }
+            let store = LiveSessionStore(snapshot: LiveSessionsSnapshot(sessions: sessions))
+            var badges: [String?] = []
+            let watch = UserWaits.badge(workLog: log, sessions: store).sink { badges.append($0) }
+            log.reload()
+            watch.cancel()
+            XCTAssertEqual(badges.last, .some(expected > 0 ? "\(expected)" : nil), "Dock, case \(index)")
+            XCTAssertEqual(UserWaits(log: log.log, sessions: sessions).merged(into: log.log)?.rows(.needsYou, now: now).count ?? 0, expected, "Missions, case \(index)")
+            let menuBar = shown(MenuBarLabel(viewModel: DashboardViewModel(), store: AgentMapStore(clearedURL: home.appendingPathComponent("cleared.json"), markDoneURL: home.appendingPathComponent("done.json")), sessions: store, workLog: log))
+            XCTAssertEqual(menuBar.contains("Waiting on you: \(expected)"), expected > 0, "Menu bar, case \(index): " + menuBar)
+            if expected == 0 { XCTAssertFalse(menuBar.contains("Waiting on you"), menuBar) }
+            let popover = shown(NeedsYouSummary(sessions: store, workLog: log))
+            XCTAssertTrue(popover.contains("Needs you · \(expected)"), "Popover, case \(index): " + popover)
+            XCTAssertEqual(popover.contains("Sample palette"), rows?.isEmpty == false, popover)
+            XCTAssertEqual(popover.contains("Sample export"), sessions.count == 2, popover)
+        }
+    }
+    @MainActor private func shown<V: View>(_ view: V) -> String {
+        _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 360, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: VStack { view }.frame(width: 360, height: 300))
+        window.contentView = host; window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        for _ in 0..<3 { host.layoutSubtreeIfNeeded(); window.displayIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.08)) }
+        func walk(_ value: AnyObject, _ depth: Int = 0) -> [String] {
+            guard depth < 40 else { return [] }
+            var found = [value.accessibilityLabel?()].compactMap { $0 }
+            if let object = value as? NSObject, object.responds(to: NSSelectorFromString("accessibilityValue")),
+               let text = object.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String { found.append(text) }
+            return found + (value.accessibilityChildren?() ?? []).flatMap { walk($0 as AnyObject, depth + 1) }
+        }
+        return walk(host).joined(separator: "\n")
+    }
     func testBothPanesReadTheOneSource() throws {
         var folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         folder.appendPathComponent("Sources/CommandCentre")
-        for file in ["AgentBar.swift", "WorkLogView.swift", "LiveMapView.swift"] {
+        for file in ["AgentBar.swift", "WorkLogView.swift", "LiveMapView.swift", "../App/PulsarApp.swift", "../App/AppDelegate.swift", "../Views/Popover/PopoverRootView.swift"] {
             let text = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
-            XCTAssertTrue(text.contains("UserWaits("), file)
+            XCTAssertTrue(text.contains("UserWaits(") || text.contains("UserWaits.badge("), file)
+            for other in ["attentionCount(", "snap.needs"] { XCTAssertFalse(text.contains(other), file + ": " + other) }
             XCTAssertFalse(text.contains("inbox.snapshot.waiting("), file)
         }
     }

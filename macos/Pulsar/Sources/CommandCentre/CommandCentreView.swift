@@ -80,7 +80,7 @@ struct CommandCentreView: View {
         .sheet(isPresented: $showRequests) {
             VStack(spacing: 0) {
                 HStack {
-                    Text("Needs you").font(.headline)
+                    Text("Requests").font(.headline)
                     Spacer()
                     EventButton(id: "CommandCentreView.close_requests", surface: "CommandCentreView", "Close") { showRequests = false }
                         .buttonStyle(SecondaryButtonStyle()).keyboardShortcut(.cancelAction)

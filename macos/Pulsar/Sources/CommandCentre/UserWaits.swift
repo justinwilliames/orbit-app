@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// What needs the user, for every pane: the Orchestrator's `needs_you` rows, and questions open
@@ -39,6 +40,12 @@ struct UserWaits: Equatable {
         if session.tool == "AskUserQuestion" || tool?.tool == "AskUserQuestion" { return "Answer its question." }
         if session.permissionRequested == true { return tool.map { "Allow or refuse " + $0.label + "." } ?? "Answer its permission request." }
         return "Answer its question."
+    }
+    /// The Dock badge. Nil hides it.
+    @MainActor static func badge(workLog: WorkLogStore, sessions: LiveSessionStore) -> AnyPublisher<String?, Never> {
+        workLog.$log.combineLatest(sessions.$snapshot)
+            .map { UserWaits(log: $0, sessions: $1.sessions).count }
+            .removeDuplicates().map { $0 > 0 ? "\($0)" : nil }.eraseToAnyPublisher()
     }
     /// The log with the open questions in it.
     func merged(into log: WorkLog?) -> WorkLog? {

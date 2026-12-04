@@ -220,7 +220,7 @@ Missions shows only the work log the Orchestrator writes to
 `~/.claude/pulsar/work-log.json` about every 30 minutes. The schema, states and
 an example writer are in `ORCHESTRATOR.md` §5.
 
-`pulsar-needs` is the only way to put an answerable request under Needs you in
+`pulsar-needs` is the only way to put an answerable request under Requests in
 the menu bar. Setup installs it beside `pulsar-spawn` and links both
 commands into the local bin. Use:
 

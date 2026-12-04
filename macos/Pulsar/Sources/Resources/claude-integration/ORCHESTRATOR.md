@@ -72,8 +72,8 @@ ask here; do not delegate live execution.
 ## 5. Missions: the work log
 
 Missions is a short log of ongoing work. It shows only what the Orchestrator
-writes to `~/.claude/pulsar/work-log.json`; Pulsar never fills it from sessions,
-agents, asks or prompts. Rewrite the whole file about every 30 minutes (see §7),
+writes to `~/.claude/pulsar/work-log.json`, plus a question or prompt open in a
+running session; Pulsar never fills it from anything else. Rewrite the whole file about every 30 minutes (see §7),
 and at once when the user answers something or a piece of work finishes.
 
 | Field | Meaning |
@@ -86,6 +86,7 @@ and at once when the user answers something or a piece of work finishes.
 | `rows[].line` | Where it stands now. Under 16 words. |
 | `rows[].updatedAt` | When this row last changed: ISO 8601 with a time zone. |
 | `rows[].needs` | Only for `needs_you`: the exact thing the user must do or decide. Without it, the row shows as waiting. |
+| `rows[].session` | Optional session id the row is about (`sessions` for several). Marks that agent as waiting on `needs_you`. |
 | `rows[].link` | Optional `https` page that clicking the row opens. |
 
 - One row per piece of work, never per session, agent or prompt.
@@ -123,11 +124,12 @@ os.replace(temporary, folder / "work-log.json")
 PY
 ```
 
-## 6. Asks: Needs you in the menu bar
+## 6. Asks: Requests in the menu bar
 
 Only the Orchestrator decides what needs the user. `pulsar-needs` is the only
-way to put an answerable request under Needs you in the menu bar. It does not
-add a Missions row; keep that work's `needs_you` row in the work log too. Setup
+way to put an answerable request under Requests in the menu bar. It does not
+add a Missions row or raise any Needs you count; keep that work's `needs_you`
+row in the work log too, with its `session`. Setup
 installs it beside `pulsar-spawn` in the skill scripts and links it into the local bin.
 
 ```sh

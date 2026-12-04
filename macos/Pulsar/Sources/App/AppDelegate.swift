@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import MLX
 import Sparkle
@@ -96,16 +97,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in NSApp.appearance = override.appearance }
     }
 
+    private var dockBadge: AnyCancellable?
     func applicationDidFinishLaunching(_ notification: Notification) {
         BundledFonts.register()
         AppLedger.start()
         _ = OrchestratorSender.shared // Migrate stale composer journal presentation on launch.
         AppDelegate.shared = self
         if !UISnapshotMode.enabled { SetupRecord.restore(defaults: .standard, home: FileManager.default.homeDirectoryForCurrentUser) }
-        agentStore.onChange = { snap in
-            let n = snap.needs.count
-            NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
-        }
+        WorkLogStore.shared.start()
+        dockBadge = UserWaits.badge(workLog: .shared, sessions: .shared)
+            .sink { NSApp.dockTile.badgeLabel = $0 }
         ClaudeConnection.shared.start()
         SessionLauncherService.shared.start()
         ModelWatchService.shared.start()

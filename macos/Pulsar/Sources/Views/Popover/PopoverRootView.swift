@@ -50,6 +50,33 @@ struct CarouselTransition: Transition {
 
 // MARK: - Root View
 
+/// What Missions lists under Needs you, in the popover. Answerable requests follow it.
+struct NeedsYouSummary: View {
+    @ObservedObject var sessions = LiveSessionStore.shared
+    @ObservedObject var workLog = WorkLogStore.shared
+    var body: some View {
+        let waits = UserWaits(log: workLog.log, sessions: sessions.snapshot.sessions)
+        if workLog.problem != nil && waits.count == 0 { Label("Needs you · Unavailable", systemImage: "exclamationmark.circle") }
+        else {
+            Label("Needs you · \(waits.count)", systemImage: "hand.raised.fill")
+                .font(.headline).foregroundStyle(DesignTokens.warning)
+        }
+        if waits.count > 0 {
+            // The same rows Missions lists, so the number is never without its reasons.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(waits.rows) { row in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.title).lineLimit(1)
+                            if let needs = row.needs { Text(needs).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
+                        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+                    }
+                }
+            }.frame(maxHeight: 96).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// A labelled glance; configuration always opens the single macOS Settings window.
 struct PopoverRootView: View {
     let viewModel: DashboardViewModel
@@ -57,12 +84,7 @@ struct PopoverRootView: View {
     let initialAskID: String?
     let previewInitiallyExpanded: Bool
     @Environment(\.openSettings) private var openSettings
-    @ObservedObject private var inbox = AnswerInbox.shared
     @ObservedObject private var sessions = LiveSessionStore.shared
-    @ObservedObject private var permissions = PermissionCenter.shared
-    @ObservedObject private var recovery = StallRecoveryService.shared
-    @ObservedObject private var watch = ModelWatchService.shared
-    @ObservedObject private var systemHealth = SystemHealthModel.shared
     @ObservedObject private var health = DaemonHealth.shared
     @State private var selectedTab: DashboardTab
 
@@ -96,12 +118,7 @@ struct PopoverRootView: View {
             DaemonRecoveryBanner()
             switch selectedTab {
             case .inbox:
-                let needs = inbox.snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count, hasProposal: watch.proposal != nil, healthCount: systemHealth.snapshot.alerts.count, snoozed: inbox.snoozed)
-                if inbox.unavailable && needs == 0 { Label("Needs you · Unavailable", systemImage: "exclamationmark.circle") }
-                else {
-                    Label("Needs you · \(needs)", systemImage: "hand.raised.fill")
-                        .font(.headline).foregroundStyle(DesignTokens.warning)
-                }
+                NeedsYouSummary()
                 AnswerInboxView(compact: true, initialAskID: initialAskID, previewInitiallyExpanded: previewInitiallyExpanded)
             case .roster:
                 ScrollView {

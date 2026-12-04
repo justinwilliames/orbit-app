@@ -477,7 +477,7 @@ final class UISnapshotHarness: XCTestCase {
                 let size = CGSize(width: 360, height: 44)
                 let label = try await mount(MenuBarLabel(viewModel: vm, store: store), size: size)
                 try await capture(label, surface: unavailable ? "menubar-badge-unavailable" : "menubar-badge-count", size: size,
-                    fixture: unavailable ? "disconnected with no cache" : "eight waiting asks; actual MenuBarExtra label")
+                    fixture: unavailable ? "disconnected with no cache" : "eight open requests, which the menu bar count leaves out; actual MenuBarExtra label")
                 dispose(label)
             }
             AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: fixtureAsks()))
