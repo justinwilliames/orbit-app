@@ -216,13 +216,32 @@ final class MapLiveTests: XCTestCase {
             if let folder = ProcessInfo.processInfo.environment["PULSAR_PING_SHOTS"] {
                 for frame in 0..<3 {
                     let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: image)
-                    if let context = NSGraphicsContext(bitmapImageRep: image)?.cgContext, let layer = motion.layer?.presentation() {
+                    if let context = NSGraphicsContext(bitmapImageRep: image)?.cgContext, let root = motion.layer {
                         let box = motion.convert(motion.bounds, to: host)
-                        context.saveGState()
-                        context.scaleBy(x: CGFloat(image.pixelsWide) / host.bounds.width, y: CGFloat(image.pixelsHigh) / host.bounds.height)
-                        context.translateBy(x: box.minX, y: host.isFlipped ? host.bounds.height - box.maxY : box.minY)
-                        if layer.isGeometryFlipped || motion.isFlipped { context.translateBy(x: 0, y: box.height); context.scaleBy(x: 1, y: -1) }
-                        layer.render(in: context); context.restoreGState()
+                        // The bitmap's context already works in points.
+                        context.translateBy(x: box.minX, y: host.isFlipped ? host.bounds.height - box.minY : box.maxY); context.scaleBy(x: 1, y: -1)
+                        // Moving layers are transparent at rest: each is drawn where its running animation has it.
+                        func draw(_ layer: CALayer) {
+                            let live = layer.presentation() ?? layer
+                            context.saveGState(); defer { context.restoreGState() }
+                            if layer !== root {
+                                context.translateBy(x: live.position.x, y: live.position.y)
+                                context.concatenate(live.affineTransform())
+                                context.translateBy(x: -live.bounds.width * live.anchorPoint.x - live.bounds.minX, y: -live.bounds.height * live.anchorPoint.y - live.bounds.minY)
+                            }
+                            guard live.opacity > 0.01 else { return }
+                            context.setAlpha(CGFloat(live.opacity)); context.beginTransparencyLayer(auxiliaryInfo: nil)
+                            if let shape = live as? CAShapeLayer, let path = shape.path {
+                                if let fill = shape.fillColor { context.addPath(path); context.setFillColor(fill); context.fillPath() }
+                                if let stroke = shape.strokeColor { context.addPath(path); context.setStrokeColor(stroke); context.setLineWidth(shape.lineWidth); context.strokePath() }
+                            } else if let glow = live as? CAGradientLayer, let colours = glow.colors, let gradient = CGGradient(colorsSpace: nil, colors: colours as CFArray, locations: glow.locations?.map { CGFloat(truncating: $0) }) {
+                                let centre = CGPoint(x: glow.bounds.midX, y: glow.bounds.midY)
+                                context.drawRadialGradient(gradient, startCenter: centre, startRadius: 0, endCenter: centre, endRadius: glow.bounds.width / 2, options: [])
+                            }
+                            layer.sublayers?.forEach(draw)
+                            context.endTransparencyLayer()
+                        }
+                        draw(root)
                     }
                     try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name)-\(frame).png"))
                     try await SafeSleep.sleep(.milliseconds(180))
