@@ -200,6 +200,9 @@ final class ModuleWorkspaceView: NSView {
     private var dragStrips = Set<Int>()
     /// A strip under the pointer at pickup stays inert until the pointer has left it.
     private var inertStrips = Set<Int>()
+    /// Likewise the gap a header was picked up beside.
+    private var inertGaps = Set<Int>()
+    private static let gapReach: CGFloat = 14
     private let preview = ModuleDropPreview()
     private var lastExpanded: ModuleID?
     private var keyMonitor: Any?
@@ -398,7 +401,7 @@ final class ModuleWorkspaceView: NSView {
     /// Width shared by the open columns, without insets and gutters.
     var columnSpace: CGFloat { max(1, bounds.width - 16 - Self.gutter * CGFloat(max(0, store.layout.activeColumns.count - 1))) }
     func resizeColumns(_ boundary: Int, delta: Double, initial: [Double]) {
-        if store.layout.activeColumns.count == 3 {
+        if store.layout.activeColumns.count == store.layout.columns.count {
             store.resizeColumns(boundary, delta: delta, initial: initial, minimumFraction: 180 / columnSpace)
         } else {
             store.resizeFilled(boundary, delta: delta, initial: initial, minimumFraction: 180 / columnSpace)
@@ -421,6 +424,7 @@ final class ModuleWorkspaceView: NSView {
             let drag = ModuleGeometry.dragColumns(layout: store.layout, size: bounds.size)
             dragColumns = drag.columns; dragStrips = drag.strips
             inertStrips = drag.strips.filter { drag.columns[$0].contains(point) }
+            inertGaps = Set(gaps.filter { $0.zone.contains(point) }.map(\.boundary))
             arrange(animated: false)
         }
         if window?.isVisible == true, (window?.alphaValue ?? 0) > 0 { NSCursor.closedHand.push(); cursorLifted = true }
@@ -467,7 +471,12 @@ final class ModuleWorkspaceView: NSView {
         preview.isHidden = true; previewTarget = nil; keyboardMoving = false
         endDragColumns()
     }
-    private func endDragColumns() { dragColumns = nil; dragStrips = []; inertStrips = [] }
+    private func endDragColumns() { dragColumns = nil; dragStrips = []; inertStrips = []; inertGaps = [] }
+    /// Gaps of the arrangement at pickup: its columns don't move while dragging.
+    private var gaps: [ModuleLayout.Gap] {
+        guard let dragColumns, let origin = store.moveOrigin else { return [] }
+        return origin.newColumnGaps(size: bounds.size, columns: dragColumns, reach: Self.gapReach)
+    }
     /// Coalesce high-rate mouse events to one geometry update per display refresh.
     func flushPointerMove() {
         guard let point = pendingPoint, let id = store.moving else { return }
@@ -475,6 +484,14 @@ final class ModuleWorkspaceView: NSView {
         lift.frame.origin = CGPoint(x: point.x - pointerOffset.x - liftSize.width * 0.015 - ModuleLiftView.padding,
                                     y: point.y - pointerOffset.y - liftSize.height * 0.015 - ModuleLiftView.padding)
         inertStrips = inertStrips.filter { dragColumns?[$0].contains(point) == true }
+        let gaps = gaps
+        inertGaps = inertGaps.filter { boundary in gaps.contains { $0.boundary == boundary && $0.zone.contains(point) } }
+        let overStrip = dragStrips.contains { dragColumns?[$0].contains(point) == true }
+        if !overStrip, bounds.contains(point), let gap = gaps.first(where: { $0.zone.contains(point) && !inertGaps.contains($0.boundary) }) {
+            store.previewNewColumn(gap.boundary)
+            updateLandingPreview()
+            return
+        }
         // An inert strip must not catch the pointer through its column rectangle either.
         let columns = dragColumns.map { all in all.indices.map { inertStrips.contains($0) ? CGRect.null : all[$0] } }
         if let slot = store.layout.slot(for: id, at: point, size: bounds.size, columns: columns,
@@ -482,6 +499,15 @@ final class ModuleWorkspaceView: NSView {
         updateLandingPreview()
     }
     private func updateLandingPreview() {
+        if let boundary = store.newColumn, let origin = store.moveOrigin,
+           let gap = origin.newColumnGaps(size: bounds.size, columns: dragColumns ?? columnFrames, reach: 0).first(where: { $0.boundary == boundary }) {
+            preview.marksGap = true
+            preview.frame = onPixels(gap.marker); preview.isHidden = false; previewTarget = nil
+            addSubview(preview, positioned: .above, relativeTo: nil)
+            if !lift.isHidden { addSubview(lift, positioned: .above, relativeTo: nil) }
+            return
+        }
+        preview.marksGap = false
         guard let id = store.moving,
               let frame = ModuleGeometry.frames(layout: store.layout, size: bounds.size, columns: dragColumns).modules[id] else { return }
         preview.fillsSlot = !keyboardMoving
@@ -526,6 +552,7 @@ final class ModuleWorkspaceView: NSView {
             let directions: [UInt16: ModuleMoveDirection] = [123: .left, 124: .right, 125: .down, 126: .up]
             store.moveByKeyboard(directions[event.keyCode]!)
             updateLandingPreview()
+            if let id = store.moving, store.newColumn != nil { announce("\(id.title), new column"); return true }
             if let id = store.moving, let location = store.layout.location(id) {
                 announce("\(id.title), column \(location.column + 1), row \(location.index + 1)")
             }
@@ -635,8 +662,15 @@ private final class ModuleLiftView: NSView {
 
 final class ModuleDropPreview: NSView {
     var fillsSlot = true { didSet { if oldValue != fillsSlot { needsDisplay = true } } }
+    /// A solid bar where a new column would open.
+    var marksGap = false { didSet { if oldValue != marksGap { needsDisplay = true } } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
+        if marksGap {
+            DesignTokens.nativeColour(.accent).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: bounds.width / 2, yRadius: bounds.width / 2).fill()
+            return
+        }
         DesignTokens.nativeColour(.accentTint).setFill()
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
         if fillsSlot { path.fill() }

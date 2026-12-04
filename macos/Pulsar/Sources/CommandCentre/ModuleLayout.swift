@@ -61,6 +61,10 @@ struct ModuleLayout: Codable, Equatable {
     /// `widths` stays untouched so a restored module returns at its saved size.
     var filled: [String: [Double]]?
 
+    /// A workspace keeps three columns; drops between columns add more, one per module at most.
+    static let baseColumns = 3
+    static let maximumColumns = ModuleID.allCases.count
+
     static func preset(_ preset: ModulePreset) -> Self {
         switch preset {
         case .default:
@@ -75,14 +79,14 @@ struct ModuleLayout: Codable, Equatable {
     /// Add a newly shipped module without discarding the user's saved arrangement.
     var addingHealthIfNeeded: Self {
         var result = self
-        if version == 1, columns.count == 3, !columns.flatMap({ $0 }).contains(.systemHealth) {
-            result.columns[2].append(.systemHealth); result.hidden.insert(.systemHealth)
+        if version == 1, columns.count >= Self.baseColumns, !columns.flatMap({ $0 }).contains(.systemHealth) {
+            result.columns[columns.count - 1].append(.systemHealth); result.hidden.insert(.systemHealth)
         }
         return result
     }
     /// Reject a corrupt/unknown schema rather than producing missing or duplicate panes.
     var isValid: Bool {
-        version == 1 && columns.count == 3 && widths.count == 3 &&
+        version == 1 && (Self.baseColumns...Self.maximumColumns).contains(columns.count) && widths.count == columns.count &&
         widths.allSatisfy { $0.isFinite && $0 >= 0.1 - 1e-9 && $0 <= 0.8 + 1e-9 } &&
         abs(widths.reduce(0, +) - 1) < 0.001 &&
         columns.flatMap { $0 }.count == ModuleID.allCases.count &&
@@ -96,6 +100,52 @@ struct ModuleLayout: Codable, Equatable {
             if let index = modules.firstIndex(of: id) { return (column, index) }
         }
         return nil
+    }
+}
+
+/// Older versions read exactly three columns. A wider layout is written folded to three for
+/// them, with the real columns beside it, so going back a version keeps a usable arrangement.
+extension ModuleLayout {
+    private struct Wide: Codable {
+        var columns: [[ModuleID]]
+        var widths: [Double]
+        var filled: [String: [Double]]?
+    }
+    private enum CodingKeys: String, CodingKey { case version, columns, widths, weights, collapsed, hidden, narrow, filled, wide }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        version = try values.decode(Int.self, forKey: .version)
+        columns = try values.decode([[ModuleID]].self, forKey: .columns)
+        widths = try values.decode([Double].self, forKey: .widths)
+        weights = try values.decode([ModuleID: Double].self, forKey: .weights)
+        collapsed = try values.decode(Set<ModuleID>.self, forKey: .collapsed)
+        hidden = try values.decode(Set<ModuleID>.self, forKey: .hidden)
+        narrow = try values.decodeIfPresent(ModuleNarrowLayout.self, forKey: .narrow)
+        filled = try values.decodeIfPresent([String: [Double]].self, forKey: .filled)
+        // An unreadable wider form leaves the folded one standing.
+        if let wide = try? values.decodeIfPresent(Wide.self, forKey: .wide) {
+            var candidate = self
+            candidate.columns = wide.columns; candidate.widths = wide.widths; candidate.filled = wide.filled
+            if candidate.isValid { self = candidate }
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(version, forKey: .version)
+        try values.encode(weights, forKey: .weights)
+        try values.encode(collapsed, forKey: .collapsed)
+        try values.encode(hidden, forKey: .hidden)
+        try values.encodeIfPresent(narrow, forKey: .narrow)
+        let last = Self.baseColumns - 1
+        if columns.count > Self.baseColumns, widths.count == columns.count {
+            try values.encode(Array(columns[..<last]) + [columns[last...].flatMap { $0 }], forKey: .columns)
+            try values.encode(Array(widths[..<last]) + [widths[last...].reduce(0, +)], forKey: .widths)
+            try values.encode(Wide(columns: columns, widths: widths, filled: filled), forKey: .wide)
+        } else {
+            try values.encode(columns, forKey: .columns)
+            try values.encode(widths, forKey: .widths)
+            try values.encodeIfPresent(filled, forKey: .filled)
+        }
     }
 }
 
@@ -113,8 +163,12 @@ enum ModuleLayoutReader {
             let value = strict.addingHealthIfNeeded
             if value.isValid { return value }
         }
-        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let columns = object["columns"] as? [[String]], columns.count == 3 else { return nil }
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        if let wide = object.removeValue(forKey: "wide") as? [String: Any] {
+            for key in ["columns", "widths", "filled"] { object[key] = wide[key] }
+        }
+        guard let columns = object["columns"] as? [[String]],
+              (ModuleLayout.baseColumns...ModuleLayout.maximumColumns).contains(columns.count) else { return nil }
         let known = Set(ModuleID.allCases.map(\.rawValue))
         guard columns.flatMap({ $0 }).contains(where: known.contains) else { return nil }
         // Only repair what a different version explains; duplicates are corruption.
@@ -125,7 +179,7 @@ enum ModuleLayoutReader {
         var hidden = ((object["hidden"] as? [String]) ?? []).filter(known.contains)
         let missing = ModuleID.allCases.filter { !flat.contains($0.rawValue) }
         for id in missing {
-            kept[preset.location(id)?.column ?? 2].append(id.rawValue)
+            kept[preset.location(id)?.column ?? columns.count - 1].append(id.rawValue)
             if preset.hidden.contains(id) { hidden.append(id.rawValue) }
         }
         object["columns"] = kept; object["hidden"] = hidden
@@ -218,6 +272,8 @@ final class ModuleLayoutStore: ObservableObject {
     @Published var focused: ModuleID = .missions { didSet { ExceptionCapture.shared.updateContext() } }
     private(set) var moveOrigin: ModuleLayout?
     private(set) var moving: ModuleID?
+    /// The gap a moving module would open as a new column, counted in columns before it.
+    private(set) var newColumn: Int?
     var moveRequested: ((ModuleID) -> Void)?
     private let defaults: UserDefaults
     private(set) var selectedPreset: ModulePreset?
@@ -271,7 +327,9 @@ final class ModuleLayoutStore: ObservableObject {
     func persist() {
         defaults.set(selectedView, forKey: Self.storageKey + ".selectedView")
         if let selectedPreset {
-            presetWidths[selectedPreset.rawValue] = layout.widths
+            // Only widths that still describe that view's own columns.
+            let own = ModuleLayout.preset(selectedPreset).columns
+            if layout.columns.count == own.count, zip(own, layout.columns).allSatisfy({ mine, now in now.isEmpty || now.contains { mine.contains($0) } }) { presetWidths[selectedPreset.rawValue] = layout.widths }
             defaults.set(selectedPreset.rawValue, forKey: Self.storageKey + ".selected")
         } else { defaults.removeObject(forKey: Self.storageKey + ".selected") }
         defaults.set(presetWidths, forKey: Self.storageKey + ".widths")
@@ -395,37 +453,61 @@ final class ModuleLayoutStore: ObservableObject {
     }
     func previewMove(to slot: ModuleSlot) {
         guard let moving else { return }
+        newColumn = nil
         // Derive each preview from the pickup arrangement. Desktop and narrow orders
         // can differ, so returning to the pickup slot must restore both exactly.
         let next = (moveOrigin ?? layout).inserting(moving, at: slot)
         guard next != layout else { return }
         update({ $0 = next }, persist: false)
     }
+    /// Marks a gap. Nothing reflows until the drop, so the gap stays under the pointer.
+    func previewNewColumn(_ boundary: Int) {
+        guard let moving, let origin = moveOrigin else { return }
+        let possible = origin.canOpenColumn(for: moving, at: boundary)
+        newColumn = possible ? boundary : nil
+        if layout != origin { update({ $0 = origin }, persist: false) }
+    }
     func moveByKeyboard(_ direction: ModuleMoveDirection) {
-        guard let moving, let slot = layout.slot(for: moving, direction: direction) else { return }
+        guard let moving else { return }
+        if let edge = newColumn {
+            // Back from the edge to where the module was.
+            if direction == (edge == 0 ? .right : .left) { newColumn = nil }
+            return
+        }
+        guard let slot = layout.slot(for: moving, direction: direction) else {
+            guard let column = layout.location(moving)?.column else { return }
+            if direction == .left, column == 0 { previewNewColumn(0) }
+            else if direction == .right, column == layout.columns.count - 1 { previewNewColumn(layout.columns.count) }
+            return
+        }
         previewMove(to: slot)
     }
     func cancelMove() {
         guard let origin = moveOrigin else { return }
-        moving = nil; moveOrigin = nil
+        moving = nil; moveOrigin = nil; newColumn = nil
         update({ $0 = origin }, persist: false)
     }
     func finishMove(undoManager: UndoManager?) {
         guard let origin = moveOrigin else { return }
-        moving = nil; moveOrigin = nil
+        let id = moving, boundary = newColumn
+        moving = nil; moveOrigin = nil; newColumn = nil
+        let next = id.flatMap { id in boundary.map { origin.inserting(id, newColumnAt: $0) } } ?? layout.withoutEmptyExtraColumns
+        if next != layout { update({ $0 = next }, persist: false) }
         guard origin != layout else { return }
-        registerRestore(origin, undoManager: undoManager)
+        registerRestore(origin, widths: origin.widths != layout.widths, undoManager: undoManager)
         persist()
     }
-    private func registerRestore(_ value: ModuleLayout, undoManager: UndoManager?) {
+    private func registerRestore(_ value: ModuleLayout, widths: Bool, undoManager: UndoManager?) {
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] target in
             target.cancelMove()
             let previous = target.layout
             target.update {
+                // A move keeps later resizing; a move that made or closed a column brings its widths.
+                if widths || $0.widths.count != value.columns.count { $0.widths = value.widths; $0.filled = value.filled }
                 $0.columns = value.columns
                 if let order = value.narrow?.order { $0.narrow?.order = order }
             }
-            target.registerRestore(previous, undoManager: undoManager)
+            target.registerRestore(previous, widths: widths, undoManager: undoManager)
         }
         undoManager?.setActionName("Move module")
     }
@@ -469,18 +551,19 @@ final class ModuleLayoutStore: ObservableObject {
                 value.columns[from.column][from.index] = other
                 value.columns[to.column][to.index] = source
             case .insert(let column, let before):
-                guard (0..<3).contains(column), before != source,
+                guard value.columns.indices.contains(column), before != source,
                       before == nil || value.columns[column].contains(before!) else { return }
                 value.columns[from.column].remove(at: from.index)
                 let index = before.flatMap { value.columns[column].firstIndex(of: $0) } ?? value.columns[column].endIndex
                 value.columns[column].insert(source, at: index)
             }
             value.hidden.remove(source)
+            value = value.withoutEmptyExtraColumns
         }
     }
     /// During native divider tracking only frames change. Disk IO occurs on mouse-up.
     func resizeColumns(_ boundary: Int, delta: Double, initial: [Double], minimumFraction: Double = 0.1) {
-        guard (0..<2).contains(boundary), initial.count == 3 else { return }
+        guard initial.count == layout.widths.count, initial.indices.contains(boundary), initial.indices.contains(boundary + 1) else { return }
         let sum = initial[boundary] + initial[boundary + 1]
         let minimum = min(max(0.1, minimumFraction), sum / 2)
         let first = min(sum - minimum, max(minimum, initial[boundary] + delta))
@@ -517,8 +600,8 @@ enum ModuleGeometry {
     static func presentation(layout: ModuleLayout, width: CGFloat) -> ModuleLayout {
         guard isNarrow(layout: layout, width: width), let narrow = layout.narrow else { return layout }
         var result = layout
-        result.columns = [narrow.order, [], []]
-        result.widths = [1, 0, 0]
+        result.columns = [narrow.order] + Array(repeating: [], count: layout.columns.count - 1)
+        result.widths = [1] + Array(repeating: 0, count: layout.columns.count - 1)
         result.collapsed = narrow.collapsed
         return result
     }
@@ -538,7 +621,7 @@ enum ModuleGeometry {
         let fractions = narrow ? [1] : layout.activeWidths
         let available = max(0, size.width - inset * 2 - gutter * CGFloat(max(0, active.count - 1)))
         var x = inset
-        return (0..<3).map { column in
+        return layout.columns.indices.map { column in
             guard let index = active.firstIndex(of: column) else {
                 // At the boundary where the column would open again.
                 return CGRect(x: max(inset, min(x - gutter / 2, size.width - inset)), y: inset, width: 0, height: height)
@@ -554,7 +637,7 @@ enum ModuleGeometry {
     static func dragColumns(layout: ModuleLayout, size: CGSize) -> (columns: [CGRect], strips: Set<Int>) {
         var columns = columnRects(layout: layout, size: size)
         guard !isNarrow(layout: layout, width: size.width) else { return (columns, []) }
-        let strips = Set(0..<3).subtracting(layout.activeColumns)
+        let strips = Set(layout.columns.indices).subtracting(layout.activeColumns)
         // Neighbouring empty columns share one boundary: sit their strips side by side.
         for column in strips {
             let peers = strips.filter { abs(columns[$0].minX - columns[column].minX) < 1 }.sorted()
@@ -573,10 +656,10 @@ enum ModuleGeometry {
         let hosts = narrow ? [:] : layout.headerHosts
         let inset: CGFloat = 8
         var frames: [ModuleID: CGRect] = [:]
-        for column in 0..<3 where hosts[column] == nil {
+        for column in layout.columns.indices where hosts[column] == nil {
             let rect = columns[column]
             // Headers from a column holding nothing else keep their side of the host column.
-            let ids = ((0..<column).filter { hosts[$0] == column } + [column] + (column..<3).filter { hosts[$0] == column })
+            let ids = ((0..<column).filter { hosts[$0] == column } + [column] + (column..<layout.columns.count).filter { hosts[$0] == column })
                 .flatMap { layout.columns[$0] }.filter { !layout.hidden.contains($0) }
             let open = ids.filter { !layout.collapsed.contains($0) }
             let fixed = CGFloat(ids.count - open.count) * Self.headerHeight + CGFloat(max(0, ids.count - 1)) * Self.gutter
@@ -636,6 +719,75 @@ struct ModuleSlot: Equatable {
     var index: Int
 }
 
+/// New columns: dropping in the gap between two columns, or beyond the first or last.
+extension ModuleLayout {
+    static let minimumColumnWidth: CGFloat = 180
+    struct Gap: Equatable {
+        /// The new column's index, before the module leaves its old place.
+        var boundary: Int
+        var zone: CGRect
+        var marker: CGRect
+    }
+    /// `reach` is how far a gap's hit area runs into the columns beside it.
+    func newColumnGaps(size: CGSize, columns rects: [CGRect], reach: CGFloat) -> [Gap] {
+        guard !ModuleGeometry.isNarrow(layout: self, width: size.width), rects.count == columns.count else { return [] }
+        let active = activeColumns, gutter = ModuleGeometry.gutter
+        guard let first = active.first, let last = active.last,
+              (size.width - 16 - gutter * CGFloat(active.count)) / CGFloat(active.count + 1) >= Self.minimumColumnWidth else { return [] }
+        func gap(_ boundary: Int, _ from: CGFloat, _ to: CGFloat) -> Gap {
+            let rect = rects[first]
+            return Gap(boundary: boundary, zone: CGRect(x: from - reach, y: 0, width: to - from + reach * 2, height: size.height),
+                       marker: CGRect(x: (from + to) / 2 - 3, y: rect.minY, width: 6, height: rect.height))
+        }
+        return [gap(first, rects[first].minX - gutter, rects[first].minX)]
+            + zip(active, active.dropFirst()).map { gap($1, rects[$0].maxX, rects[$1].minX) }
+            + [gap(last + 1, rects[last].maxX, rects[last].maxX + gutter)]
+    }
+    /// A module alone on its side of the gap is already that column.
+    func canOpenColumn(for id: ModuleID, at boundary: Int) -> Bool {
+        guard let origin = location(id), (0...columns.count).contains(boundary) else { return false }
+        let alone = !columns[origin.column].contains { $0 != id && !hidden.contains($0) }
+        if alone, boundary == origin.column || boundary == origin.column + 1 { return false }
+        return columns.count < Self.maximumColumns || columns[origin.column] == [id] || columns.contains([])
+    }
+    func inserting(_ id: ModuleID, newColumnAt boundary: Int) -> Self {
+        guard canOpenColumn(for: id, at: boundary), let origin = location(id) else { return self }
+        var next = self
+        next.columns[origin.column].remove(at: origin.index)
+        next.hidden.remove(id)
+        // Its own emptied column moves, or a spare one is used, before any new one is made.
+        if let spare = next.columns[origin.column].isEmpty ? origin.column : next.columns.firstIndex(of: []) {
+            let width = next.widths.remove(at: spare)
+            next.columns.remove(at: spare)
+            let index = spare < boundary ? boundary - 1 : boundary
+            next.columns.insert([id], at: index); next.widths.insert(width, at: index)
+            return next
+        }
+        let share = 1 / Double(columns.count + 1)
+        next.columns.insert([id], at: boundary)
+        next.widths = widths.map { $0 * (1 - share) }
+        next.widths.insert(share, at: boundary)
+        next.widths = Self.atLeastMinimum(next.widths)
+        return next
+    }
+    private static func atLeastMinimum(_ widths: [Double]) -> [Double] {
+        let least = 0.1, spare = widths.reduce(0) { $0 + max(0, $1 - least) }
+        guard spare > 0, widths.contains(where: { $0 < least }) else { return widths }
+        let available = 1 - least * Double(widths.count)
+        return widths.map { least + max(0, $0 - least) * available / spare }
+    }
+    /// An added column goes when its last module leaves; the first three always stay.
+    var withoutEmptyExtraColumns: Self {
+        var next = self
+        while next.columns.count > Self.baseColumns, let empty = next.columns.firstIndex(of: []) {
+            next.columns.remove(at: empty); next.widths.remove(at: empty); next.filled = nil
+            let total = next.widths.reduce(0, +)
+            next.widths = next.widths.map { $0 / total }
+        }
+        return next
+    }
+}
+
 enum ModuleMoveDirection { case up, down, left, right }
 
 extension ModuleLayout {
@@ -672,7 +824,7 @@ extension ModuleLayout {
                     return ModuleSlot(column: target.column, index: target.index - adjustment)
                 }
             }
-            return ModuleSlot(column: 2, index: columns[2].filter { $0 != id }.count)
+            return ModuleSlot(column: columns.count - 1, index: columns[columns.count - 1].filter { $0 != id }.count)
         }
         let remaining = columns[column].filter { $0 != id }
         if let own = geometry.modules[id], own.contains(point), let origin = location(id),
