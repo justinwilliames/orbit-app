@@ -44,6 +44,15 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         permissionRequested == true || desktopQuestion == true || tool == "AskUserQuestion" || pendingToolCall?.tool == "AskUserQuestion"
             || recoveryEvidence?.realPermissionPrompt == true || recoveryEvidence?.toolNames.values.contains("AskUserQuestion") == true
     }
+    /// Its process was seen, and has since gone. Not every session has a process listed.
+    var processGone: Bool? = nil
+    /// Open and able to be answered. A permission hook comes from a session that was alive to send
+    /// it, so it stands until the process is known to be gone. Anything read from a file needs a
+    /// running process: what a dead session last asked, or a finished turn's summary, is no wait.
+    var hasOpenQuestion: Bool {
+        guard state != .ended, !isArchived, !isExcluded, waitingOn == nil else { return false }
+        return permissionRequested == true && processGone != true || isRunning && asksNow
+    }
     /// The turn ended and its own work goes on: what it waits for, which is not the user.
     var waitingOn: String? = nil
     /// Set as rows are published. The actor's own state, which the permission path reads, is untouched.
@@ -145,7 +154,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         // Its agents or command carry the turn on, whatever its own last state was.
         if waitingOn != nil { return .working }
         if state == .ended { return .done }
-        if state == .waiting_on_user { return .waiting }
+        if state == .waiting_on_user { return hasOpenQuestion ? .waiting : .idle }
         // Recent activity is a guess, for when the process says nothing.
         return now.timeIntervalSince(lastActivityAt) < 90 && (state == .thinking || state == .tool || (isRunning && processBusy != false)) ? .working : .idle
     }
@@ -167,7 +176,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     static let liveWindow: TimeInterval = 600
 
     func isLive(at now: Date) -> Bool {
-        !isExcluded && !isArchived && (state != .ended || isRunning) && (hasPendingAttention || ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now))
+        !isExcluded && !isArchived && (state != .ended || isRunning) && (hasOpenQuestion || ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now))
     }
 }
 
@@ -222,11 +231,11 @@ struct SessionWireRow: Codable, Equatable, Sendable {
         modelRoute = row.modelRoute
         title = row.title
         droneCategory = row.isAgent ? row.castCategory : row.droneCategory
-        state = row.waitingOn != nil && row.state == .waiting_on_user ? .thinking : row.state
+        state = row.state != .waiting_on_user || row.hasOpenQuestion ? row.state : row.waitingOn != nil ? .thinking : .idle
         tool = row.tool
         pendingToolCall = row.pendingToolCall
         permissionRequested = row.permissionRequested
-        desktopNeedsUser = row.waitingOn != nil ? false : row.desktopNeedsUser
+        desktopNeedsUser = row.desktopNeedsUser == true ? row.hasOpenQuestion : row.desktopNeedsUser
         permissionClearedAt = row.permissionClearedAt
         status = row.status
         startedAt = row.startedAt
@@ -397,7 +406,7 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
             source.title = row.displayTitle
             source.isRunning = row.isRunning || row.activity(now: Date()) == .working
             source.lastActivityAt = row.lastActivityAt
-            source.status = row.waitingOn ?? (row.state == .waiting_on_user ? "Waiting on you" : (row.isRetired ? "retired seat · " + row.status : row.status))
+            source.status = row.waitingOn ?? (row.hasOpenQuestion ? "Waiting on you" : (row.isRetired ? "retired seat · " + row.status : row.status))
             source.isRetired = row.isRetired
             source.isArchived = false
             source.isHeadless = row.isHeadless
@@ -757,7 +766,7 @@ actor LiveSessions {
                 || row.recoverySeat != old.recoverySeat || row.isArchived != old.isArchived
                 || row.isExcluded != old.isExcluded || row.isRetired != old.isRetired
                 || row.briefedAt != old.briefedAt || row.handedBackAt != old.handedBackAt
-                || row.hasPendingAttention != old.hasPendingAttention { return true }
+                || row.hasPendingAttention != old.hasPendingAttention || row.hasOpenQuestion != old.hasOpenQuestion { return true }
             if row.state == .waiting_on_user && row.pendingToolCall != old.pendingToolCall { return true }
         }
         return false
@@ -1423,6 +1432,8 @@ actor LiveSessions {
             }
             let previousProcesses = managedProcessIDs
             for id in managedProcessIDs {
+                // A failed probe says nothing about who is gone.
+                if probeError == nil { sessions[id]?.processGone = true }
                 sessions[id]?.isRunning = false; sessions[id]?.cliPID = nil
                 sessions[id]?.processBusy = nil; sessions[id]?.runsCommand = nil
             }
@@ -1440,7 +1451,7 @@ actor LiveSessions {
                 var row = sessions[id] ?? LiveSession(id: id, cliSessionId: ref,
                     title: title(for: id), startedAt: now, lastActivityAt: now)
                 row.title = knownTitle(for: id) ?? (process.kind == .codex ? "Codex exec" : "Claude CLI")
-                row.isRunning = true
+                row.isRunning = true; row.processGone = nil
                 row.cliPID = process.pid
                 row.processBusy = process.busy; row.runsCommand = process.runsCommand ? true : nil
                 row.recoverySeat = process.seat ?? row.recoverySeat
@@ -2153,7 +2164,7 @@ actor LiveSessions {
                 : SessionTitle.plain(body["session"] as? String ?? body["title"] as? String ?? "")), startedAt: now, lastActivityAt: now)
         row.lastActivityAt = now
         if id == owner { row.isHeadless = desktopTitles[owner] == nil }
-        row.isRunning = managedProcessIDs.contains(id)
+        row.isRunning = managedProcessIDs.contains(id); row.processGone = nil
         var evidence = castEvidence[id] ?? CastEvidence()
         evidence.type = body["agent_type"] as? String ?? body["subagent_type"] as? String ?? evidence.type
         evidence.description = (body["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
@@ -2265,7 +2276,7 @@ actor LiveSessions {
             if wireChanged { await scheduleBroadcast() }
         }
         let workingDeadlines = next.live.filter { $0.activity(now: now) == .working }.map { $0.lastActivityAt.addingTimeInterval(90) }
-        let liveDeadlines = next.live.filter { !$0.isRunning && !$0.hasPendingAttention }.map { $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }
+        let liveDeadlines = next.live.filter { !$0.isRunning && !$0.hasOpenQuestion }.map { $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }
         let tailDeadlines = tails.values.filter { sessions[$0.sessionID]?.isLive(at: now) != true && sessions[$0.sessionID]?.recoveryEvidence?.needsMonitoring != true }
             .map { $0.lastLiveAt.addingTimeInterval(tailRetention) }
         let castDeadlines = castWork.map { $0.timestamp.addingTimeInterval(7200) }

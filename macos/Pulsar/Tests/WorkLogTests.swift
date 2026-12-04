@@ -202,8 +202,12 @@ final class WorkLogTests: XCTestCase {
         XCTAssertTrue(centre.contains("case .missions: WorkLogView()"))
         for file in ["WorkLog.swift", "WorkLogView.swift"] {
             let code = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            // Open questions in running sessions come in through UserWaits, and no other way.
+            let checked = file == "WorkLogView.swift" ? code.replacingOccurrences(of: "UserWaits(log: store.log, sessions: live.snapshot.sessions)", with: "")
+                .replacingOccurrences(of: "LiveSessionStore", with: "") : code
+            XCTAssertFalse(checked.contains("live.snapshot"), file)
             for other in ["LiveSession", "AgentMapStore", "AnswerInbox.shared", "asks.json", "PermissionCenter", "MissionReader"] {
-                XCTAssertFalse(code.contains(other), file + " uses " + other)
+                XCTAssertFalse(checked.contains(other), file + " uses " + other)
             }
         }
     }

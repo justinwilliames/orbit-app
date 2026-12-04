@@ -40,6 +40,8 @@ struct WorkLogRow: Identifiable, Equatable, Sendable {
     var updatedAt: Date?
     var link: URL?
     var needs: String?
+    /// Optional: the sessions doing this work, so they show as waiting with it.
+    var sessions: Set<String> = []
 }
 
 struct WorkLog: Equatable, Sendable {
@@ -106,7 +108,8 @@ struct WorkLog: Equatable, Sendable {
         let needs = state == .needsYou ? text("needs") : nil
         return WorkLogRow(id: id, title: title, state: state == .needsYou && needs == nil ? .waiting : state, line: text("line") ?? "",
             updatedAt: MissionParser.date(value["updatedAt"]), link: text("link").flatMap(safeLink),
-            needs: needs)
+            needs: needs,
+            sessions: Set((value["sessions"] as? [Any] ?? [value["session"] as Any]).compactMap { $0 as? String }.filter { !$0.isEmpty }))
     }
 
     /// The preview link policy, narrowed to web pages: no files, no app schemes, no embedded sign-in.

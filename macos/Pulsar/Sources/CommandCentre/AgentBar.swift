@@ -13,7 +13,7 @@ struct AgentBar: View {
     @WindowObservedObject var sessions: LiveSessionStore
     var embedded = false
     @Environment(\.webPanelVisible) private var moduleVisible
-    @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject var workLog: WorkLogStore = .shared
     @AppStorage(StallRecovery.setting) private var recoveryEnabled = false
     @ObservedObject private var recovery = StallRecoveryService.shared
     @ObservedObject private var talk = VoiceChatService.shared.talk
@@ -92,6 +92,7 @@ struct AgentBar: View {
         .foregroundStyle(DesignTokens.text)
         .tint(DesignTokens.accentText)
         .background(FlowWindowVisibility { windowVisible = $0 })
+        .onAppear { workLog.start() }
         .animation(reduceMotion || !windowVisible ? nil : .easeInOut(duration: 0.2), value: expanded)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             if expanded || embedded { Task { await viewModel.playback.loadSpokenHistory() } }
@@ -160,8 +161,10 @@ struct AgentBar: View {
         }.frame(minHeight: 80, maxHeight: .infinity)
     }
 
+    private var waits: UserWaits { UserWaits(log: workLog.log, sessions: sessions.snapshot.sessions) }
     private var liveRows: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let waits = waits
+        return VStack(alignment: .leading, spacing: 8) {
             Text(sessions.snapshot.countLabel).font(.caption.bold()).foregroundStyle(DesignTokens.textSecondary)
                 .padding(.horizontal, 12)
             Text(sessions.freshnessLabel).font(.caption2).foregroundStyle(DesignTokens.textSecondary).padding(.horizontal, 12)
@@ -174,7 +177,7 @@ struct AgentBar: View {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if sessions.snapshot.live.isEmpty { Text("No sessions running").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
                     ForEach(sessions.snapshot.rows(collapsed: collapsedSessions)) { row in
-                        let state = activity(row, now: Date())
+                        let state = activity(row, waits, now: Date())
                         let depth = sessions.snapshot.depth(of: row)
                         let hasChildren = sessions.snapshot.parentIDs.contains(row.id)
                         AgentBarLiveRow(key: .init(row: row, depth: depth, hasChildren: hasChildren,
@@ -266,21 +269,22 @@ struct AgentBar: View {
 
 
     private var rail: some View {
-        VStack(spacing: 10) {
+        let waits = waits
+        return VStack(spacing: 10) {
             FaceView(category: "pulsar", size: 32)
             ForEach(connection.connected ? sessions.snapshot.rows : []) { row in
                 EventButton(id: "AgentBar.sessionlink_ask_2", surface: "cast") { SessionLink.ask(title: row.displayTitle, status: row.status, sessionID: row.openSessionId) } label: {
                     AgentRowFace(viewModel: viewModel, row: row, category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32, visible: windowVisible && moduleVisible, sessions: sessions)
-                        .modifier(AgentBarPulse(active: windowVisible && moduleVisible && activity(row, now: Date()) == .waiting, reduceMotion: reduceMotion))
+                        .modifier(AgentBarPulse(active: windowVisible && moduleVisible && activity(row, waits, now: Date()) == .waiting, reduceMotion: reduceMotion))
                 }.eventTarget(row.id).buttonStyle(GhostButtonStyle()).help(UserFacingText.line(row.displayTitle + ": " + row.status))
-                    .accessibilityLabel(SessionTitle.plain(row.displayTitle) + ". " + activity(row, now: Date()).rawValue)
+                    .accessibilityLabel(SessionTitle.plain(row.displayTitle) + ". " + activity(row, waits, now: Date()).rawValue)
             }
             Spacer(minLength: 0)
         }.padding(.top, 8)
     }
-    private func activity(_ row: LiveSession, now: Date) -> LiveSession.Activity {
+    private func activity(_ row: LiveSession, _ waits: UserWaits, now: Date) -> LiveSession.Activity {
         sessions.presentation(for: row, now: now,
-            waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId)).activity
+            waitingOnYou: waits.contains(row)).activity
     }
     private func stateColor(_ activity: LiveSession.Activity) -> Color {
         activity.colour

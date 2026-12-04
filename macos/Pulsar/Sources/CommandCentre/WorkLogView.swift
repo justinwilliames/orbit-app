@@ -2,11 +2,17 @@ import SwiftUI
 
 /// Missions: a compact log of ongoing work, exactly as the Orchestrator last wrote it.
 struct WorkLogView: View {
-    @ObservedObject var store: WorkLogStore = .shared
+    @ObservedObject var store: WorkLogStore
     /// Replaced in tests; otherwise the message starts in the Orchestrator's composer.
     var about: (@MainActor (String) -> Void)?
     /// Fixed in tests; live views follow the clock once a minute.
     var fixedNow: Date?
+    @WindowObservedObject private var live: LiveSessionStore
+    init(store: WorkLogStore = .shared, about: (@MainActor (String) -> Void)? = nil, fixedNow: Date? = nil, sessions: LiveSessionStore = .shared) {
+        self.store = store; self.about = about; self.fixedNow = fixedNow
+        _live = WindowObservedObject(wrappedValue: sessions)
+    }
+    private var shown: WorkLog? { UserWaits(log: store.log, sessions: live.snapshot.sessions).merged(into: store.log) }
     @Environment(\.openURL) private var openURL
     @State private var selected: String?
 
@@ -44,7 +50,7 @@ struct WorkLogView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16).padding(.vertical, 10)
             }
-            if let log = store.log {
+            if let log = shown {
                 let groups = WorkLogRow.shownStates.map { ($0, log.rows($0, now: now)) }.filter { !$0.1.isEmpty }
                 if groups.isEmpty { message("Nothing in progress", "The Orchestrator adds work here as it starts.") }
                 else { list(groups, now: now) }

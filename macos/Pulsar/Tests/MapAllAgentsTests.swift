@@ -185,8 +185,13 @@ final class MapAllAgentsTests: XCTestCase {
             XCTAssertEqual(SessionWireRow(row).state == .waiting_on_user, activity == .waiting)
             return (row.mapLabel(activity), activity)
         }
-        let question = session { $0.tool = "AskUserQuestion" }, prompt = session { $0.permissionRequested = true }, desktop = session { $0.desktopQuestion = true }
+        let question = session { $0.tool = "AskUserQuestion"; $0.isRunning = true }, prompt = session { $0.permissionRequested = true }, desktop = session { $0.desktopQuestion = true; $0.isRunning = true }
         for real in [question, prompt, desktop] { for agents in [0, 2] { XCTAssertEqual(shown(real, agents).0, "Waiting on you"); XCTAssertEqual(shown(real, agents).1, .waiting) } }
+        // A question left by a session whose process has gone is no wait, on any surface.
+        for dead in [session { $0.tool = "AskUserQuestion" }, session { $0.desktopQuestion = true }, session(), session { $0.permissionRequested = true; $0.processGone = true }] {
+            XCTAssertEqual(shown(dead, 0).1, .idle); XCTAssertEqual(shown(dead, 0).0, "Idle")
+            XCTAssertEqual(SessionWireRow(dead).desktopNeedsUser, false)
+        }
         XCTAssertEqual(shown(session(), 2).0, "Waiting on 2 agents"); XCTAssertEqual(shown(session(), 1).0, "Waiting on 1 agent"); XCTAssertEqual(shown(session(), 2).1, .working)
         XCTAssertEqual(shown(session { $0.runsCommand = true }, 0).0, "Running a command")
         XCTAssertEqual(shown(session { $0.runsCommand = true }, 1).0, "Waiting on 1 agent")

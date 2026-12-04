@@ -186,7 +186,7 @@ struct CommandCentreListControl: View {
 }
 
 struct CommandCentreSessionCard: View {
-    @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var workLog = WorkLogStore.shared
     @WindowObservedObject private var inboxSessions = LiveSessionStore.shared
     let source: SessionSource
     let status: String
@@ -195,8 +195,8 @@ struct CommandCentreSessionCard: View {
     var clockActive = false
 
     private var activity: LiveSession.Activity {
-        inboxSessions.presentation(for: source, now: Date(), waitingOnYou: inbox.snapshot.waiting(local: source.id,
-            cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id)).activity
+        inboxSessions.presentation(for: source, now: Date(), waitingOnYou: UserWaits(log: workLog.log,
+            sessions: inboxSessions.snapshot.sessions).sessionIDs.contains(source.id)).activity
     }
     private var needsYou: Bool { activity == .waiting }
 

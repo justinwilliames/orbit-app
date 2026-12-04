@@ -8,7 +8,7 @@ struct LiveMapView: View {
     let visible: Bool
     var open: (AgentNode) -> Void
     @WindowObservedObject private var live = LiveSessionStore.shared
-    @WindowObservedObject private var inbox = AnswerInbox.shared
+    @WindowObservedObject private var workLog = WorkLogStore.shared
     @StateObject private var viewport = LiveMapViewport()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var fetchState = LiveMapFetchState()
@@ -45,18 +45,16 @@ struct LiveMapView: View {
         let flow: RoutingFlowSnapshot
         let live: LiveSessionsSnapshot
         let missions: MissionBoard
-        let inbox: InboxSnapshot
+        let waiting: Set<String>
         let visible: Bool
         let failed: Bool
         let loaded: Bool
     }
+    private var waits: UserWaits { UserWaits(log: workLog.log, sessions: live.snapshot.sessions) }
     private func refreshRows() {
         defer { refreshReading() }
         // Resolve attention once per input change, rather than once per session/frame.
-        let needs = inbox.snapshot.needsYou
-        let locals = Set(needs.compactMap { $0.target.session_local_id })
-        let cli = Set(needs.compactMap { $0.target.cli_session_id })
-        let waiting = Set(live.snapshot.sessions.filter { locals.contains($0.id) || cli.contains($0.cliSessionId ?? $0.id) }.map(\.id))
+        let waiting = waits.sessionIDs
         guard let snapshot = fetchState.receive(live.snapshot, at: Date()) else { return }
         let next = LiveMapGraph.rows(flow: flow, live: snapshot, missions: missions, waiting: waiting)
         if rows != next {
@@ -195,7 +193,7 @@ struct LiveMapView: View {
                 guard !stacked else { return }
                 await routes.update(scene: scene, key: routeKey)
             }
-            .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, inbox: inbox.snapshot, visible: visible,
+            .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, waiting: waits.sessionIDs, visible: visible,
                                  failed: live.readerError != nil, loaded: live.updatedAt != nil)) {
                 refreshRows()
             }
@@ -294,7 +292,7 @@ struct LiveMapView: View {
                             FaceView(category: row.castCategory, size: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(UserFacingText.line(LiveMapGraph.title(row))).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
-                                LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id)), label: row.mapLabel(row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id))))
+                                LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: waits.contains(row)), label: row.mapLabel(row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: waits.contains(row))))
                                 age(row)
                             }
                         }.padding(.leading, row.parentId == nil ? 0 : 16).frame(maxWidth: .infinity, alignment: .leading)

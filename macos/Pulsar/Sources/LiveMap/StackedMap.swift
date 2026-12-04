@@ -220,7 +220,7 @@ struct StackedMapView: View, Equatable {
         return row.activity(now: Date()) == .working || row.isAgent && row.state == .tool
     }
     private func ring(_ row: LiveSession) -> Color {
-        row.waitingOn == nil && (row.hasPendingAttention || row.state == .waiting_on_user) ? DesignTokens.warning : busy(row) ? tint.opacity(0.75) : track
+        row.hasOpenQuestion ? DesignTokens.warning : busy(row) ? tint.opacity(0.75) : track
     }
     private func spoken(_ row: LiveSession) -> String { LiveMapGraph.title(row) + ". " + words(row) }
     private func agent(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
