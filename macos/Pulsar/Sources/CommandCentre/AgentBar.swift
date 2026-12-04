@@ -59,10 +59,8 @@ struct AgentBar: View {
                     }
                 }.padding(expanded ? 12 : 8)
                 if embedded || expanded {
-                    OverlayScrollView { head }
-                        .frame(idealHeight: CastStageGeometry.height + 36, maxHeight: CastStageGeometry.height + 36)
-                        .accessibilityLabel("Agents speaking or working")
-                    Divider()
+                    // Nothing here while nobody speaks: the transcript has the room.
+                    head.fixedSize(horizontal: false, vertical: true)
                     LaunchFYINotices()
                     transcript
                     Divider()
@@ -101,7 +99,7 @@ struct AgentBar: View {
     }
 
     private var head: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 0) {
             CastStageView(viewModel: viewModel, active: windowVisible && moduleVisible)
             if talk.isListening { Label("Listening", systemImage: "mic.fill").font(.caption) }
             if meeting.isMuted { Text("Muted · in a meeting").font(.caption) }

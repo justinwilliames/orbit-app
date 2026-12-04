@@ -4,95 +4,82 @@ struct SidebarMaterial: View {
     var body: some View { DesignTokens.surfaceAlt }
 }
 
-/// One stable view per cast identity; only transforms change during a place swap.
+/// The head of whoever is speaking, only while their voice plays. Otherwise nothing at all.
 struct CastStageView: View {
     let viewModel: DashboardViewModel
     var active = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var presenceTime = Date()
-    @FocusState private var focusedRole: String?
-    @Namespace private var heads
-    private var stage: String { viewModel.playback.stage.category }
-    private var presence: CastPresence { viewModel.castPresence(at: presenceTime) }
-    /// Only agents that are speaking, about to speak or working. Never the whole roster.
-    private var shown: [String] {
-        let live = Set(presence.present + presence.queued + (presence.speaker == nil ? [] : [stage]))
-        return DroneRegistry.drones.map(\.category).filter(live.contains)
+    /// The one head on screen, and whether it is up or on its way out.
+    @State private var head: String?
+    @State private var raised = false
+    /// A line whose end was never reported: its head must not stay.
+    @State private var overdue: String?
+    /// Only the agent whose voice is playing. Who is working is on the live map.
+    private var speaker: String? {
+        active && viewModel.playback.speechAnimationActive && (overdue == nil || overdue != viewModel.playback.currentId) ? viewModel.playback.audibleCategory : nil
     }
     var body: some View {
         VStack(spacing: 4) {
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                let small: CGFloat = CastStageGeometry.homeSize
-                TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active || reduceMotion || !viewModel.playback.speechAnimationActive || viewModel.playback.audibleCategory == nil)) { clock in
-                let time = clock.date.timeIntervalSinceReferenceDate
-                let shown = self.shown
-                ZStack(alignment: .topLeading) {
-                    ForEach(DroneRegistry.drones.filter { shown.contains($0.category) }, id: \.category) { drone in
-                        let centre = stage == drone.category
-                        let speaking = active && centre && viewModel.playback.speechAnimationActive && viewModel.playback.audibleCategory == drone.category
-                        let reacting = viewModel.tapToTalk.reactions[drone.category] ?? 0
-                        let tint = drone.color
-                        EventButton(id: "CastStageView.viewmodel_talk", surface: "cast") { viewModel.talk(to: drone.category) } label: {
-                            FaceView(category: drone.category, size: 120,
-                                amplitude: speaking && active && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-                                portraitManager: centre ? viewModel.portraitManager : nil,
-                                animated: active && speaking)
-                                .overlay { AvatarShape().strokeBorder(tint.opacity(speaking ? 1 : 0), lineWidth: contrast == .increased ? 4 : 2) }
-                                .shadow(color: tint.opacity(speaking ? 0.65 : 0), radius: 10)
-                                .frame(width: 120, height: 120)
-                        }
-                        .buttonStyle(CastHeadButtonStyle(reduceMotion: reduceMotion))
-                        .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion || !active ? 0 : reacting)
-                        .phaseAnimator([false, true], trigger: active && !reduceMotion ? reacting : 0) { content, phase in
-                            content.scaleEffect(reduceMotion || !active ? 1 : phase ? 0.94 : 1)
-                                .shadow(color: tint.opacity(active && !reduceMotion && phase ? 0.7 : 0), radius: 8)
-                        } animation: { _ in active && !reduceMotion ? .snappy(duration: 0.25) : nil }
-                        .scaleEffect(centre ? 1 : small / 120)
-                        .scaleEffect(speaking && !reduceMotion ? 1 + Double(viewModel.lipSync.amplitude) * 0.05 + PulsarPulse.pulse(at: time) * 0.015 : 1)
-                        .offset(y: speaking && !reduceMotion ? sin(time * 1.1) * 2.5 : 0)
-                        .matchedGeometryEffect(id: drone.category, in: heads, properties: .position, isSource: !reduceMotion)
-                        .position(CastStageGeometry.point(category: drone.category, stage: stage, width: width, shown: shown))
-                        .opacity(centre || presence.present.contains(drone.category) ? 1 : presence.queued.contains(drone.category) ? 0.9 : 0.65)
-                        .zIndex(centre ? 2 : 1)
-                        .help("\(drone.role) · Hear about recent work")
-                        .focused($focusedRole, equals: drone.category)
-                        .accessibilityLabel(AgentPresentation.shared.personasEnabled ? drone.name : drone.role)
-                        .accessibilityValue(speaking ? "Speaking" : presence.queued.first == drone.category ? "Next to speak" : centre ? "Last speaker" : "Active")
-                        .accessibilityIdentifier("cast-head-" + drone.category)
-                    }
-                    VStack(spacing: 2) {
-                        Text(!shown.contains(stage) ? "No one is speaking" : AgentPresentation.shared.personasEnabled ? DroneRegistry.speaker(for: stage).name : DroneRegistry.role(for: stage)).font(.system(size: 13, weight: .semibold))
-                        if shown.contains(stage) && AgentPresentation.shared.personasEnabled {
-                            Text(DroneRegistry.role(for: stage)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
-                        }
-                    }.frame(width: width).position(x: width / 2, y: 150)
-                }
-                .id(reduceMotion ? stage : "cast")
-                .transition(.opacity)
-                .animation(active && viewModel.playback.speechAnimationActive && !reduceMotion ? .smooth(duration: 0.25, extraBounce: 0) : nil, value: stage)
-                }.animation(active && viewModel.playback.speechAnimationActive && reduceMotion ? .easeOut(duration: 0.2) : nil, value: stage)
-            }.frame(height: CastStageGeometry.height)
-            if let next = presence.queued.first {
-                Text("Next: " + DroneRegistry.speaker(for: next).name).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
-            }
+            if let head { face(head) }
             if let error = viewModel.tapToTalk.error { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
         }
-        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4)
-        .background(SidebarMaterial())
+        .frame(maxWidth: .infinity)
+        .onChange(of: speaker, initial: true) { _, next in show(next) }
+        .task(id: viewModel.playback.currentId) {
+            guard let id = viewModel.playback.currentId, let length = viewModel.playback.totalDuration ?? viewModel.playback.duration else { return }
+            do { try await SafeSleep.sleep(.seconds(max(1, length) + 3)) } catch { return }
+            if viewModel.playback.currentId == id { overdue = id }
+        }
         .task(id: active ? viewModel.playback.stage.idleSince : nil) {
-            guard active else { return }
-            presenceTime = Date()
-            guard let idle = viewModel.playback.stage.idleSince else { return }
-            // Two finite wakeups: expire the lingering speaker, then reset the stage.
-            for delay in [6.0, CastStageState.idleReset] {
-                do { try await SafeSleep.sleep(.seconds(max(0, idle.addingTimeInterval(delay).timeIntervalSinceNow))) }
-                catch { return }
-                presenceTime = Date()
-                viewModel.playback.stage.tick(at: presenceTime)
+            guard active, let idle = viewModel.playback.stage.idleSince else { return }
+            do { try await SafeSleep.sleep(.seconds(max(0, idle.addingTimeInterval(CastStageState.idleReset).timeIntervalSinceNow))) } catch { return }
+            viewModel.playback.stage.tick(at: Date())
+        }
+    }
+    private func show(_ next: String?) {
+        guard !reduceMotion else {
+            var still = Transaction(animation: nil); still.disablesAnimations = true
+            withTransaction(still) { head = next; raised = next != nil }
+            return
+        }
+        if let next {
+            // A second speaker takes the place at once: one head, never two.
+            if head == nil { raised = false }
+            withAnimation(.smooth(duration: 0.25, extraBounce: 0)) { head = next }
+            withAnimation(.smooth(duration: 0.25, extraBounce: 0)) { raised = true }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) { raised = false } completion: {
+                // Unless someone started speaking on the way out.
+                if !raised { withAnimation(.easeOut(duration: 0.15)) { head = nil } }
             }
         }
+    }
+    private func face(_ category: String) -> some View {
+        let drone = DroneRegistry.speaker(for: category), tint = droneColor(for: category)
+        let speaking = speaker == category
+        return VStack(spacing: 6) {
+            EventButton(id: "CastStageView.viewmodel_talk", surface: "cast") { viewModel.talk(to: category) } label: {
+                FaceView(category: category, size: 120,
+                    amplitude: speaking && !reduceMotion ? viewModel.lipSync.amplitude : 0,
+                    portraitManager: viewModel.portraitManager, animated: speaking)
+                    .overlay { AvatarShape().strokeBorder(tint, lineWidth: contrast == .increased ? 4 : 2) }
+                    .frame(width: 120, height: 120)
+            }
+            .buttonStyle(CastHeadButtonStyle(reduceMotion: reduceMotion))
+            .help("\(drone.role) · Hear about recent work")
+            .accessibilityLabel(AgentPresentation.shared.personasEnabled ? drone.name : drone.role)
+            .accessibilityValue("Speaking")
+            .accessibilityIdentifier("cast-head-" + category)
+            VStack(spacing: 2) {
+                Text(AgentPresentation.shared.personasEnabled ? drone.name : drone.role).font(.headline)
+                if AgentPresentation.shared.personasEnabled { Text(DroneRegistry.role(for: category)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .scaleEffect(raised || reduceMotion ? 1 : 0.3).opacity(raised ? 1 : 0)
+        .allowsHitTesting(raised)
+        .transition(.identity)
     }
 }
 
