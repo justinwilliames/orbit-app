@@ -3,7 +3,8 @@ import SwiftUI
 /// Missions: a compact log of ongoing work, exactly as the Orchestrator last wrote it.
 struct WorkLogView: View {
     @ObservedObject var store: WorkLogStore = .shared
-    var about: @MainActor (String) -> Void = { SessionLink.about($0) }
+    /// Replaced in tests; otherwise the message starts in the Orchestrator's composer.
+    var about: (@MainActor (String) -> Void)?
     /// Fixed in tests; live views follow the clock once a minute.
     var fixedNow: Date?
     @Environment(\.openURL) private var openURL
@@ -44,7 +45,7 @@ struct WorkLogView: View {
                 .padding(.horizontal, 16).padding(.vertical, 10)
             }
             if let log = store.log {
-                let groups = WorkLogRow.State.allCases.map { ($0, log.rows($0, now: now)) }.filter { !$0.1.isEmpty }
+                let groups = WorkLogRow.shownStates.map { ($0, log.rows($0, now: now)) }.filter { !$0.1.isEmpty }
                 if groups.isEmpty { message("Nothing in progress", "The Orchestrator adds work here as it starts.") }
                 else { list(groups, now: now) }
             } else if store.problem == nil {
@@ -129,7 +130,9 @@ struct WorkLogView: View {
 
     private func open(_ row: WorkLogRow) {
         selected = row.id
-        if let link = row.link { openURL(link) } else { about(row.title) }
+        if let link = row.link { openURL(link) }
+        else if let about { about(row.title) }
+        else { SessionLink.about(row.title, hint: row.needs) }
     }
 }
 

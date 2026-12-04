@@ -52,9 +52,9 @@ enum SessionLink {
     static func aboutLine(_ title: String) -> String {
         "About " + title.split(whereSeparator: \.isWhitespace).joined(separator: " ") + ": "
     }
-    @MainActor static func about(_ title: String) {
+    @MainActor static func about(_ title: String, hint: String? = nil) {
         present()
-        ChiefOfStaffWebModel.shared.accept(aboutLine(title), sessionId: "", title: title)
+        ChiefOfStaffWebModel.shared.accept(aboutLine(title), sessionId: "", title: title, hint: hint)
     }
 
     @MainActor static func chat(_ context: SessionContext) {

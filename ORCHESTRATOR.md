@@ -85,7 +85,7 @@ and at once when the user answers something or a piece of work finishes.
 | `rows[].state` | `needs_you`, `working`, `waiting` or `done`. |
 | `rows[].line` | Where it stands now. Under 16 words. |
 | `rows[].updatedAt` | When this row last changed: ISO 8601 with a time zone. |
-| `rows[].needs` | Only for `needs_you`: the exact thing the user must do or decide. |
+| `rows[].needs` | Only for `needs_you`: the exact thing the user must do or decide. Without it, the row shows as waiting. |
 | `rows[].link` | Optional `https` page that clicking the row opens. |
 
 - One row per piece of work, never per session, agent or prompt.
@@ -94,7 +94,7 @@ and at once when the user answers something or a piece of work finishes.
   files, docs, the web or connected tools. Aim for 3 or fewer.
 - A question for anyone else is `waiting`, never `needs_you`.
 - Check every row against its real state before writing it. Never guess.
-- Remove a `done` row 24 hours after it finished.
+- Remove a `done` row 24 hours after it finished. Missions does not show `done` rows.
 - Never put personal data, private messages or secrets in it.
 - Nothing in progress is a valid log: write `"rows": []`.
 

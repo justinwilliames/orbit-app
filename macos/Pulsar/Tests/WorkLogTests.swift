@@ -66,6 +66,49 @@ final class WorkLogTests: XCTestCase {
         XCTAssertEqual(Set(WorkLogRow.State.allCases.map(\.symbol)).count, 4, "Never colour alone")
     }
 
+    func testOnlyFinishedRowsShowsNothingInProgress() async throws {
+        let store = try store(document([row("notes", "done", title: "Reading notes")]))
+        let (_, host) = try mount(WorkLogView(store: store, fixedNow: now), width: 360)
+        try await settle(host)
+        let text = labels(host)
+        XCTAssertTrue(text.contains("Nothing in progress"), text); XCTAssertFalse(text.contains("Reading notes"), text)
+    }
+
+    func testARowWithNothingNeededIsNotWaitingOnTheUser() async throws {
+        for needs in [nil, "", "  \n "] as [String?] {
+            let store = try store(document([row("export", "needs_you", title: "Notebook export", extra: needs.map { ["needs": $0] } ?? [:])]))
+            let log = try XCTUnwrap(store.log)
+            XCTAssertTrue(log.rows(.needsYou, now: now).isEmpty)
+            XCTAssertEqual(log.rows(.waiting, now: now).map(\.id), ["export"], "Still listed"); XCTAssertEqual(log.skipped, 0)
+            let (_, host) = try mount(WorkLogView(store: store, fixedNow: now), width: 360)
+            try await settle(host)
+            XCTAssertFalse(labels(host).contains("Needs you"))
+        }
+    }
+
+    func testTheReviewAndSendLineIsGone() throws {
+        let sources = repo.appendingPathComponent("macos/Pulsar/Sources")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains("Ready in Orchestrator") || text.contains("review and send"), file.lastPathComponent)
+        }
+    }
+
+    /// A change is on screen well inside ten seconds, both ways a file can be written.
+    func testAChangeReachesTheListInsideTenSeconds() async throws {
+        let store = try store(document([row("first", "working", title: "First piece")]))
+        let (_, host) = try mount(WorkLogView(store: store, fixedNow: now), width: 360)
+        try await settle(host)
+        for (index, atomic) in [true, false, true].enumerated() {
+            let title = "Rewritten piece \(index)", started = Date()
+            try document([row("r\(index)", "working", title: title)]).write(to: store.file, options: atomic ? .atomic : [])
+            while !labels(host).contains(title), Date().timeIntervalSince(started) < 10 { try await SafeSleep.sleep(.milliseconds(50)); host.layoutSubtreeIfNeeded() }
+            XCTAssertTrue(labels(host).contains(title)); XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+            print("work log change on screen after \(Date().timeIntervalSince(started)) s")
+        }
+    }
+
     func testVersionAndSchemaKeysAndExtraKeys() throws {
         XCTAssertEqual(try WorkLog.decode(document([row("one", "working")], key: "schema")).rows.count, 1)
         let extra: [String: Any] = ["version": 1, "curatedBy": "Orchestrator", "nextBy": stamp(-27), "curatedAt": stamp(3), "rows": []]
@@ -262,8 +305,9 @@ final class WorkLogTests: XCTestCase {
         XCTAssertTrue(text.contains("Needs you, Sample palette, Two options are ready., Choose ocean or forest., 10m ago"), text)
         XCTAssertTrue(text.contains("Working, Notebook export"), text)
         // The first header floats while the list is at the top, outside its row views; the images cover it.
-        for heading in ["Working · 2", "Waiting on others · 1", "Done today · 1"] { XCTAssertTrue(text.contains(heading), heading + "\n" + text) }
+        for heading in ["Working · 2", "Waiting on others · 1"] { XCTAssertTrue(text.contains(heading), heading + "\n" + text) }
         XCTAssertTrue(text.contains("by Orchestrator"), text)
+        XCTAssertFalse(text.contains("Reading notes") || text.contains("Done today"), "Finished work leaves the list: " + text)
         for removed in ["Copy answer", "Save answer", "Send answer", "Reply", "Edit", "Snooze", "Remote Control", "Open full answer panel"] {
             XCTAssertFalse(text.contains(removed), removed)
         }

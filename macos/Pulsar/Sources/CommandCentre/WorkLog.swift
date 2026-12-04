@@ -31,6 +31,8 @@ struct WorkLogRow: Identifiable, Equatable, Sendable {
             }
         }
     }
+    /// The groups on screen: finished work leaves the list.
+    static let shownStates: [State] = State.allCases.filter { $0 != .done }
     var id: String
     var title: String
     var state: State
@@ -100,9 +102,11 @@ struct WorkLog: Equatable, Sendable {
         }
         guard let id = text("id"), let title = text("title"),
               let state = (value["state"] as? String).flatMap(WorkLogRow.State.init) else { return nil }
-        return WorkLogRow(id: id, title: title, state: state, line: text("line") ?? "",
+        // With nothing for the user to do, it isn't waiting on them.
+        let needs = state == .needsYou ? text("needs") : nil
+        return WorkLogRow(id: id, title: title, state: state == .needsYou && needs == nil ? .waiting : state, line: text("line") ?? "",
             updatedAt: MissionParser.date(value["updatedAt"]), link: text("link").flatMap(safeLink),
-            needs: state == .needsYou ? text("needs") : nil)
+            needs: needs)
     }
 
     /// The preview link policy, narrowed to web pages: no files, no app schemes, no embedded sign-in.

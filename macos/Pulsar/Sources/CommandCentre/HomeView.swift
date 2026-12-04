@@ -26,16 +26,16 @@ struct HomeView: View {
                     Text(UserFacingText.line(error)).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
                         .accessibilityAddTraits(.updatesFrequently)
                 }
-                if store.rows.isEmpty && store.errors.isEmpty {
+                if store.openRows.isEmpty && store.errors.isEmpty {
                     Text("Nothing curated yet. The Orchestrator fills this in.")
                         .font(.system(size: DesignTokens.TypeSize.body)).foregroundStyle(DesignTokens.textSecondary).padding(.vertical, DesignTokens.Space.xl)
                 }
                 LazyVStack(alignment: .leading, spacing: DesignTokens.Space.md) {
-                    ForEach(store.rows.filter { !store.isSkipped($0) }) { row in
+                    ForEach(store.openRows.filter { !store.isSkipped($0) }) { row in
                         card(row)
                     }
                 }
-                let skipped = store.rows.filter { store.isSkipped($0) }
+                let skipped = store.openRows.filter { store.isSkipped($0) }
                 if !skipped.isEmpty {
                     EventButton(id: "HomeView.showingskipped_toggle", surface: "HomeView") { showingSkipped.toggle() } label: {
                         HStack(spacing: DesignTokens.Space.sm) {
@@ -96,17 +96,13 @@ struct HomeView: View {
                 }
                 if let status = store.statuses[item.id] {
                     HStack(spacing: DesignTokens.Space.sm) {
-                        Text(status.state == .done ? "Done" : "Started")
+                        Text("Started")
                             .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                         if let source = snapshot.source(for: status.sessionId) {
                             SessionSourceChip(source: source)
                         }
                     }
                 } else {
-                    if store.actions[item.id]?.action == .start {
-                        Text("Ready in Orchestrator — review and send")
-                            .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
-                    }
                     HStack(spacing: DesignTokens.Space.sm) {
                         EventButton(id: "HomeView.store_start", surface: "HomeView") { store.start(item) } label: {
                             HStack(spacing: DesignTokens.Space.xs) { Icon(.messagesSquare); Text("Start") }
