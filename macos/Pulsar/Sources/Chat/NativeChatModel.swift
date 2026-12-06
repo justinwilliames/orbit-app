@@ -45,7 +45,14 @@ final class NativeChatModel: ObservableObject {
     @Published private(set) var renderGeneration = UUID()
     @Published private(set) var account: ClaudeAccount = .default
     @Published private(set) var waitingForUsageReset = false
+    /// What the reply is doing right now (Sending, Thinking, a tool in plain words).
+    /// Nil while reply text streams and when idle. The chat shows it in the reply bubble.
+    @Published private(set) var activity: String?
     private var transport: any ChatTransport
+    /// The owned working folder of the CLI chat; nil when a test injects a transport.
+    private var workspace: ChatWorkspace?
+    private var workdir: URL?
+    private var exitReason: String?
     private let injectedTransport: Bool
     private let resolve: () -> URL?
     private let cwd: URL
@@ -157,7 +164,7 @@ final class NativeChatModel: ObservableObject {
             do {
                 let selected = try accounts.orchestrator()
                 if selected != account { changeAccount(selected) }
-                transport = ChatRemoteTransport(workspace: ChatWorkspace(home: accounts.home, account: account))
+                try prepareProcess()
             } catch { status = "Check the workspace account in Settings."; stage(text); return }
         }
         guard let executable = resolve() else { status = "Install Claude Code in Settings."; stage(text); return }
@@ -171,39 +178,64 @@ final class NativeChatModel: ObservableObject {
             entries.append(row)
             addArtifacts(text)
         }
-        busy = true; status = "Working · Esc to interrupt"
+        busy = true; status = "Working · Esc to interrupt"; activity = "Sending"
         assistantIndex = nil; blockTools = [:]
         submittedAt = DispatchTime.now().uptimeNanoseconds; eventAt = nil
         firstEventMilliseconds = nil; firstGlyphMilliseconds = nil; renderGeneration = UUID()
         signpostID = OSSignpostID(log: log)
         if let id = signpostID { os_signpost(.begin, log: log, name: "ChatSubmitToFirstEvent", signpostID: id) }
         do {
-            if !connected {
-                decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines(); generation = UUID()
-                phoneURL = nil; remoteControlStatus = transport is ChatRemoteTransport ? "Connecting phone access…" : "Phone access unavailable"
-                let token = generation
-                let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: sessionID, session: processSessionID, cwd: cwd), cwd: cwd)
-                connected = true
-                reader = Task { [weak self] in
-                    for await event in stream {
-                        guard !Task.isCancelled, let self, self.generation == token else { return }
-                        switch event {
-                        case .usageLimit: self.usageLimit()
-                        case .bytes(let data): self.receive(data)
-                        case .exited(let code): self.exited(code)
-                        case .writeFailed: self.fail("Claude Code I/O failed. Send a message to resume.")
-                        case .session(let id): self.sessionID = id
-                        case .remoteControl(let url): self.phoneURL = url; self.remoteControlStatus = "On your phone"
-                        case .fallback:
-                            self.phoneURL = nil; self.remoteControlStatus = "Phone access unavailable"
-                            self.pendingUser = nil
-                        case .transcript(let data): self.receiveTranscript(data)
-                        }
-                    }
-                }
-            }
+            if !connected { try connect(executable) }
             try transport.write(ChatWire.user(text))
         } catch { fail("Couldn’t start or write to Claude Code. Check your connection in Settings.") }
+    }
+
+    /// Production chat: one `claude -p` stream-json process in the owned folder. It answers
+    /// in about a second once warm; Remote Control needs the interactive CLI, so it is off here.
+    private func prepareProcess() throws {
+        let selected = try accounts.orchestrator()
+        if selected != account { changeAccount(selected) }
+        let workspace = ChatWorkspace(home: accounts.home, account: account)
+        workdir = try workspace.prepare()
+        self.workspace = workspace
+        transport = ChatProcessTransport(environment: account.environment(home: accounts.home))
+    }
+
+    /// Starts the CLI before the first send, so a message only waits for Claude, not start-up.
+    func warm() {
+        guard !connected, !injectedTransport, !busy, !waitingForUsageReset, NativeChatSettings.enabled() else { return }
+        guard (try? prepareProcess()) != nil, let executable = resolve() else { return }
+        do { try connect(executable) } catch { disconnect() }
+    }
+
+    private func connect(_ executable: URL) throws {
+        decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines(); generation = UUID(); exitReason = nil
+        phoneURL = nil
+        remoteControlStatus = transport is ChatRemoteTransport ? "Connecting phone access…" : workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access unavailable"
+        let token = generation
+        let directory = workdir ?? cwd
+        // A session the CLI already created must be resumed: reusing --session-id exits 1.
+        let existing = sessionID ?? workspace.flatMap { FileManager.default.fileExists(atPath: $0.transcript(session: processSessionID).path) ? processSessionID : nil }
+        let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: existing, session: processSessionID, cwd: directory), cwd: directory)
+        connected = true
+        reader = Task { [weak self] in
+            for await event in stream {
+                guard !Task.isCancelled, let self, self.generation == token else { return }
+                switch event {
+                case .usageLimit: self.usageLimit()
+                case .bytes(let data): self.receive(data)
+                case .exited(let code): self.exited(code)
+                case .writeFailed: self.fail("Claude Code I/O failed. Send a message to resume.")
+                case .session(let id): self.sessionID = id
+                case .remoteControl(let url): self.phoneURL = url; self.remoteControlStatus = "On your phone"
+                case .fallback:
+                    self.phoneURL = nil; self.remoteControlStatus = "Phone access unavailable"
+                    self.pendingUser = nil
+                case .transcript(let data): self.receiveTranscript(data)
+                case .failed(let reason): self.exitReason = reason
+                }
+            }
+        }
     }
 
     func receive(_ data: Data) {
@@ -254,6 +286,7 @@ final class NativeChatModel: ObservableObject {
                 } else if type == "assistant" {
                     assistantIndex = nil
                     if !text.isEmpty {
+                        activity = nil
                         firstEvent()
                         entries.append(ChatEntry(id: uuid, kind: .assistant, text: text, turn: renderGeneration))
                         addArtifacts(text)
@@ -291,12 +324,13 @@ final class NativeChatModel: ObservableObject {
         if type == "system", object["subtype"] as? String == "init" {
             sessionID = object["session_id"] as? String ?? sessionID
             tools = object["tools"] as? [String] ?? []
+            if busy { activity = "Thinking" }
         }
         if type == "stream_event", let event = object["event"] as? [String: Any] {
             firstEvent()
             let index = event["index"] as? Int ?? 0
             switch event["type"] as? String {
-            case "message_start": assistantIndex = nil; blockTools = [:]
+            case "message_start": assistantIndex = nil; blockTools = [:]; if busy { activity = "Thinking" }
             case "content_block_start":
                 if let block = event["content_block"] as? [String: Any], block["type"] as? String == "tool_use" {
                     tool(block); blockTools[index] = block["id"] as? String
@@ -304,6 +338,7 @@ final class NativeChatModel: ObservableObject {
             case "content_block_delta":
                 if let delta = event["delta"] as? [String: Any] {
                     if let text = delta["text"] as? String { appendText(text) }
+                    if delta["type"] as? String == "thinking_delta", busy, assistantIndex == nil { activity = "Thinking" }
                     if let partial = delta["partial_json"] as? String, let id = blockTools[index], let row = entries.firstIndex(where: { $0.id == id }) {
                         entries[row].detail += partial
                     }
@@ -325,6 +360,7 @@ final class NativeChatModel: ObservableObject {
             let blocks = message["content"] as? [[String: Any]] ?? []
             addArtifacts(message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: "\n"))
             for block in blocks where block["type"] as? String == "tool_result" { toolResult(block) }
+            if busy, blocks.contains(where: { $0["type"] as? String == "tool_result" }) { activity = "Thinking" }
         } else if type == "control_request" {
             permission(object)
         } else if type == "control_cancel_request", let id = object["request_id"] as? String {
@@ -338,7 +374,7 @@ final class NativeChatModel: ObservableObject {
             guard busy else { return } // A duplicate result must not speak twice.
             let completedReply = entries.dropFirst(turnStart).last { $0.kind == .assistant }?.text ?? ""
             let completion = voiceReply; voiceReply = nil
-            busy = false
+            busy = false; activity = nil
             if object["is_error"] as? Bool != true, !completedReply.isEmpty { completion?(completedReply) }
             status = object["is_error"] as? Bool == true ? "Claude ended the turn with an error." : "Ready"
             assistantIndex = nil
@@ -347,6 +383,7 @@ final class NativeChatModel: ObservableObject {
     }
     private func appendText(_ text: String) {
         guard !text.isEmpty else { return }
+        activity = nil
         if assistantIndex == nil {
             entries.append(ChatEntry(kind: .assistant, text: "", turn: renderGeneration)); assistantIndex = entries.count - 1
         }
@@ -359,6 +396,8 @@ final class NativeChatModel: ObservableObject {
         let detail = String(decoding: input, as: UTF8.self)
         if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].detail = detail }
         else { entries.append(ChatEntry(id: id, kind: .tool, text: name, detail: detail == "{}" ? "" : detail)) }
+        if busy { activity = ChatToolActivity.describe(name: name, input: block["input"] as? [String: Any] ?? [:]) }
+        assistantIndex = nil
     }
     private func toolResult(_ block: [String: Any]) {
         guard let id = block["tool_use_id"] as? String else { return }
@@ -438,8 +477,8 @@ final class NativeChatModel: ObservableObject {
     }
     func disconnect() {
         withdrawPending(); transport.stop(); reader?.cancel(); reader = nil
-        generation = UUID(); connected = false; busy = false; queued = []; queuedVoiceReplies = []; voiceReply = nil; status = "Paused · send to resume"
-        phoneURL = nil; remoteControlStatus = "Phone access paused"
+        generation = UUID(); connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; voiceReply = nil; status = "Paused · send to resume"
+        phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access paused"
     }
     /// Explicit Settings selection is the sole account-change path.
     func changeAccount(_ account: ClaudeAccount) {
@@ -490,10 +529,13 @@ final class NativeChatModel: ObservableObject {
         disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }
     private func exited(_ code: Int32) {
-        let wasBusy = busy
+        let wasBusy = busy, reason = exitReason
         disconnect()
         if wasBusy, let lastPrompt, entries.last?.kind == .user { failedPrompt = lastPrompt }
-        if wasBusy { status = decoder.hasRemainder ? "Claude closed an incomplete stream. Send to resume." : "Claude exited (\(code)). Send to resume." }
+        if wasBusy {
+            status = decoder.hasRemainder ? "Claude closed an incomplete stream. Send to resume."
+                : reason.map { "Claude stopped: \($0)" } ?? "Claude exited (\(code)). Send to resume."
+        }
     }
     private static func same(_ a: String, _ b: String) -> Bool {
         a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -504,7 +546,7 @@ final class NativeChatModel: ObservableObject {
         // Closing the pipe denies any unanswered request; never retry an approval.
         for id in Array(permissionIDs.keys) { cancelPermission(id) }
         transport.stop(); reader?.cancel(); reader = nil; generation = UUID()
-        connected = false; busy = false; queued = []; queuedVoiceReplies = []; voiceReply = nil; status = message
-        phoneURL = nil; remoteControlStatus = "Phone access stopped"
+        connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; voiceReply = nil; status = message
+        phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access stopped"
     }
 }

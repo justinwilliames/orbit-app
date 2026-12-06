@@ -11,6 +11,9 @@ enum ChatTransportEvent: Sendable {
     case fallback
     case transcript(Data)
     case usageLimit
+    /// The CLI's own reason for a failed exit, sent just before `.exited`. Shown to the
+    /// user in the chat only; never logged, since diagnostics can name the account.
+    case failed(String)
 }
 
 @MainActor
@@ -42,16 +45,23 @@ final class ChatProcessTransport: ChatTransport {
         try child.run()
         process = child; input = stdin.fileHandleForWriting; events = continuation
         // Read pipes off the main thread. Preserve byte order and drain stdout before exit.
+        let diagnostics = ChatDiagnostics()
+        let drained = DispatchGroup()
+        drained.enter()
+        DispatchQueue.global(qos: .utility).async {
+            // Never mix diagnostics (which can contain account details) into protocol or logs.
+            // The tail is kept only to tell the user why Claude stopped.
+            Self.readChunks(stderr.fileHandleForReading) { diagnostics.append($0) }
+            try? stderr.fileHandleForReading.close()
+            drained.leave()
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             Self.readChunks(stdout.fileHandleForReading) { continuation.yield(.bytes($0)) }
             child.waitUntilExit()
+            _ = drained.wait(timeout: .now() + 1)
+            if child.terminationStatus != 0, let reason = diagnostics.reason { continuation.yield(.failed(reason)) }
             continuation.yield(.exited(child.terminationStatus)); continuation.finish()
             try? stdout.fileHandleForReading.close()
-        }
-        DispatchQueue.global(qos: .utility).async {
-            // Never mix diagnostics (which can contain account details) into protocol or logs.
-            Self.readChunks(stderr.fileHandleForReading) { _ in }
-            try? stderr.fileHandleForReading.close()
         }
         return stream
     }
@@ -93,6 +103,23 @@ final class ChatProcessTransport: ChatTransport {
                 if child.isRunning { Darwin.kill(child.processIdentifier, SIGKILL) }
             }
         }
+    }
+}
+
+/// The last few KB of the CLI's stderr; `reason` is its last non-empty line.
+final class ChatDiagnostics: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tail = Data()
+    func append(_ data: Data) {
+        lock.lock(); defer { lock.unlock() }
+        tail.append(data)
+        if tail.count > 4_096 { tail = Data(tail.suffix(4_096)) }
+    }
+    var reason: String? {
+        lock.lock(); defer { lock.unlock() }
+        let line = String(decoding: tail, as: UTF8.self).split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+        return line.map { String($0.prefix(200)) }
     }
 }
 

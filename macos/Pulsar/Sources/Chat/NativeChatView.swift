@@ -45,17 +45,28 @@ struct NativeChatView: View {
                             ForEach(model.entries) { entry in
                                 row(entry).background(ChatScrollAnchor(id: entry.id, bookmark: bookmark)).id(entry.id)
                             }
+                            if model.busy, let activity = model.activity {
+                                ChatReplyBubble { ChatTypingStatus(text: activity) }.id("chat-activity")
+                            }
                             if model.failedPrompt != nil {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "exclamationmark.circle").foregroundStyle(DesignTokens.warning).accessibilityHidden(true)
-                                    Text("Not sent").foregroundStyle(DesignTokens.textSecondary)
-                                    EventButton(id: "NativeChatView.retry", surface: "chat", "Retry") { model.retry() }.buttonStyle(GhostButtonStyle())
-                                }.font(.callout).accessibilityElement(children: .combine)
+                                ChatReplyBubble {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "exclamationmark.circle").foregroundStyle(DesignTokens.warning).accessibilityHidden(true)
+                                            Text("Not sent").fontWeight(.medium)
+                                            EventButton(id: "NativeChatView.retry", surface: "chat", "Retry") { model.retry() }.buttonStyle(GhostButtonStyle())
+                                        }
+                                        Text(UserFacingText.line(model.status)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                                    }
+                                }.accessibilityElement(children: .combine)
                             }
                             Color.clear.frame(height: 1).id("chat-bottom")
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .onChange(of: model.entries.filter { $0.kind == .user || $0.kind == .assistant }.last) { _, _ in
+                        if model.openedLink == nil { scroll.scrollTo("chat-bottom", anchor: .bottom) }
+                    }
+                    .onChange(of: model.activity) { _, _ in
                         if model.openedLink == nil { scroll.scrollTo("chat-bottom", anchor: .bottom) }
                     }
                 }
@@ -75,7 +86,9 @@ struct NativeChatView: View {
                     }
                     }
                     HStack {
-                        Text(UserFacingText.line(model.status) + (model.queued.isEmpty ? "" : " · \(model.queued.count) queued"))
+                        // While a reply is on its way the bubble says what is happening; the footer only hints.
+                        Text(model.busy ? "Esc to interrupt" + (model.queued.isEmpty ? "" : " · \(model.queued.count) queued")
+                             : model.failedPrompt != nil ? "" : UserFacingText.line(model.status) + (model.queued.isEmpty ? "" : " · \(model.queued.count) queued"))
                             .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         Spacer()
                         if model.waitingForUsageReset {
@@ -87,6 +100,7 @@ struct NativeChatView: View {
         }
         .font(.system(size: 13))
         .background(DesignTokens.surface)
+        .task { model.warm() }
         .disabled(model.openedLink != nil)
         .overlay {
             if let link = model.openedLink {
@@ -108,14 +122,19 @@ struct NativeChatView: View {
     @ViewBuilder private func row(_ entry: ChatEntry) -> some View {
         switch entry.kind {
         case .user:
-            VStack(alignment: .leading, spacing: 4) {
-                Text("You").font(.system(size: 11, weight: .medium)).foregroundStyle(DesignTokens.textSecondary)
+            HStack {
+                Spacer(minLength: 60)
                 Text(entry.text).textSelection(.enabled)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(DesignTokens.accentTint, in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityLabel("You: " + entry.text)
             }
         case .assistant:
             let generation = entry.turn ?? UUID()
-            ChatMarkdown(text: entry.text, didDraw: { model.didDrawGlyph(generation: generation) }, openLink: { openLink($0, title: "Link") })
-                .frame(maxWidth: .infinity, alignment: .leading)
+            ChatReplyBubble {
+                ChatMarkdown(text: entry.text, didDraw: { model.didDrawGlyph(generation: generation) }, openLink: { openLink($0, title: "Link") })
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         case .tool:
             VStack(alignment: .leading, spacing: 6) {
                 EventButton(id: "NativeChatView.toggle", surface: "chat") { toggle(entry.id) } label: {
@@ -153,6 +172,42 @@ struct NativeChatView: View {
     }
     private func toggle(_ id: String) {
         if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+    }
+}
+
+/// Claude's side of the chat: a bubble on the left, leaving room on the right.
+struct ChatReplyBubble<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        HStack(spacing: 0) {
+            content
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DesignTokens.border))
+            Spacer(minLength: 60)
+        }
+    }
+}
+
+/// Three pulsing dots and what the reply is doing now. Still dots when Reduce Motion is on.
+struct ChatTypingStatus: View {
+    let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        HStack(spacing: 8) {
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 4) {
+                    ForEach(0..<3, id: \.self) { index in
+                        Circle().fill(DesignTokens.textSecondary).frame(width: 6, height: 6)
+                            .opacity(reduceMotion ? 0.7 : 0.35 + 0.65 * max(0, sin((t * 2 * .pi / 1.2) - Double(index) * 0.7)))
+                    }
+                }
+            }.accessibilityHidden(true)
+            Text(text + "…").font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Claude is replying: " + text)
     }
 }
 

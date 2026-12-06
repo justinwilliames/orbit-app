@@ -472,4 +472,81 @@ final class NativeChatRemoteTests: XCTestCase {
         XCTAssertFalse(model.busy)
     }
 
+
+    /// Live failure, 7 Dec: the PTY start-up created the session, then the stream-json
+    /// fallback reused --session-id and the CLI exited 1 ("Session ID … is already in use").
+    @MainActor
+    func testFallbackResumesASessionThePTYAlreadyCreated() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = ChatWorkspace(home: root)
+        let terminal = RemoteFixtureTransport(), fallback = RemoteFixtureTransport()
+        let remote = ChatRemoteTransport(workspace: workspace, terminal: terminal, fallback: fallback)
+        let model = NativeChatModel(transport: remote, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        defer { model.disconnect() }
+        model.draft = "Testing 123"; model.sendDraft()
+        let index = try XCTUnwrap(terminal.arguments.firstIndex(of: "--session-id"))
+        let session = terminal.arguments[index + 1]
+        let transcript = workspace.transcript(session: session)
+        try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: transcript)
+        terminal.continuation?.yield(.exited(1))
+        try await waitUntil { fallback.writes.count == 1 }
+        XCTAssertFalse(fallback.arguments.contains("--session-id"), "\(fallback.arguments)")
+        let resume = try XCTUnwrap(fallback.arguments.firstIndex(of: "--resume"))
+        XCTAssertEqual(fallback.arguments[resume + 1], session)
+    }
+
+    /// A failed exit tells the user the CLI's own reason in the reply bubble, keeps the message and offers Retry.
+    @MainActor
+    func testAFailedExitShowsTheCLIReasonOverRealPipes() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("fake-in-use")
+        try Data("#!/bin/sh\necho 'Error: Session ID fixture is already in use.' >&2\nexit 1\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let model = NativeChatModel(transport: ChatProcessTransport(environment: ChatEnvironment.clean(home: root)), resolve: { executable })
+        defer { model.disconnect() }
+        model.draft = "Testing 123"; model.sendDraft()
+        try await waitUntil { !model.busy }
+        XCTAssertEqual(model.status, "Claude stopped: Error: Session ID fixture is already in use.")
+        XCTAssertEqual(model.failedPrompt, "Testing 123")
+        XCTAssertNil(model.activity)
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.map(\.text), ["Testing 123"])
+    }
+
+    /// The reply bubble says Sending, then Thinking, then the tool in plain words, then streams text.
+    @MainActor
+    func testTheReplyBubbleShowsSendingThinkingToolThenText() async throws {
+        let transport = RemoteFixtureTransport()
+        let model = NativeChatModel(transport: transport, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        defer { model.disconnect() }
+        model.draft = "Find the map labels"; model.sendDraft()
+        XCTAssertEqual(model.activity, "Sending")
+        func send(_ object: [String: Any]) async throws {
+            transport.continuation?.yield(.bytes(try ChatWire.line(object)))
+            try await SafeSleep.sleep(nanoseconds: 30_000_000)
+        }
+        try await send(["type": "system", "subtype": "init", "session_id": "s"])
+        XCTAssertEqual(model.activity, "Thinking")
+        try await send(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "t1", "name": "Grep", "input": ["pattern": "label"]]]]])
+        XCTAssertEqual(model.activity, "Searching for “label”")
+        try await send(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "ok"]]]])
+        XCTAssertEqual(model.activity, "Thinking")
+        try await send(["type": "stream_event", "event": ["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": "Found it"]]])
+        XCTAssertNil(model.activity)
+        XCTAssertEqual(model.entries.last?.text, "Found it")
+        try await send(["type": "result", "session_id": "s"])
+        XCTAssertFalse(model.busy); XCTAssertNil(model.activity)
+    }
+
+    func testToolActivityPrefersTheDescriptionAndNeverLeaksAShellCommand() {
+        XCTAssertEqual(ChatToolActivity.describe(name: "Bash", input: ["command": "swift test", "description": "Run the chat tests"]), "Run the chat tests")
+        XCTAssertEqual(ChatToolActivity.describe(name: "Bash", input: ["command": "API_KEY=fixture-secret /usr/bin/curl https://x"]), "Running curl")
+        XCTAssertEqual(ChatToolActivity.describe(name: "Read", input: ["file_path": "/a/b/NativeChatView.swift"]), "Reading NativeChatView.swift")
+        XCTAssertEqual(ChatToolActivity.describe(name: "SendMessage", input: ["to": "test-session"]), "Messaging test-session")
+        XCTAssertEqual(ChatToolActivity.describe(name: "mcp__claude-artifacts__publish_version", input: [:]), "Using publish version")
+        for name in ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch", "Task", "Agent", "Unknown"] {
+            let line = ChatToolActivity.describe(name: name, input: [:])
+            XCTAssertNotEqual(line, "Running a command"); XCTAssertNotEqual(line, name); XCTAssertFalse(line.isEmpty)
+        }
+    }
 }
