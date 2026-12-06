@@ -56,4 +56,17 @@ final class AgentsFeedTests: XCTestCase {
         let older = now.addingTimeInterval(-86_400 * 4)
         XCTAssertEqual(SpokenHistory.dayLabel(older, now: now), older.formatted(date: .abbreviated, time: .omitted))
     }
+    /// The map draws every session as its cast drone, in the drone's cast colour, as the popover does.
+    func testTheMapDrawsEverySessionAsItsDroneInItsCastColour() throws {
+        var build = LiveSession(id: "local_build", title: "Command Centre build", startedAt: Date(), lastActivityAt: Date())
+        build.droneCategory = "nova"
+        XCTAssertNil(build.castSeat)
+        XCTAssertEqual(StackedMapView.drone(build), build.castCategory, "Not a seat, still drawn as the drone the popover shows")
+        build.castSeat = "voyager"
+        XCTAssertEqual(StackedMapView.drone(build), "voyager")
+        let code = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LiveMap/StackedMap.swift"), encoding: .utf8)
+        XCTAssertFalse(code.contains("macwindow"), "No session is drawn as a window icon")
+        XCTAssertTrue(code.contains("private func ring(_ row: LiveSession) -> Color { droneColor(for: Self.drone(row)) }"), "The ring is the cast colour, whatever the state")
+    }
 }

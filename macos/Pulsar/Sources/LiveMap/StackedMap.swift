@@ -111,7 +111,7 @@ struct StackedMapView: View, Equatable {
             Color.clear
             ForEach(layout.items.filter { $0.style != .tiny }, id: \.id) { item in glow(item, quiet: quiet.contains(item.id)) }
             ForEach(layout.geometry.edges, id: \.id) { edge in
-                stroke(edge, still: quiet.contains(edge.to), nested: edge.from != MapGeometry.pulsarID)
+                stroke(edge, still: quiet.contains(edge.to), nested: edge.from != MapGeometry.pulsarID, colour: colour(of: edge.to))
                     .id(reduceMotion ? "\(edge.id)@\(places[edge.from] ?? "")>\(places[edge.to] ?? "")/\(layout.rows)\(layout.bare)" : edge.id).transition(.opacity)
             }
             ForEach(layout.items, id: \.id) { item in
@@ -132,7 +132,7 @@ struct StackedMapView: View, Equatable {
     }
     /// Light behind whoever is working. Further from Pulsar, less of it.
     @ViewBuilder private func glow(_ item: StackedMapLayout.Item, quiet: Bool) -> some View {
-        let pulsar = item.style == .pulsar, colour = pulsar ? warm : tint
+        let pulsar = item.style == .pulsar, colour = pulsar ? warm : colour(of: item.id)
         let radius: CGFloat = pulsar ? 125 : item.style == .job ? 95 : item.style == .agent ? 52 : item.style == .compact || item.style == .named ? 40 : 30
         let strength: Double = pulsar ? (dark ? 0.22 : 0.17) : item.style == .job ? (dark ? 0.17 : 0.13) : (dark ? 0.20 : 0.13)
         if !quiet {
@@ -141,7 +141,7 @@ struct StackedMapView: View, Equatable {
                 .allowsHitTesting(false).accessibilityHidden(true).transition(.opacity)
         }
     }
-    private func stroke(_ edge: MapGeometry.Edge, still: Bool, nested: Bool) -> some View {
+    private func stroke(_ edge: MapGeometry.Edge, still: Bool, nested: Bool, colour tint: Color) -> some View {
         let shape = MapLayoutCurve(points: cache.lines[edge.id] ?? [])
         // Faded in the colour: a faded layer is drawn aside and blended, and there can be hundreds.
         let dim = (still ? 0.6 : 1) * (nested ? 0.8 : 1)
@@ -171,7 +171,7 @@ struct StackedMapView: View, Equatable {
     /// He says how many are drawn around him: every session and every agent.
     private func pulsar(_ frame: CGRect, count: String?) -> some View {
         VStack(spacing: 2) {
-            face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: track, talks: talking == MapGeometry.pulsarID)
+            face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: droneColor(for: "pulsar"), talks: talking == MapGeometry.pulsarID)
                 .background { ZStack { Circle().stroke(warm.opacity(0.35), lineWidth: 1).frame(width: 72, height: 72); Circle().stroke(warm.opacity(0.18), lineWidth: 1).frame(width: 80, height: 80) } }
                 .padding(.top, 8).padding(.bottom, 9)
             Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
@@ -194,18 +194,12 @@ struct StackedMapView: View, Equatable {
         return EventButton(id: "StackedMap.job", surface: "map") { selected = row.id } label: {
             ZStack(alignment: .topLeading) {
                 Group {
-                    if let seat = row.castSeat { face(seat, CGRect(x: 0, y: 0, width: 24, height: 24), ring: ring(row), dim: dim, talks: talking == row.id) }
-                    else {
-                        ZStack {
-                            Circle().fill(DesignTokens.raised.opacity(dim))
-                            Circle().strokeBorder((quiet ? track : tint.opacity(0.75)).opacity(dim), lineWidth: 1.2)
-                            Image(systemName: "macwindow").font(.system(size: 11, weight: .medium)).foregroundStyle((quiet ? DesignTokens.textSecondary : tint).opacity(dim))
-                        }.frame(width: 24, height: 24)
-                    }
+                    face(Self.drone(row), CGRect(x: 0, y: 0, width: 24, height: 24), ring: ring(row), dim: dim, talks: talking == row.id)
+                        .overlay(alignment: .topTrailing) { waitingDot(row, size: 24) }
                 }.frame(width: 2 * item.node.radius, height: 2 * item.node.radius)
                     .offset(x: item.node.centre.x - item.node.radius - frame.minX, y: item.node.centre.y - item.node.radius - frame.minY)
                 VStack(alignment: item.words.midX < item.node.centre.x ? .trailing : .leading, spacing: 1) {
-                    Text((row.castSeat.map { DroneRegistry.speaker(for: $0).name + " · " } ?? "") + LiveMapGraph.title(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                    Text(DroneRegistry.speaker(for: Self.drone(row)).name + " · " + LiveMapGraph.title(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
                     Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
                 }.opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: item.words.midX < item.node.centre.x ? .trailing : .leading)
                     .offset(x: item.words.minX - frame.minX, y: item.words.minY - frame.minY)
@@ -219,13 +213,26 @@ struct StackedMapView: View, Equatable {
         // An agent mid-turn writes nothing for minutes while a tool runs. It is not idle.
         return row.activity(now: Date()) == .working || row.isAgent && row.state == .tool
     }
-    private func ring(_ row: LiveSession) -> Color {
-        row.hasOpenQuestion ? DesignTokens.warning : busy(row) ? tint.opacity(0.75) : track
+    /// The drone a row is drawn as: its seat's, else the one cast for its work. The popover agrees.
+    static func drone(_ row: LiveSession) -> String { row.castSeat ?? row.castCategory }
+    /// A drone's colour is its cast colour on every surface. State shows in the words and the dot, never here.
+    private func ring(_ row: LiveSession) -> Color { droneColor(for: Self.drone(row)) }
+    private func colour(of id: String) -> Color {
+        id == MapGeometry.pulsarID ? droneColor(for: "pulsar") : byID[id].map(ring) ?? tint
+    }
+    /// Waiting on the user: a small warning dot beside the face, apart from the cast ring.
+    @ViewBuilder private func waitingDot(_ row: LiveSession, size: CGFloat) -> some View {
+        if row.hasOpenQuestion {
+            Circle().fill(DesignTokens.warning).frame(width: max(6, size * 0.28), height: max(6, size * 0.28))
+                .overlay { Circle().strokeBorder(DesignTokens.surface, lineWidth: 1) }
+                .accessibilityLabel("Waiting on you")
+        }
     }
     private func spoken(_ row: LiveSession) -> String { LiveMapGraph.title(row) + ". " + words(row) }
     private func agent(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
         let frame = item.node.frame, size = 2 * item.node.radius, dim = row.quietLabel(now: Date()) == nil ? 1 : 0.55
-        let portrait = face(row.castCategory, CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
+        let portrait = face(Self.drone(row), CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
+            .overlay(alignment: .topTrailing) { waitingDot(row, size: size) }
         let text = VStack(spacing: 1) {
             Text(DroneRegistry.speaker(for: row.castCategory).name).font(.system(size: 11, weight: .medium)).lineLimit(1)
             // Short of room, the task is in the hover text.
@@ -242,7 +249,8 @@ struct StackedMapView: View, Equatable {
     private func bare(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
         let frame = item.node.frame, size = 2 * item.node.radius, dim = (row.quietLabel(now: Date()) == nil ? 1 : 0.55) * 0.9
         return EventButton(id: "StackedMap.agent_face", surface: "map") { selected = row.id } label: {
-            face(row.castCategory, CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
+            face(Self.drone(row), CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
+            .overlay(alignment: .topTrailing) { waitingDot(row, size: size) }
                 .frame(width: frame.width, height: frame.height).contentShape(Rectangle())
         }.buttonStyle(StackedNodeStyle()).help(spoken(row)).accessibilityLabel(spoken(row))
             .popover(isPresented: shows(row.id)) { detail(row) }
