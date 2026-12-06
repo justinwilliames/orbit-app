@@ -66,6 +66,10 @@ final class NativeChatModel: ObservableObject {
     private var completedTranscriptTurns: Set<String> = []
     private var transcriptTurn: String?
     private var pendingUser: String?
+    /// The row shown the moment the user sends; the CLI's own echo of it takes the row over.
+    private var optimisticUserID: String?
+    /// The prompt of a send that failed; the chat offers Retry while this is set.
+    @Published private(set) var failedPrompt: String?
     private var usesTranscript: Bool { (transport as? ChatRemoteTransport)?.usesTranscript == true }
     private var generation = UUID()
     private var assistantIndex: Int?
@@ -142,7 +146,12 @@ final class NativeChatModel: ObservableObject {
         if busy { queued.append(text); queuedVoiceReplies.append(reply); return }
         submit(text, voiceReply: reply)
     }
-    private func submit(_ text: String, voiceReply: ((String) -> Void)? = nil) {
+    /// Sends the failed prompt again. Its row is still in the chat, so none is added.
+    func retry() {
+        guard let text = failedPrompt, !busy else { return }
+        submit(text, echo: false)
+    }
+    private func submit(_ text: String, voiceReply: ((String) -> Void)? = nil, echo: Bool = true) {
         guard !waitingForUsageReset else { stage(text); return }
         if !connected && !injectedTransport {
             do {
@@ -154,8 +163,12 @@ final class NativeChatModel: ObservableObject {
         guard let executable = resolve() else { status = "Install Claude Code in Settings."; stage(text); return }
         self.voiceReply = voiceReply; turnStart = entries.count
         pendingUser = text; lastPrompt = text; overflowHandled = false
-        if !(transport is ChatRemoteTransport) || (connected && !usesTranscript) {
-            entries.append(ChatEntry(kind: .user, text: text))
+        failedPrompt = nil
+        // The sender sees their message at once, whatever the transport and before Claude answers.
+        if echo {
+            let row = ChatEntry(kind: .user, text: text)
+            optimisticUserID = row.id
+            entries.append(row)
             addArtifacts(text)
         }
         busy = true; status = "Working · Esc to interrupt"
@@ -183,7 +196,7 @@ final class NativeChatModel: ObservableObject {
                         case .remoteControl(let url): self.phoneURL = url; self.remoteControlStatus = "On your phone"
                         case .fallback:
                             self.phoneURL = nil; self.remoteControlStatus = "Phone access unavailable"
-                            if let text = self.pendingUser { self.entries.append(ChatEntry(kind: .user, text: text)); self.addArtifacts(text); self.pendingUser = nil }
+                            self.pendingUser = nil
                         case .transcript(let data): self.receiveTranscript(data)
                         }
                     }
@@ -226,8 +239,14 @@ final class NativeChatModel: ObservableObject {
                 }
                 if type == "user" {
                     if !text.isEmpty {
-                        entries.append(ChatEntry(id: uuid, kind: .user, text: text))
-                        addArtifacts(text)
+                        if let id = optimisticUserID, let index = entries.firstIndex(where: { $0.id == id }),
+                           Self.same(entries[index].text, text) {
+                            // The CLI's record of the message already on screen: one row, now with the CLI's id.
+                            entries[index].id = uuid; optimisticUserID = nil
+                        } else {
+                            entries.append(ChatEntry(id: uuid, kind: .user, text: text))
+                            addArtifacts(text)
+                        }
                         transcriptTurn = uuid
                         pendingUser = nil; busy = true; status = "Working · Esc to interrupt"
                     }
@@ -467,15 +486,21 @@ final class NativeChatModel: ObservableObject {
         lastPrompt = nil; overflowHandled = false
         assistantIndex = nil; blockTools = [:]
         decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines()
-        pendingUser = nil; turnStart = 0
+        pendingUser = nil; turnStart = 0; optimisticUserID = nil; failedPrompt = nil
         disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }
     private func exited(_ code: Int32) {
         let wasBusy = busy
         disconnect()
+        if wasBusy, let lastPrompt, entries.last?.kind == .user { failedPrompt = lastPrompt }
         if wasBusy { status = decoder.hasRemainder ? "Claude closed an incomplete stream. Send to resume." : "Claude exited (\(code)). Send to resume." }
     }
+    private static func same(_ a: String, _ b: String) -> Bool {
+        a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     private func fail(_ message: String) {
+        // The message stays on screen; Retry sends it again.
+        if busy || pendingUser != nil, let lastPrompt { failedPrompt = lastPrompt }
         // Closing the pipe denies any unanswered request; never retry an approval.
         for id in Array(permissionIDs.keys) { cancelPermission(id) }
         transport.stop(); reader?.cancel(); reader = nil; generation = UUID()

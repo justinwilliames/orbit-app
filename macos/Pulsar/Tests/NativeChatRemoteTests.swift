@@ -19,6 +19,13 @@ private final class RemoteFixtureTransport: ChatTransport {
     func stop() { continuation?.finish() }
 }
 
+private final class FailingFixtureTransport: ChatTransport {
+    func start(executable: URL, arguments: [String], cwd: URL) throws -> AsyncStream<ChatTransportEvent> { AsyncStream { $0.finish() } }
+    func write(_ data: Data) throws { throw CocoaError(.fileWriteUnknown) }
+    func interrupt() throws {}
+    func stop() {}
+}
+
 final class NativeChatRemoteTests: XCTestCase {
     private func home() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pulsar-remote-fixture-" + UUID().uuidString)
@@ -326,6 +333,37 @@ final class NativeChatRemoteTests: XCTestCase {
         try await waitUntil { terminal.writes.last == Data([27]) }
         XCTAssertFalse(terminal.writes.contains(Data("2\r".utf8)))
         XCTAssertTrue(permissions.pending.isEmpty)
+    }
+
+    /// The sender's message shows the moment it is sent on the real (remote) transport, the CLI's echo
+    /// takes that row over instead of adding a second, and a failed send keeps it with Retry.
+    @MainActor
+    func testASentMessageShowsAtOnceAndStaysOnFailureWithRetry() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let terminal = RemoteFixtureTransport()
+        let workspace = ChatWorkspace(home: root)
+        let model = NativeChatModel(transport: ChatRemoteTransport(workspace: workspace, terminal: terminal), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        defer { model.disconnect() }
+        model.draft = "Hello from the fixture"; model.sendDraft()
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.map(\.text), ["Hello from the fixture"], "Visible before Claude answers")
+        XCTAssertNil(model.failedPrompt)
+        let echo = try ChatWire.line(["uuid": "echo-uuid", "type": "user", "sessionId": "fixture-session", "message": ["content": "Hello from the fixture"]])
+        model.receiveTranscript(echo)
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.map(\.id), ["echo-uuid"], "The CLI's echo takes the row over, never a second row")
+        model.receiveTranscript(echo)
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.count, 1)
+        // A send that cannot reach Claude keeps the message and offers Retry.
+        let broken = NativeChatModel(transport: FailingFixtureTransport(), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        broken.draft = "Will not arrive"; broken.sendDraft()
+        XCTAssertEqual(broken.entries.filter { $0.kind == .user }.map(\.text), ["Will not arrive"])
+        XCTAssertEqual(broken.failedPrompt, "Will not arrive")
+        XCTAssertFalse(broken.busy)
+        broken.retry()
+        XCTAssertEqual(broken.entries.filter { $0.kind == .user }.count, 1, "Retry resends without a second copy")
+        XCTAssertEqual(broken.failedPrompt, "Will not arrive", "Still failing, still offered")
+        let view = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Chat/NativeChatView.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("EventButton(id: \"NativeChatView.retry\""))
     }
 
     @MainActor

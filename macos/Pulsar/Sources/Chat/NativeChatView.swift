@@ -45,6 +45,13 @@ struct NativeChatView: View {
                             ForEach(model.entries) { entry in
                                 row(entry).background(ChatScrollAnchor(id: entry.id, bookmark: bookmark)).id(entry.id)
                             }
+                            if model.failedPrompt != nil {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.circle").foregroundStyle(DesignTokens.warning).accessibilityHidden(true)
+                                    Text("Not sent").foregroundStyle(DesignTokens.textSecondary)
+                                    EventButton(id: "NativeChatView.retry", surface: "chat", "Retry") { model.retry() }.buttonStyle(GhostButtonStyle())
+                                }.font(.callout).accessibilityElement(children: .combine)
+                            }
                             Color.clear.frame(height: 1).id("chat-bottom")
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     }
