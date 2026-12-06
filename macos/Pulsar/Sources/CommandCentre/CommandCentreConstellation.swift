@@ -212,7 +212,7 @@ struct CommandCentreSessionCard: View {
     }
     var sectionAccent: Color? {
         guard let sectionName else { return nil }
-        return DesignTokens.castRing(for: DroneRegistry.assignedCategory(id: sectionName))
+        return droneColor(for: DroneRegistry.assignedCategory(id: sectionName))
     }
     var body: some View {
         HStack(spacing: 6) {

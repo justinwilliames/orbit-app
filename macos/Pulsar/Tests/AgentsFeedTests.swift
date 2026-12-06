@@ -69,4 +69,16 @@ final class AgentsFeedTests: XCTestCase {
         XCTAssertFalse(code.contains("macwindow"), "No session is drawn as a window icon")
         XCTAssertTrue(code.contains("private func ring(_ row: LiveSession) -> Color { droneColor(for: Self.drone(row)) }"), "The ring is the cast colour, whatever the state")
     }
+    /// A map label names its drone once, never "Nebula · Nebula · …".
+    func testTheMapLabelNamesTheDroneOnce() {
+        var build = LiveSession(id: "local_build", title: "Command Centre build", startedAt: Date(), lastActivityAt: Date())
+        build.droneCategory = "nova"
+        XCTAssertEqual(StackedMapView.label(build), "Nova · Command Centre build")
+        let agent = LiveSession(id: "child", parentId: "local_build", title: "Review sample layout", droneCategory: "nebula",
+            state: .thinking, status: "Checking spacing", startedAt: Date(), lastActivityAt: Date(), isRunning: true, live: true)
+        XCTAssertEqual(StackedMapView.label(agent), "Nebula · Review sample layout")
+        let bare = LiveSession(id: "child2", parentId: "local_build", title: "Agent", droneCategory: "sentinel",
+            state: .tool, status: "", startedAt: Date(), lastActivityAt: Date(), isRunning: true, live: true)
+        XCTAssertEqual(StackedMapView.label(bare), "Sentinel")
+    }
 }

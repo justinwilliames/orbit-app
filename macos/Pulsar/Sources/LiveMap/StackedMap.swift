@@ -70,7 +70,7 @@ struct StackedMapView: View, Equatable {
             .overlay {
                 // Over the stage, not scaled by it: SwiftUI's scale turns a hosted layer upside down
                 // and blurs its shapes. It takes the same viewport and moves with the map.
-                MapMotionLayer(geometry: layout.geometry, viewport: zoom.state.updated(geometry: layout.geometry, size: size).viewport,
+                MapMotionLayer(geometry: layout.geometry, categories: Dictionary(rows.map { ($0.id, Self.drone($0)) }, uniquingKeysWith: { first, _ in first }), viewport: zoom.state.updated(geometry: layout.geometry, size: size).viewport,
                     events: events, speaker: speaker, visible: reading.visible, reduceMotion: reduceMotion)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
@@ -132,7 +132,7 @@ struct StackedMapView: View, Equatable {
     }
     /// Light behind whoever is working. Further from Pulsar, less of it.
     @ViewBuilder private func glow(_ item: StackedMapLayout.Item, quiet: Bool) -> some View {
-        let pulsar = item.style == .pulsar, colour = pulsar ? warm : colour(of: item.id)
+        let pulsar = item.style == .pulsar, colour = colour(of: item.id)
         let radius: CGFloat = pulsar ? 125 : item.style == .job ? 95 : item.style == .agent ? 52 : item.style == .compact || item.style == .named ? 40 : 30
         let strength: Double = pulsar ? (dark ? 0.22 : 0.17) : item.style == .job ? (dark ? 0.17 : 0.13) : (dark ? 0.20 : 0.13)
         if !quiet {
@@ -153,9 +153,9 @@ struct StackedMapView: View, Equatable {
     }
     @Environment(\.colorScheme) private var scheme
     private var dark: Bool { scheme == .dark }
-    /// The approved concept's accents, from the theme: work in one colour, Pulsar's halo warm, lines quiet.
-    private var tint: Color { DesignTokens.success }
-    private var warm: Color { DesignTokens.warning }
+    /// Identity accents follow the cast; connectors use quiet theme ink.
+    private var tint: Color { droneColor(for: "pulsar") }
+    private var warm: Color { droneColor(for: "pulsar") }
     private var line: Color { DesignTokens.textSecondary.opacity(dark ? 0.34 : 0.40) }
     private var track: Color { DesignTokens.textSecondary.opacity(0.28) }
     /// Fading is folded into each part, as for the lines.
@@ -199,7 +199,7 @@ struct StackedMapView: View, Equatable {
                 }.frame(width: 2 * item.node.radius, height: 2 * item.node.radius)
                     .offset(x: item.node.centre.x - item.node.radius - frame.minX, y: item.node.centre.y - item.node.radius - frame.minY)
                 VStack(alignment: item.words.midX < item.node.centre.x ? .trailing : .leading, spacing: 1) {
-                    Text(DroneRegistry.speaker(for: Self.drone(row)).name + " · " + LiveMapGraph.title(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                    Text(Self.label(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
                     Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
                 }.opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: item.words.midX < item.node.centre.x ? .trailing : .leading)
                     .offset(x: item.words.minX - frame.minX, y: item.words.minY - frame.minY)
@@ -217,6 +217,11 @@ struct StackedMapView: View, Equatable {
     static func drone(_ row: LiveSession) -> String { row.castSeat ?? row.castCategory }
     /// A drone's colour is its cast colour on every surface. State shows in the words and the dot, never here.
     private func ring(_ row: LiveSession) -> Color { droneColor(for: Self.drone(row)) }
+    /// "Name · title", naming the drone once: an agent's title already starts with its name.
+    static func label(_ row: LiveSession) -> String {
+        let name = DroneRegistry.speaker(for: drone(row)).name, title = LiveMapGraph.title(row)
+        return title == name || title.hasPrefix(name + " · ") ? title : name + " · " + title
+    }
     private func colour(of id: String) -> Color {
         id == MapGeometry.pulsarID ? droneColor(for: "pulsar") : byID[id].map(ring) ?? tint
     }
@@ -234,7 +239,7 @@ struct StackedMapView: View, Equatable {
         let portrait = face(Self.drone(row), CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
             .overlay(alignment: .topTrailing) { waitingDot(row, size: size) }
         let text = VStack(spacing: 1) {
-            Text(DroneRegistry.speaker(for: row.castCategory).name).font(.system(size: 11, weight: .medium)).lineLimit(1)
+            Text(DroneRegistry.speaker(for: Self.drone(row)).name).font(.system(size: 11, weight: .medium)).lineLimit(1)
             // Short of room, the task is in the hover text.
             if item.style != .named { Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
         }.opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: item.above ? .bottom : .top)
@@ -261,7 +266,7 @@ struct StackedMapView: View, Equatable {
     }
     private func detail(_ row: LiveSession) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) { FaceView(category: row.castCategory, size: 32); Text(LiveMapGraph.title(row)).font(.headline).lineLimit(2) }
+            HStack(spacing: 8) { FaceView(category: Self.drone(row), size: 32); Text(LiveMapGraph.title(row)).font(.headline).lineLimit(2) }
             Text(words(row)).font(.callout).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
             LiveMapStateLabel(activity: row.activity(now: Date(), stale: stale), label: row.mapLabel(row.activity(now: Date(), stale: stale)))
             EventButton(id: "StackedMap.ask_orchestrator", surface: "map", "Ask Orchestrator") { selected = nil; ask(row) }.buttonStyle(SecondaryButtonStyle())

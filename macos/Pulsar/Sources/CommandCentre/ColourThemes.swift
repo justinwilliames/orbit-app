@@ -107,13 +107,12 @@ struct ThemePalette {
             .danger: legible(dark ? 0xF89999 : 0xB91C1C),
             .primaryButtonFill: button, .onPrimary: ThemeRGB(0xFFFFFF), .shadow: ThemeRGB(0x000000)
         ]
-        // Cast order is fixed by category; hue rotation gives every theme its own ring set.
-        let light: [UInt32] = [0x4363D8, 0xB35F24, 0x208282, 0x22872E, 0xCA2AC1, 0x628006, 0xE6194B, 0xB21865, 0x000075, 0x85750D]
-        let night: [UInt32] = [0x4069FF, 0xF58231, 0x46F0F0, 0x3CB44B, 0xF032E6, 0xBCF60C, 0xF51B50, 0xFF66BB, 0x8A8AFF, 0xFFE119]
-        castRings = (0..<light.count).map { index in
-            let source = (dark ? night : light)[(index + hue) % light.count]
-            return ThemeRGB(source).mixed(with: ThemeRGB(accent), fraction: hue == 0 ? 0 : 0.18)
-                .legible(on: backgrounds, target: 4.5)
+        // Cast identity comes from cast.json; themes may adjust contrast, never rotate hues.
+        castRings = DesignTokens.castCategories.map { category in
+            let drone = DroneRegistry.speaker(for: category)
+            let hex = dark ? drone.darkColour : drone.lightColour
+            let source = UInt32(hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0x808080
+            return ThemeRGB(source).legible(on: backgrounds, target: 4.5)
         }
     }
     subscript(_ token: Token) -> ThemeRGB { colours[token]! }
