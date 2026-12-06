@@ -29,7 +29,6 @@ struct AgentBar: View {
     @State private var stopBusy = false
     @State private var stopError: String?
     @State private var collapsedSessions = Set<String>()
-    @State private var newLines = false
 
     static func resolvedCategory(_ category: String?) -> String { DroneRegistry.resolvedCategory(category) }
     static func speakerCategory(isSpeaking: Bool, agent: String?, last: String = "pulsar") -> String {
@@ -117,10 +116,11 @@ struct AgentBar: View {
                         Text("No spoken lines yet").font(.caption).foregroundStyle(DesignTokens.textSecondary)
                     }
                     ForEach(Array(viewModel.playback.recentLines.enumerated()), id: \.element.id) { index, line in
-                        if SpokenHistory.startsDay(line.timestamp, after: index > 0 ? viewModel.playback.recentLines[index - 1].timestamp : nil) {
+                        // Newest first: each day's heading sits above that day's lines, today's included.
+                        if index == 0 ? line.timestamp != .distantPast : SpokenHistory.startsDay(line.timestamp, after: viewModel.playback.recentLines[index - 1].timestamp) {
                             HStack {
                                 Rectangle().frame(height: 1)
-                                Text(line.timestamp.formatted(date: .abbreviated, time: .omitted)).font(.caption2)
+                                Text(SpokenHistory.dayLabel(line.timestamp)).font(.caption2)
                                 Rectangle().frame(height: 1)
                             }.foregroundStyle(DesignTokens.textSecondary)
                         }
@@ -128,8 +128,13 @@ struct AgentBar: View {
                             AgentBarPortrait(viewModel: viewModel, category: line.category, visible: windowVisible && moduleVisible && line.id == viewModel.playback.currentId, size: 24)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
-                                    Text(sessions.title(sessionRef: line.sessionRef, fallback: line.sessionTitle) ?? DroneRegistry.speaker(for: line.category).name)
+                                    // The speaker first; the session it spoke for after it.
+                                    Text(DroneRegistry.speaker(for: line.category).name)
                                         .font(.caption.bold()).foregroundStyle(droneColor(for: line.category))
+                                    if let session = sessions.title(sessionRef: line.sessionRef, fallback: line.sessionTitle),
+                                       session.caseInsensitiveCompare(DroneRegistry.speaker(for: line.category).name) != .orderedSame {
+                                        Text(session).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                                    }
                                     MinuteTimelineText(active: windowVisible && moduleVisible) { SpokenHistory.timeLabel(line.timestamp, now: $0) }
                                         .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                                 }
@@ -143,16 +148,9 @@ struct AgentBar: View {
                     }
                 }.padding(12)
             }
-            .overlay(alignment: .bottom) {
-                if newLines && !followingTranscript {
-                    EventButton(id: "AgentBar.new_lines_above", surface: "cast", "New lines above") { followingTranscript = true; newLines = false; proxy.scrollTo("newest", anchor: .top) }
-                        .buttonStyle(SecondaryButtonStyle()).padding(8)
-                }
-            }
             .background(TranscriptScrollObserver { followingTranscript = false })
             .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { _ in followingTranscript = false })
             .onChange(of: viewModel.playback.recentLines.first?.id) { _, _ in
-                if !followingTranscript { newLines = true }
                 if followingTranscript { withAnimation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("newest", anchor: .top) } }
             }
             .animation(reduceMotion || !windowVisible ? nil : .easeOut(duration: 0.2), value: viewModel.playback.recentLines.first?.id)
@@ -337,6 +335,8 @@ private struct TranscriptScrollObserver: NSViewRepresentable {
         var scrolled: () -> Void
         private var monitor: Any?
         init(scrolled: @escaping () -> Void) { self.scrolled = scrolled; super.init(frame: .zero) }
+        /// Watches only: never takes a click or a scroll from the content it sits on.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

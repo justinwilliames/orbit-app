@@ -254,10 +254,17 @@ final class HotfixTests: XCTestCase {
     func testFaceSnapshotsAndProportionalKeylines() throws {
         for (size, expected) in [(16.0, 1.5), (24, 1.92), (30, 2.4), (48, 3.84), (96, 4)] {
             XCTAssertEqual(FaceGeometry(size: size).ringWidth, expected, accuracy: 0.001)
-            XCTAssertEqual(FaceGeometry(size: size).insetGap, expected, accuracy: 0.001)
             let renderer = ImageRenderer(content: FaceView(category: "nova", size: size))
             renderer.scale = 2
             let image = try XCTUnwrap(renderer.nsImage)
+            // The coloured keyline sits on the picture: just inside it is the portrait, never a card-coloured gap.
+            let bitmap = try XCTUnwrap(renderer.cgImage.map(NSBitmapImageRep.init(cgImage:)))
+            let card = try XCTUnwrap(NSColor(DesignTokens.cardSurface).usingColorSpace(.sRGB))
+            for x in [Int(ceil(expected * 2)) + 1, Int(ceil(expected * 2)) + 2] {
+                let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                let distance = abs(pixel.redComponent - card.redComponent) + abs(pixel.greenComponent - card.greenComponent) + abs(pixel.blueComponent - card.blueComponent)
+                XCTAssertGreaterThan(distance, 0.08, "Size \(size): a gap the colour of the card at x \(x)")
+            }
             XCTAssertEqual(image.size, CGSize(width: size, height: size))
             let attachment = XCTAttachment(image: image); attachment.name = "face-\(Int(size))"; attachment.lifetime = .keepAlways; add(attachment)
         }
@@ -479,7 +486,7 @@ final class HotfixTests: XCTestCase {
     func testAgentBarUsesSharedOverlayAndHasNoLatestJumpPill() throws {
         let code = try String(contentsOf: sources.appendingPathComponent("CommandCentre/AgentBar.swift"), encoding: .utf8)
         XCTAssertFalse(code.contains("Latest"), "The jump pill must stay removed")
-        XCTAssertTrue(code.contains("New lines above"), "The map lane jump hook follows wave B transcript order")
+        XCTAssertFalse(code.contains("New lines above"), "Newest lines are at the top, so a pill pointing up only covers a line")
         XCTAssertNil(code.range(of: #"\bScrollView\s*\{"#, options: .regularExpression), "Every agent-bar scroll view uses the shared overlay")
         XCTAssertEqual(code.components(separatedBy: "OverlayScrollView {").count - 1, 2, "Transcript and live rows scroll independently; the one speaking head never scrolls")
         XCTAssertTrue(code.contains("recentLines.enumerated()"))

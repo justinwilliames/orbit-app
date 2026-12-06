@@ -29,6 +29,13 @@ enum SpokenHistory {
         return !calendar.isDate(date, inSameDayAs: newer)
     }
 
+    /// Today, Yesterday, or the date.
+    static func dayLabel(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
+        return date.formatted(date: .abbreviated, time: .omitted)
+    }
+
     static func read(from url: URL, limit: Int = 50) -> [LoggedSpokenLine] {
         guard let file = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? file.close() }

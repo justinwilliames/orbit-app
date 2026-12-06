@@ -166,6 +166,8 @@ struct OverlayScrollProbe: NSViewRepresentable {
     final class Probe: NSView {
         let state: OverlayScrollState
         init(state: OverlayScrollState) { self.state = state; super.init(frame: .zero) }
+        /// Watches only: never takes a click or a scroll from the content it sits on.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); connect() }
         func connect() {

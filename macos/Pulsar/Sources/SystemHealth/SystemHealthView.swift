@@ -273,6 +273,8 @@ struct HealthWindowOpen: NSViewRepresentable {
         var changed: (Bool) -> Void
         private var observers: [NSObjectProtocol] = []
         init(changed: @escaping (Bool) -> Void) { self.changed = changed; super.init(frame: .zero) }
+        /// Watches only: never takes a click or a scroll from the content it sits on.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow(); stop()
