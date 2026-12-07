@@ -111,10 +111,17 @@ actor SystemHealthSampler {
     private let read: @Sendable () -> HealthRawReading
     private let lookup: @Sendable (Int32) -> ProcessReading?
     private let signal: @Sendable (Int32) -> Bool
+    private let usageLines: @Sendable () -> [String]
     init(read: @escaping @Sendable () -> HealthRawReading = { SystemHealthReader.read() },
          lookup: @escaping @Sendable (Int32) -> ProcessReading? = { ProcessTable.read(pid: $0) },
-         signal: @escaping @Sendable (Int32) -> Bool = { Darwin.kill($0, SIGTERM) == 0 }) {
-        self.read = read; self.lookup = lookup; self.signal = signal
+         signal: @escaping @Sendable (Int32) -> Bool = { Darwin.kill($0, SIGTERM) == 0 },
+         usage: @escaping @Sendable () -> [String] = { SystemHealthSampler.usageLines() }) {
+        self.read = read; self.lookup = lookup; self.signal = signal; self.usageLines = usage
+    }
+    /// Every account's session and weekly use from Claude Code's status line,
+    /// then the Codex line from already-reported CLI status.
+    static func usageLines(home: URL = FileManager.default.homeDirectoryForCurrentUser, now: Date = Date()) -> [String] {
+        AccountUsage.healthLines(home: home, now: now) + HealthUsageCache.shared.lines(accounts: [], now: now)
     }
     func configure(_ mode: HealthSamplingMode, publish: @escaping @MainActor @Sendable (HealthSnapshot) -> Void) {
         guard self.mode != mode else { return }
@@ -134,9 +141,8 @@ actor SystemHealthSampler {
     private func sample(generation token: UUID) -> HealthSnapshot? {
         guard token == generation else { return nil }
         let raw = read()
-        if raw.time - lastUsageRead >= 300 {
-            let names = ["default"] + ((try? ClaudeAccounts().load().accounts) ?? [])
-            usage = HealthUsageCache.shared.lines(accounts: names)
+        if raw.time - lastUsageRead >= 60 || raw.time < lastUsageRead {
+            usage = usageLines()
             lastUsageRead = raw.time
         }
         var result = math.ingest(raw, pulsarPID: Int(getpid()), owners: owners)

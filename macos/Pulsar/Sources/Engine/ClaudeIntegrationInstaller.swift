@@ -71,13 +71,23 @@ final class ClaudeIntegrationInstaller {
     /// `Bundle.main.resourceURL/claude-integration`; tests point it at a fixture.
     let payloadDir: URL?
 
-    init(claudeDir: URL? = nil, payloadDir: URL? = nil) {
-        self.claudeDir = claudeDir
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".claude", isDirectory: true)
+    init(claudeDir: URL? = nil, payloadDir: URL? = nil,
+         environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.claudeDir = claudeDir ?? Self.defaultClaudeDir(environment: environment)
         self.payloadDir = payloadDir
             ?? Bundle.main.resourceURL?
                 .appendingPathComponent("claude-integration", isDirectory: true)
+    }
+
+    /// `CLAUDE_CONFIG_DIR` when it is set and is not one of Pulsar's own account
+    /// folders (those share the main settings.json); otherwise `~/.claude`.
+    static func defaultClaudeDir(environment: [String: String],
+                                 home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        if let configured = environment["CLAUDE_CONFIG_DIR"], !configured.isEmpty,
+           !(configured.hasSuffix("/") ? configured : configured + "/").contains("/Pulsar/accounts/") {
+            return URL(fileURLWithPath: (configured as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return home.appendingPathComponent(".claude", isDirectory: true)
     }
 
     // Files that make up the payload. Kept in lockstep with
@@ -86,7 +96,7 @@ final class ClaudeIntegrationInstaller {
         "pulsar-spawn", "pulsar-events", "pulsar-events.py", "pulsar-needs", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py",
         "pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh",
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
-        "chime.sh", "turn-start.sh", "statusline.sh",
+        "chime.sh", "turn-start.sh", "statusline.sh", "usage-record.sh", "statusline-usage.sh",
         "subagent-start.sh", "subagent-stop.sh",
         "runtime-python.sh", "session-ref.sh", "cast-data.py",
         // Shipped so a user who wants to reverse the wiring by hand has the
@@ -489,7 +499,7 @@ final class ClaudeIntegrationInstaller {
         var root = original ?? [:]
         var hooks = (root["hooks"] as? [String: Any]) ?? [:]
         var outcomes: [String] = []
-        let previousStatusLine: [String: Any]? = nil
+        var previousStatusLine: [String: Any]? = nil
 
         _ = removeHook(from: &hooks, event: "PreToolUse", scriptName: "spawn-routing-hint.sh")
         for managed in managedHooks where options.groups.contains(managed.group) || managed.scriptName == "spawn-guard.sh" {
@@ -500,14 +510,18 @@ final class ClaudeIntegrationInstaller {
         }
         if !hooks.isEmpty || root["hooks"] != nil { root["hooks"] = hooks }
 
-        // Status line. Ours is identified by its installed path; anything else
-        // belongs to the user or another tool and is never replaced.
+        // Status line. Ours is identified by its installed path (Orbit's own
+        // line, the usage wrapper, or a legacy chain wrapper). A status line of
+        // the user's own is wrapped, never rewritten: the wrapper records usage,
+        // then runs their command unchanged and prints only its output. The
+        // original object is kept so uninstall puts it back exactly.
         let ours = scriptsDir.appendingPathComponent("statusline.sh").path
+        let wrapper = scriptsDir.appendingPathComponent("statusline-usage.sh").path
         let chain = scriptsDir.appendingPathComponent("statusline-chain.sh").path
-        let existing = (root["statusLine"] as? [String: Any])?["command"] as? String
-        let isOurs = existing.map {
-            statusLineCommand($0, matches: URL(fileURLWithPath: ours))
-                || statusLineCommand($0, matches: URL(fileURLWithPath: chain))
+        let existingLine = root["statusLine"] as? [String: Any]
+        let existing = existingLine?["command"] as? String
+        let isOurs = existing.map { command in
+            [ours, wrapper, chain].contains { statusLineCommand(command, matches: URL(fileURLWithPath: $0)) }
         } ?? false
         switch options.statusLine {
         case .skip:
@@ -518,6 +532,12 @@ final class ClaudeIntegrationInstaller {
                 outcomes.append("statusLine: added")
             } else if isOurs {
                 outcomes.append("statusLine: already present")
+            } else if var wrapped = existingLine, let command = existing,
+                      !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                previousStatusLine = existingLine
+                wrapped["command"] = wrapper
+                root["statusLine"] = wrapped
+                outcomes.append("statusLine: yours kept, wrapped to record usage")
             } else {
                 outcomes.append("statusLine: left as-is (yours)")
             }
@@ -546,33 +566,22 @@ final class ClaudeIntegrationInstaller {
         }
 
         if let previousStatusLine, let cmd = previousStatusLine["command"] as? String {
-            try writeChainScript(at: URL(fileURLWithPath: chain), originalCommand: cmd)
+            try writeChainScript(at: URL(fileURLWithPath: wrapper), originalCommand: cmd, original: previousStatusLine)
         }
         try writeSettings(root, to: settingsPath, backupPath: backupPath)
         return WiringResult(backupPath: backupPath, outcomes: outcomes, changed: true, previousStatusLine: previousStatusLine)
     }
 
-    /// The chain wrapper: runs the status line the user had, then Pulsar's, on
-    /// one line. The original command is kept beside it, not inlined, so it is
-    /// never re-quoted.
-    private func writeChainScript(at url: URL, originalCommand: String) throws {
-        let script = """
-        #!/bin/bash
-        # Written by Pulsar: your own status line first, then Pulsar's.
-        # Uninstalling Pulsar puts your original status line back.
-        DIR="$(cd "$(dirname "$0")" && pwd)"
-        INPUT="$(cat)"
-        ORIG="$(cat "$DIR/statusline-chain.cmd" 2>/dev/null)"
-        A=""; [ -n "$ORIG" ] && A="$(printf '%s' "$INPUT" | /bin/bash -c "$ORIG" 2>/dev/null)"
-        B="$(printf '%s' "$INPUT" | "$DIR/statusline.sh" 2>/dev/null)"
-        if [ -n "$A" ] && [ -n "$B" ]; then printf '%s  │  %s' "$A" "$B"; else printf '%s%s' "$A" "$B"; fi
-
-        """
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try script.write(to: url, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        try originalCommand.write(to: url.deletingLastPathComponent().appendingPathComponent("statusline-chain.cmd"),
-                                  atomically: true, encoding: .utf8)
+    /// Side files for the usage wrapper (`statusline-usage.sh`, shipped in the
+    /// payload): the user's original command, kept as-is so it is never
+    /// re-quoted, and their whole original statusLine object, so uninstall can
+    /// restore it exactly even when no setup manifest was written.
+    private func writeChainScript(at wrapper: URL, originalCommand: String, original: [String: Any]) throws {
+        let dir = wrapper.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try originalCommand.write(to: dir.appendingPathComponent("statusline-usage.cmd"), atomically: true, encoding: .utf8)
+        let object = try JSONSerialization.data(withJSONObject: original, options: [.sortedKeys, .withoutEscapingSlashes])
+        try object.write(to: dir.appendingPathComponent("statusline-usage.orig.json"), options: .atomic)
     }
 
     /// Serialize, re-parse, atomic write, re-read. Shared by install and uninstall.
@@ -675,12 +684,16 @@ final class ClaudeIntegrationInstaller {
             root["hooks"] = hooks
         }
 
-        // statusLine: remove ONLY if it's Pulsar's installed statusline.sh.
+        // statusLine: remove ONLY if it's Pulsar's installed statusline.sh; a
+        // wrapper (usage or legacy chain) gives back the user's original object.
         let scriptsDir = claudeDir.appendingPathComponent("skills/pulsar/scripts", isDirectory: true)
         if let sl = root["statusLine"] as? [String: Any],
            let existing = sl["command"] as? String,
-           statusLineCommand(existing, matches: scriptsDir.appendingPathComponent("statusline-chain.sh")) {
-            if let previous = SetupManifest.load(claudeDir: claudeDir)?.previousStatusLine {
+           ["statusline-usage.sh", "statusline-chain.sh"].contains(where: {
+               statusLineCommand(existing, matches: scriptsDir.appendingPathComponent($0)) }) {
+            let sideFile = (try? Data(contentsOf: scriptsDir.appendingPathComponent("statusline-usage.orig.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if let previous = sideFile ?? SetupManifest.load(claudeDir: claudeDir)?.previousStatusLine {
                 root["statusLine"] = previous
                 outcomes.append("statusLine: your original restored")
             } else {
