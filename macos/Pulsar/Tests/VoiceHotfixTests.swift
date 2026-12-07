@@ -166,6 +166,28 @@ final class VoiceHotfixTests: XCTestCase {
         XCTAssertFalse(window.isOnAnyScreen)
     }
 
+    func testVoiceToolbarItemIsOneUnborderedCapsule() async throws {
+        _ = NSApplication.shared
+        let name = "Pulsar.VoiceCapsule." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: Color.clear)
+        defer { window.contentView = nil; window.close() }
+        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: DashboardViewModel(),
+                                                    meeting: MeetingAutoMute(defaults: defaults, apply: { _ in }))
+        coordinator.install(on: window); window.orderBack(nil)
+        try await SafeSleep.sleep(.milliseconds(50))
+        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier.rawValue == "Pulsar.voice" })
+        // A bordered item gets a second, larger system pill around the hosted capsule, and the
+        // hover fill then floats inside it. The hosted capsule must be the only shape.
+        XCTAssertFalse(item.isBordered)
+        let view = try XCTUnwrap(item.view)
+        XCTAssertEqual(view.frame.height, ToolbarCapsuleButtonStyle.height, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(view.frame.width, ToolbarCapsuleButtonStyle.minWidth - 0.5)
+        XCTAssertFalse(window.isOnAnyScreen)
+    }
+
     func testSpeechOutputSymbolsAndMeetingStatus() {
         let on = VoiceToolbarView(muted: false, meetingMuted: false, toggle: {})
         let off = VoiceToolbarView(muted: true, meetingMuted: false, toggle: {})
