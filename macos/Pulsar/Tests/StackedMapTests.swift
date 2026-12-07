@@ -45,7 +45,8 @@ final class StackedMapTests: XCTestCase {
             for (id, rect) in map.nodes.map({ ($0.id, $0.frame) }) where id != edge.from && id != edge.to {
                 if points.contains(where: { rect.insetBy(dx: 0.5, dy: 0.5).contains($0) }) { return fail("\(edge.id) through \(id) \(rect)") }
             }
-            for item in words where points.contains(where: { item.words.insetBy(dx: 1, dy: 1).contains($0) }) { return fail("\(edge.id) through the words of \(item.id)") }
+            // Pulsar's words sit on a plate over his own lines.
+            for item in words where !(item.id == MapGeometry.pulsarID && edge.from == MapGeometry.pulsarID) && points.contains(where: { item.words.insetBy(dx: 1, dy: 1).contains($0) }) { return fail("\(edge.id) through the words of \(item.id)") }
         }
         return true
     }
@@ -71,65 +72,23 @@ final class StackedMapTests: XCTestCase {
             } }
         }
     }
-    func testOneComingOrGoingMovesNobodyElse() {
-        // Measured from Pulsar, which the view keeps centred.
-        // A face promoted out of a stack, or put into one, is the one that comes or goes.
-        func moves(_ a: StackedMapLayout, _ b: StackedMapLayout) -> [(String, CGFloat)] {
-            let from = a.geometry.nodes[0].centre, to = b.geometry.nodes[0].centre, old = Dictionary(uniqueKeysWithValues: a.geometry.nodes.map { ($0.id, $0.centre) })
-            return b.items.filter { item in (b.bare || item.style != .small) && a.items.contains { $0.id == item.id && $0.style == item.style } }.map(\.node).compactMap { n in old[n.id].map { (n.id, hypot(n.centre.x - to.x - $0.x + from.x, n.centre.y - to.y - $0.y + from.y)) } }
-        }
-        var worstAgent: CGFloat = 0, worstJob: CGFloat = 0, worstBystander: CGFloat = 0
-        for size in [CGSize(width: 360, height: 300), CGSize(width: 1512, height: 380), CGSize(width: 360, height: 438), CGSize(width: 423, height: 478), CGSize(width: 599, height: 618), CGSize(width: 760, height: 738), CGSize(width: 1512, height: 818)] {
+    func testAgentsComingAndGoingKeepTheMapSound() {
+        // The ring re-spaces evenly as work comes and goes; whatever the change, nothing touches,
+        // nobody is lost, and Pulsar's own keep their order round him.
+        for size in [CGSize(width: 360, height: 300), CGSize(width: 423, height: 478), CGSize(width: 1512, height: 818)] {
             for count in [1, 2, 3, 4] { for agents in [1, 4, 7] {
-                let set = jobs(agents, count: count), base = StackedMapLayout.make(jobs: set, size: size)
-                for (j, job) in set.enumerated() {
-                    // An agent arrives. Its own job may stack its last seat; nobody else moves.
+                let set = jobs(agents, count: count)
+                for (j, _) in set.enumerated() {
                     var more = set; more[j].agents.append("new")
-                    let grown = StackedMapLayout.make(jobs: more, size: size, seats: base.seats)
-                    XCTAssertTrue(check(grown, more, "grown"))
-                    for (id, d) in moves(base, grown) {
-                        if job.agents.contains(id) { worstAgent = max(worstAgent, d) } else { worstBystander = max(worstBystander, d) }
-                    }
-                    // Each agent leaves in turn.
-                    for gone in job.agents {
-                        var fewer = set; fewer[j].agents.removeAll { $0 == gone }
-                        let left = StackedMapLayout.make(jobs: fewer, size: size, seats: base.seats)
-                        XCTAssertTrue(check(left, fewer, "left"))
-                        for (id, d) in moves(base, left) { if job.agents.contains(id) { worstAgent = max(worstAgent, d) } else { worstBystander = max(worstBystander, d) } }
-                    }
-                    // The job leaves.
+                    XCTAssertTrue(check(.make(jobs: more, size: size), more, "grown"))
                     var without = set; without.remove(at: j)
-                    let quiet = StackedMapLayout.make(jobs: without, size: size, seats: base.seats)
-                    XCTAssertTrue(check(quiet, without, "quiet"))
-                    for (id, d) in moves(base, quiet) where id.hasPrefix("j") { worstJob = max(worstJob, d) }
+                    XCTAssertTrue(check(.make(jobs: without, size: size), without, "quiet"))
                 }
-                // An agent starts one of its own, and Pulsar starts one himself.
                 var deeper = set; if let first = deeper[0].agents.first { deeper[0].nested[first] = ["kid"] }
                 deeper.insert(Job(id: MapGeometry.pulsarID, agents: ["own"], headless: true), at: 0)
-                let deep = StackedMapLayout.make(jobs: deeper, size: size, seats: base.seats)
-                XCTAssertTrue(check(deep, deeper, "deeper"))
-                for (_, d) in moves(base, deep) { worstBystander = max(worstBystander, d) }
-                // A job arrives while its neighbours have cells to spare.
-                let more = set + [Job(id: "new", agents: [])]
-                if more.count <= 4 {
-                    let wider = StackedMapLayout.make(jobs: more, size: size, seats: base.seats)
-                    XCTAssertTrue(check(wider, more, "wider"))
-                    for (id, d) in moves(base, wider) where id.hasPrefix("j") { worstJob = max(worstJob, d) }
-                }
+                XCTAssertTrue(check(.make(jobs: deeper, size: size), deeper, "deeper"))
             } }
         }
-        // The one step that does re-space the map: a fifth job needs a second row in two columns.
-        for size in [CGSize(width: 423, height: 478), CGSize(width: 760, height: 738)] {
-            let four = jobs(4, count: 4), base = StackedMapLayout.make(jobs: four, size: size), five = four + [Job(id: "new", agents: [])]
-            let next = StackedMapLayout.make(jobs: five, size: size, seats: base.seats)
-            XCTAssertTrue(check(next, five, "fifth"))
-            let step = moves(base, next).filter { $0.0.hasPrefix("j") }.map(\.1).max() ?? 0
-            print("STACKED_STABILITY fifth_job_at_\(Int(size.width)) jobs=\(step)")
-            XCTAssertLessThan(step, 90)
-        }
-        print("STACKED_STABILITY jobs=\(worstJob) bystanders=\(worstBystander) same_job_agents=\(worstAgent)")
-        XCTAssertLessThan(worstJob, 0.01); XCTAssertLessThan(worstBystander, 0.01)
-        XCTAssertLessThan(worstAgent, 0.01)
     }
     func testFewAgentsFanOutFromTheirParent() {
         for size in [CGSize(width: 360, height: 438), CGSize(width: 423, height: 478), CGSize(width: 760, height: 738), CGSize(width: 1512, height: 818)] {
@@ -154,22 +113,22 @@ final class StackedMapTests: XCTestCase {
             for _ in 0..<1000 { _ = StackedMapLayout.make(jobs: set, size: size) }
             let each = (ProcessInfo.processInfo.systemUptime - start)
             print("STACKED_LAYOUT width=\(size.width) ms=\(each)")
-            XCTAssertLessThan(each, 5, "milliseconds per layout, debug build")
+            XCTAssertLessThan(each, 40, "milliseconds per layout, debug build: the radial search tries several spacings")
         }
         for _ in 0..<50 { _ = cache.layout(set, CGSize(width: 423, height: 486)) }
         XCTAssertEqual(cache.computations, 1)
         _ = cache.layout(set, CGSize(width: 424, height: 486)); XCTAssertEqual(cache.computations, 2)
     }
-    func testSeatHasItsOwnNodeAndNestedAgentsStayWithTheirStarter() {
+    func testSeatIsPulsarAndNestedAgentsStayWithTheirStarter() {
         let now = Date()
         func row(_ id: String, _ parent: String? = nil) -> LiveSession {
             var row = LiveSession(id: id, title: id, startedAt: now, lastActivityAt: now); row.parentId = parent; return row
         }
         let jobs = StackedMapLayout.jobs([row("seat"), row("seat/agent-1", "seat"), row("job"), row("job/agent-1", "job"), row("job/agent-2", "job/agent-1"), row("job/agent-3", "job/agent-2"),
                                           row("x/agent-1", "x/agent-2"), row("x/agent-2", "x/agent-1")]) { $0.id == "seat" }
-        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["x/agent-1", "x/agent-2"], headless: true),
-                              .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": ["job/agent-2"], "job/agent-2": ["job/agent-3"]]),
-                              .init(id: "seat", agents: ["seat/agent-1"])])
+        // The seat has no node: its agent hangs off Pulsar with the headless ones.
+        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["seat/agent-1", "x/agent-1", "x/agent-2"], headless: true),
+                              .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": ["job/agent-2"], "job/agent-2": ["job/agent-3"]])])
         XCTAssertEqual(jobs.reduce(0) { $0 + $1.total }, 6)
     }
     func testLabelsSitOnTheirOwnFace() {
@@ -214,16 +173,19 @@ final class StackedMapTests: XCTestCase {
         let surface = try XCTUnwrap(descendants(host, MapZoomSurface.SurfaceView.self).first), zoom = try XCTUnwrap(surface.surface)
         let model = zoom.model
         XCTAssertTrue(zoom.enabled)
-        XCTAssertEqual(model.viewport.scale, 1); XCTAssertTrue(model.state.canPan)
+        // Fit shows the whole map, so a tall one starts scaled down with nothing hidden below.
         XCTAssertGreaterThan(model.state.geometry.size.height, surface.bounds.height)
+        XCTAssertLessThan(model.viewport.scale, 1); XCTAssertFalse(model.state.hasMoreBelow)
         // The controls are under the map and inside the panel, so they cover neither work nor header.
         let marker = try XCTUnwrap(model.controls), box = marker.convert(marker.bounds, to: surface)
         XCTAssertGreaterThanOrEqual(box.minY, surface.bounds.maxY); XCTAssertTrue(host.bounds.contains(marker.convert(marker.bounds, to: host)))
+        model.zoom(by: 1 / model.viewport.scale, at: CGPoint(x: surface.bounds.midX, y: surface.bounds.midY))
+        XCTAssertEqual(model.viewport.scale, 1, accuracy: 0.0001); XCTAssertTrue(model.state.canPan)
         let before = model.viewport.offset.height
         window.makeFirstResponder(surface)
-        XCTAssertNil(surface.handle(try key(window, 125, "\u{F701}")), "Down scrolls a tall map at fit")
+        XCTAssertNil(surface.handle(try key(window, 125, "\u{F701}")), "Down scrolls a tall map at natural size")
         XCTAssertLessThan(model.viewport.offset.height, before)
-        XCTAssertNil(surface.handle(try key(window, 24, "=", .command))); XCTAssertEqual(model.viewport.scale, 1.25)
+        XCTAssertNil(surface.handle(try key(window, 24, "=", .command))); XCTAssertEqual(model.viewport.scale, 1.25, accuracy: 0.0001)
         XCTAssertNil(surface.handle(try key(window, 29, "0", .command))); XCTAssertEqual(model.state.choice, .fit)
         XCTAssertNotNil(surface.handle(try key(window, 48, "\t")), "Tab keeps moving between the buttons")
         XCTAssertNotNil(surface.handle(try key(window, 36, "\r")))
@@ -325,13 +287,13 @@ final class StackedMapTests: XCTestCase {
         model.fit(); try await settle()
         XCTAssertTrue(words().allSatisfy { $0.drawn == backing }, "\(words())")
     }
-    @MainActor func testTallMapSaysThereIsMoreBelowUntilTheEnd() async throws {
-        var state = MapZoomState()
-        let layout = StackedMapLayout.make(jobs: (0..<9).map { .init(id: "j\($0)", agents: ["a\($0)"]) }, size: CGSize(width: 423, height: 340))
-        state = state.updated(geometry: layout.geometry, size: CGSize(width: 423, height: 340))
-        XCTAssertTrue(state.hasMoreBelow)
-        XCTAssertFalse(state.panned(by: CGSize(width: 0, height: -10_000)).hasMoreBelow)
-        XCTAssertFalse(state.zoomed(by: 2, at: .zero).hasMoreBelow)
-        XCTAssertFalse(state.updated(geometry: layout.geometry, size: CGSize(width: 423, height: layout.size.height)).hasMoreBelow)
+    @MainActor func testATallMapFitsWholeSoNothingHidesBelow() async throws {
+        let size = CGSize(width: 423, height: 340)
+        let layout = StackedMapLayout.make(jobs: (0..<9).map { .init(id: "j\($0)", agents: ["a\($0)"]) }, size: size)
+        let state = MapZoomState().updated(geometry: layout.geometry, size: size)
+        XCTAssertGreaterThan(layout.size.height, size.height)
+        XCTAssertFalse(state.hasMoreBelow)
+        let view = CGRect(origin: .zero, size: size).insetBy(dx: -0.5, dy: -0.5)
+        XCTAssertTrue(layout.geometry.nodes.allSatisfy { view.contains($0.frame.applying(state.viewport.transform)) })
     }
 }

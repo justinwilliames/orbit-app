@@ -6,8 +6,9 @@ import Foundation
 /// sector, so no two families cross. Rings grow with the count until nothing touches, and the
 /// canvas grows past the panel when it must: the map pans, it never squeezes.
 ///
-/// Every node is a card: a face on the side nearer Pulsar and words on the far side. Lines run
-/// from a parent card's far edge to its child's face, so no line ever crosses words.
+/// Every node is a card: a face on the side nearer Pulsar and words on the far side. Lines are
+/// curves from a parent card's far edge (Pulsar's outer ring) to its child's face, so no line
+/// crosses an agent's words; Pulsar's own words sit on a plate over his lines.
 struct StackedMapLayout: Equatable {
     struct Job: Equatable, Sendable {
         var id: String
@@ -50,7 +51,9 @@ struct StackedMapLayout: Equatable {
     static let face: CGFloat = 36, wordsWidth: CGFloat = 124, wordsHeight: CGFloat = 44
     static let margin: CGFloat = 24
     /// The least clear space between any two cards, and between a line and any card it does not join.
-    static let gap: CGFloat = 16
+    static let gap: CGFloat = 10
+    /// Lines leave Pulsar at his outer ring, not at the edge of his block.
+    static let hubRing: CGFloat = 41
 
     // MARK: Tree
 
@@ -101,15 +104,8 @@ struct StackedMapLayout: Equatable {
             return (frame, words, CGPoint(x: f.x, y: frame.minY), CGVector(dx: 0, dy: -1))
         }
     }
-    /// Pulsar's block, face centre at the origin; lines leave it where a ray from his face meets its edge.
+    /// Pulsar's block, face centre at the origin.
     static let hubFrame = CGRect(x: -70, y: -hubDrop, width: 140, height: pulsarHeight)
-    static func hubExit(_ angle: Double) -> CGPoint {
-        let dx = cos(angle), dy = sin(angle), box = hubFrame
-        var t = CGFloat.infinity
-        if dx > 1e-9 { t = min(t, box.maxX / dx) } else if dx < -1e-9 { t = min(t, box.minX / dx) }
-        if dy > 1e-9 { t = min(t, box.maxY / dy) } else if dy < -1e-9 { t = min(t, box.minY / dy) }
-        return CGPoint(x: dx * t, y: dy * t)
-    }
 
     // MARK: Make
 
@@ -117,12 +113,20 @@ struct StackedMapLayout: Equatable {
         let top = tree(jobs)
         // Widen until nothing touches and no line crosses another; the canvas grows to suit.
         // Families move apart first; a family's own fan opens wider only now and then.
-        var ring: CGFloat = 1, fan: CGFloat = 1
-        var best = build(top, ring: ring, fan: fan, panel: size)
-        for step in 1...60 where !best.clear {
-            ring *= 1.15
-            if step % 3 == 0 { fan *= 1.1 }
-            best = build(top, ring: ring, fan: fan, panel: size)
+        // Big steps out until it is clear, then halve back towards the tightest clear spacing.
+        func scales(_ t: Double) -> (CGFloat, CGFloat) { (CGFloat(pow(1.2, t)), CGFloat(pow(1.07, t))) }
+        var best = build(top, ring: 1, fan: 1, panel: size)
+        if !best.clear {
+            var low = 0.0, high = 0.0
+            repeat {
+                low = high; high += 1
+                let (ring, fan) = scales(high)
+                best = build(top, ring: ring, fan: fan, panel: size)
+            } while !best.clear && high < 40
+            for _ in 0..<4 where best.clear {
+                let middle = (low + high) / 2, (ring, fan) = scales(middle), next = build(top, ring: ring, fan: fan, panel: size)
+                if next.clear { best = next; high = middle } else { low = middle }
+            }
         }
         var result = best.layout
         result.seats = Seats(panel: size)
@@ -138,59 +142,70 @@ struct StackedMapLayout: Equatable {
     private static func spacing(_ r: CGFloat, apart: CGFloat) -> Double { 2 * asin(min(1, Double(apart / (2 * r)))) }
 
     private static func build(_ top: [Branch], ring ringScale: CGFloat, fan fanScale: CGFloat, panel: CGSize) -> (layout: Self, clear: Bool) {
-        let apart: CGFloat = 2 * 92 + gap
+        let apart: CGFloat = 120
         var cards: [Card] = [Card(id: MapGeometry.pulsarID, parent: nil, kind: .pulsar, face: .zero, radius: pulsarRadius, frame: hubFrame,
                                   words: CGRect(x: -70, y: 42, width: 140, height: pulsarHeight - 82), out: .zero, axis: CGVector(dx: 0, dy: 1), side: .down, depth: 0, angle: 0)]
-        var edges: [(from: String, to: String, start: CGPoint, axis: CGVector)] = []
+        var edges: [(from: String, to: String, start: CGPoint, axis: CGVector, hub: Bool)] = []
         func add(_ branch: Branch, parent: String, face f: CGPoint, angle: Double, depth: Int, start: CGPoint, axis: CGVector) {
             let side = side(angle), c = card(f, side: side, radius: face / 2)
             cards.append(Card(id: branch.id, parent: parent, kind: branch.kind, face: f, radius: face / 2, frame: c.frame, words: c.words,
                               out: c.out, axis: c.axis, side: side, depth: depth, angle: angle))
-            edges.append((parent, branch.id, start, axis))
-            fan(branch.children, from: branch.id, origin: c.out, axis: c.axis, angle: angle, depth: depth + 1)
+            edges.append((parent, branch.id, start, axis, parent == MapGeometry.pulsarID))
+            // Lines leave a little beyond the card, so their first bend never brushes its words.
+            let origin = CGPoint(x: c.out.x + c.axis.dx * 6, y: c.out.y + c.axis.dy * 6)
+            fan(branch.children, from: branch.id, origin: origin, axis: c.axis, angle: angle, depth: depth + 1, across: side == .left || side == .right ? c.frame.height : c.frame.width)
         }
         /// A family fans out from the far edge of its parent's card, facing away from Pulsar,
         /// each child given a share of the half circle in proportion to its own family.
-        func fan(_ children: [Branch], from parent: String, origin: CGPoint, axis: CGVector, angle: Double, depth: Int) {
+        func fan(_ children: [Branch], from parent: String, origin: CGPoint, axis: CGVector, angle: Double, depth: Int, across: CGFloat) {
             guard !children.isEmpty else { return }
             let leaves = Double(children.reduce(0) { $0 + $1.leaves })
             let least = Double(children.map(\.leaves).min() ?? 1) / leaves
             // Half a circle at most; fewer children sit closer together, straight ahead.
             let spread = children.count == 1 ? 0 : min(Double.pi, Double(children.count) * 0.5)
-            var r: CGFloat = 150
+            var r: CGFloat = 96
             if children.count > 1 { r = max(r, apart / CGFloat(2 * sin(spread * least / 2))) }
             r *= fanScale
             var at = angle - spread / 2
-            for child in children {
+            // Lines leave from points spread along the card's far edge, in the same order as the
+            // children, so a family never meets in one point.
+            let normal = CGVector(dx: -axis.dy, dy: axis.dx)
+            let step = children.count > 1 ? min(12, max(0, across - 12) / CGFloat(children.count - 1)) : 0
+            for (index, child) in children.enumerated() {
                 let share = spread * Double(child.leaves) / leaves, phi = children.count == 1 ? angle : at + share / 2
-                let u = CGVector(dx: cos(phi), dy: sin(phi))
-                add(child, parent: parent, face: CGPoint(x: origin.x + r * u.dx, y: origin.y + r * u.dy), angle: phi, depth: depth, start: origin, axis: axis)
+                let u = CGVector(dx: cos(phi), dy: sin(phi)), shift = (CGFloat(index) - CGFloat(children.count - 1) / 2) * step
+                let start = CGPoint(x: origin.x + normal.dx * shift, y: origin.y + normal.dy * shift)
+                add(child, parent: parent, face: CGPoint(x: origin.x + r * u.dx, y: origin.y + r * u.dy), angle: phi, depth: depth, start: start, axis: axis)
                 at += share
             }
         }
         // Pulsar's own: evenly round the whole circle, the first straight up, the rest clockwise.
         let shares = top.map { _ in 2 * Double.pi / Double(max(1, top.count)) }
-        var ring = 100 + 150 + gap
+        var ring = hubRing + 96
         if top.count > 1, let least = shares.min() { ring = max(ring, apart / CGFloat(2 * sin(least / 2))) }
         ring *= ringScale
         var at = -Double.pi / 2 - (shares.first ?? 0) / 2
         for (branch, share) in zip(top, shares) {
             let phi = at + share / 2, u = CGVector(dx: cos(phi), dy: sin(phi))
-            add(branch, parent: MapGeometry.pulsarID, face: CGPoint(x: ring * u.dx, y: ring * u.dy), angle: phi, depth: 1, start: hubExit(phi), axis: u)
+            add(branch, parent: MapGeometry.pulsarID, face: CGPoint(x: ring * u.dx, y: ring * u.dy), angle: phi, depth: 1,
+                start: CGPoint(x: hubRing * u.dx, y: hubRing * u.dy), axis: u)
             at += share
         }
         let byID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
-        var lines: [(from: String, to: String, path: CGPath, points: [CGPoint])] = []
+        var lines: [(from: String, to: String, path: CGPath, points: [CGPoint], hub: Bool)] = []
         for edge in edges {
             guard let child = byID[edge.to] else { continue }
             let u = CGVector(dx: cos(child.angle), dy: sin(child.angle))
             // Out of the parent along its own axis, into the face from Pulsar's side.
             let end = CGPoint(x: child.face.x - child.radius * u.dx, y: child.face.y - child.radius * u.dy)
-            let reach = hypot(end.x - edge.start.x, end.y - edge.start.y) * 0.35
+            let length = hypot(end.x - edge.start.x, end.y - edge.start.y), reach = length * 0.35
+            // Never straight: each line bows to one side by its own amount, like a nerve, not a spoke.
+            let chord = length > 0 ? CGVector(dx: (end.x - edge.start.x) / length, dy: (end.y - edge.start.y) / length) : CGVector(dx: 1, dy: 0)
+            let bend = length * bow(edge.to), normal = CGVector(dx: -chord.dy * bend, dy: chord.dx * bend)
             let path = CGMutablePath(); path.move(to: edge.start)
-            path.addCurve(to: end, control1: CGPoint(x: edge.start.x + edge.axis.dx * reach, y: edge.start.y + edge.axis.dy * reach),
-                          control2: CGPoint(x: end.x - u.dx * reach, y: end.y - u.dy * reach))
-            lines.append((edge.from, edge.to, path, MapLayoutPath.points(path, 60)))
+            path.addCurve(to: end, control1: CGPoint(x: edge.start.x + edge.axis.dx * reach + normal.dx, y: edge.start.y + edge.axis.dy * reach + normal.dy),
+                          control2: CGPoint(x: end.x - u.dx * reach + normal.dx, y: end.y - u.dy * reach + normal.dy))
+            lines.append((edge.from, edge.to, path, MapLayoutPath.points(path, 40), edge.hub))
         }
         // Nothing touches: cards apart, lines clear of every card but their own ends' faces, no line crosses another.
         var clear = true
@@ -203,6 +218,8 @@ struct StackedMapLayout: Equatable {
                 let body = line.points.dropFirst().dropLast()
                 for card in cards {
                     let own = card.id == line.from || card.id == line.to
+                    // Pulsar's words sit on a plate over his own lines.
+                    if line.hub, card.kind == .pulsar { continue }
                     let box = own ? card.words.insetBy(dx: -2, dy: -2) : card.frame.insetBy(dx: -4, dy: -4)
                     if box.intersects(line.path.boundingBoxOfPath), body.contains(where: { box.contains($0) }) { clear = false; break check }
                 }
@@ -233,6 +250,15 @@ struct StackedMapLayout: Equatable {
             out.geometry.edges.append(.init(id: MapGeometry.edgeID(line.from, line.to), from: line.from, to: line.to, path: line.path.copy(using: &shift) ?? line.path))
         }
         return (out, clear)
+    }
+
+    /// How far a line bows, as a share of its length: the same for the same agent every time,
+    /// to one side or the other, between 0.10 and 0.22.
+    static func bow(_ id: String) -> CGFloat {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in id.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        let amount = 0.10 + 0.12 * CGFloat(hash % 1000) / 999
+        return (hash >> 20) % 2 == 0 ? amount : -amount
     }
 
     /// Two sampled lines cross, end points apart.

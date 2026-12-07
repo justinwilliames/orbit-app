@@ -184,10 +184,15 @@ struct StackedMapView: View, Equatable {
             face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: droneColor(for: "pulsar"), talks: talking == MapGeometry.pulsarID)
                 .background { ZStack { Circle().stroke(warm.opacity(0.35), lineWidth: 1).frame(width: 72, height: 72); Circle().stroke(warm.opacity(0.18), lineWidth: 1).frame(width: 80, height: 80) } }
                 .padding(.top, 8).padding(.bottom, 9)
-            Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-            if let activity { Text(UserFacingText.line(activity)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
-            if let count { Text(count).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
-            else if rows.isEmpty { Text("Idle").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
+            // His lines leave from his ring, so the ones heading down pass under these words.
+            VStack(spacing: 2) {
+                Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                if let activity { Text(UserFacingText.line(activity)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
+                if let count { Text(count).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
+                else if rows.isEmpty { Text("Idle").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(DesignTokens.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }.frame(width: frame.width, height: frame.height, alignment: .top)
             .padding(.leading, frame.minX).padding(.top, frame.minY)
     }
