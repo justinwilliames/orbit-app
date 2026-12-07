@@ -82,10 +82,12 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private var voiceCoordinator = ComposerCoordinator.shared
 
     /// An isolated page port skips seat discovery, stores, watchers and live navigation.
-    init(voicePage: VoiceComposerPage, sessionURL: URL, coordinator: ComposerCoordinator) {
+    init(voicePage: VoiceComposerPage, sessionURL: URL, coordinator: ComposerCoordinator,
+         store: WKWebsiteDataStore? = nil) {
         injectedVoicePage = voicePage; voiceCoordinator = coordinator
         super.init()
         self.sessionURL = sessionURL
+        if let store { websiteDataStore = store }
     }
     private(set) var documentGeneration = 0
 
@@ -432,12 +434,75 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             }
         }
         wv.load(URLRequest(url: url ?? sessionURL))
+        if networkMonitor == nil {
+            networkMonitor = NetworkReturnMonitor { [weak self] in self?.loadRecovery.networkBecameAvailable() }
+        }
     }
 
     func goHome() {
         guard !signingOut else { return }
         viewingSession = false
         refreshSeat(openSession: true)
+    }
+
+    // MARK: Load failure recovery
+
+    private lazy var loadRecovery = OrchestratorLoadRecovery { [weak self] trigger in
+        self?.reloadAfterFailure(trigger)
+    }
+    private var networkMonitor: NetworkReturnMonitor?
+    /// Loads started by recovery, for tests and diagnostics.
+    private(set) var recoveryLoadCount = 0
+
+    /// What Retry does. After a failed load it always asks for a fresh load of the
+    /// Orchestrator; otherwise (signed out, or nothing failed) it goes home as before.
+    func retryLoad() {
+        guard !signingOut else { return }
+        guard needsReconnect || webView == nil else { goHome(); return }
+        loadRecovery.retry()
+    }
+
+    /// The draft-preserving navigation refuses when it cannot find a composer, and a failed
+    /// document has none, so recovery loads directly. It only holds back for real typed text.
+    private func reloadAfterFailure(_ trigger: OrchestratorLoadRecovery.Trigger) {
+        guard !signingOut, !NativeChatSettings.enabled() else { return }
+        NSLog("[Pulsar] Orchestrator recovery load (%@)", String(describing: trigger))
+        viewingSession = false
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do { try await self.voiceCoordinator.acquire() } catch { return }
+            defer { self.voiceCoordinator.release() }
+            guard !self.signingOut, self.needsReconnect || self.webView == nil else { return }
+            if await self.hasTypedDraft() {
+                if trigger == .manual { self.reportNavigationNotice("Draft retained — finish or clear it before reloading") }
+                return
+            }
+            self.recoveryLoadCount += 1
+            if let webView = self.webView {
+                self.navigationReasons[ObjectIdentifier(webView)] = "retry"
+                webView.stopLoading()
+                webView.load(URLRequest(url: self.sessionURL))
+            } else {
+                self.createMainWebView(at: self.sessionURL)
+            }
+        }
+    }
+
+    /// True only when a composer exists and holds text. No document or no composer: no draft.
+    private func hasTypedDraft() async -> Bool {
+        guard let webView, webView.url != nil else { return false }
+        let value = try? await webView.evaluateJavaScript("""
+            (() => { \(OrchestratorComposer.findEditor)
+                return !!editor && !!(editor.value ?? editor.innerText ?? '').trim(); })()
+            """) as? Bool
+        return value ?? false
+    }
+
+    private func loadFailed(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        loading = false; needsReconnect = true
+        PulsarPerformance.preloadFinished("Orchestrator")
+        loadRecovery.didFail()
     }
 
     // MARK: Session lookup (read-only)
@@ -773,17 +838,17 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
         offline = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut].contains((error as NSError).code)
-        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Orchestrator") }
+        loadFailed(webView)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
         offline = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut].contains((error as NSError).code)
-        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Orchestrator") }
+        loadFailed(webView)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Orchestrator") }
+        loadFailed(webView)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -794,6 +859,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         pasteContextIfReady()
         hasFinishedInitialLoad = true
         lastSuccessfulLoad = Date(); offline = false
+        loadRecovery.didSucceed()
         PulsarPerformance.preloadFinished("Orchestrator")
         Task { await refreshSignIn() }
     }
@@ -856,7 +922,7 @@ struct ChiefOfStaffPanel: View {
                     .accessibilityElement(children: .contain)
             }
             PaneHealthBanner(pane: "Claude", signedIn: model.signedIn, failed: model.needsReconnect,
-                offline: model.offline, updatedAt: model.lastSuccessfulLoad) { model.goHome() }
+                offline: model.offline, updatedAt: model.lastSuccessfulLoad) { model.retryLoad() }
             if let draft = model.pendingVoiceDraft {
                 VoiceDraftToast(draft: draft) { model.insertPendingVoiceDraft() }
             }
@@ -897,7 +963,7 @@ struct ChiefOfStaffPanel: View {
                     }
                     .overlay {
                         if model.needsReconnect {
-                            ErrorState(text: "Orchestrator couldn’t load. Check your connection and try again.") { model.goHome() }
+                            ErrorState(text: "Orchestrator couldn’t load. Check your connection and try again.") { model.retryLoad() }
                         } else if !model.hasFinishedInitialLoad { SkeletonLayout(text: "Loading Orchestrator…") }
                     }
             } else {
