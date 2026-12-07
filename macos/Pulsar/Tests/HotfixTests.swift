@@ -343,7 +343,7 @@ final class HotfixTests: XCTestCase {
         XCTAssertFalse(bar.contains("Button(\"Latest\")"))
         XCTAssertTrue(bar.contains(".move(edge: .top)"))
         XCTAssertTrue(bar.contains("? 24 : 32"))
-        XCTAssertTrue(bar.contains("rows(collapsed: collapsedSessions)"))
+        XCTAssertFalse(bar.contains("rows(collapsed: collapsedSessions)"), "user rule 7 Dec: Agents module shows only the transcript")
         XCTAssertTrue(bar.contains(".task { await viewModel.playback.loadSpokenHistory() }"))
     }
 
@@ -488,7 +488,7 @@ final class HotfixTests: XCTestCase {
         XCTAssertFalse(code.contains("Latest"), "The jump pill must stay removed")
         XCTAssertFalse(code.contains("New lines above"), "Newest lines are at the top, so a pill pointing up only covers a line")
         XCTAssertNil(code.range(of: #"\bScrollView\s*\{"#, options: .regularExpression), "Every agent-bar scroll view uses the shared overlay")
-        XCTAssertEqual(code.components(separatedBy: "OverlayScrollView {").count - 1, 2, "Transcript and live rows scroll independently; the one speaking head never scrolls")
+        XCTAssertEqual(code.components(separatedBy: "OverlayScrollView {").count - 1, 1, "Only the transcript scrolls (user rule 7 Dec: Agents module shows only the transcript); the speaking head never scrolls")
         XCTAssertTrue(code.contains("recentLines.enumerated()"))
         XCTAssertFalse(code.contains("recentLines.reversed()"))
         let overlay = try String(contentsOf: sources.appendingPathComponent("CommandCentre/OverlayScrollView.swift"), encoding: .utf8)
