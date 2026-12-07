@@ -10,8 +10,18 @@ enum MapZoom {
     /// so the map moves at Fit too. Fit, focus and resizes stay tight.
     static let slack: CGFloat = 0.5
 
-    static func clampScale(_ scale: CGFloat) -> CGFloat {
-        scale.isFinite ? min(maximum, max(minimum, scale)) : minimum
+    /// The smallest scale anything may reach: the whole map in view, never smaller than this.
+    static let least: CGFloat = 0.05
+    /// The scale that shows the whole map in the panel: 1 when it already fits, less when it does not.
+    static func fitScale(content: CGSize, size: CGSize) -> CGFloat {
+        guard content.width > 0, content.height > 0, size.width > 0, size.height > 0 else { return minimum }
+        let scale = min(minimum, size.width / content.width, size.height / content.height)
+        return scale.isFinite ? max(least, scale) : minimum
+    }
+    /// `floor` is where zooming out stops: at least as far out as the whole map needs.
+    static func clampScale(_ scale: CGFloat, floor: CGFloat = minimum) -> CGFloat {
+        let floor = min(minimum, max(least, floor))
+        return scale.isFinite ? min(maximum, max(floor, scale)) : floor
     }
     static func content(_ point: CGPoint, in viewport: MapViewport) -> CGPoint {
         CGPoint(x: (point.x - viewport.offset.width) / viewport.scale, y: (point.y - viewport.offset.height) / viewport.scale)
@@ -19,7 +29,7 @@ enum MapZoom {
     /// Content larger than the viewport covers it edge to edge; smaller content sits centred.
     /// With slack, either may move that share of the viewport further each way.
     static func clamp(_ viewport: MapViewport, content: CGSize, size: CGSize, slack: CGFloat = 0) -> MapViewport {
-        let scale = clampScale(viewport.scale)
+        let scale = clampScale(viewport.scale, floor: fitScale(content: content, size: size))
         func axis(_ offset: CGFloat, _ length: CGFloat, _ room: CGFloat) -> CGFloat {
             // Content bigger than the view stops at its own edges; smaller content may still be nudged.
             let extent = length * scale, give = extent > room ? 0 : max(0, room * slack)
@@ -31,14 +41,14 @@ enum MapZoom {
                                                         height: axis(viewport.offset.height, content.height, size.height)))
     }
     static func centred(on point: CGPoint, scale: CGFloat, content: CGSize, size: CGSize, slack: CGFloat = 0) -> MapViewport {
-        let scale = clampScale(scale)
+        let scale = clampScale(scale, floor: fitScale(content: content, size: size))
         return clamp(MapViewport(scale: scale, offset: CGSize(width: size.width / 2 - point.x * scale, height: size.height / 2 - point.y * scale)),
                      content: content, size: size, slack: slack)
     }
     /// The content under `point` stays under it, except where that would show past an edge.
     static func zoom(_ viewport: MapViewport, by factor: CGFloat, at point: CGPoint, content: CGSize, size: CGSize) -> MapViewport {
         guard factor.isFinite, factor > 0 else { return viewport }
-        let anchor = Self.content(point, in: viewport), scale = clampScale(viewport.scale * factor)
+        let anchor = Self.content(point, in: viewport), scale = clampScale(viewport.scale * factor, floor: fitScale(content: content, size: size))
         guard scale != viewport.scale else { return viewport }
         return clamp(MapViewport(scale: scale, offset: CGSize(width: point.x - anchor.x * scale, height: point.y - anchor.y * scale)),
                      content: content, size: size, slack: slack)
@@ -47,11 +57,11 @@ enum MapZoom {
         clamp(MapViewport(scale: viewport.scale, offset: CGSize(width: viewport.offset.width + delta.width, height: viewport.offset.height + delta.height)),
               content: content, size: size, slack: slack)
     }
-    /// Scale 1 is fit. A taller map opens with Pulsar in the middle.
+    /// Fit shows the whole map, scaled down when it is bigger than the panel, with Pulsar in the middle.
     static func fit(_ geometry: MapGeometry, size: CGSize) -> MapViewport {
         let middle = geometry.nodes.first { $0.id == MapGeometry.pulsarID }?.centre
             ?? CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
-        return centred(on: middle, scale: 1, content: geometry.size, size: size)
+        return centred(on: middle, scale: fitScale(content: geometry.size, size: size), content: geometry.size, size: size)
     }
     static func focus(_ frame: CGRect, content: CGSize, size: CGSize) -> MapViewport {
         let scale = min(size.width * focusFill / max(1, frame.width), size.height * focusFill / max(1, frame.height))
@@ -67,12 +77,15 @@ struct MapZoomState: Equatable {
     var geometry = MapGeometry()
     var size = CGSize.zero
 
-    var isZoomed: Bool { viewport.scale > 1.0005 }
-    var canPan: Bool { isZoomed || canPanAcross || geometry.size.height > size.height + 1 }
-    /// The canvas is wider than the panel: it scrolls sideways as well.
-    var canPanAcross: Bool { isZoomed || geometry.size.width > size.width + 1 }
+    /// The scale at which the whole map is in view.
+    var fitScale: CGFloat { MapZoom.fitScale(content: geometry.size, size: size) }
+    /// Closer in than the whole map: zooming out still has somewhere to go.
+    var isZoomed: Bool { viewport.scale > fitScale + 0.0005 }
+    var canPan: Bool { isZoomed || canPanAcross || geometry.size.height * viewport.scale > size.height + 1 }
+    /// The map as drawn is wider than the panel: it scrolls sideways as well.
+    var canPanAcross: Bool { isZoomed || geometry.size.width * viewport.scale > size.width + 1 }
     /// At fit, a map taller than the panel with work under its lower edge.
-    var hasMoreBelow: Bool { !isZoomed && viewport.offset.height + geometry.size.height > size.height + 1 }
+    var hasMoreBelow: Bool { !isZoomed && viewport.offset.height + geometry.size.height * viewport.scale > size.height + 1 }
     var percent: Int { Int((viewport.scale * 100).rounded()) }
     private var middle: CGPoint { CGPoint(x: size.width / 2, y: size.height / 2) }
     private var focusedNode: MapGeometry.Node? {
@@ -366,6 +379,7 @@ private struct MapZoomControlsMarker: NSViewRepresentable {
 /// with the surface and controls over it.
 struct MapZoomStage<Content: View>: View {
     @ObservedObject var model: MapZoomModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let geometry: MapGeometry
     var enabled = true
     /// False when the owner places the controls itself, off the content.
@@ -381,6 +395,9 @@ struct MapZoomStage<Content: View>: View {
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                 .scaleEffect(viewport.scale, anchor: .topLeading)
                 .offset(viewport.offset)
+                // While it fits by itself, the map eases out as agents arrive and back in as they leave.
+                // A hand on the map stops that, so a drag or pinch is never chased.
+                .animation(model.state.choice == .fit && !reduceMotion ? .easeInOut(duration: 0.35) : nil, value: viewport)
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
                 .clipped().contentShape(Rectangle())
                 .background { MapZoomSharpener(scale: viewport.scale).accessibilityHidden(true) }

@@ -109,6 +109,8 @@ final class OrchestratorHubTests: XCTestCase {
             if abs(hypot(last.x - to.centre.x, last.y - to.centre.y) - to.radius) > 1 { found.append("\(edge.id) misses its face") }
             for item in layout.items {
                 let own = item.id == edge.from || item.id == edge.to
+                // Pulsar's words sit on a plate over his own lines.
+                if own, item.id == MapGeometry.pulsarID { continue }
                 let box = own ? item.words.insetBy(dx: 1, dy: 1) : item.node.frame
                 if points.dropFirst().dropLast().contains(where: { box.contains($0) }) { found.append("\(edge.id) through \(item.id)") }
             }
@@ -147,5 +149,106 @@ final class OrchestratorHubTests: XCTestCase {
         })
         XCTAssertEqual(quadrants, [0, 1, 2, 3])
         XCTAssertEqual(layout.geometry.nodes.dropFirst().map(\.parent), Array(repeating: MapGeometry.pulsarID, count: 8))
+    }
+
+    // MARK: Fit, curves
+
+    private let panel = CGSize(width: 1100, height: 850)
+    private func fitted(_ layout: StackedMapLayout, _ size: CGSize) -> MapZoomState {
+        MapZoomState().updated(geometry: layout.geometry, size: size)
+    }
+    private func everyoneInView(_ state: MapZoomState) -> Bool {
+        let view = CGRect(origin: .zero, size: state.size).insetBy(dx: -0.5, dy: -0.5)
+        return state.geometry.nodes.allSatisfy { view.contains($0.frame.applying(state.viewport.transform)) }
+    }
+
+    func testAutoFitZoomsOutAsAgentsArriveAndBackInAsTheyLeave() {
+        for n in [1, 5, 12, 20, 30] {
+            let state = fitted(.make(jobs: agents(n), size: panel), panel)
+            XCTAssertEqual(state.choice, .fit)
+            XCTAssertTrue(everyoneInView(state), "\(n) agents: someone is out of view at fit")
+        }
+        // Pulsar's own, one more at a time: the fit never zooms in as the ring fills.
+        var scales: [CGFloat] = []
+        for n in 1...24 {
+            let jobs = [Job(id: MapGeometry.pulsarID, agents: (0..<n).map { "o\($0)" }, headless: true)]
+            scales.append(fitted(.make(jobs: jobs, size: panel), panel).viewport.scale)
+        }
+        for (a, b) in zip(scales, scales.dropFirst()) { XCTAssertLessThanOrEqual(b, a + 0.03, "\(scales)") }
+        XCTAssertLessThan(scales.last!, scales.first! - 0.2, "More agents, further out: \(scales)")
+        // The same state, fed each new map in turn, keeps fitting both ways.
+        var state = fitted(.make(jobs: agents(1), size: panel), panel)
+        for n in [5, 12, 20, 30, 12, 5] {
+            state = state.updated(geometry: StackedMapLayout.make(jobs: agents(n), size: panel).geometry, size: panel)
+            XCTAssertEqual(state.choice, .fit); XCTAssertTrue(everyoneInView(state), "\(n) agents")
+        }
+    }
+
+    func testAHandOnTheMapStopsAutoFitUntilRecentre() {
+        let small = StackedMapLayout.make(jobs: agents(5), size: panel), big = StackedMapLayout.make(jobs: agents(30), size: panel)
+        let moved = fitted(small, panel).zoomed(by: 1.5, at: CGPoint(x: 550, y: 425))
+        XCTAssertEqual(moved.choice, .free)
+        let later = moved.updated(geometry: big.geometry, size: panel)
+        XCTAssertEqual(later.choice, .free)
+        XCTAssertEqual(later.viewport.scale, moved.viewport.scale, accuracy: 0.0001, "Not refitted while the user holds the view")
+        let recentred = later.fitted()
+        XCTAssertEqual(recentred.choice, .fit); XCTAssertTrue(everyoneInView(recentred))
+    }
+
+    func testZoomOutKeepsWorkingUntilEverythingFits() {
+        // Justin's case: the map is bigger than the panel and the view is at natural size.
+        let layout = StackedMapLayout.make(jobs: agents(20), size: panel), size = CGSize(width: 600, height: 450)
+        var state = fitted(layout, size)
+        XCTAssertLessThan(state.fitScale, 1)
+        state = state.zoomed(by: 1 / state.viewport.scale, at: CGPoint(x: 300, y: 225))
+        XCTAssertEqual(state.viewport.scale, 1, accuracy: 0.0001)
+        XCTAssertFalse(everyoneInView(state)); XCTAssertTrue(state.isZoomed, "The zoom-out button is live")
+        var steps = 0
+        while state.isZoomed, steps < 50 {
+            let next = state.stepped(by: 1 / MapZoom.step)
+            XCTAssertLessThan(next.viewport.scale, state.viewport.scale, "Zoom out did nothing at \(state.viewport.scale)")
+            state = next; steps += 1
+        }
+        XCTAssertFalse(state.isZoomed)
+        XCTAssertEqual(state.viewport.scale, state.fitScale, accuracy: 0.0001)
+        XCTAssertTrue(everyoneInView(state), "Zoomed all the way out, everything fits")
+        // And never further out than that.
+        XCTAssertEqual(state.stepped(by: 1 / MapZoom.step).viewport.scale, state.fitScale, accuracy: 0.0001)
+    }
+
+    func testEveryLineIsACurveAndAFamilyNeverMeetsInOnePoint() {
+        for n in [5, 12, 20] {
+            let layout = StackedMapLayout.make(jobs: agents(n), size: panel)
+            XCTAssertEqual(problems(layout, total: n), [], "\(n) agents")
+            var starts: [String: [CGPoint]] = [:]
+            for edge in layout.geometry.edges {
+                let points = MapLayoutPath.points(edge.path, 60)
+                guard let a = points.first, let b = points.last else { return XCTFail("\(edge.id) is empty") }
+                let length = hypot(b.x - a.x, b.y - a.y)
+                func off(_ p: CGPoint) -> CGFloat {
+                    let cross: CGFloat = (b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)
+                    return abs(cross) / max(length, 1)
+                }
+                let bow = points.map(off).max() ?? 0
+                XCTAssertGreaterThan(bow, max(3, length * 0.04), "\(n): \(edge.id) is straight")
+                starts[edge.from, default: []].append(a)
+            }
+            for (parent, points) in starts where points.count > 1 {
+                XCTAssertEqual(Set(points.map { "\(Int($0.x * 10)),\(Int($0.y * 10))" }).count, points.count, "\(n): \(parent)'s lines share a start")
+            }
+            // Pulsar's lines leave from his ring, not the edge of his block.
+            let hub = layout.geometry.nodes[0].centre
+            for edge in layout.geometry.edges where edge.from == MapGeometry.pulsarID {
+                let first = MapLayoutPath.points(edge.path, 2)[0]
+                XCTAssertEqual(hypot(first.x - hub.x, first.y - hub.y), StackedMapLayout.hubRing, accuracy: 0.5)
+            }
+        }
+    }
+
+    func testTighterThanBefore() {
+        // Five of Pulsar's own round him: each sits close, not at the panel's edge.
+        let layout = StackedMapLayout.make(jobs: [Job(id: MapGeometry.pulsarID, agents: (0..<5).map { "o\($0)" }, headless: true)], size: panel)
+        let hub = layout.geometry.nodes[0].centre
+        for node in layout.geometry.nodes.dropFirst() { XCTAssertLessThan(hypot(node.centre.x - hub.x, node.centre.y - hub.y), 240, node.id) }
     }
 }

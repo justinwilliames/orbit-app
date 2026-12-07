@@ -119,13 +119,17 @@ final class MapZoomTests: XCTestCase {
         XCTAssertEqual(MapZoom.clamp(MapViewport(scale: 2, offset: CGSize(width: CGFloat.nan, height: 0)), content: size, size: size).offset, .zero)
     }
 
-    func testTallMapFitsOnPulsarAndScrollsOnlyVertically() {
+    func testTallMapFitsWholeAndScrollsOnceZoomedIn() {
+        // Fit shows the whole map: a map three panels tall is drawn at a third, centred.
         let s = state(height: 900)
-        XCTAssertEqual(s.viewport, MapViewport(scale: 1, offset: CGSize(width: 0, height: -300)))
-        XCTAssertTrue(s.canPan); XCTAssertFalse(s.isZoomed); XCTAssertFalse(state().canPan)
-        XCTAssertEqual(s.panned(by: CGSize(width: 40, height: 40)).viewport.offset, CGSize(width: 40, height: -260))
-        XCTAssertEqual(s.panned(by: CGSize(width: 0, height: 9999)).viewport.offset.height, 0)
-        XCTAssertEqual(s.panned(by: CGSize(width: 0, height: -9999)).viewport.offset.height, -600)
+        XCTAssertEqual(s.viewport.scale, 1.0 / 3, accuracy: 0.0001)
+        XCTAssertEqual(s.viewport.offset.width, 400.0 / 3, accuracy: 0.001); XCTAssertEqual(s.viewport.offset.height, 0, accuracy: 0.001)
+        XCTAssertFalse(s.isZoomed); XCTAssertFalse(s.hasMoreBelow); XCTAssertFalse(state().canPan)
+        // Zoomed in to natural size, it scrolls up and down to its own edges.
+        let near = s.zoomed(by: 3, at: CGPoint(x: 200, y: 150))
+        XCTAssertTrue(near.isZoomed); XCTAssertTrue(near.canPan); XCTAssertFalse(near.canPanAcross && near.viewport.scale < 1)
+        XCTAssertEqual(near.panned(by: CGSize(width: 0, height: 9999)).viewport.offset.height, 0, accuracy: 0.001)
+        XCTAssertEqual(near.panned(by: CGSize(width: 0, height: -9999)).viewport.offset.height, -600, accuracy: 0.01)
         XCTAssertEqual(s.panned(by: CGSize(width: 0, height: 40)).choice, .free)
     }
 
@@ -139,7 +143,7 @@ final class MapZoomTests: XCTestCase {
         let frame = big.nodes[1].frame.applying(edge.viewport.transform)
         XCTAssertTrue(CGRect(origin: .zero, size: size).contains(frame))
         XCTAssertEqual(s.focused(on: "missing"), s)
-        XCTAssertEqual(MapZoom.focus(CGRect(x: 0, y: 0, width: 399, height: 899), content: big.size, size: size).scale, 1)
+        XCTAssertEqual(MapZoom.focus(CGRect(x: 0, y: 0, width: 399, height: 899), content: big.size, size: size).scale, 1.0 / 3, accuracy: 0.0001, "Never further out than the whole map")
         XCTAssertEqual(MapZoom.focus(.zero, content: big.size, size: size).scale, 3)
     }
 
@@ -164,13 +168,13 @@ final class MapZoomTests: XCTestCase {
         XCTAssertEqual(moved.panned(by: CGSize(width: 5, height: 5)).choice, .free, "Panning lets go of the node")
         // Fit stays fit.
         let fit = state().updated(geometry: map(height: 700), size: size)
-        XCTAssertEqual(fit.choice, .fit); XCTAssertEqual(fit.viewport.offset.height, -200)
+        XCTAssertEqual(fit.choice, .fit); XCTAssertEqual(fit.viewport.scale, 300.0 / 700, accuracy: 0.0001); XCTAssertEqual(fit.viewport.offset.height, 0, accuracy: 0.001)
     }
 
     func testResizeFitsAndNothingPublishesWhenNothingChanges() {
         for s in [state().zoomed(by: 2, at: .zero), state().focused(on: "a"), state(height: 900).panned(by: CGSize(width: 0, height: 90))] {
             let next = s.updated(geometry: s.geometry, size: CGSize(width: 420, height: 310))
-            XCTAssertEqual(next.choice, .fit); XCTAssertEqual(next.viewport.scale, 1)
+            XCTAssertEqual(next.choice, .fit); XCTAssertEqual(next.viewport.scale, next.fitScale, accuracy: 0.0001)
         }
         let model = MapZoomModel()
         model.update(geometry: map(), size: size)
@@ -266,14 +270,16 @@ final class MapZoomTests: XCTestCase {
 
     func testPlainScrollFollowsDeliveredDeltas() async throws {
         let tall = try await rig(height: 900), point = CGPoint(x: 200, y: 150)
+        // At fit the whole map shows; at natural size it is three panels tall and scrolls.
         for inverted in [false, true] {
-            tall.model.fit()
+            tall.model.fit(); tall.model.zoom(by: 3, at: point)
             XCTAssertNil(tall.surface.handle(event(tall, .scrollWheel, at: point) { $0.delta = CGSize(width: 25, height: 30); $0.inverted = inverted }))
-            XCTAssertEqual(tall.model.viewport.offset, CGSize(width: 0, height: -270), "The preference is never applied twice")
+            XCTAssertEqual(tall.model.viewport.offset.width, 25, accuracy: 0.01, "Zoomed in, it scrolls sideways too")
+            XCTAssertEqual(tall.model.viewport.offset.height, -270, accuracy: 0.01, "The preference is never applied twice")
         }
-        tall.model.fit()
+        tall.model.fit(); tall.model.zoom(by: 3, at: point)
         tall.surface.handle(event(tall, .scrollWheel, at: point) { $0.delta.height = -3; $0.precise = false })
-        XCTAssertEqual(tall.model.viewport.offset.height, -330, "A line wheel moves by lines")
+        XCTAssertEqual(tall.model.viewport.offset.height, -330, accuracy: 0.01, "A line wheel moves by lines")
         let short = try await rig()
         let pass = event(short, .scrollWheel, at: point) { $0.delta.height = 30 }
         XCTAssertTrue(short.surface.handle(pass) === pass, "Nothing to scroll: the page behind gets it")
