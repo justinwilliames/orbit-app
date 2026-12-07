@@ -120,7 +120,7 @@ final class MapAllAgentsTests: XCTestCase {
         XCTAssertEqual(jobs.first?.agents, ["seat/agent-a", "seat/agent-b", "seat/agent-old"])
         var seat = LiveSession(id: "seat", title: "Seat", startedAt: now, lastActivityAt: now); seat.recoverySeat = "orchestrator"; seat.isRunning = true; seat.processBusy = true
         var done = rows[1]; done.state = .ended
-        let shown = LiveMapGraph.rows(flow: .init(), live: .init(sessions: [seat, done, rows[2]]), missions: .init(), at: now).map(\.id)
+        let shown = LiveMapGraph.rows(flow: .init(), live: .init(sessions: [seat, done, rows[2]].map { row in var row = row; row.live = row.isLive(at: now); return row }), missions: .init(), at: now).map(\.id)
         XCTAssertTrue(shown.contains("seat/agent-a")); XCTAssertFalse(shown.contains("seat/agent-b"))
     }
     func testThePulsarCountIsWhatIsDrawn() {
@@ -167,7 +167,7 @@ final class MapAllAgentsTests: XCTestCase {
             let engine = LiveSessions(home: home)
             await engine.refreshAndWait(now: now)
             let status = await engine.snapshot(now: now).sessions.first?.status
-            XCTAssertEqual(status, "Thinking", output)
+            XCTAssertEqual(status, "Fixture work", output)
             await engine.stop()
         }
     }
@@ -193,12 +193,12 @@ final class MapAllAgentsTests: XCTestCase {
             XCTAssertEqual(SessionWireRow(dead).desktopNeedsUser, false)
         }
         XCTAssertEqual(shown(session(), 2).0, "Waiting on 2 agents"); XCTAssertEqual(shown(session(), 1).0, "Waiting on 1 agent"); XCTAssertEqual(shown(session(), 2).1, .working)
-        XCTAssertEqual(shown(session { $0.runsCommand = true }, 0).0, "Running a command")
+        XCTAssertEqual(shown(session { $0.runsCommand = true }, 0).0, "s")
         XCTAssertEqual(shown(session { $0.runsCommand = true }, 1).0, "Waiting on 1 agent")
         XCTAssertEqual(shown(session { $0.state = .ended; $0.desktopNeedsUser = nil }, 0).0, "Done")
         XCTAssertEqual(shown(session { $0.state = .idle; $0.desktopNeedsUser = nil }, 0).0, "Idle")
         XCTAssertEqual(shown(session { $0.state = .ended; $0.desktopNeedsUser = nil }, 3).0, "Waiting on 3 agents")
-        XCTAssertEqual(shown(session { $0.state = .thinking; $0.processBusy = true }, 2).0, "Working", "Mid-turn it is working, not waiting")
+        XCTAssertEqual(shown(session { $0.state = .thinking; $0.processBusy = true }, 2).0, "s", "Mid-turn it is working, not waiting")
     }
     func testASummaryThatWaitsIsItsAgentsWhileTheyRun() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()

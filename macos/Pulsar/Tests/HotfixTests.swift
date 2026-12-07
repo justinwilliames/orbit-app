@@ -378,7 +378,7 @@ final class HotfixTests: XCTestCase {
             XCTAssertEqual(snapshot.rows(collapsed: [owner.id]).count, 4)
             XCTAssertEqual(snapshot.rows(collapsed: [owner.id]).filter { $0.parentId == owner.id }.count, 0)
             for child in rows[(start + 1)...(start + 2)] {
-                XCTAssertEqual(child.displayTitle, DroneRegistry.speaker(for: child.castCategory).name)
+                XCTAssertTrue(LiveMapGraph.title(child).hasPrefix(DroneRegistry.speaker(for: child.castCategory).name + " · "), "Role, then task title")
                 XCTAssertNotEqual(child.displayTitle.lowercased(), "sub-agent")
             }
         }

@@ -167,15 +167,16 @@ final class StackedMapTests: XCTestCase {
         XCTAssertEqual(cache.computations, 1)
         _ = cache.layout(set, CGSize(width: 424, height: 486)); XCTAssertEqual(cache.computations, 2)
     }
-    func testSeatIsTheCentreAndNestedAgentsStayWithTheirStarter() {
+    func testSeatHasItsOwnNodeAndNestedAgentsStayWithTheirStarter() {
         let now = Date()
         func row(_ id: String, _ parent: String? = nil) -> LiveSession {
             var row = LiveSession(id: id, title: id, startedAt: now, lastActivityAt: now); row.parentId = parent; return row
         }
         let jobs = StackedMapLayout.jobs([row("seat"), row("seat/agent-1", "seat"), row("job"), row("job/agent-1", "job"), row("job/agent-2", "job/agent-1"), row("job/agent-3", "job/agent-2"),
                                           row("x/agent-1", "x/agent-2"), row("x/agent-2", "x/agent-1")]) { $0.id == "seat" }
-        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["seat/agent-1", "x/agent-1", "x/agent-2"], headless: true),
-                              .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": ["job/agent-2"], "job/agent-2": ["job/agent-3"]])])
+        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["x/agent-1", "x/agent-2"], headless: true),
+                              .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": ["job/agent-2"], "job/agent-2": ["job/agent-3"]]),
+                              .init(id: "seat", agents: ["seat/agent-1"])])
         XCTAssertEqual(jobs.reduce(0) { $0 + $1.total }, 6)
     }
     func testLabelsSitOnTheirOwnFace() {
@@ -191,7 +192,7 @@ final class StackedMapTests: XCTestCase {
 
     private func row(_ id: String, _ parent: String? = nil) -> LiveSession {
         var row = LiveSession(id: id, title: "Work " + id, startedAt: Date(), lastActivityAt: Date()); row.parentId = parent
-        row.state = .thinking
+        row.live = true; row.state = .thinking
         if parent == nil { row.isRunning = true; row.processBusy = true }
         return row
     }

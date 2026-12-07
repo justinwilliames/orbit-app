@@ -19,6 +19,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var parentId: String?
     var mission: String? = nil
     var modelRoute: ModelRoute? = nil
+    var model: String? = nil
+    var lastAction: String? = nil
     var title: String
     var droneCategory: String?
     var state: State = .idle
@@ -26,8 +28,10 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     struct ToolCall: Codable, Hashable, Sendable {
         var tool: String
         var command: String?
+        var failureSentence: String? = nil
         init(tool: String, input: [String: Any] = [:]) {
             self.tool = String(tool.prefix(200))
+            failureSentence = SessionStatusSentence.make(tool: tool, input: input, failed: true)
             command = (input["command"] as? String ?? input["file_path"] as? String ?? input["path"] as? String).map { String($0.prefix(200)) }
         }
         var label: String { tool + (command.map { ": " + $0 } ?? "") }
@@ -59,19 +63,32 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     static func waitingOn(_ row: LiveSession, agents: Int) -> String? {
         guard !row.isAgent, row.processBusy != true, !row.asksNow, [.waiting_on_user, .idle, .ended].contains(row.state) else { return nil }
         if agents > 0 { return "Waiting on " + plural(agents, "agent") }
-        return row.runsCommand == true && row.state == .waiting_on_user ? "Running a command" : nil
+        return row.runsCommand == true && row.state == .waiting_on_user ? row.actionSentence : nil
     }
     /// Agents only: when its owner's last message reached it, and when it last handed work back.
     var briefedAt: Date? = nil
     var handedBackAt: Date? = nil
-    private static let restingWords: Set<String> = ["idle", "ready", "done", "stopped", "running", "completed", "stale", "ended", "waiting on you", "review_ready", "blocked"]
+    private static let restingWords: Set<String> = ["idle", "ready", "done", "stopped", "running", "completed", "stale", "ended", "waiting on you", "review_ready", "blocked", "thinking", "working", "running a command"]
     /// What a working row says it does, or nil when it isn't working. A status is the last record's
     /// word and can be older than the process's own: resting words never describe work.
     static func workingWords(_ row: LiveSession, now: Date) -> String? {
         guard row.activity(now: now) == .working else { return nil }
-        guard restingWords.contains(row.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else { return row.status }
-        return row.waitingOn ?? (row.runsCommand == true && row.processBusy != true ? "Running a command" : "Working")
+        if let waitingOn = row.waitingOn { return waitingOn }
+        if let lastAction = row.lastAction { return lastAction }
+        guard !restingWords.contains(row.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()),
+              row.status != "Thinking", row.status != row.tool else { return row.actionSentence }
+        return row.status
     }
+    var agentTaskTitle: String {
+        let brief = UserFacingText.task((taskBrief ?? title).split(whereSeparator: \.isWhitespace).joined(separator: " "))
+        let short = SessionStatusSentence.shortened(brief, limit: 40)
+        return short.count > 41 ? String(short.prefix(40)) + "…" : short
+    }
+    var actionSentence: String { lastAction ?? (isAgent ? agentTaskTitle : SessionStatusSentence.shortened(displayTitle, limit: 80)) }
+    func activityLine(_ activity: Activity, now: Date) -> String {
+        activity == .working ? (Self.workingWords(self, now: now) ?? actionSentence) : mapLabel(activity)
+    }
+
     var permissionClearedAt: Date? = nil
     var waitingDetail: String {
         pendingToolCall.map { $0.label } ?? (tool.map { $0 + ": " + status } ?? status)
@@ -102,7 +119,18 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var cwd: String? = nil
     var accountLabel: String { ClaudeAccount(account ?? "default")?.label ?? "unknown" }
 
-    var routeLine: String { modelRoute?.line ?? "Model unknown: route not recorded" }
+    var routeLine: String? {
+        if let route = modelRoute, route.provider != .claude { return route.line }
+        return Self.modelName(modelRoute?.model ?? model)
+    }
+    static func modelName(_ model: String?) -> String? {
+        guard let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let identifier = model.hasPrefix("claude-") ? String(model.dropFirst(7)) : model
+        let parts = identifier.split(separator: "-")
+        guard let family = parts.first, parts.count > 1,
+              parts.dropFirst().allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else { return identifier }
+        return family.capitalized + " " + parts.dropFirst().joined(separator: ".")
+    }
 
     /// Named by the person for this session, not guessed from its work.
     var castSeat: String? = nil
@@ -111,7 +139,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         return droneCategory.flatMap { WorkerCasting.generalists.contains($0) ? $0 : nil } ?? WorkerCasting.category(of: taskBrief ?? title)
     }
     var displayTitle: String {
-        id.contains("/agent-") ? DroneRegistry.speaker(for: castCategory).name : SessionTitle.display(title)
+        isAgent ? agentTaskTitle : SessionTitle.display(title)
     }
     func updatedLabel(now: Date) -> String {
         "updated " + RelativeAge.label(since: lastActivityAt, now: now)
@@ -171,7 +199,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     func mapLabel(_ activity: Activity) -> String {
         if let quiet = quietLabel(now: Date()) { return quiet }
         if let waitingOn, activity != .stale, activity != .waiting { return waitingOn }
-        return runsCommand == true && processBusy != true && activity == .working ? "Running a command" : activity.rawValue
+        return activity == .working ? actionSentence : activity.rawValue
     }
     static let liveWindow: TimeInterval = 600
 
@@ -200,6 +228,8 @@ struct SessionWireRow: Codable, Equatable, Sendable {
     var parentId: String?
     var mission: String?
     var modelRoute: ModelRoute?
+    var model: String?
+    var lastAction: String?
     var title: String
     var droneCategory: String?
     var state: LiveSession.State
@@ -229,6 +259,8 @@ struct SessionWireRow: Codable, Equatable, Sendable {
         parentId = row.parentId
         mission = row.mission
         modelRoute = row.modelRoute
+        model = row.model
+        lastAction = row.lastAction
         title = row.title
         droneCategory = row.isAgent ? row.castCategory : row.droneCategory
         state = row.state != .waiting_on_user || row.hasOpenQuestion ? row.state : row.waitingOn != nil ? .thinking : .idle
@@ -299,9 +331,10 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
             local.map { row.id == $0 } == true || cli.map { row.cliSessionId == $0 || row.id == $0 } == true
         }?.account
     }
-    var sessionCount: Int { live.filter { $0.parentId == nil }.count }
-    var agentCount: Int { live.filter { $0.parentId != nil }.count }
-    var countLabel: String { CountLabel.work(sessions: sessionCount, agents: agentCount) }
+    var breakdown: AgentBreakdown { AgentBreakdown(rows: rows) }
+    var sessionCount: Int { breakdown.sessionCount }
+    var agentCount: Int { breakdown.agentCount }
+    var countLabel: String { breakdown.countLabel }
     enum CodingKeys: String, CodingKey { case sessions, castWork, readerError, eventObservedAt }
     init(sessions: [LiveSession] = [], castWork: [CastWorkEvent]? = nil, readerError: String? = nil, eventObservedAt: Date? = nil) {
         self.sessions = sessions; self.castWork = castWork; self.readerError = readerError; self.eventObservedAt = eventObservedAt
@@ -420,6 +453,17 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// The Agents hierarchy is the sole membership and count source for both surfaces.
+struct AgentBreakdown {
+    let rows: [LiveSession]
+    var sessionCount: Int { rows.filter { $0.parentId == nil }.count }
+    var agentCount: Int { rows.count - sessionCount }
+    var countLabel: String { CountLabel.work(sessions: sessionCount, agents: agentCount) }
+    static func activity(_ row: LiveSession, now: Date, stale: Bool = false, waiting: Bool = false) -> LiveSession.Activity {
+        row.activity(now: now, stale: stale).resolving(waitingOnYou: waiting)
+    }
+}
+
 enum SessionStatusSentence {
     /// Whole words, IDs and numbers survive shortening intact.
     static func shortened(_ sentence: String, limit: Int) -> String {
@@ -433,26 +477,90 @@ enum SessionStatusSentence {
         return result
     }
 
-    static func make(tool: String?, input: [String: Any] = [:], assistant: String = "") -> String {
-        let file = (input["file_path"] as? String ?? input["path"] as? String).map {
-            ($0 as NSString).lastPathComponent
-        } ?? "file"
+    static func make(tool: String?, input: [String: Any] = [:], assistant: String = "", fallback: String = "", failed: Bool = false) -> String {
+        func value(_ key: String) -> String? {
+            (input[key] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        }
+        let file = (value("file_path") ?? value("path")).map { ($0 as NSString).lastPathComponent }
+        if failed {
+            let name = tool ?? "Tool"
+            if let file { return shortened(name + " failed on " + file, limit: 80) }
+            // Shell arguments and result bodies may contain credentials; report only the program.
+            let program = (value("command") ?? "").split(whereSeparator: \.isWhitespace)
+                .first(where: { !$0.contains("=") }).map { ($0 as NSString).lastPathComponent }
+            let safe = program.flatMap { word in
+                word.count <= 24 && word.allSatisfy { $0.isLetter || $0.isNumber || "-_.".contains($0) }
+                    && !["token", "secret", "password", "key"].contains(where: word.lowercased().contains) ? word : nil
+            }
+            return name + " failed" + (safe.map { ": " + $0 } ?? "")
+        }
+        let fallbackAction = fallback.isEmpty ? (assistant.isEmpty ? "Thinking" : assistant) : fallback
         let sentence: String
-        switch tool {
-        case "Bash": sentence = (input["description"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? "Running a command"
-        case "Edit", "Write", "MultiEdit": sentence = "Editing \(file)"
-        case "Read": sentence = "Reading \(file)"
-        case "Grep", "Glob": sentence = "Searching the code"
-        case "Agent", "Task": sentence = "Briefing a sub-agent: \(input["description"] as? String ?? "delegating work")"
-        case "WebFetch", "WebSearch": sentence = "Reading the web"
-        case let name? where name.hasPrefix("mcp__"):
-            sentence = "Using \(name.components(separatedBy: "__").dropFirst().first ?? "local") tools"
-        default:
-            sentence = UserFacingText.task(assistant).split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? "Thinking"
+        if let description = value("description") { sentence = description }
+        else {
+            switch tool {
+            case "Bash": sentence = bash(value("command") ?? "") ?? fallbackAction
+            case "Edit", "Write", "MultiEdit": sentence = file.map { "Editing " + $0 } ?? fallbackAction
+            case "Read": sentence = file.map { "Reading " + $0 } ?? fallbackAction
+            case "Grep": sentence = value("pattern").map { "Searching for " + $0 } ?? fallbackAction
+            case "Glob": sentence = value("pattern").map { "Finding " + $0 } ?? fallbackAction
+            case "SendMessage":
+                let recipient = input["to"] as? [String: Any] ?? input["recipient"] as? [String: Any]
+                let name = recipient?["name"] as? String ?? value("recipient_name") ?? value("name")
+                let target = value("to") ?? value("recipient")
+                sentence = "Messaging " + (name ?? target.flatMap { $0.count <= 12 ? $0 : nil } ?? "another session")
+            case "Agent", "Task": sentence = fallbackAction
+            case "WebFetch": sentence = value("url").flatMap { URL(string: $0)?.host }.map { "Reading " + $0 } ?? fallbackAction
+            case "WebSearch": sentence = value("query").map { "Searching the web for " + $0 } ?? fallbackAction
+            case let name? where name.hasPrefix("mcp__"):
+                let parts = name.components(separatedBy: "__")
+                sentence = "Using " + parts.dropFirst().prefix(2).joined(separator: ": ")
+            default:
+                sentence = UserFacingText.task(assistant).split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? (fallback.isEmpty ? "Thinking" : fallback)
+            }
         }
         let clean = sentence.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return shortened(clean.isEmpty ? "Thinking" : clean, limit: 80)
     }
+    /// Read only a small, unquoted command prefix. Arguments never become activity text.
+    static func bash(_ command: String) -> String? {
+        let words = command.split(whereSeparator: \.isWhitespace).map(String.init)
+        func safe(_ word: String) -> Bool {
+            let lower = word.lowercased()
+            return word.count <= 24 && !word.contains("=") && !word.contains(":")
+                && !word.contains(where: { "\"'`;|&$()<>".contains($0) })
+                && !["token", "key", "secret", "password", "bearer"].contains(where: lower.contains)
+        }
+        guard let start = words.firstIndex(where: { !$0.contains("=") }) else { return nil }
+        let program = (words[start] as NSString).lastPathComponent
+        guard safe(program), !program.hasPrefix("-") else { return nil }
+        let arguments = Array(words.dropFirst(start + 1))
+        // A visible test selector is useful, but never copy arbitrary shell arguments.
+        let isTest = arguments.prefix(2).contains("test") || ["pytest", "jest", "vitest"].contains(program)
+        if isTest {
+            if let flag = arguments.firstIndex(where: { ["--filter", "-k", "--testNamePattern"].contains($0) }),
+               arguments.indices.contains(flag + 1), safe(arguments[flag + 1]) {
+                return "Running tests: " + arguments[flag + 1]
+            }
+            if let selector = arguments.first(where: { $0.hasPrefix("--filter=") }),
+               let filter = selector.split(separator: "=", maxSplits: 1).last.map(String.init), safe(filter) {
+                return "Running tests: " + filter
+            }
+            if ["pytest", "jest", "vitest"].contains(program), let target = arguments.first,
+               !target.hasPrefix("-"), safe(target) {
+                return "Running tests: " + (target as NSString).lastPathComponent
+            }
+        }
+        if program == "xcodebuild", let selector = arguments.first(where: { $0.hasPrefix("-only-testing:") }) {
+            let filter = String(selector.dropFirst("-only-testing:".count))
+            if safe(filter) { return "Running tests: " + filter }
+        }
+        if let subcommand = arguments.first, safe(subcommand), !subcommand.hasPrefix("-"), !subcommand.contains("/") {
+            return "Running " + program + " " + subcommand
+        }
+        return "Running " + program
+    }
+
 }
 
 actor LiveSessions {
@@ -631,8 +739,10 @@ actor LiveSessions {
         knownTitle(for: id, cli: cli) ?? "Work in progress"
     }
     /// A real name only: never a placeholder, so an unknown hook can't invent a card.
-    private func knownTitle(for id: String, cli: String? = nil) -> String? {
-        processTitles[id] ?? transcriptTitles[id] ?? desktopTitles[id] ?? processSessionTitles[id] ?? launchTitles[cli ?? id] ?? promptSummaries[id]
+    /// A headless worker never takes its title from prompt text (`prompt: false`).
+    private func knownTitle(for id: String, cli: String? = nil, prompt: Bool = true) -> String? {
+        processTitles[id] ?? transcriptTitles[id] ?? desktopTitles[id] ?? processSessionTitles[id] ?? launchTitles[cli ?? id]
+            ?? (prompt ? promptSummaries[id] : nil)
     }
     private func readTitle(_ raw: [String: Any], id: String) {
         let type = raw["type"] as? String ?? ""
@@ -759,6 +869,7 @@ actor LiveSessions {
         for (row, old) in zip(next.sessions, lastUIPublished.sessions) {
             if row.id != old.id || row.state != old.state || row.tool != old.tool
                 || row.title != old.title || row.parentId != old.parentId || row.mission != old.mission
+                || row.model != old.model || row.lastAction != old.lastAction || row.taskBrief != old.taskBrief
                 || row.account != old.account || row.modelRoute != old.modelRoute || row.startedAt != old.startedAt
                 || row.live != old.live || row.isRunning != old.isRunning || row.cliPID != old.cliPID
                 || row.processBusy != old.processBusy || row.runsCommand != old.runsCommand
@@ -1185,8 +1296,15 @@ actor LiveSessions {
         row.live = !row.title.isEmpty && row.isLive(at: now)
         if row.parentId != nil {
             let evidence = castEvidence[row.id]
-            let brief = row.title == "Agent" ? (evidence?.description ?? evidence?.prompt ?? row.title) : row.title
-            row.taskBrief = String(UserFacingText.task(brief).prefix(160))
+            let parent = row.parentId.flatMap { sessions[$0] }
+            let name = DroneRegistry.speaker(for: row.castCategory).name
+            let description = evidence?.description.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            // Never a title from prompt text: the call's description, a known title, else a helper name.
+            // A hook's own title or description (CodexStart, SubagentStart) also counts; a helper name is rebuilt each pass.
+            let hooked = row.taskBrief.flatMap { $0.isEmpty || $0.hasSuffix(" helper") ? nil : $0 }
+            let brief = description ?? knownTitle(for: row.id, prompt: false) ?? hooked ?? (name + " · " + (parent?.displayTitle ?? "Session") + " helper")
+            row.taskBrief = String(UserFacingText.task(brief).prefix(4000))
+            if !row.isAgent && knownTitle(for: row.id, cli: row.cliSessionId, prompt: false) == nil { row.title = brief }
         }
         if let cached = snapshotTitles[row.id], cached.title == row.title, cached.category == row.droneCategory {
             row.title = cached.display
@@ -1208,6 +1326,9 @@ actor LiveSessions {
         countAgents(now: now)
         var next = lastPublished, ids = ids
         let updated = next.sessions.map { previous in
+            // A spawn result can arrive on the parent after the child already appeared.
+            if previous.isAgent, let brief = castEvidence[previous.id]?.description,
+               UserFacingText.task(brief) != previous.taskBrief { ids.insert(previous.id) }
             // Its agents came or went though nothing of its own did.
             if !previous.isAgent, let row = sessions[previous.id], LiveSession.waitingOn(row, agents: agentCounts[row.id] ?? 0) != previous.waitingOn { ids.insert(previous.id) }
             if ids.contains(previous.id), let row = sessions[previous.id] { return presentationRow(row, now: now) }
@@ -1450,7 +1571,7 @@ actor LiveSessions {
                 if let name = process.name, SessionTitle.isMeaningful(name) { processTitles[id] = SessionTitle.plain(name) }
                 var row = sessions[id] ?? LiveSession(id: id, cliSessionId: ref,
                     title: title(for: id), startedAt: now, lastActivityAt: now)
-                row.title = knownTitle(for: id) ?? (process.kind == .codex ? "Codex exec" : "Claude CLI")
+                row.title = knownTitle(for: id, prompt: false) ?? (process.kind == .codex ? "Codex exec" : "Claude CLI")
                 row.isRunning = true; row.processGone = nil
                 row.cliPID = process.pid
                 row.processBusy = process.busy; row.runsCommand = process.runsCommand ? true : nil
@@ -1472,8 +1593,7 @@ actor LiveSessions {
                 sessions[id]?.externalWorker = true
                 sessions[id]?.state = .tool
                 if let prompt = process.prompt {
-                    sessions[id]?.title = prompt
-                    castEvidence[id] = CastEvidence(description: prompt, briefed: true)
+                    castEvidence[id] = CastEvidence(prompt: prompt, briefed: true)
                     if let row = sessions[id] { sessions[id]?.droneCategory = category(for: row) }
                 }
             }
@@ -1765,7 +1885,7 @@ actor LiveSessions {
                     evidence.description = (meta["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
                     // The brief opens the transcript. One small read per agent.
                     if !evidence.briefed, !meta.isEmpty { evidence.briefed = true; evidence.prompt = Self.brief(url) ?? evidence.prompt }
-                    if let brief = evidence.description { row.title = String(brief.split(separator: "\n").first ?? "Agent") }
+                    if let brief = evidence.description { row.title = String(brief.split(separator: "\n").first ?? "Agent"); row.taskBrief = brief }
                     castEvidence[id] = evidence
                 }
                 row.droneCategory = category(for: row, explicit: isSubagent ? nil : row.droneCategory)
@@ -1871,6 +1991,8 @@ actor LiveSessions {
         tails = tails.filter { sessions[$0.value.sessionID]?.isLive(at: now) == true }
         assistantSentences = assistantSentences.filter { sessions[$0.key]?.isLive(at: now) == true }
         castEvidence = castEvidence.filter { sessions[$0.key]?.isLive(at: now) == true }
+        spawnBriefs = spawnBriefs.filter { sessions[$0.key]?.isLive(at: now) == true }
+        toolFailures = toolFailures.filter { sessions[$0.key]?.isLive(at: now) == true }
     }
     var retainedTailBytes: Int { tails.values.reduce(0) { $0 + $1.partial.count } }
     var tailCount: Int { tails.count }
@@ -1957,16 +2079,35 @@ actor LiveSessions {
             && ["delivered", "queued", "resuming"].contains { lower.contains($0) }
     }
 
+    private var toolFailures: [String: [String: String]] = [:]
+    private var spawnBriefs: [String: [String: String]] = [:]
     private func readAgentOwnership(_ raw: [String: Any], id: String) {
-        if !id.contains("/agent-") {
+        do {
             let result = raw["toolUseResult"] as? [String: Any] ?? [:]
             let progress = raw["data"] as? [String: Any] ?? [:]
             let message = raw["message"] as? [String: Any] ?? [:]
             let blocks = message["content"] as? [[String: Any]] ?? []
+            for block in blocks where block["type"] as? String == "tool_use" && ["Agent", "Task"].contains(block["name"] as? String ?? "") {
+                if let toolID = block["id"] as? String, let description = (block["input"] as? [String: Any])?["description"] as? String {
+                    if spawnBriefs[id, default: [:]].count >= 256 { spawnBriefs[id] = [:] }
+                    spawnBriefs[id, default: [:]][toolID] = String(description.prefix(4000))
+                }
+            }
+            let toolID = raw["parentToolUseID"] as? String ?? blocks.first(where: { $0["type"] as? String == "tool_result" })?["tool_use_id"] as? String
+            let spawnDescription = toolID.flatMap { spawnBriefs[id]?[$0] }
             let ids = [raw["agentId"] as? String, raw["agent_id"] as? String, result["agentId"] as? String, progress["agentId"] as? String]
                 + blocks.compactMap { ($0["input"] as? [String: Any])?["agent_id"] as? String }
             for agent in ids.compactMap({ $0 }) {
                 let key = agent.hasPrefix("agent-") ? agent : "agent-" + agent
+                if let description = spawnDescription {
+                    let root = id.components(separatedBy: "/agent-").first ?? id
+                    let childID = root + "/" + key
+                    var evidence = castEvidence[childID] ?? CastEvidence()
+                    evidence.description = description
+                    castEvidence[childID] = evidence
+                    sessions[childID]?.taskBrief = description
+                }
+                if id.contains("/agent-") { continue }
                 let paths = directoryAgentIDs.filter { $0.hasSuffix("/" + key) }
                 if !paths.isEmpty {
                     agentOwners[key] = paths.count == 1 ? paths.first.flatMap { sessions[$0]?.parentId } : nil
@@ -2065,13 +2206,21 @@ actor LiveSessions {
         if type == "session_end" || type == "result" {
             row.state = .ended; row.tool = nil; row.pendingToolCall = nil
         } else if role == "assistant" {
+            if let model = message["model"] as? String, !model.isEmpty { row.model = model }
             let text = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
             if !text.isEmpty { assistantSentences[id] = SessionStatusSentence.make(tool: nil, assistant: text) }
+            for tool in blocks where tool["type"] as? String == "tool_use" {
+                if let key = tool["id"] as? String {
+                    if toolFailures[id, default: [:]].count >= 256 { toolFailures[id] = [:] }
+                    toolFailures[id, default: [:]][key] = SessionStatusSentence.make(tool: tool["name"] as? String, input: tool["input"] as? [String: Any] ?? [:], failed: true)
+                }
+            }
             if let tool = blocks.last(where: { $0["type"] as? String == "tool_use" }) {
                 row.tool = tool["name"] as? String
                 row.pendingToolCall = row.tool.map { LiveSession.ToolCall(tool: $0, input: tool["input"] as? [String: Any] ?? [:]) }
                 row.state = row.tool == "AskUserQuestion" ? .waiting_on_user : .tool
-                row.status = SessionStatusSentence.make(tool: row.tool, input: tool["input"] as? [String: Any] ?? [:], assistant: assistantSentences[id] ?? "")
+                row.status = SessionStatusSentence.make(tool: row.tool, input: tool["input"] as? [String: Any] ?? [:], assistant: assistantSentences[id] ?? "", fallback: row.isAgent ? row.agentTaskTitle : row.displayTitle)
+                row.lastAction = row.status
             } else {
                 row.tool = nil; row.pendingToolCall = nil
                 row.state = recovery.cleanlyEnded || raw["isApiErrorMessage"] as? Bool == true ? .idle : .thinking
@@ -2080,6 +2229,7 @@ actor LiveSessions {
         } else {
             // An agent's last act is handing its result over with one of these tools.
             let handover = ["StructuredOutput", "SubagentHandback"].contains(row.tool ?? "") && id.contains("/agent-")
+            let failedCall = row.pendingToolCall
             row.state = .thinking; row.tool = nil; row.pendingToolCall = nil; row.status = "Thinking"
             let spoken = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
             let finished = handover && blocks.contains { $0["type"] as? String == "tool_result" && $0["is_error"] as? Bool != true }
@@ -2090,7 +2240,8 @@ actor LiveSessions {
             }
             else if let outcome = blocks.last(where: { $0["type"] as? String == "tool_result" }) {
                 // What a tool returned is evidence, not what the session is doing: never its status.
-                row.status = outcome["is_error"] as? Bool == true ? "Tool reported an error" : assistantSentences[id] ?? "Thinking"
+                row.status = outcome["is_error"] as? Bool == true ? ((outcome["tool_use_id"] as? String).flatMap { toolFailures[id]?[$0] } ?? failedCall?.failureSentence ?? SessionStatusSentence.make(tool: failedCall?.tool, failed: true)) : assistantSentences[id] ?? "Thinking"
+                if outcome["is_error"] as? Bool == true { row.lastAction = row.status }
             }
         }
         let description = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
@@ -2172,7 +2323,7 @@ actor LiveSessions {
         if !row.isAgent { evidence.explicit = body["category"] as? String ?? evidence.explicit }
         if let tool = body["tool_name"] as? String { evidence.tools.insert(String(tool.prefix(120))); if evidence.tools.count > 32 { evidence.tools = Set(evidence.tools.sorted().prefix(32)) } }
         castEvidence[id] = evidence
-        if let description = body["description"] as? String ?? body["title"] as? String, !description.isEmpty, id != owner { row.title = String(description.prefix(160)) }
+        if let description = body["description"] as? String ?? body["title"] as? String, !description.isEmpty, id != owner { row.title = String(description.prefix(160)); row.taskBrief = row.title }
         row.droneCategory = category(for: row)
         if let parent = sessions[owner], id != owner { row.isExcluded = parent.isExcluded; row.isArchived = parent.isArchived }
         if ["PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "SessionStart", "Stop", "SubagentStop", "SessionEnd", "CodexStop"].contains(event) {
@@ -2186,12 +2337,17 @@ actor LiveSessions {
             row.status = "Waiting on you" + (row.pendingToolCall.map { " · " + $0.label } ?? " · Permission requested")
         case "Stop": row.lastTurnEndedAt = now; row.state = .ended; row.tool = nil; row.status = "Done"
         case "SubagentStop", "SessionEnd", "CodexStop": row.state = .ended; row.tool = nil; row.status = "Done"
+        case "PostToolUseFailure":
+            row.state = .thinking; row.tool = nil
+            row.status = SessionStatusSentence.make(tool: body["tool_name"] as? String, input: body["tool_input"] as? [String: Any] ?? [:], failed: true)
+            row.lastAction = row.status
         case "PreToolUse":
             row.tool = body["tool_name"] as? String
             row.permissionRequested = nil
             row.pendingToolCall = row.tool.map { LiveSession.ToolCall(tool: $0, input: body["tool_input"] as? [String: Any] ?? [:]) }
             row.state = row.tool == "AskUserQuestion" ? .waiting_on_user : .tool
-            row.status = SessionStatusSentence.make(tool: row.tool, input: body["tool_input"] as? [String: Any] ?? [:], assistant: assistantSentences[id] ?? "")
+            row.status = SessionStatusSentence.make(tool: row.tool, input: body["tool_input"] as? [String: Any] ?? [:], assistant: assistantSentences[id] ?? "", fallback: row.isAgent ? row.agentTaskTitle : row.displayTitle)
+            row.lastAction = row.status
         default:
             if row.state == .ended { row.startedAt = now }
             row.state = .thinking; row.tool = nil; row.status = "Thinking"
@@ -2310,8 +2466,7 @@ final class LiveSessionStore: ObservableObject {
     @Published private(set) var updatedAt: Date?
     @Published private(set) var readerError: String?
     func presentation(for row: LiveSession, now: Date, waitingOnYou: Bool = false) -> SessionActivityPresentation {
-        SessionActivityPresentation(activity: row.activity(now: now, stale: readerError != nil)
-            .resolving(waitingOnYou: waitingOnYou), lastActivityAt: row.lastActivityAt)
+        SessionActivityPresentation(activity: AgentBreakdown.activity(row, now: now, stale: readerError != nil, waiting: waitingOnYou), lastActivityAt: row.lastActivityAt)
     }
     func presentation(for source: SessionSource, now: Date, waitingOnYou: Bool = false) -> SessionActivityPresentation {
         if let row = snapshot.sessions.first(where: { $0.id == source.id }) {

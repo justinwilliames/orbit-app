@@ -73,7 +73,8 @@ final class AgentsFeedTests: XCTestCase {
     func testTheMapLabelNamesTheDroneOnce() {
         var build = LiveSession(id: "local_build", title: "Command Centre build", startedAt: Date(), lastActivityAt: Date())
         build.droneCategory = "nova"
-        XCTAssertEqual(StackedMapView.label(build), "Nova · Command Centre build")
+        // A top-level session reads as its Agents row does; the face already shows the drone.
+        XCTAssertEqual(StackedMapView.label(build), "Command Centre build")
         let agent = LiveSession(id: "child", parentId: "local_build", title: "Review sample layout", droneCategory: "nebula",
             state: .thinking, status: "Checking spacing", startedAt: Date(), lastActivityAt: Date(), isRunning: true, live: true)
         XCTAssertEqual(StackedMapView.label(agent), "Nebula · Review sample layout")

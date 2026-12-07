@@ -7,9 +7,8 @@ import Foundation
 /// The panel is two fans of cells, above and below Pulsar. A cell's place depends only on the
 /// panel, never on how many jobs there are: a job takes the first free cell and keeps it. Its
 /// agents sit in an arc around its dot, also in fixed seats, and borrow empty neighbouring cells,
-/// then more rows. Short of room they are drawn smaller, then without their task, then without
-/// their name, and at last the map grows taller: everyone running is always drawn. Everything is
-/// worked out pointing down, then mirrored for the cells above, so lines always meet a face on
+/// then more rows. Short of room their portraits are drawn smaller, then the map grows taller:
+/// everyone running is always drawn. Everything is worked out pointing down, then mirrored for the cells above, so lines always meet a face on
 /// the side its words are not.
 struct StackedMapLayout: Equatable {
     struct Job: Equatable, Sendable {
@@ -31,8 +30,10 @@ struct StackedMapLayout: Equatable {
         var agents: [String: [String: Int]] = [:]
         /// By job: the empty cells next to it that its agents borrow, in the order they were lent.
         var lent: [String: [Int]] = [:]
+        var drawn: [String: Item] = [:]
+        var panel: CGSize = .zero
     }
-    /// Agents from the roomiest: name and task; the same smaller; name only; bare; smallest.
+    /// Portrait sizes; every agent keeps its name, task and activity.
     enum Style: Equatable { case pulsar, job, agent, compact, named, small, tiny }
     struct Item: Equatable, Identifiable {
         var node: MapGeometry.Node
@@ -46,9 +47,9 @@ struct StackedMapLayout: Equatable {
     }
     /// How an agent is drawn. Width is the seat's when zero; each is tried before the next.
     struct Step { var style: Style; var face: CGFloat; var height: CGFloat; var pitch: CGFloat; var gap: CGFloat; var gutter: CGFloat; var sag: CGFloat }
-    static let steps = [Step(style: .agent, face: 36, height: 66, pitch: 0, gap: 4, gutter: 10, sag: 14), Step(style: .compact, face: 28, height: 58, pitch: 0, gap: 4, gutter: 8, sag: 8),
-                        Step(style: .named, face: 24, height: 40, pitch: 60, gap: 4, gutter: 8, sag: 6), Step(style: .small, face: 24, height: 24, pitch: 32, gap: 8, gutter: 8, sag: 4),
-                        Step(style: .tiny, face: 18, height: 18, pitch: 24, gap: 6, gutter: 4, sag: 0)]
+    static let steps = [Step(style: .agent, face: 20, height: 66, pitch: 0, gap: 3, gutter: 10, sag: 14), Step(style: .compact, face: 28, height: 58, pitch: 0, gap: 4, gutter: 8, sag: 8),
+                        Step(style: .compact, face: 0, height: 28, pitch: 64, gap: 4, gutter: 8, sag: 6), Step(style: .compact, face: 0, height: 28, pitch: 68, gap: 8, gutter: 8, sag: 4),
+                        Step(style: .compact, face: 0, height: 28, pitch: 60, gap: 0, gutter: 0, sag: 0)]
 
     var geometry = MapGeometry()
     var items: [Item] = []
@@ -72,10 +73,172 @@ struct StackedMapLayout: Equatable {
         while true {
             var builder = Builder(jobs: jobs, size: size, seats: seats, grow: grow, extra: extra)
             builder.run()
+            if builder.short || builder.ownShort || (jobs.reduce(0, { $0 + $1.total }) > 16 && builder.out.items.contains { $0.node.radius == 0 }), let compact = compact(jobs: jobs, size: size) { return finish(compact, panel: size, previous: seats) }
             // Not everyone fits, even bare: more rows of cells, or taller ones, and the map scrolls.
-            if builder.ownShort, extra < 3 { extra += 1 } else if builder.short || builder.ownShort, grow < 8000 { grow += max(26, grow * 0.2, (builder.missed / 26).rounded(.up) * 26) } else { return builder.out }
+            if builder.ownShort, extra < 3 { extra += 1 } else if builder.short || builder.ownShort, grow < 8000 { grow += max(26, grow * 0.2, (builder.missed / 26).rounded(.up) * 26) } else { return finish(builder.out, panel: size, previous: seats) }
         }
     }
+    /// Keep occupied places when a new child requires the compact arrangement.
+    private static func finish(_ layout: Self, panel: CGSize, previous: Seats) -> Self {
+        var result = layout
+        if previous.panel == panel, !previous.drawn.isEmpty {
+            var kept: [Item] = [], added: [Item] = []
+            for item in result.items {
+                if var old = previous.drawn[item.id] {
+                    old.node.parent = item.node.parent
+                    kept.append(old)
+                } else { added.append(item) }
+            }
+            for var item in added {
+                if kept.contains(where: { $0.node.frame.insetBy(dx: -2, dy: -2).intersects(item.node.frame) }) {
+                    var free: CGRect?
+                    search: for y in stride(from: CGFloat(8), through: result.size.height - 28, by: 4) {
+                        for x in stride(from: CGFloat(8), through: result.size.width - 84, by: 4) {
+                            let box = CGRect(x: x, y: y, width: 76, height: 28)
+                            if !kept.contains(where: { $0.node.frame.insetBy(dx: -2, dy: -2).intersects(box) }) { free = box; break search }
+                        }
+                    }
+                    if let free {
+                        item.node.frame = free; item.words = free; item.style = .compact; item.above = false
+                        item.node.centre = CGPoint(x: free.midX, y: free.minY); item.node.radius = 0
+                    }
+                }
+                kept.append(item)
+            }
+            result.items = kept
+            result.geometry.nodes = kept.map(\.node)
+        }
+        let byID = Dictionary(uniqueKeysWithValues: result.items.map { ($0.id, $0) })
+        routeLock.lock(); let saved = finishedRoutes.first { $0.items == result.items }?.edges; routeLock.unlock()
+        if let saved {
+            result.geometry.edges = saved
+            result.seats.drawn = byID; result.seats.panel = panel
+            return result
+        }
+        let barriers = result.items.map { (id: $0.id, words: $0.words.isEmpty ? CGRect.null : $0.words.insetBy(dx: 0.5, dy: 0.5), body: $0.node.frame.insetBy(dx: 0.5, dy: 0.5)) }
+        for index in result.geometry.edges.indices {
+            let edge = result.geometry.edges[index]
+            guard let source = byID[edge.from], let target = byID[edge.to] else { continue }
+            let points = MapLayoutPath.points(edge.path, 80)
+            let end = points.last ?? .zero
+            let misses = abs(hypot(end.x - target.node.centre.x, end.y - target.node.centre.y) - target.node.radius) > 1
+                || !source.node.frame.insetBy(dx: -9, dy: -9).contains(points.first ?? .zero)
+            let reach = edge.path.boundingBoxOfPath
+            let crosses = barriers.contains { item in
+                let body = item.id != edge.from && item.id != edge.to ? item.body : CGRect.null
+                guard item.words.intersects(reach) || body.intersects(reach) else { return false }
+                return points.contains { item.words.contains($0) || body.contains($0) }
+            }
+            if misses || crosses {
+                let a = CGPoint(x: source.node.frame.midX, y: source.node.frame.minY)
+                let b = CGPoint(x: target.node.centre.x, y: target.node.centre.y + (target.above ? target.node.radius : -target.node.radius))
+                let obstacles = result.items.compactMap { item -> CGRect? in
+                    if item.id == edge.from || item.id == edge.to { return item.words.isEmpty ? nil : item.words.insetBy(dx: 0.5, dy: 0.5) }
+                    return item.node.frame.insetBy(dx: 0.5, dy: 0.5)
+                }
+                if let path = route(a, b, obstacles: obstacles) { result.geometry.edges[index].path = path }
+            }
+        }
+        result.seats.drawn = byID; result.seats.panel = panel
+        routeLock.lock()
+        if finishedRoutes.count >= 8 { finishedRoutes.removeFirst() }
+        finishedRoutes.append((result.items, result.geometry.edges))
+        routeLock.unlock()
+        return result
+    }
+
+    private static let routeLock = NSLock()
+    private static var finishedRoutes: [(items: [Item], edges: [MapGeometry.Edge])] = []
+    private static var savedRoutes: [[CGFloat]: CGPath] = [:]
+    private static var savedRouteOrder: [[CGFloat]] = []
+
+    /// An orthogonal visibility grid routes only links whose old path touches a label.
+    private static func route(_ a: CGPoint, _ b: CGPoint, obstacles: [CGRect]) -> CGPath? {
+        let key = [a.x, a.y, b.x, b.y] + obstacles.flatMap { [$0.minX, $0.minY, $0.width, $0.height] }
+        routeLock.lock(); let saved = savedRoutes[key]; routeLock.unlock()
+        if let saved { return saved }
+        let xs = Set([a.x, b.x] + obstacles.flatMap { [$0.minX - 2, $0.maxX + 2] }).sorted()
+        let ys = Set([a.y, b.y] + obstacles.flatMap { [$0.minY - 2, $0.maxY + 2] }).sorted()
+        let width = xs.count, height = ys.count
+        func point(_ index: Int) -> CGPoint { CGPoint(x: xs[index % width], y: ys[index / width]) }
+        func clear(_ a: CGPoint, _ b: CGPoint) -> Bool {
+            !obstacles.contains { box in
+                if a.x == b.x { return a.x > box.minX && a.x < box.maxX && max(a.y, b.y) > box.minY && min(a.y, b.y) < box.maxY }
+                return a.y > box.minY && a.y < box.maxY && max(a.x, b.x) > box.minX && min(a.x, b.x) < box.maxX
+            }
+        }
+        guard let ax = xs.firstIndex(of: a.x), let ay = ys.firstIndex(of: a.y), let bx = xs.firstIndex(of: b.x), let by = ys.firstIndex(of: b.y) else { return nil }
+        let start = ay * width + ax, goal = by * width + bx
+        var queue = [start], cursor = 0, previous = [start: start]
+        while cursor < queue.count {
+            let here = queue[cursor]; cursor += 1
+            if here == goal { break }
+            let x = here % width, y = here / width
+            let neighbours = [x > 0 ? here - 1 : nil, x + 1 < width ? here + 1 : nil, y > 0 ? here - width : nil, y + 1 < height ? here + width : nil].compactMap { $0 }
+            for next in neighbours where previous[next] == nil && clear(point(here), point(next)) {
+                previous[next] = here; queue.append(next)
+            }
+        }
+        guard previous[goal] != nil else { return nil }
+        var points: [CGPoint] = [], at = goal
+        while at != start { points.append(point(at)); at = previous[at]! }
+        points.append(a)
+        let path = CGMutablePath(); path.move(to: a)
+        for point in points.reversed().dropFirst() { path.addLine(to: point) }
+        if points.count == 1 { path.addLine(to: a) }
+        routeLock.lock()
+        if savedRoutes[key] == nil {
+            if savedRouteOrder.count >= 128 { savedRoutes.removeValue(forKey: savedRouteOrder.removeFirst()) }
+            savedRoutes[key] = path; savedRouteOrder.append(key)
+        }
+        routeLock.unlock()
+        return path
+    }
+
+    /// Two text lines in the available bands when a deep fan would needlessly scroll.
+    /// Connectors use the gaps between rows and the outside margin, retaining every parent.
+    private static func compact(jobs: [Job], size: CGSize) -> Self? {
+        let columns = max(1, Int((size.width - 16) / 76))
+        let available = (size.height - pulsarHeight) / 2
+        var rows = max(0, Int((available - 8) / 34))
+        var entries: [(String, String, MapGeometry.Node.Kind)] = []
+        func walk(_ id: String, parent: String, job: Job) {
+            entries.append((id, parent, .agent))
+            for child in job.nested[id] ?? [] { walk(child, parent: id, job: job) }
+        }
+        for job in jobs {
+            if !job.headless { entries.append((job.id, MapGeometry.pulsarID, .job)) }
+            for id in job.agents { walk(id, parent: job.headless ? MapGeometry.pulsarID : job.id, job: job) }
+        }
+        rows = max(rows, (entries.count + columns * 2 - 1) / (columns * 2))
+        guard rows > 0 else { return nil }
+        let height = max(size.height, pulsarHeight + 2 * (CGFloat(rows) * 34 + 8))
+        let band = (height - pulsarHeight) / 2
+        var result = Self()
+        result.geometry.size = CGSize(width: size.width, height: height); result.bare = true
+        let hub = CGRect(x: size.width / 2 - 70, y: band, width: 140, height: pulsarHeight)
+        let core = MapGeometry.Node(id: MapGeometry.pulsarID, kind: .pulsar, centre: CGPoint(x: hub.midX, y: hub.minY + hubDrop), radius: pulsarRadius, frame: hub)
+        result.items = [Item(node: core, style: .pulsar, words: .zero, place: "pulsar")]
+        let width = (size.width - 16) / CGFloat(columns)
+        for (index, entry) in entries.enumerated() {
+            let row = index / columns, column = index % columns
+            let y = row < rows ? 6 + CGFloat(row) * 34 : band + pulsarHeight + 6 + CGFloat(row - rows) * 34
+            let frame = CGRect(x: 8 + CGFloat(column) * width, y: y, width: width - 8, height: 28)
+            let node = MapGeometry.Node(id: entry.0, parent: entry.1, kind: entry.2, centre: CGPoint(x: frame.midX, y: frame.minY), radius: 0, frame: frame)
+            result.items.append(Item(node: node, style: .compact, words: frame, place: "compact/\(index)"))
+        }
+        result.geometry.nodes = result.items.map(\.node)
+        let frames = Dictionary(uniqueKeysWithValues: result.items.map { ($0.id, $0.node.frame) })
+        for entry in entries {
+            guard let source = frames[entry.1], let target = frames[entry.0] else { continue }
+            let a = CGPoint(x: source.midX, y: source.minY), b = CGPoint(x: target.midX, y: target.minY)
+            let path = CGMutablePath(); path.move(to: a)
+            for point in [CGPoint(x: a.x, y: a.y - 3), CGPoint(x: 2, y: a.y - 3), CGPoint(x: 2, y: b.y - 3), CGPoint(x: b.x, y: b.y - 3), b] { path.addLine(to: point) }
+            result.geometry.edges.append(.init(id: MapGeometry.edgeID(entry.1, entry.0), from: entry.1, to: entry.0, path: path))
+        }
+        return result
+    }
+
     /// Everyone drawn but Pulsar, in words. Nil when he is alone.
     static func count(_ jobs: [Job]) -> String? {
         let parts = [(jobs.reduce(0) { $0 + $1.total }, "agent"), (jobs.filter { !$0.headless }.count, "session")].filter { $0.0 > 0 }
@@ -312,7 +475,7 @@ struct StackedMapLayout: Equatable {
         }
         /// Rows of `x`, after `split` of them rows of `y`, from `start` as far as `end`.
         func fill(_ rows: inout [Row], x: Int, y: Int, split: Int?, start: CGFloat, end: CGFloat, middle: CGFloat, sag: CGFloat, seats: (Int) -> (xs: [CGFloat], open: [Int])) {
-            while rows.count < 12 {
+            while true {
                 let index = split.map { rows.count >= $0 ? y : x } ?? x, step = StackedMapLayout.steps[index], p = pitch(index), bend = min(step.sag, sag)
                 let top = rows.last.map { $0.bottom + max(step.gutter, StackedMapLayout.steps[$0.step].gutter) } ?? start
                 guard top + step.height + bend <= end + 0.01 else { return }
@@ -334,7 +497,7 @@ struct StackedMapLayout: Equatable {
             var order: [At] = []
             for group in Set(fields.map(\.group)).sorted() {
                 let mine = fields.indices.filter { fields[$0].group == group }
-                for r in 0..<(mine.map { min(fields[$0].rows.count, fields[$0].split ?? 12) }.max() ?? 0) {
+                for r in 0..<(mine.map { min(fields[$0].rows.count, fields[$0].split ?? Int.max) }.max() ?? 0) {
                     let here = mine.filter { r < fields[$0].rows.count }
                     for rank in 0..<(here.map { fields[$0].rows[r].open.count }.max() ?? 0) {
                         for f in here where rank < fields[f].rows[r].open.count { order.append(At(field: f, row: r, seat: fields[f].rows[r].open[rank])) }
@@ -349,7 +512,7 @@ struct StackedMapLayout: Equatable {
             }
             var taken = Set<At>(), at: [String: At] = [:]
             if !known.isEmpty {
-                for id in job.agents { if let c = old[id], let seat = known[c], seat.row < fields[seat.field].split ?? 12, taken.insert(seat).inserted { at[id] = seat } }
+                for id in job.agents { if let c = old[id], let seat = known[c], seat.row < fields[seat.field].split ?? Int.max, taken.insert(seat).inserted { at[id] = seat } }
             }
             func tall(_ id: String) -> Int { (job.nested[id] ?? []).reduce(0) { max($0, 1 + tall($1)) } }
             /// Everyone under `id`, each in the nearest seat of the first later row with one.
@@ -431,8 +594,9 @@ struct StackedMapLayout: Equatable {
                 // Around the dot: the seat straight beyond it furthest out, the ends drawn back level
                 // with it, all at about the same distance. Never nearer than its own words allow.
                 let face = StackedMapLayout.face, start = spot.v - CGFloat(at.row) * depth
-                let near = 15 + 9 + face / 2 + min(18, spare * 0.1)
-                let far = max(near + 18, min(near + s * 1.05, depth - start - (StackedMapLayout.agentHeight - face / 2) - 4 - CGFloat(layers) * 28))
+                let inset = (face - StackedMapLayout.steps[0].face) / 2
+                let near = 15 + 9 + face / 2 + inset + min(18, spare * 0.1)
+                let far = max(near + 18, min(near + s * 1.05, depth - start - (StackedMapLayout.agentHeight - face / 2) - 4 - CGFloat(layers) * 28 + (layers > 0 ? inset : 0)))
                 let lean: CGFloat = [0.12, -0.14, 0.1, -0.1][slot % 4] * s, centre = spot.v
                 func v(_ x: CGFloat) -> CGFloat {
                     let d = abs(x - dot + lean) / (1.5 * s), end = min(1, d)
@@ -441,7 +605,7 @@ struct StackedMapLayout: Equatable {
                 }
                 let (xs, open) = seats(slot, 0, loans)
                 made.append(Row(step: 0, xs: xs, lanes: Self.lanes(open.map { xs[$0] }, s), top: open.map { v(xs[$0]) }.min() ?? centre + near,
-                                bottom: centre + far - face / 2 + StackedMapLayout.agentHeight, v: v, width: s - 4, open: open))
+                                bottom: centre + far - face / 2 + StackedMapLayout.agentHeight, v: v, width: s - 3, open: open))
             }
             fill(&made, x: x, y: y, split: split, start: spot.v + (x < 3 ? 23 + min(10, spare * 0.1) : 21), end: limit(at.row), middle: dot, sag: spare * 0.15) { seats(slot, $0, loans) }
             return Field(key: 0, group: 0, above: at.above, rows: made, split: split, entry: .job(spot), place: "\(slot)")
@@ -473,7 +637,7 @@ struct StackedMapLayout: Equatable {
                 }
             }
             let need = extent(job)
-            func fits(_ step: Int, _ loans: Set<Int>) -> Bool { let rows = min(12, most(spot, step)) + (step == 0 ? 1 : 0); return need.tall <= rows && need.total <= rows * across(slot, step, loans) }
+            func fits(_ step: Int, _ loans: Set<Int>) -> Bool { let rows = most(spot, step) + (step == 0 ? 1 : 0); return need.tall <= rows && need.total <= rows * across(slot, step, loans) }
             func make(_ loans: Set<Int>) -> Plan? { plan(job) { x, y, split in 
                 guard fits(y, loans) else { return nil }
                 // As many rows of the larger as those it started need, and no more.
@@ -577,7 +741,7 @@ struct StackedMapLayout: Equatable {
                 guard let at = plan.at[id] else { continue }
                 let field = plan.fields[at.field], row = field.rows[at.row], step = StackedMapLayout.steps[row.step], x = row.xs[at.seat], v = row.v(x), named = step.height > step.face
                 let frame = named ? rect(x - row.width / 2, v, row.width, step.height, field.above) : rect(x - step.face / 2, v, step.face, step.face, field.above)
-                let words = named ? rect(x - row.width / 2, v + step.face + 2, row.width, step.height - step.face - 2, field.above) : .zero
+                let words = named ? rect(x - row.width / 2, v + (step.face == 0 ? 0 : step.face + 2), row.width, step.height - (step.face == 0 ? 0 : step.face + 2), field.above) : .zero
                 let from = job.headless && parent == job.id ? MapGeometry.pulsarID : parent
                 add(id, from, .agent, style: step.style, centre: CGPoint(x: x, y: y(v + step.face / 2, field.above)), radius: step.face / 2, frame: frame, words: words, place: field.place + "/\(codes[id]!)", above: field.above)
                 let starter = parent == job.id ? nil : plan.at[parent], path = thread(field, starter, at, occupied[at.field] ?? [:])
@@ -684,7 +848,15 @@ struct StackedMapLayout: Equatable {
             let lane = outer ? (at.col == 0 ? side[0].upperBound + 8 : side[3].lowerBound - 8) : middle, channel = y(CGFloat(at.row) * depth + 3, at.above)
             let points = outer ? [a, CGPoint(x: middle, y: y(at.row == 0 ? 3 : 8, at.above)), CGPoint(x: middle, y: channel), CGPoint(x: lane, y: channel), CGPoint(x: lane, y: b.y), b]
                 : [a, CGPoint(x: a.x, y: y(4, at.above)), CGPoint(x: middle, y: y(10, at.above)), CGPoint(x: middle, y: b.y), b]
-            edge(MapGeometry.pulsarID, job.id, Self.rounded(points))
+            let fallback = Self.rounded(points)
+            if clear(fallback, job.id, job.id) { return edge(MapGeometry.pulsarID, job.id, fallback) }
+            // Tall labeled maps can fill the centre lane. The outside margin stays clear.
+            for side in [StackedMapLayout.margin / 2, panel.width - StackedMapLayout.margin / 2] {
+                let start = y(4, at.above)
+                let outside = Self.rounded([a, CGPoint(x: a.x, y: start), CGPoint(x: side, y: start), CGPoint(x: side, y: b.y), b])
+                if clear(outside, job.id, job.id) { return edge(MapGeometry.pulsarID, job.id, outside) }
+            }
+            edge(MapGeometry.pulsarID, job.id, fallback)
         }
         /// Clear of everyone's faces and words but the two ends, and of the job's own words.
         func clear(_ path: CGPath, _ from: String, _ to: String) -> Bool {
@@ -700,7 +872,7 @@ struct StackedMapLayout: Equatable {
                 wall = wall.insetBy(dx: -2, dy: -2)
                 guard wall.intersects(reach) else { continue }
                 // Most lines pass near nothing: their points are worked out only when one might.
-                let along = points ?? Array(MapLayoutPath.points(path, 40).dropFirst().dropLast())
+                let along = points ?? Array(MapLayoutPath.points(path, max(40, Int((reach.width + reach.height) / 8))).dropFirst().dropLast())
                 points = along
                 for point in along where wall.contains(point) { return false }
             }
@@ -731,16 +903,14 @@ struct StackedMapLayout: Equatable {
         // Whoever is working takes a seat first. Seats already taken are kept.
         let late = Set(rows.filter { $0.isAgent && !working($0) }.map(\.id))
         for row in rows.sorted(by: { (late.contains($0.id) ? 1 : 0, $0.startedAt, $0.id) < (late.contains($1.id) ? 1 : 0, $1.startedAt, $1.id) }) {
-            if isSeat(row) { continue }
-            if !row.isAgent { order.append(row.id); continue }
+            if row.parentId == nil && !row.isAgent { order.append(row.id); continue }
             var parent = row.parentId, seen: Set<String> = [row.id], owner = LiveMapGraph.centreID, loop = false
             while let id = parent, let step = byID[id] {
                 if !seen.insert(id).inserted { loop = true; break }
-                if isSeat(step) { break }
-                if !step.isAgent { owner = id; break }
+                if step.parentId == nil && !step.isAgent { owner = id; break }
                 parent = step.parentId
             }
-            if !loop, let starter = row.parentId, let step = byID[starter], step.isAgent, !isSeat(step) { nested[owner, default: [:]][starter, default: []].append(row.id) }
+            if !loop, let starter = row.parentId, let step = byID[starter], step.parentId != nil || step.isAgent { nested[owner, default: [:]][starter, default: []].append(row.id) }
             else { direct[owner, default: []].append(row.id) }
         }
         let own = direct[LiveMapGraph.centreID] ?? []

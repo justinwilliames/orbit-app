@@ -9,7 +9,7 @@ struct ClaudeAccount: Equatable, Sendable {
         guard name.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$", options: .regularExpression) != nil else { return nil }
         self.name = name
     }
-    var label: String { name == "default" ? "Default" : name }
+    var label: String { name == "default" ? "Main" : name }
     func configDirectory(home: URL) -> URL? {
         name == "default" ? nil : home.appendingPathComponent("Library/Application Support/Pulsar/accounts/" + name)
     }

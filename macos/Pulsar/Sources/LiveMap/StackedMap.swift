@@ -27,6 +27,7 @@ struct StackedMapView: View, Equatable {
     /// What the closures above answer from. Compared last, and only when all else is the same.
     var metadata = AgentMapSnapshot()
     var flow = RoutingFlowSnapshot()
+    var waiting: Set<String> = []
     private let theme = ThemeStore.shared.selected
     private let personas = AgentPresentation.shared.personasEnabled
     /// Words age by the minute, so no drawing is kept past its ten seconds.
@@ -102,7 +103,7 @@ struct StackedMapView: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.moment == b.moment && a.reading == b.reading && a.size == b.size && a.stale == b.stale && a.interactive == b.interactive
             && a.speaker == b.speaker && a.talking == b.talking && a.theme == b.theme && a.personas == b.personas && a.portraits.count == b.portraits.count
-            && a.rows == b.rows && a.flow == b.flow && a.metadata == b.metadata
+            && a.rows == b.rows && a.waiting == b.waiting && a.flow == b.flow && a.metadata == b.metadata
     }
     private func drawing(_ layout: StackedMapLayout, jobs: [StackedMapLayout.Job]) -> some View {
         let places = Dictionary(layout.items.map { ($0.id, $0.place) }, uniquingKeysWith: { first, _ in first })
@@ -124,10 +125,9 @@ struct StackedMapView: View, Equatable {
     }
     @ViewBuilder private func node(_ item: StackedMapLayout.Item, _ jobs: [StackedMapLayout.Job]) -> some View {
         switch item.style {
-        case .pulsar: pulsar(item.node.frame, count: StackedMapLayout.count(jobs))
+        case .pulsar: pulsar(item.node.frame, count: AgentBreakdown(rows: rows).countLabel)
         case .job: if let row = byID[item.id] { box(row, item) }
-        case .agent, .compact, .named: if let row = byID[item.id] { agent(row, item) }
-        case .small, .tiny: if let row = byID[item.id] { bare(row, item) }
+        case .agent, .compact, .named, .small, .tiny: if let row = byID[item.id] { agent(row, item) }
         }
     }
     /// Light behind whoever is working. Further from Pulsar, less of it.
@@ -181,16 +181,10 @@ struct StackedMapView: View, Equatable {
             .padding(.leading, frame.minX).padding(.top, frame.minY)
     }
     private func words(_ row: LiveSession) -> String {
-        if stale { return "Late" }
-        let state = row.activity(now: Date())
-        let label = row.mapLabel(state)
-        if let quiet = row.quietLabel(now: Date()) { return quiet }
-        guard busy(row), label == "Working" || state == .idle else { return label }
-        let own = UserFacingText.line(SessionTitle.plain(UserFacingText.task(row.isAgent ? row.taskBrief ?? row.title : LiveSession.workingWords(row, now: Date()) ?? row.status)), fallback: "")
-        return own.isEmpty || own == "Thinking" || own == "Agent" ? (state == .idle ? "Working" : label) : own
+        row.activityLine(state(row), now: Date())
     }
     private func box(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
-        let quiet = !busy(row), frame = item.node.frame, dim = row.quietLabel(now: Date()) == nil ? 1 : 0.6
+        let frame = item.node.frame, dim = busy(row) ? 1.0 : 0.6
         return EventButton(id: "StackedMap.job", surface: "map") { selected = row.id } label: {
             ZStack(alignment: .topLeading) {
                 Group {
@@ -208,10 +202,13 @@ struct StackedMapView: View, Equatable {
             .offset(x: frame.minX, y: frame.minY)
     }
     /// Working now, by the same rule as the words under the name.
+    private func state(_ row: LiveSession) -> LiveSession.Activity {
+        AgentBreakdown.activity(row, now: Date(), stale: stale, waiting: waiting.contains(row.id))
+    }
     private func busy(_ row: LiveSession) -> Bool {
         guard !stale, row.quietLabel(now: Date()) == nil else { return false }
         // An agent mid-turn writes nothing for minutes while a tool runs. It is not idle.
-        return row.activity(now: Date()) == .working || row.isAgent && row.state == .tool
+        return state(row) == .working
     }
     /// The drone a row is drawn as: its seat's, else the one cast for its work. The popover agrees.
     static func drone(_ row: LiveSession) -> String { row.castSeat ?? row.castCategory }
@@ -219,8 +216,7 @@ struct StackedMapView: View, Equatable {
     private func ring(_ row: LiveSession) -> Color { droneColor(for: Self.drone(row)) }
     /// "Name · title", naming the drone once: an agent's title already starts with its name.
     static func label(_ row: LiveSession) -> String {
-        let name = DroneRegistry.speaker(for: drone(row)).name, title = LiveMapGraph.title(row)
-        return title == name || title.hasPrefix(name + " · ") ? title : name + " · " + title
+        LiveMapGraph.title(row)
     }
     private func colour(of id: String) -> Color {
         id == MapGeometry.pulsarID ? droneColor(for: "pulsar") : byID[id].map(ring) ?? tint
@@ -233,34 +229,41 @@ struct StackedMapView: View, Equatable {
                 .accessibilityLabel("Waiting on you")
         }
     }
-    private func spoken(_ row: LiveSession) -> String { LiveMapGraph.title(row) + ". " + words(row) }
+    struct AgentLabel: Equatable {
+        var role: String
+        var title: String
+        var activity: String
+        var fullTitle: String? = nil
+        var spoken: String { role + ". " + (fullTitle ?? title) + ". " + activity }
+    }
+    static func agentLabel(_ row: LiveSession, activity: LiveSession.Activity? = nil) -> AgentLabel {
+        let title = row.isAgent ? row.agentTaskTitle : row.displayTitle
+        return AgentLabel(role: DroneRegistry.speaker(for: drone(row)).name, title: title,
+                          activity: row.activityLine(activity ?? row.activity(now: Date()), now: Date()), fullTitle: row.isAgent ? row.taskBrief : row.displayTitle)
+    }
+    private func spoken(_ row: LiveSession) -> String { Self.agentLabel(row, activity: state(row)).spoken }
     private func agent(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
-        let frame = item.node.frame, size = 2 * item.node.radius, dim = row.quietLabel(now: Date()) == nil ? 1 : 0.55
+        let frame = item.node.frame, size = 2 * item.node.radius, dim = busy(row) ? 1.0 : 0.55
         let portrait = face(Self.drone(row), CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
             .overlay(alignment: .topTrailing) { waitingDot(row, size: size) }
+        let label = Self.agentLabel(row, activity: state(row))
         let text = VStack(spacing: 1) {
-            Text(DroneRegistry.speaker(for: Self.drone(row)).name).font(.system(size: 11, weight: .medium)).lineLimit(1)
-            // Short of room, the task is in the hover text.
-            if item.style != .named { Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
+            if item.style == .agent {
+            Text(label.role).font(.system(size: 11, weight: .medium)).lineLimit(1)
+            Text(label.title).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
+            } else {
+                Text(row.isAgent ? label.role + " · " + label.title : label.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+            }
+            Text(label.activity).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
         }.opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: item.above ? .bottom : .top)
         return EventButton(id: "StackedMap.agent", surface: "map") { selected = row.id } label: {
-            VStack(spacing: 2) { if item.above { text; portrait } else { portrait; text } }
+            VStack(spacing: size == 0 ? 0 : 2) { if size == 0 { text } else if item.above { text; portrait } else { portrait; text } }
                 .frame(width: frame.width, height: frame.height).contentShape(Rectangle())
         }.buttonStyle(StackedNodeStyle()).help(spoken(row)).accessibilityLabel(spoken(row))
             .popover(isPresented: shows(row.id)) { detail(row) }
             .offset(x: frame.minX, y: frame.minY)
     }
-    /// A face with no words: no room for them. Name and task are in the hover text.
-    private func bare(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
-        let frame = item.node.frame, size = 2 * item.node.radius, dim = (row.quietLabel(now: Date()) == nil ? 1 : 0.55) * 0.9
-        return EventButton(id: "StackedMap.agent_face", surface: "map") { selected = row.id } label: {
-            face(Self.drone(row), CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
-            .overlay(alignment: .topTrailing) { waitingDot(row, size: size) }
-                .frame(width: frame.width, height: frame.height).contentShape(Rectangle())
-        }.buttonStyle(StackedNodeStyle()).help(spoken(row)).accessibilityLabel(spoken(row))
-            .popover(isPresented: shows(row.id)) { detail(row) }
-            .offset(x: frame.minX, y: frame.minY)
-    }
+
     private func shows(_ id: String) -> Binding<Bool> {
         Binding(get: { selected == id }, set: { if !$0, selected == id { selected = nil } })
     }
@@ -268,7 +271,7 @@ struct StackedMapView: View, Equatable {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) { FaceView(category: Self.drone(row), size: 32); Text(LiveMapGraph.title(row)).font(.headline).lineLimit(2) }
             Text(words(row)).font(.callout).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
-            LiveMapStateLabel(activity: row.activity(now: Date(), stale: stale), label: row.mapLabel(row.activity(now: Date(), stale: stale)))
+            LiveMapStateLabel(activity: state(row), label: row.activityLine(state(row), now: Date()))
             EventButton(id: "StackedMap.ask_orchestrator", surface: "map", "Ask Orchestrator") { selected = nil; ask(row) }.buttonStyle(SecondaryButtonStyle())
         }.padding(16).frame(width: 268)
     }

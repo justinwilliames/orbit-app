@@ -145,11 +145,11 @@ final class MapLivenessTests: XCTestCase {
 
     func testBackgroundJobSurvivesPresentation() {
         var row = LiveSession(id: "work", title: "Work", startedAt: Date(), lastActivityAt: Date())
-        row.isRunning = true; row.state = .waiting_on_user
+        row.live = true; row.isRunning = true; row.state = .waiting_on_user
         row.recoveryEvidence = SessionRecoveryEvidence(backgroundJobs: ["shell"])
         let live = LiveSessionsSnapshot(presentationOf: .init(sessions: [row]))
         XCTAssertEqual(LiveMapGraph.rows(flow: .init(), live: live, missions: .init()).count, 1)
-        row.isRunning = false
+        row.isRunning = false; row.live = false
         XCTAssertTrue(LiveMapGraph.rows(flow: .init(), live: .init(presentationOf: .init(sessions: [row])), missions: .init()).isEmpty)
     }
 

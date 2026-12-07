@@ -103,17 +103,23 @@ struct WorkloadCard<Actions: View>: View {
                         }
                     }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    let now = Date()
+                    let row = item.mission?.liveSessions.first(where: { $0.activity(now: now) == .working })
+                        ?? item.mission?.liveSessions.first
+                        ?? sessions.snapshot.sessions.first { $0.id == item.node.id || item.node.cliIds.contains($0.cliSessionId ?? $0.id) }
                     if let mission = item.mission {
-                        Text(mission.accountLabels)
-                            .font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                        AccountNameTag(name: mission.liveSessions.first?.account ?? mission.accountNames.first)
                     } else {
-                        AccountNameTag(name: sessions.snapshot.accountName(local: item.node.id, cli: item.node.id))
+                        AccountNameTag(name: row?.account)
                     }
-                    let route = item.mission?.liveSessions.compactMap(\.modelRoute).first?.line
-                        ?? sessions.snapshot.sessions.first { $0.id == item.node.id || item.node.cliIds.contains($0.cliSessionId ?? $0.id) }?.routeLine
-                        ?? "Model unknown: route not recorded"
-                    Text(UserFacingText.line(route)).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(route))
-                    if !item.summary.isEmpty {
+                    if let route = row?.routeLine {
+                        Text(UserFacingText.line(route)).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(route))
+                    }
+                    if let row, item.need == nil {
+                        let activity = row.activity(now: now)
+                        Label(activity.rawValue, systemImage: activity.symbol).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary)
+                        Text(UserFacingText.line(row.activityLine(activity, now: now))).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                    } else if !item.summary.isEmpty {
                         Text(UserFacingText.line(item.summary)).pulsarText(.body).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                     }
                     if item.allRequests.count > 1 {

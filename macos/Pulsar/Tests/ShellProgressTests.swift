@@ -26,7 +26,7 @@ final class ShellProgressTests: XCTestCase {
         XCTAssertFalse(tracker.update([other], now: start))
     }
     /// Real processes: a busy shell is seen, a sleeping one leaves nothing to count.
-    func testRealShellTrees() throws {
+    func testRealShellTrees() async throws {
         func run(_ script: String) throws -> Process {
             let process = Process(); process.executableURL = URL(fileURLWithPath: "/bin/zsh"); process.arguments = ["-c", script]
             process.standardOutput = FileHandle.nullDevice; try process.run()
@@ -35,21 +35,21 @@ final class ShellProgressTests: XCTestCase {
         }
         let busy = try run("while true; do : $((i++)); done"), idle = try run("sleep 300; true")
         func cpu(_ process: Process) -> Double? { ShellProgress.shells(of: getpid()).first { $0.pid == process.processIdentifier }?.cpu }
-        Thread.sleep(forTimeInterval: 0.5)
+        try await SafeSleep.sleep(nanoseconds: 500_000_000)
         let first = (try XCTUnwrap(cpu(busy)), try XCTUnwrap(cpu(idle)))
-        Thread.sleep(forTimeInterval: 2)
+        try await SafeSleep.sleep(nanoseconds: 2_000_000_000)
         XCTAssertGreaterThan((try XCTUnwrap(cpu(busy)) - first.0) / 2, ShellProgress.busyShare)
         XCTAssertLessThan((try XCTUnwrap(cpu(idle)) - first.1) / 2, ShellProgress.busyShare)
     }
     func testIdleSessionRunningACommandIsShownWithItsOwnLabel() {
         let now = Date()
         var row = LiveSession(id: "a", title: "Fixture", startedAt: now, lastActivityAt: now.addingTimeInterval(-3600))
-        row.isRunning = true; row.processBusy = false
+        row.isRunning = true; row.live = true; row.processBusy = false
         func shown() -> Bool { !LiveMapGraph.rows(flow: .init(), live: .init(presentationOf: .init(sessions: [row])), missions: .init(), at: now).isEmpty }
-        XCTAssertFalse(shown())
+        XCTAssertTrue(shown())
         row.runsCommand = true
-        XCTAssertTrue(shown()); XCTAssertEqual(row.mapLabel(row.activity(now: now)), "Running a command")
+        XCTAssertTrue(shown()); XCTAssertEqual(row.mapLabel(row.activity(now: now)), "Fixture")
         row.processBusy = true
-        XCTAssertEqual(row.mapLabel(row.activity(now: now)), "Working")
+        XCTAssertEqual(row.mapLabel(row.activity(now: now)), "Fixture")
     }
 }

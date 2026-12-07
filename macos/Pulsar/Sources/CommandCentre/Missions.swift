@@ -55,7 +55,7 @@ struct Mission: Identifiable, Hashable, Sendable {
     var accountNames: [String] = []
     var accountLabels: String {
         let labels = Set(accountNames.isEmpty ? liveSessions.map(\.accountLabel) : accountNames).sorted()
-        return labels.isEmpty ? "Default" : labels.joined(separator: ", ")
+        return labels.isEmpty ? ClaudeAccount.default.label : labels.joined(separator: ", ")
     }
     var latest: MissionAsk { history.last! }
     var summary: String {

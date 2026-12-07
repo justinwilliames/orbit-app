@@ -55,7 +55,8 @@ struct LiveMapView: View {
         defer { refreshReading() }
         // Resolve attention once per input change, rather than once per session/frame.
         let waiting = waits.sessionIDs
-        guard let snapshot = fetchState.receive(live.snapshot, at: Date()) else { return }
+        _ = fetchState.receive(live.snapshot, at: Date())
+        let snapshot = live.snapshot
         let next = LiveMapGraph.rows(flow: flow, live: snapshot, missions: missions, waiting: waiting)
         if rows != next {
             rows = next
@@ -92,7 +93,7 @@ struct LiveMapView: View {
                 if stacked && !listOnly {
                     let top = 48 + bannerHeight
                     StackedMapView(rows: current, byID: byID, portraits: images,
-                        size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - StackedMapView.controlsHeight)), stale: staleHint,
+                        size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - StackedMapView.controlsHeight)), stale: live.readerError != nil,
                         isSeat: isSeat,
                         ask: { openSession($0) }, key: { key($0, size: proxy.size) },
                         interactive: visible && !showsList && !searching,
@@ -101,7 +102,7 @@ struct LiveMapView: View {
                             return find ? key(event, size: proxy.size) : false
                         }, reading: reading, voice: viewModel,
                         talking: visible ? viewModel.flatMap { SpeakingFace.id($0.playback, rows: current, isSeat: isSeat) }.map { id in current.contains { $0.id == id && isSeat($0) } ? MapGeometry.pulsarID : id } : nil,
-                        metadata: metadata, flow: flow)
+                        metadata: metadata, flow: flow, waiting: waits.sessionIDs)
                         .equatable()
                         .frame(width: proxy.size.width, alignment: .top)
                         .padding(.top, top)
@@ -223,7 +224,7 @@ struct LiveMapView: View {
             Spacer(minLength: 0)
             if !rows.isEmpty {
                 Circle().fill(DesignTokens.success).frame(width: 6, height: 6)
-                Text(plural(rows.filter { !$0.isAgent && !isSeat($0) }.count, "session") + ", " + plural(rows.filter(\.isAgent).count, "agent"))
+                Text(AgentBreakdown(rows: rows).countLabel)
                     .font(.system(size: 12)).monospacedDigit().foregroundStyle(DesignTokens.textSecondary).lineLimit(1).padding(.trailing, 6)
             }
             if listOnly {
@@ -272,7 +273,7 @@ struct LiveMapView: View {
             .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4, y: 2).position(x: frame.midX, y: frame.midY)
             .accessibilityElement(children: .contain).accessibilityLabel("Agent details")
     }
-    /// Pulsar himself is the centre; his own session is never a second node or a counted job.
+    /// Seat identity for speech and event attribution; its session remains an Agents row.
     private func isSeat(_ row: LiveSession) -> Bool {
         row.id == flow.team?.id || row.id == flow.seat?.id || row.recoverySeat?.lowercased() == "orchestrator"
     }
@@ -286,7 +287,7 @@ struct LiveMapView: View {
     private func list(_ rows: [LiveSession]) -> some View {
         LiveMapListViewport {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(rows.sorted { $0.sortRank == $1.sortRank ? $0.id < $1.id : $0.sortRank < $1.sortRank }) { row in
+                ForEach(rows) { row in
                     EventButton(id: "LiveMapView.opensession", surface: "map") { openSession(row) } label: {
                         HStack(spacing: 8) {
                             FaceView(category: row.castCategory, size: 24)
@@ -295,7 +296,7 @@ struct LiveMapView: View {
                                 LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: waits.contains(row)), label: row.mapLabel(row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: waits.contains(row))))
                                 age(row)
                             }
-                        }.padding(.leading, row.parentId == nil ? 0 : 16).frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.leading, CGFloat(live.snapshot.depth(of: row)) * 16).frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(GhostButtonStyle()).accessibilityHint("Open session")
                 }
             }.padding(8)

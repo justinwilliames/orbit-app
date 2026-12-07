@@ -13,7 +13,9 @@ final class AgentStageTests: XCTestCase {
     }
     private func mount(_ size: CGSize = CGSize(width: 300, height: 400), panel: Bool = false) -> (DashboardViewModel, NSView, OffscreenTestWindow) {
         _ = NSApplication.shared
-        let model = DashboardViewModel()
+        // Port 9 has no listener: the queue poll fails, as it does with no daemon. A live
+        // Pulsar on 7865 that is paused must not pause this fixture (it did, 7 Dec).
+        let model = DashboardViewModel(api: DaemonAPI(port: 9))
         model.playback = PlaybackState(spokenHistoryURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         model.playback.recentLines = (0..<6).map { .init(id: "old-\($0)", timestamp: Date().addingTimeInterval(Double(-$0) * 600), category: "nova", text: "Earlier sample line.") }
         let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)

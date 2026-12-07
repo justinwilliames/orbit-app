@@ -53,8 +53,10 @@ final class AgentPanelLoopTests: XCTestCase {
     /// an outer scroll view whose bar narrowed the text again. Its height must come from its module.
     func testTheTranscriptNeverSetsThePanelsHeight() async throws {
         for style in ["Always", "WhenScrolling"] {
-            UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": style], forName: UserDefaults.argumentDomain)
-            defer { UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain) }
+            // Restore the launch arguments afterwards, or the scroll-bar style leaks into later suites.
+            let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            UserDefaults.standard.setVolatileDomain(saved.merging(["AppleShowScrollBars": style]) { _, new in new }, forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain) }
             for (width, height) in [(240, 300), (276, 420), (276, 640), (276, 836), (334, 860), (420, 1300)] {
                 for lines in [0, 1, 5, 50] {
                     let model = model(lines), (window, host) = mount(model, width, height)
@@ -96,8 +98,10 @@ final class AgentPanelLoopTests: XCTestCase {
         _ = NSApplication.shared
         let dog = Watchdog(); dog.mark("setup"); dog.start(limit: 8); defer { dog.stop() }
         for style in ["Always", "WhenScrolling"] {
-            UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": style], forName: UserDefaults.argumentDomain)
-            defer { UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain) }
+            // Restore the launch arguments afterwards, or the scroll-bar style leaks into later suites.
+            let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            UserDefaults.standard.setVolatileDomain(saved.merging(["AppleShowScrollBars": style]) { _, new in new }, forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain) }
             let model = model(50), store = ModuleLayoutStore(defaults: TestDefaults.suite("drag." + UUID().uuidString)!)
             let workspace = ModuleWorkspaceView(store: store) { id, visibility in
                 id == .cast ? NSHostingView.frameSized(rootView: AnyView(ModuleHostedContent(visibility: visibility, content: CastTranscriptModule(viewModel: model)))) : NSView()

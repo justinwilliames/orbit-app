@@ -39,7 +39,9 @@ final class DashboardViewModel {
     var onDronesChanged: (() -> Void)?
 
     private var sseClient: SSEClient?
-    private let api = DaemonAPI()
+    private let api: DaemonAPI
+    /// Tests pass a daemon that is not running, so the live app's pause state never reaches them.
+    init(api: DaemonAPI = DaemonAPI()) { self.api = api }
     private var isQueueRefreshInFlight = false
     private var queueRefreshPending = false
     private var queuePollTimer: Timer?

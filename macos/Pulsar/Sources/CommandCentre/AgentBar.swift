@@ -197,7 +197,7 @@ struct AgentBar: View {
                                     AgentRowFace(viewModel: viewModel, row: row, category: row.castCategory, size: row.id.contains("/agent-") ? 24 : 32, visible: windowVisible && moduleVisible, sessions: sessions)
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
-                                            Text(UserFacingText.line(row.displayTitle)).font(.caption.bold()).lineLimit(1)
+                                            Text(UserFacingText.line(LiveMapGraph.title(row))).font(.caption.bold()).lineLimit(1)
                                             AccountNameTag(name: row.account)
                                             if row.isHeadless { HeadlessSessionTag() }
                                             Spacer(minLength: 0)
@@ -208,9 +208,11 @@ struct AgentBar: View {
                                             }
                                         }
                                         if state != .waiting && state != .stale {
-                                            Text(UserFacingText.line(row.isRetired ? "retired seat · " + row.status : row.status)).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                                            Text(UserFacingText.line(row.isRetired ? "retired seat · " + row.activityLine(state, now: Date()) : row.activityLine(state, now: Date()))).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
                                         }
-                                        Text(UserFacingText.line(row.routeLine)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(row.routeLine))
+                                        if let route = row.routeLine {
+                                            Text(UserFacingText.line(route)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(route))
+                                        }
                                         if recoveryEnabled, let label = recovery.labels[row.cliSessionId ?? row.id] {
                                             Text(UserFacingText.recovery(label)).font(.caption2).foregroundStyle(DesignTokens.warning)
                                         }

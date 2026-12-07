@@ -79,8 +79,8 @@ import XCTest
         let expected = Set(["Orchestrator", "Product Manager", "Data & Analytics", "QA & Security", "Software Engineer", "Product Designer", "Product Marketing & Docs", "Growth & Lifecycle", "General Counsel", "Platform & SRE"])
         XCTAssertEqual(Set(DroneRegistry.drones.map(\.name)), expected)
         for drone in DroneRegistry.drones {
-            if drone.category == "pulsar" { XCTAssertNotEqual(row(drone.category).displayTitle, drone.role, "No worker is the Orchestrator") }
-            else { XCTAssertEqual(row(drone.category).displayTitle, drone.role, "Missions and live rows") }
+            if drone.category == "pulsar" { XCTAssertFalse(LiveMapGraph.title(row(drone.category)).hasPrefix(drone.role), "No worker is the Orchestrator") }
+            else { XCTAssertEqual(LiveMapGraph.title(row(drone.category)), drone.role + " · Fixture mission", "Missions and live rows") }
             let source = SessionSource(id: "fixture/agent-one", title: "Fixture", droneCategory: drone.category)
             XCTAssertEqual(source.label, drone.role, "Map")
             XCTAssertEqual(DroneRegistry.speaker(for: drone.category).name, drone.role, "Bar, transcript and popover")

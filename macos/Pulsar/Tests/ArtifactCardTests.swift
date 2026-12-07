@@ -179,7 +179,13 @@ final class ArtifactCardTests: XCTestCase {
         func cardOnScreen() throws -> CGRect {
             try XCTUnwrap(accessible(host).first { $0.accessibilityIdentifier?() == "chat-artifact-card" }?.accessibilityFrame())
         }
-        let seen = try cardOnScreen(), height = clip.documentView?.frame.height ?? 0
+        // The card's distance from the top of the transcript document, in points.
+        func cardInDocument() throws -> CGFloat {
+            let document = try XCTUnwrap(clip.documentView)
+            let rect = document.convert(window.convertFromScreen(try cardOnScreen()), from: nil)
+            return document.isFlipped ? rect.minY : document.frame.height - rect.maxY
+        }
+        let seen = try cardOnScreen(), above = try cardInDocument()
         XCTAssertGreaterThan(seen.height, 0)
         let origin = clip.bounds.origin
         XCTAssertGreaterThan(origin.y, 0, "Exercise a scrolled transcript, not just its origin")
@@ -193,10 +199,11 @@ final class ArtifactCardTests: XCTestCase {
         XCTAssertTrue(close.accessibilityPerformPress?() ?? false)
         try await settle(host)
         XCTAssertNil(model.openedLink)
-        // What the reader sees stays put. Lazy rows above may be remeasured (they are with
-        // always-visible scroll bars), and the offset must move by exactly that much.
+        // What the reader sees stays put. Lazy rows above the card may be remeasured (they are
+        // with always-visible scroll bars), and the offset must move by exactly that much.
+        // A remeasure below the card changes the document height but must not move the offset.
         XCTAssertEqual(try cardOnScreen(), seen)
-        let remeasured = (clip.documentView?.frame.height ?? 0) - height
+        let remeasured = try cardInDocument() - above
         XCTAssertEqual(clip.bounds.origin, CGPoint(x: origin.x, y: origin.y + remeasured))
         XCTAssertFalse(window.isOnAnyScreen)
     }

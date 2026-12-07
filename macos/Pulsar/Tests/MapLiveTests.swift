@@ -18,11 +18,11 @@ final class MapLiveTests: XCTestCase {
     private func shown(_ rows: [LiveSession], flow: RoutingFlowSnapshot = .init()) -> Set<String> {
         Set(LiveMapGraph.rows(flow: flow, live: LiveSessionsSnapshot(sessions: rows), missions: .init(), at: now).map(\.id))
     }
-    func testAFinishedTurnLeavesAtOnce() {
+    func testFinishedTurnsStayWhileAgentsRowsAreLive() {
         for ago in [0.0, 1, 30, 299] {
-            XCTAssertEqual(shown([session("local_a", .idle, ended: ago)]), [], "no word from the process, \(ago) s")
-            XCTAssertEqual(shown([session("local_a", .idle, busy: false, ended: ago)]), [], "process says idle, \(ago) s")
-            XCTAssertEqual(shown([session("local_a", .ended, ended: ago)]), [], "ended \(ago) s")
+            XCTAssertEqual(shown([session("local_a", .idle, ended: ago)]), ["local_a"], "no word from the process, \(ago) s")
+            XCTAssertEqual(shown([session("local_a", .idle, busy: false, ended: ago)]), ["local_a"], "process says idle, \(ago) s")
+            XCTAssertEqual(shown([session("local_a", .ended, ended: ago)]), ["local_a"], "ended \(ago) s")
         }
     }
     func testWorkingSessionsNeverLeave() {
@@ -36,10 +36,10 @@ final class MapLiveTests: XCTestCase {
         var job = session("local_a", .idle, ended: 600); job.recoveryEvidence?.backgroundJobs = ["job"]
         XCTAssertEqual(shown([job]), ["local_a"], "a live background job")
     }
-    func testTheOrchestratorsOwnSessionIsANodeOnlyWhileItWorks() {
+    func testOrchestratorSessionStaysWhileItsAgentsRowIsLive() {
         func seat(_ row: LiveSession) -> Set<String> { var row = row; row.recoverySeat = "orchestrator"; return shown([row]) }
-        XCTAssertEqual(seat(session("local_seat", .idle, ended: 5)), [])
-        XCTAssertEqual(seat(session("local_seat", .idle, busy: false, ended: 5)), [])
+        XCTAssertEqual(seat(session("local_seat", .idle, ended: 5)), ["local_seat"])
+        XCTAssertEqual(seat(session("local_seat", .idle, busy: false, ended: 5)), ["local_seat"])
         XCTAssertEqual(seat(session("local_seat", .tool)), ["local_seat"])
         XCTAssertEqual(seat(session("local_seat", .idle, busy: true)), ["local_seat"])
     }
@@ -51,9 +51,9 @@ final class MapLiveTests: XCTestCase {
         XCTAssertEqual(parent.waitingOn, "Waiting on 1 agent")
         XCTAssertEqual(parent.activity(now: now), .working, "Never Idle while its agent works")
         child.state = .ended
-        XCTAssertEqual(shown([parent, child]), [])
+        XCTAssertEqual(shown([parent, child]), ["local_a", "local_a/agent-1"])
         child.state = .idle
-        XCTAssertEqual(shown([parent, child]), [], "a quiet agent holds nothing up")
+        XCTAssertEqual(shown([parent, child]), ["local_a", "local_a/agent-1"], "a quiet agent holds nothing up")
     }
 
     // MARK: Words
@@ -64,7 +64,7 @@ final class MapLiveTests: XCTestCase {
             for busy in [true, false] {
                 var row = session("local_a", .idle, busy: busy); row.status = status; if !busy { row.runsCommand = true }
                 XCTAssertEqual(shown([row]), ["local_a"])
-                XCTAssertEqual(LiveSession.workingWords(row, now: now), busy ? "Working" : "Running a command", status)
+                XCTAssertEqual(LiveSession.workingWords(row, now: now), row.displayTitle, status)
             }
         }
         var plain = session("local_a", .idle, busy: true); plain.status = "Editing the sample notes"
