@@ -17,7 +17,7 @@ struct NativeChatView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
-                    if !embedded { Text("Orchestrator").font(.system(size: 13, weight: .semibold)) }
+                    if !embedded { Text("CLI chat").font(.system(size: 13, weight: .semibold)) }
                     AccountNameTag(name: model.account.name)
                     if let url = model.phoneURL {
                         Link("On your phone", destination: url).font(.system(size: 11))
@@ -77,7 +77,7 @@ struct NativeChatView: View {
                         .frame(height: 64)
                         .background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
-                        .accessibilityLabel("Message Orchestrator")
+                        .accessibilityLabel("Message CLI chat")
                     VStack(spacing: 8) {
                         EventButton(id: "NativeChatView.model_senddraft", surface: "chat", model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
                             .buttonStyle(PrimaryButtonStyle())
@@ -403,7 +403,7 @@ final class ChatComposerTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if string.isEmpty {
-            ("Message Orchestrator…" as NSString).draw(at: CGPoint(x: 10, y: 10), withAttributes: [
+            ("Message CLI chat…" as NSString).draw(at: CGPoint(x: 10, y: 10), withAttributes: [
                 .font: NSFont.systemFont(ofSize: 13), .foregroundColor: DesignTokens.nativeColour(.textSecondary)])
         }
     }
