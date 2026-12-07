@@ -7,6 +7,7 @@ struct SettingsView: View {
     let updater: SPUUpdater
     let store: AgentMapStore
     @AppStorage(SessionLink.developerActionsKey) private var developerActions = false
+    @AppStorage(SpeakingCardModel.enabledKey) private var speakingCard = true
     @StateObject private var workspaceSetup = SetupModel()
 
     @ObservedObject private var windowAction = SettingsWindowAction.shared
@@ -746,6 +747,12 @@ struct SettingsView: View {
                     Text(scope.label).tag(scope.rawValue)
                 }
             }
+
+            Toggle("Show a speaking card when Orbit is in the background", isOn: $speakingCard)
+            Text("The card shows who is speaking and the words as they play. It stays hidden while Orbit is in front or the voice is muted.")
+                .font(.caption2)
+                .foregroundStyle(DesignTokens.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text("Register")
                 .font(.caption.weight(.semibold))
