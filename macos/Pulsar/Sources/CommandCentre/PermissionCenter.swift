@@ -247,13 +247,40 @@ final class PermissionCenter: ObservableObject {
     }
 }
 
-/// Per-process config only. Setup installs this stdio server beside the skill.
+/// Per-process config only. The stdio helper Claude calls before a tool runs.
 enum PermissionBridge {
-    static func arguments(session: String, name: String, cwd: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
-        let script = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions")
-        let config: [String: Any] = ["mcpServers": ["pulsar_permissions": ["command": script.path,
+    static let tool = "mcp__pulsar_permissions__approve"
+    private static let script = "pulsar-permissions"
+
+    /// The main Claude config folder: CLAUDE_CONFIG_DIR, unless it points at one of Orbit's
+    /// per-account folders (Setup never installs the skill there), else ~/.claude.
+    static func configDirectory(home: URL, environment: [String: String]) -> URL {
+        if let path = environment["CLAUDE_CONFIG_DIR"], !path.isEmpty, !path.contains("/Pulsar/accounts/"),
+           !path.hasSuffix("/Pulsar/accounts") {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return home.appendingPathComponent(".claude", isDirectory: true)
+    }
+
+    /// The first executable copy: the one Set up Claude Code installed, else the one inside
+    /// this app. Nil when neither exists.
+    static func helper(home: URL, environment: [String: String] = ProcessInfo.processInfo.environment,
+                       bundled: URL? = Bundle.main.resourceURL) -> URL? {
+        let installed = configDirectory(home: home, environment: environment)
+            .appendingPathComponent("skills/pulsar/scripts/" + script)
+        let inApp = bundled?.appendingPathComponent("claude-integration/scripts/" + script)
+        return [installed, inApp].compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    /// No helper means no flags: a config naming a missing command makes Claude exit 1 at
+    /// the first tool call, while without the flags Claude only denies that tool.
+    static func arguments(session: String, name: String, cwd: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                          environment: [String: String] = ProcessInfo.processInfo.environment,
+                          bundled: URL? = Bundle.main.resourceURL) -> [String] {
+        guard let helper = helper(home: home, environment: environment, bundled: bundled) else { return [] }
+        let config: [String: Any] = ["mcpServers": ["pulsar_permissions": ["command": helper.path,
             "args": ["--session", session, "--name", name, "--cwd", cwd.path]]]]
-        let json = String(decoding: try! JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]), as: UTF8.self)
-        return ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config", json]
+        guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]) else { return [] }
+        return ["--permission-prompt-tool", tool, "--mcp-config", String(decoding: data, as: UTF8.self)]
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 /// A self-contained module; the Command Centre only selects its slot and stages drafts.
@@ -8,6 +9,7 @@ struct NativeChatView: View {
     @State private var expanded: Set<String> = []
     @State private var actions = false
     @State private var bookmark = ChatScrollBookmark()
+    @State private var dropTargeted = false
     var embedded = false
     var previews: ChatArtifactPreviews = .shared
     var makeLinkWebView: (() -> WKWebView)? = nil
@@ -17,12 +19,17 @@ struct NativeChatView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
-                    if !embedded { Text("CLI chat").font(.system(size: 13, weight: .semibold)) }
-                    AccountNameTag(name: model.account.name)
-                    if let url = model.phoneURL {
-                        Link("On your phone", destination: url).font(.system(size: 11))
+                    if model.usesPhoneTransport {
+                        if !embedded { Text("CLI chat").font(.system(size: 13, weight: .semibold)) }
+                        AccountNameTag(name: model.account.name)
+                        if let url = model.phoneURL {
+                            Link("On your phone", destination: url).font(.system(size: 11))
+                        } else {
+                            Text(model.headerLine).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                        }
                     } else {
-                        Text(UserFacingText.line(model.remoteControlStatus)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                        // The process chat has no phone link; errors stay in the footer and the Not sent bubble.
+                        Text(model.headerLine).font(.system(size: 13, weight: .semibold))
                     }
                     Spacer()
                     EventButton(id: "NativeChatView.actions_k", surface: "chat", "Actions ⌘K") { actions.toggle() }.keyboardShortcut("k", modifiers: .command)
@@ -72,8 +79,10 @@ struct NativeChatView: View {
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
+                    if !model.pendingImages.isEmpty { ChatPendingImages(model: model) }
                     HStack(alignment: .center, spacing: 10) {
-                    ChatComposer(text: $model.draft, send: model.sendDraft, interrupt: { if model.openedLink != nil { closeLink() } else { model.interrupt() } }, focused: visible && model.openedLink == nil, focusRequest: model.composerFocusRequest)
+                    ChatComposer(text: $model.draft, send: model.sendDraft, interrupt: { if model.openedLink != nil { closeLink() } else { model.interrupt() } }, focused: visible && model.openedLink == nil, focusRequest: model.composerFocusRequest,
+                                 attachImages: model.attach)
                         .frame(height: 64)
                         .background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
@@ -81,8 +90,17 @@ struct NativeChatView: View {
                     VStack(spacing: 8) {
                         EventButton(id: "NativeChatView.model_senddraft", surface: "chat", model.busy ? "Queue ↵" : "Send ↵", action: model.sendDraft)
                             .buttonStyle(PrimaryButtonStyle())
-                            .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        EventButton(id: "NativeChatView.interrupt_2", surface: "chat", "Interrupt", action: model.interrupt).disabled(!model.busy)
+                            .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.pendingImages.isEmpty)
+                        HStack(spacing: 6) {
+                            EventButton(id: "NativeChatView.attach_image", surface: "chat", action: pickImages) {
+                                Image(systemName: "photo.badge.plus").accessibilityHidden(true)
+                            }
+                            .buttonStyle(GhostButtonStyle())
+                            .help("Attach images")
+                            .accessibilityLabel("Attach images")
+                            .disabled(model.pendingImages.count >= ChatImageAttach.maxCount)
+                            EventButton(id: "NativeChatView.interrupt_2", surface: "chat", "Interrupt", action: model.interrupt).disabled(!model.busy)
+                        }
                     }
                     }
                     HStack {
@@ -100,6 +118,12 @@ struct NativeChatView: View {
         }
         .font(.system(size: 13))
         .background(DesignTokens.surface)
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.accent, lineWidth: 2).padding(4).allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: Self.dropTypes, isTargeted: $dropTargeted) { Self.drop($0, into: model) }
         .task { model.warm() }
         .disabled(model.openedLink != nil)
         .overlay {
@@ -124,10 +148,21 @@ struct NativeChatView: View {
         case .user:
             HStack {
                 Spacer(minLength: 60)
-                Text(entry.text).textSelection(.enabled)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(DesignTokens.accentTint, in: RoundedRectangle(cornerRadius: 14))
-                    .accessibilityLabel("You: " + entry.text)
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !entry.images.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(entry.images) { ChatImageThumbnail(image: $0, side: 96) }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(entry.images.count == 1 ? "You sent an image" : "You sent \(entry.images.count) images")
+                    }
+                    if !entry.text.isEmpty {
+                        Text(entry.text).textSelection(.enabled)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(DesignTokens.accentTint, in: RoundedRectangle(cornerRadius: 14))
+                            .accessibilityLabel("You: " + entry.text)
+                    }
+                }
             }
         case .assistant:
             let generation = entry.turn ?? UUID()
@@ -172,6 +207,82 @@ struct NativeChatView: View {
     }
     private func toggle(_ id: String) {
         if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+    }
+    private func pickImages() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ChatImageAttach.pickerTypes
+        panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
+        panel.message = "Choose images to send with your message"
+        if panel.runModal() == .OK { model.attach(ChatImageAttach.load(panel.urls)) }
+    }
+    static let dropTypes: [UTType] = [.fileURL, .image]
+    /// Files are read and converted on the main actor, as they arrive.
+    @discardableResult
+    static func drop(_ providers: [NSItemProvider], into model: NativeChatModel) -> Bool {
+        var accepted = false
+        for provider in providers.prefix(ChatImageAttach.maxCount) {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    // Finder hands over the URL itself or its data form, depending on the source.
+                    let url = item as? URL ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                    guard let url, url.isFileURL else { return }
+                    Task { @MainActor in model.attach(ChatImageAttach.load([url])) }
+                }
+            } else if let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) {
+                // Ask for the type the source registered (public.png, public.tiff…); a request
+                // for plain public.image does not always resolve.
+                accepted = true
+                provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
+                    // Sources hand over bytes, a file, or an image object.
+                    let data = item as? Data ?? (item as? URL).flatMap { $0.isFileURL ? try? Data(contentsOf: $0) : nil }
+                        ?? (item as? NSImage)?.tiffRepresentation
+                    guard let data else { return }
+                    Task { @MainActor in if let image = ChatImageAttach.prepare(data) { model.attach([image]) } }
+                }
+            }
+        }
+        return accepted
+    }
+}
+
+/// The images waiting to go with the next message, each with its own remove button.
+struct ChatPendingImages: View {
+    @ObservedObject var model: NativeChatModel
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(model.pendingImages) { image in
+                    ZStack(alignment: .topTrailing) {
+                        ChatImageThumbnail(image: image, side: 56)
+                        EventButton(id: "NativeChatView.remove_image", surface: "chat", action: { model.removeImage(image.id) }) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(DesignTokens.textPrimary, DesignTokens.surface)
+                                .accessibilityHidden(true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove image")
+                        .offset(x: 5, y: -5)
+                    }
+                }
+            }.padding(.top, 6).padding(.trailing, 6)
+        }
+        .frame(height: 68)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(model.pendingImages.count == 1 ? "1 image attached" : "\(model.pendingImages.count) images attached")
+    }
+}
+
+struct ChatImageThumbnail: View {
+    let image: ChatImage
+    let side: CGFloat
+    var body: some View {
+        Image(nsImage: image.thumbnail)
+            .resizable().aspectRatio(contentMode: .fill)
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.border))
     }
 }
 
@@ -359,6 +470,7 @@ struct ChatComposer: NSViewRepresentable {
     var interrupt: () -> Void
     var focused = true
     var focusRequest = 0
+    var attachImages: ([ChatImage]) -> Void = { _ in }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let view = ChatComposerTextView()
@@ -380,7 +492,7 @@ struct ChatComposer: NSViewRepresentable {
             view.textColor = DesignTokens.nativeColour(.text)
             view.insertionPointColor = DesignTokens.nativeColour(.accentText)
         }
-        view.send = send; view.interrupt = interrupt
+        view.send = send; view.interrupt = interrupt; view.attachImages = attachImages
         if view.composerVisible != focused || view.focusRequest != focusRequest {
             view.composerVisible = focused
             view.focusRequest = focusRequest
@@ -410,7 +522,25 @@ final class ChatComposerTextView: NSTextView {
 
     var send: (() -> Void)?
     var interrupt: (() -> Void)?
+    var attachImages: (([ChatImage]) -> Void)?
     var composerVisible = false
+    /// Screenshots and copied images become attachments; text pastes as text.
+    override func paste(_ sender: Any?) {
+        if pasteImages(from: .general) { return }
+        super.paste(sender)
+    }
+    func pasteImages(from pasteboard: NSPasteboard) -> Bool {
+        guard let attachImages else { return false }
+        let images = ChatImageAttach.images(from: pasteboard)
+        guard !images.isEmpty else { return false }
+        attachImages(images); return true
+    }
+    /// ⌘V reaches the composer even where no Edit menu routes paste: to it.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "v", pasteImages(from: .general) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
     var focusRequest = 0
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

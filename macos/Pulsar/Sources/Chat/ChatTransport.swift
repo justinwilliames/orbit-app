@@ -139,27 +139,27 @@ enum ChatWire {
         else { args += ["--session-id", session] }
         return args
     }
-    /// The permission helper Claude calls before a tool runs. Prefer the copy that
-    /// Set up Claude Code installs; when it is missing, use the copy inside this app.
-    /// Without either, Claude exits 1 at the first tool that needs permission.
-    static func permissionArguments(session: String, cwd: URL, home: URL, bundled: URL? = Bundle.main.resourceURL) -> [String] {
-        let installed = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions")
-        let inApp = bundled?.appendingPathComponent("claude-integration/scripts/pulsar-permissions")
-        let fm = FileManager.default
-        guard !fm.isExecutableFile(atPath: installed.path), let inApp, fm.isExecutableFile(atPath: inApp.path) else {
-            return PermissionBridge.arguments(session: session, name: "Orchestrator", cwd: cwd, home: home)
-        }
-        let config: [String: Any] = ["mcpServers": ["pulsar_permissions": ["command": inApp.path,
-            "args": ["--session", session, "--name", "Orchestrator", "--cwd", cwd.path]]]]
-        let json = String(decoding: (try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
-        return ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config", json]
+    /// The permission helper Claude calls before a tool runs; see PermissionBridge.helper.
+    static func permissionArguments(session: String, cwd: URL, home: URL,
+                                    environment: [String: String] = ProcessInfo.processInfo.environment,
+                                    bundled: URL? = Bundle.main.resourceURL) -> [String] {
+        PermissionBridge.arguments(session: session, name: "Orchestrator", cwd: cwd, home: home, environment: environment, bundled: bundled)
     }
     static func line(_ object: [String: Any]) throws -> Data {
         var data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         data.append(10); return data
     }
-    static func user(_ text: String) throws -> Data {
-        try line(["type": "user", "message": ["role": "user", "content": text], "parent_tool_use_id": NSNull()])
+    /// Text only: content stays a plain string. With images: the image blocks, then the
+    /// text block when there is text (Claude rejects an empty text block).
+    static func user(_ text: String, images: [ChatImage] = []) throws -> Data {
+        guard !images.isEmpty else {
+            return try line(["type": "user", "message": ["role": "user", "content": text], "parent_tool_use_id": NSNull()])
+        }
+        var content: [[String: Any]] = images.map {
+            ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.data.base64EncodedString()]]
+        }
+        if !text.isEmpty { content.append(["type": "text", "text": text]) }
+        return try line(["type": "user", "message": ["role": "user", "content": content], "parent_tool_use_id": NSNull()])
     }
     static func permission(id: String, allow: Bool, input: Data) throws -> Data {
         var answer: [String: Any] = ["behavior": allow ? "allow" : "deny"]

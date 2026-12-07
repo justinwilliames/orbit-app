@@ -126,8 +126,11 @@ final class NativeChatTests: XCTestCase {
         model.draft = "Resume"; model.sendDraft()
         XCTAssertEqual(Array(try XCTUnwrap(fake.starts.last).suffix(2)), ["--resume", "00000000-0000-4000-8000-000000000001"])
         let start = try XCTUnwrap(fake.starts.first)
-        XCTAssertTrue(start.contains("mcp__pulsar_permissions__approve"))
-        XCTAssertTrue(start.contains("--mcp-config"))
+        // The flags appear only when a helper exists (PermissionBridgeTests covers each case);
+        // a config naming a missing helper made Claude exit 1 (7 Dec).
+        let hasHelper = PermissionBridge.helper(home: FileManager.default.homeDirectoryForCurrentUser) != nil
+        XCTAssertEqual(start.contains("mcp__pulsar_permissions__approve"), hasHelper)
+        XCTAssertEqual(start.contains("--mcp-config"), hasHelper)
         XCTAssertFalse(start.contains("stdio"))
         for forbidden in ["--bg", "bypassPermissions", "--dangerously-skip-permissions"] {
             XCTAssertFalse(fake.starts.flatMap { $0 }.contains(forbidden))
