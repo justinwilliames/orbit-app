@@ -38,6 +38,8 @@ struct AccountsServices {
     var login: @MainActor (ClaudeAccount) throws -> Void
     var changeChat: @MainActor (ClaudeAccount) -> Void
     var desktop: ClaudeDesktopApp
+    /// Settings → Undo: removes only the links Orbit made and restores the user's original status line.
+    var undo: @MainActor () throws -> [String] = { [] }
 
     @MainActor static func live() -> AccountsServices {
         let home = UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser
@@ -65,7 +67,12 @@ struct AccountsServices {
                 NativeChatModel.shared.changeAccount(account)
                 Task { await ClaudeConnection.shared.check() }
             },
-            desktop: UISnapshotMode.enabled ? ClaudeDesktopApp(locate: { nil }, open: { _ in }) : .live)
+            desktop: UISnapshotMode.enabled ? ClaudeDesktopApp(locate: { nil }, open: { _ in }) : .live,
+            undo: {
+                let folders = AccountFolderSetup(home: home)
+                if UISnapshotMode.enabled { return folders.undoAll().lines }
+                return try ClaudeIntegrationInstaller().undoAccountSetup(folders: folders)
+            })
     }
 }
 
@@ -96,6 +103,12 @@ final class AccountsScreenModel: ObservableObject {
 
     func perform(_ action: () throws -> Void) {
         do { try action(); state = try store.load(); error = nil } catch { self.error = error.localizedDescription }
+    }
+
+    /// What Undo did, listed under the button.
+    @Published var undone: [String] = []
+    func undoSetup() {
+        do { undone = try services.undo(); error = nil } catch { self.error = error.localizedDescription }
     }
 
     func addTapped() { newName = ""; showingAdd = true }
@@ -246,6 +259,14 @@ struct ClaudeAccountsView: View {
                 Spacer()
                 EventButton(id: "ClaudeAccountsView.task", surface: "settings", model.checking ? "Checking…" : "Check accounts") { Task { await model.refresh() } }.disabled(model.checking)
             }
+            HStack {
+                Text("Orbit linked your Claude settings, skills and session history into each account folder, and records usage from your status line.")
+                    .font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                Spacer()
+                EventButton(id: "ClaudeAccountsView.undo_setup", surface: "settings", "Undo") { model.undoSetup() }
+                    .help("Remove only the links Orbit made and put your original status line back")
+            }
+            ForEach(model.undone, id: \.self) { Text("• " + $0).font(.caption).foregroundStyle(DesignTokens.textSecondary) }
             Text("Sign in opens the CLI in Terminal with this account’s own config directory. Each account shares your settings, skills and session history; its sign-in stays separate. Plan, email and usage are read-only CLI reports; unavailable fields show unknown.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
     }

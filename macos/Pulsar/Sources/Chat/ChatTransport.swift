@@ -130,13 +130,51 @@ final class ChatDiagnostics: @unchecked Sendable {
     }
 }
 
+/// Everything the CLI chat passes at launch besides its session. Each chat feature owns
+/// its field (model picker, effort, branch, permissions, instructions); ChatWire emits them.
+/// A change takes effect when the process next starts.
+struct ChatLaunchOptions: Equatable, Sendable {
+    enum PermissionRoute: String, Sendable {
+        /// The pulsar-permissions MCP helper (PermissionBridge), when one is executable.
+        case helper
+        /// `--permission-prompt-tool stdio`: the CLI asks the chat itself with a control_request.
+        case stdio
+    }
+    var model: String?
+    var effort: String?
+    /// With a resume id: start a new branch from that conversation instead of continuing it.
+    var forkSession = false
+    var permissionRoute: PermissionRoute = .helper
+    var appendSystemPrompt: String?
+    var allowedTools: [String] = []
+
+    /// Flags for everything except the session, resume and permission route.
+    var arguments: [String] {
+        var args: [String] = []
+        if let model, !model.isEmpty { args += ["--model", model] }
+        if let effort, !effort.isEmpty { args += ["--effort", effort] }
+        if let prompt = appendSystemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+            args += ["--append-system-prompt", prompt]
+        }
+        if !allowedTools.isEmpty { args += ["--allowedTools", allowedTools.joined(separator: ",")] }
+        return args
+    }
+}
+
 enum ChatWire {
-    static func arguments(resume: String?, session: String = UUID().uuidString, cwd: URL = FileManager.default.homeDirectoryForCurrentUser, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
+    static func arguments(resume: String?, session: String = UUID().uuidString, cwd: URL = FileManager.default.homeDirectoryForCurrentUser, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                          options: ChatLaunchOptions = ChatLaunchOptions()) -> [String] {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--include-partial-messages", "--permission-mode", "default"]
-        args += permissionArguments(session: resume ?? session, cwd: cwd, home: home)
-        if let resume { args += ["--resume", resume] }
-        else { args += ["--session-id", session] }
+        switch options.permissionRoute {
+        case .helper: args += permissionArguments(session: resume ?? session, cwd: cwd, home: home)
+        case .stdio: args += ["--permission-prompt-tool", "stdio"]
+        }
+        args += options.arguments
+        if let resume {
+            args += ["--resume", resume]
+            if options.forkSession { args += ["--fork-session"] }
+        } else { args += ["--session-id", session] }
         return args
     }
     /// The permission helper Claude calls before a tool runs; see PermissionBridge.helper.

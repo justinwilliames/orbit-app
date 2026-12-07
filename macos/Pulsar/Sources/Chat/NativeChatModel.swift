@@ -31,6 +31,8 @@ enum NativeChatSettings {
 final class NativeChatModel: ObservableObject {
     static let shared = NativeChatModel()
     @Published var draft = ""
+    /// Launch flags owned by the chat's features; they apply when the process next starts.
+    @Published var launchOptions = ChatLaunchOptions()
     @Published private(set) var composerFocusRequest = 0
     @Published private(set) var openedLink: ChatOpenedLink?
     @Published private(set) var entries: [ChatEntry] = []
@@ -239,7 +241,7 @@ final class NativeChatModel: ObservableObject {
         let directory = workdir ?? cwd
         // A session the CLI already created must be resumed: reusing --session-id exits 1.
         let existing = sessionID ?? workspace.flatMap { FileManager.default.fileExists(atPath: $0.transcript(session: processSessionID).path) ? processSessionID : nil }
-        let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: existing, session: processSessionID, cwd: directory), cwd: directory)
+        let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: existing, session: processSessionID, cwd: directory, options: launchOptions), cwd: directory)
         connected = true
         reader = Task { [weak self] in
             for await event in stream {

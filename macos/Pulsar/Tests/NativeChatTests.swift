@@ -279,3 +279,22 @@ final class NativeChatTests: XCTestCase {
         try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/pulsar-native-chat-fixture.png"))
     }
 }
+
+final class ChatLaunchOptionsTests: XCTestCase {
+    func testOptionsBecomeFlagsAndForkNeedsAResume() {
+        var options = ChatLaunchOptions(model: "sonnet", effort: "high", permissionRoute: .stdio, appendSystemPrompt: "  Be brief.  ", allowedTools: ["WebSearch", "WebFetch"])
+        options.forkSession = true
+        let resumed = ChatWire.arguments(resume: "abc", session: "s", options: options)
+        XCTAssertTrue(resumed.contains(["--permission-prompt-tool", "stdio"]))
+        XCTAssertFalse(resumed.contains("--mcp-config"))
+        XCTAssertTrue(resumed.contains(["--model", "sonnet"]))
+        XCTAssertTrue(resumed.contains(["--effort", "high"]))
+        XCTAssertTrue(resumed.contains(["--append-system-prompt", "Be brief."]))
+        XCTAssertTrue(resumed.contains(["--allowedTools", "WebSearch,WebFetch"]))
+        XCTAssertEqual(Array(resumed.suffix(3)), ["--resume", "abc", "--fork-session"])
+        let fresh = ChatWire.arguments(resume: nil, session: "s", options: options)
+        XCTAssertFalse(fresh.contains("--fork-session"))
+        XCTAssertEqual(Array(fresh.suffix(2)), ["--session-id", "s"])
+        XCTAssertEqual(ChatLaunchOptions().arguments, [])
+    }
+}

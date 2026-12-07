@@ -189,6 +189,8 @@ final class ClaudeIntegrationInstaller {
 
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
         let wiring = try unwireHooks(settingsPath: settingsPath)
+        // Links Orbit made in its own account folders go too; the user's files never.
+        _ = accountFolderSetup()?.undoAll()
 
         if (try? fm.destinationOfSymbolicLink(atPath: eventsLink.path)) == eventsExecutable.path {
             try? fm.removeItem(at: eventsLink)
@@ -665,6 +667,62 @@ final class ClaudeIntegrationInstaller {
         }
     }
 
+    /// The statusLine part of uninstall: Orbit's own line is removed; a wrapper (usage
+    /// or legacy chain) gives back the user's original object exactly.
+    private func unwrapStatusLine(_ root: inout [String: Any]) -> String {
+        let scriptsDir = claudeDir.appendingPathComponent("skills/pulsar/scripts", isDirectory: true)
+        if let sl = root["statusLine"] as? [String: Any],
+           let existing = sl["command"] as? String,
+           ["statusline-usage.sh", "statusline-chain.sh"].contains(where: {
+               statusLineCommand(existing, matches: scriptsDir.appendingPathComponent($0)) }) {
+            let sideFile = (try? Data(contentsOf: scriptsDir.appendingPathComponent("statusline-usage.orig.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if let previous = sideFile ?? SetupManifest.load(claudeDir: claudeDir)?.previousStatusLine {
+                root["statusLine"] = previous
+                return "statusLine: your original restored"
+            } else {
+                root.removeValue(forKey: "statusLine")
+                return "statusLine: removed (original not recorded)"
+            }
+        } else if let sl = root["statusLine"] as? [String: Any],
+           let existing = sl["command"] as? String,
+           statusLineCommand(existing, matches: scriptsDir.appendingPathComponent("statusline.sh")) {
+            root.removeValue(forKey: "statusLine")
+            return "statusLine: removed"
+        } else if root["statusLine"] != nil {
+            return "statusLine: left as-is (not Pulsar's)"
+        } else {
+            return "statusLine: not present"
+        }
+    }
+
+    /// Settings → Undo: removes the account-folder links Orbit made and puts the user's
+    /// original status line back. Hooks, skills and everything else stay as they are.
+    func undoAccountSetup(folders: AccountFolderSetup) throws -> [String] {
+        var lines = folders.undoAll().lines
+        let settingsPath = claudeDir.appendingPathComponent("settings.json")
+        guard var root = try loadSettings(settingsPath) else { return lines + ["statusLine: not present"] }
+        let before = root
+        let outcome = unwrapStatusLine(&root)
+        lines.append(outcome)
+        guard !NSDictionary(dictionary: before).isEqual(to: root) else { return lines }
+        let backup = settingsPath.deletingLastPathComponent().appendingPathComponent("settings.json.pulsar-bak.\(Int(Date().timeIntervalSince1970))")
+        if !FileManager.default.fileExists(atPath: backup.path) { try FileManager.default.copyItem(at: settingsPath, to: backup) }
+        try writeSettings(root, to: settingsPath, backupPath: backup.path)
+        return lines
+    }
+
+    /// Account folders follow the main setup this installer targets. Only for a real
+    /// `<home>/.claude` (or CLAUDE_CONFIG_DIR) target: a test's temp dir never reaches
+    /// the user's real account folders.
+    func accountFolderSetup() -> AccountFolderSetup? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let env = ProcessInfo.processInfo.environment
+        let main = AccountFolderSetup(home: home, environment: env).mainDirectory.standardizedFileURL
+        guard claudeDir.standardizedFileURL == main else { return nil }
+        return AccountFolderSetup(home: home, environment: env)
+    }
+
     private func statusLineCommand(_ command: String, matches script: URL) -> Bool {
         URL(fileURLWithPath: command).resolvingSymlinksInPath().standardizedFileURL
             == script.resolvingSymlinksInPath().standardizedFileURL
@@ -735,32 +793,7 @@ final class ClaudeIntegrationInstaller {
             root["hooks"] = hooks
         }
 
-        // statusLine: remove ONLY if it's Pulsar's installed statusline.sh; a
-        // wrapper (usage or legacy chain) gives back the user's original object.
-        let scriptsDir = claudeDir.appendingPathComponent("skills/pulsar/scripts", isDirectory: true)
-        if let sl = root["statusLine"] as? [String: Any],
-           let existing = sl["command"] as? String,
-           ["statusline-usage.sh", "statusline-chain.sh"].contains(where: {
-               statusLineCommand(existing, matches: scriptsDir.appendingPathComponent($0)) }) {
-            let sideFile = (try? Data(contentsOf: scriptsDir.appendingPathComponent("statusline-usage.orig.json")))
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            if let previous = sideFile ?? SetupManifest.load(claudeDir: claudeDir)?.previousStatusLine {
-                root["statusLine"] = previous
-                outcomes.append("statusLine: your original restored")
-            } else {
-                root.removeValue(forKey: "statusLine")
-                outcomes.append("statusLine: removed (original not recorded)")
-            }
-        } else if let sl = root["statusLine"] as? [String: Any],
-           let existing = sl["command"] as? String,
-           statusLineCommand(existing, matches: scriptsDir.appendingPathComponent("statusline.sh")) {
-            root.removeValue(forKey: "statusLine")
-            outcomes.append("statusLine: removed")
-        } else if root["statusLine"] != nil {
-            outcomes.append("statusLine: left as-is (not Pulsar's)")
-        } else {
-            outcomes.append("statusLine: not present")
-        }
+        outcomes.append(unwrapStatusLine(&root))
 
         // Serialize + validate + atomic-write, identical to install.
         let outData: Data
@@ -1050,6 +1083,20 @@ extension ClaudeIntegrationInstaller {
             if !hadSkillsDir { m.createdSkillsDir = true }
             if let b = wiring.backupPath { m.backups.append(b) }
             m.save(claudeDir: claudeDir)
+        }
+        // Orbit account folders share this setup (individual links + session history).
+        if let folders = accountFolderSetup() {
+            let accounts = (try? ClaudeAccounts(home: folders.home).load().accounts) ?? []
+            if dryRun {
+                if !accounts.isEmpty {
+                    report.changes.append(SetupChange(group: .voice, text: "Share your Claude setup and session history with \(accounts.count) Orbit account\(accounts.count == 1 ? "" : "s")", isChange: true))
+                }
+            } else {
+                for result in folders.setUpAll() {
+                    let changed = !result.added.isEmpty || result.error != nil
+                    report.changes.append(SetupChange(group: .voice, text: result.account + ": " + result.lines.joined(separator: " · "), isChange: changed))
+                }
+            }
         }
         eventOK = true
         return report
