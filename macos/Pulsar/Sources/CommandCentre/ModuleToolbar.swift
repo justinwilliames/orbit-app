@@ -271,8 +271,10 @@ struct ModuleToolbar: NSViewRepresentable {
                 var liveVoice = voice
                 liveVoice.statusChanged = { [weak item] status in item?.toolTip = status }
                 let control = NSHostingView(rootView: liveVoice)
-                control.frame.size = CGSize(width: 96, height: 32)
-                item.view = control
+                control.frame.size = CGSize(width: max(ToolbarCapsuleButtonStyle.minWidth, control.fittingSize.width), height: ToolbarCapsuleButtonStyle.height)
+                // The control draws its own capsule; a bordered item would wrap it in a second,
+                // larger system pill and leave the hover fill floating inside it.
+                item.view = control; item.isBordered = false
                 actions.toggleVoice = { liveVoice.control.toggle() }
                 item.menuFormRepresentation = actions.overflowItem("Agents speak", route: "voice")
             } else {
