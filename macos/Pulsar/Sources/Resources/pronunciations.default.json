@@ -143,5 +143,55 @@
     "word": "OK",
     "replacement": "okay",
     "caseSensitive": true
+  },
+  {
+    "word": "Sinch",
+    "replacement": "[Sinch](/sˈɪnʧ/)",
+    "caseSensitive": false
+  },
+  {
+    "word": "Twilio",
+    "replacement": "[Twilio](/twˈɪliO/)",
+    "caseSensitive": false
+  },
+  {
+    "word": "Notion",
+    "replacement": "notion",
+    "caseSensitive": false
+  },
+  {
+    "word": "Slack",
+    "replacement": "slack",
+    "caseSensitive": false
+  },
+  {
+    "word": "Anthropic",
+    "replacement": "[Anthropic](/ænθɹˈɑpɪk/)",
+    "caseSensitive": false
+  },
+  {
+    "word": "Hex",
+    "replacement": "hex",
+    "caseSensitive": false
+  },
+  {
+    "word": "Stripe",
+    "replacement": "stripe",
+    "caseSensitive": false
+  },
+  {
+    "word": "Knock",
+    "replacement": "knock",
+    "caseSensitive": false
+  },
+  {
+    "word": "Dub",
+    "replacement": "dub",
+    "caseSensitive": false
+  },
+  {
+    "word": "Inngest",
+    "replacement": "[Inngest](/ˈɪnʤɛst/)",
+    "caseSensitive": false
   }
 ]
