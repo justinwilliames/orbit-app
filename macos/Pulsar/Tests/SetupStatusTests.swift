@@ -185,7 +185,8 @@ final class SetupStatusTests: XCTestCase {
             try Data(name.utf8).write(to: installed.appendingPathComponent(name))
         }
         for name in ["pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh", "pulsar-spawn", "pulsar-events", "pulsar-events.py", "pulsar-needs", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py", "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh", "chime.sh", "turn-start.sh", "statusline.sh", "usage-record.sh", "statusline-usage.sh",
-                     "subagent-start.sh", "subagent-stop.sh", "runtime-python.sh", "session-ref.sh", "cast-data.py", "uninstall-hooks.sh"] {
+                     "subagent-start.sh", "subagent-stop.sh", "runtime-python.sh", "session-ref.sh", "cast-data.py", "uninstall-hooks.sh",
+                     "intelligent-delegation-primer.sh", "subagent-delegation-primer.sh"] {
             try Data(name.utf8).write(to: payload.appendingPathComponent("scripts/\(name)"))
             try Data(name.utf8).write(to: installed.appendingPathComponent("scripts/\(name)"))
         }

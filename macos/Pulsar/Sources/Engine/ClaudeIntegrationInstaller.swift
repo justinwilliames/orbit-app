@@ -99,11 +99,21 @@ final class ClaudeIntegrationInstaller {
         "chime.sh", "turn-start.sh", "statusline.sh", "usage-record.sh", "statusline-usage.sh",
         "subagent-start.sh", "subagent-stop.sh",
         "runtime-python.sh", "session-ref.sh", "cast-data.py",
+        "intelligent-delegation-primer.sh", "subagent-delegation-primer.sh",
         // Shipped so a user who wants to reverse the wiring by hand has the
         // script locally (the in-app "Remove Pulsar" button is the primary path).
         "uninstall-hooks.sh",
     ]
     private static let rootFiles = ["SKILL.md", "CANON.md", "ORCHESTRATOR.md", "voices.json"]
+
+    /// Built-in skills that ship with the app. Each installs twice: a private copy
+    /// at `skills/pulsar/builtin/<name>/` (the only copy the delegation primer reads)
+    /// and a discoverable `skills/<name>/` unless the user already has their own
+    /// skill of that name. Ownership of the discoverable copy is the marker line.
+    static let builtInSkills = ["intelligent-delegation", "subagent-brief"]
+    static let builtInMarker = "orbit-built-in"
+    /// Hooks that are part of core setup, wired whatever groups are chosen.
+    static let delegationHookScripts: Set<String> = ["intelligent-delegation-primer.sh", "subagent-delegation-primer.sh"]
 
     // MARK: - Public entry
 
@@ -208,6 +218,11 @@ final class ClaudeIntegrationInstaller {
             let body = (try? String(contentsOf: directory.appendingPathComponent("SKILL.md"), encoding: .utf8)) ?? ""
             if body.contains("name: " + name) { try? fm.removeItem(at: directory) }
         }
+        for name in Self.builtInSkills {
+            let directory = claudeDir.appendingPathComponent("skills/" + name)
+            let body = (try? String(contentsOf: directory.appendingPathComponent("SKILL.md"), encoding: .utf8)) ?? ""
+            if body.contains(Self.builtInMarker) { try? fm.removeItem(at: directory) }
+        }
 
         // settings.json didn't exist before Pulsar and is empty again: remove it,
         // so the profile is exactly as it was.
@@ -302,6 +317,11 @@ final class ClaudeIntegrationInstaller {
                     try fm.setAttributes(execPerms, ofItemAtPath: target.path)
                 }
             }
+
+            for (source, dest) in builtInSkillPairs(payloadDir: payloadDir, skillDir: skillDir) {
+                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try copyReplacing(source, to: dest)
+            }
         } catch let e as InstallError {
             throw e
         } catch {
@@ -334,6 +354,26 @@ final class ClaudeIntegrationInstaller {
                 try body.write(to: skill, atomically: true, encoding: .utf8)
             }
         }
+    }
+
+    /// (bundled SKILL.md, installed SKILL.md) for every built-in skill copy this
+    /// install owns: always the private copy, plus the discoverable copy when it is
+    /// absent or carries the Orbit marker. A user's own skill of the same name is
+    /// never overwritten.
+    private func builtInSkillPairs(payloadDir: URL, skillDir: URL) -> [(URL, URL)] {
+        let fm = FileManager.default
+        var pairs: [(URL, URL)] = []
+        for name in Self.builtInSkills {
+            let source = payloadDir.appendingPathComponent("skills/\(name)/SKILL.md")
+            guard fm.fileExists(atPath: source.path) else { continue }
+            pairs.append((source, skillDir.appendingPathComponent("builtin/\(name)/SKILL.md")))
+            let visible = skillDir.deletingLastPathComponent().appendingPathComponent("\(name)/SKILL.md")
+            let existing = (try? String(contentsOf: visible, encoding: .utf8)) ?? ""
+            if !fm.fileExists(atPath: visible.deletingLastPathComponent().path) || existing.contains(Self.builtInMarker) {
+                pairs.append((source, visible))
+            }
+        }
+        return pairs
     }
 
     private func copyReplacing(_ src: URL, to dest: URL) throws {
@@ -461,6 +501,8 @@ final class ClaudeIntegrationInstaller {
         .init(event: "UserPromptSubmit", scriptName: "turn-start.sh", label: "UserPromptSubmit", timeout: 5, group: .voice),
         .init(event: "SubagentStart", scriptName: "subagent-start.sh", label: "SubagentStart (drones)", timeout: 5, group: .drones),
         .init(event: "SubagentStop", scriptName: "subagent-stop.sh", label: "SubagentStop (drones)", timeout: 5, group: .drones),
+        .init(event: "SessionStart", scriptName: "intelligent-delegation-primer.sh", label: "Delegation triage (SessionStart)", timeout: 5, group: .voice),
+        .init(event: "SubagentStart", scriptName: "subagent-delegation-primer.sh", label: "Delegation triage (SubagentStart)", timeout: 5, group: .voice),
     ]
 
     private func wireHooks(settingsPath: URL, scriptsDir: URL) throws -> WiringResult {
@@ -502,8 +544,17 @@ final class ClaudeIntegrationInstaller {
         var previousStatusLine: [String: Any]? = nil
 
         _ = removeHook(from: &hooks, event: "PreToolUse", scriptName: "spawn-routing-hint.sh")
-        for managed in managedHooks where options.groups.contains(managed.group) || managed.scriptName == "spawn-guard.sh" {
+        for managed in managedHooks where options.groups.contains(managed.group) || managed.scriptName == "spawn-guard.sh"
+            || Self.delegationHookScripts.contains(managed.scriptName) {
             let command = scriptsDir.appendingPathComponent(managed.scriptName).path
+            // The user's own copy of a delegation primer already does this job:
+            // never add a second one beside it.
+            if Self.delegationHookScripts.contains(managed.scriptName),
+               hookCommands(in: hooks, event: managed.event).contains(where: {
+                   $0.hasSuffix("/" + managed.scriptName) && !$0.hasSuffix("skills/pulsar/scripts/" + managed.scriptName) }) {
+                outcomes.append("\(managed.label): left as-is (yours)")
+                continue
+            }
             let outcome = upsertHook(into: &hooks, event: managed.event, command: command,
                                      scriptName: managed.scriptName, timeout: managed.timeout, matcher: managed.matcher)
             outcomes.append("\(managed.label): \(outcome)")
@@ -1012,8 +1063,24 @@ extension ClaudeIntegrationInstaller {
         let skillDir = claudeDir.appendingPathComponent("skills/pulsar", isDirectory: true)
         guard let payloadDir, FileManager.default.fileExists(atPath: payloadDir.path),
               FileManager.default.fileExists(atPath: skillDir.path) else { return 0 }
+        let missingHooks = installedGroups().isEmpty ? 0 : missingDelegationHooks().count
         return payloadDifferences(payloadDir: payloadDir, skillDir: skillDir,
-                                  scriptsDir: skillDir.appendingPathComponent("scripts", isDirectory: true))
+                                  scriptsDir: skillDir.appendingPathComponent("scripts", isDirectory: true)) + missingHooks
+    }
+
+    /// Delegation hook events with no primer wired, read from settings.json. A
+    /// user's own primer of the same script name counts as present.
+    func missingDelegationHooks() -> [String] {
+        let root = (try? loadSettings(claudeDir.appendingPathComponent("settings.json"))) ?? nil
+        let hooks = (root?["hooks"] as? [String: Any]) ?? [:]
+        return managedHooks.filter { Self.delegationHookScripts.contains($0.scriptName) }.compactMap { managed in
+            hookCommands(in: hooks, event: managed.event).contains { $0.hasSuffix("/" + managed.scriptName) } ? nil : managed.event
+        }
+    }
+
+    private func hookCommands(in hooks: [String: Any], event: String) -> [String] {
+        ((hooks[event] as? [[String: Any]]) ?? []).flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }
+            .compactMap { $0["command"] as? String }
     }
 
     /// How many payload files differ from (or are missing in) the installed skill.
@@ -1036,6 +1103,7 @@ extension ClaudeIntegrationInstaller {
                 }
             }
         }
+        pairs += builtInSkillPairs(payloadDir: payloadDir, skillDir: skillDir)
         return pairs.filter { !fm.contentsEqual(atPath: $0.0.path, andPath: $0.1.path) }.count
     }
 

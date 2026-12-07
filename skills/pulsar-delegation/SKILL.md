@@ -15,13 +15,13 @@ questions and results back into the Orchestrator chat. Live outward steps (sends
 CRM writes) happen in the Orchestrator's own session on the user's direct ask there.
 
 
-This is the public policy port of intelligent-delegation: its six triage questions,
+This is the public policy port of intelligent-delegation: its seven triage questions,
 quality-first tier table, fresh-window/1M rules, account preflight and Claude bridge.
 Pulsar's explicit requirements take precedence over older routing notes. The app
 and `pulsar-spawn` both read the accompanying `policy.json`; do not maintain a
 separate model table in a session or choose Codex just to consume its allowance.
 
-Before a non-trivial task, ask:
+Before a non-trivial task, ask (full wording: the built-in `intelligent-delegation` skill):
 
 1. Scope: are there two or more independent files, features or deliverables?
 2. Context: would this consume more than 30% of the remaining context?
@@ -30,14 +30,18 @@ Before a non-trivial task, ask:
 5. Large surface: does an irreducible required read exceed roughly 150K tokens?
 6. Model fit: if the first five are no, is Claude judgment required, or does a
    tightly specified task fit a worker tier? Fable is metered and explicit-only.
+7. Nesting: can a delegated chunk split again into two or more independent parts
+   that each need real work? Then grant it a NESTING line.
 
-Any of 1–4 warrants delegation; even one deep task can use a fresh worker. Split
+Any of 1–4 warrants delegation. Fan-out is the default; working serially
+on divisible work needs a stated reason. Even one deep task can use a fresh worker. Split
 independent work before using brute-force context. An irreducible large surface
 uses a fresh Opus 1M sub-agent, never an enlarged orchestrator seat. Keep design,
 reconciliation and user communication on Claude. Re-triage on added scope, topic
 pivots, unexpected work, a failed approach or a session handoff. Skip only casual
 conversation, status checks, single-symbol edits and one-file one-read lookups.
-At more than 75% held context, prepare a self-contained handoff.
+At more than 75% held context, prepare a self-contained handoff and continue in a
+fresh session instead of bloating this one (seats compact in place instead).
 
 | Task kind | Best fit | Fallback |
 |---|---|---|
@@ -88,8 +92,11 @@ rules still apply:
 
 Use `--read-tokens`, `--context-fraction`, `--independent-units`, `--parallel-units`
 and `--fresh-window` to supply triage evidence. State the route in one line:
-`<model>: <why>`. Each worker needs a self-contained brief with its scope, file
-ownership, permitted actions, deliverable and verification. Keep concurrent files
+`<model>: <why>`. Each worker needs a self-contained brief (the `subagent-brief`
+template) with its scope, file ownership, permitted actions, deliverable,
+verification and a NESTING line ("NESTING: none" or "NESTING: you may start up to
+N agents, 1 layer below you"). Workers hand back file paths plus a one-line
+headline, not file dumps. Keep concurrent files
 disjoint. Independently inspect returned diffs and run the project's checks;
 worker self-reports are not verification. Do not silently broaden authority when
 a preferred model is unavailable. The Codex wrapper rechecks installation, login
@@ -146,3 +153,4 @@ changes a policy, broadens authority, or promotes an outward default.
 ## Changelog
 
 - Initial model watch and outcome review workflow; all routing changes require Apply.
+- Seven triage questions (adds nesting); fan-out default; NESTING line and path handback in every brief.
