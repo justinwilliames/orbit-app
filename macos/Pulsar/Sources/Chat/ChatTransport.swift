@@ -106,19 +106,26 @@ final class ChatProcessTransport: ChatTransport {
     }
 }
 
-/// The last few KB of the CLI's stderr; `reason` is its last non-empty line.
+/// The CLI's stderr, kept only to tell the user why Claude stopped. The first KB is kept
+/// as well as the last few, because an error line can be followed by a long tool list.
 final class ChatDiagnostics: @unchecked Sendable {
     private let lock = NSLock()
+    private var head = Data()
     private var tail = Data()
     func append(_ data: Data) {
         lock.lock(); defer { lock.unlock() }
+        if head.count < 1_024 { head.append(data.prefix(1_024 - head.count)) }
         tail.append(data)
         if tail.count > 4_096 { tail = Data(tail.suffix(4_096)) }
     }
+    /// The first line that starts with "Error", else the last non-empty line; at most 200 characters.
     var reason: String? {
         lock.lock(); defer { lock.unlock() }
-        let line = String(decoding: tail, as: UTF8.self).split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+        func lines(_ data: Data) -> [String] {
+            String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        let line = (lines(head) + lines(tail)).first { $0.lowercased().hasPrefix("error") } ?? lines(tail).last
         return line.map { String($0.prefix(200)) }
     }
 }
@@ -127,10 +134,25 @@ enum ChatWire {
     static func arguments(resume: String?, session: String = UUID().uuidString, cwd: URL = FileManager.default.homeDirectoryForCurrentUser, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--include-partial-messages", "--permission-mode", "default"]
-        args += PermissionBridge.arguments(session: resume ?? session, name: "Orchestrator", cwd: cwd, home: home)
+        args += permissionArguments(session: resume ?? session, cwd: cwd, home: home)
         if let resume { args += ["--resume", resume] }
         else { args += ["--session-id", session] }
         return args
+    }
+    /// The permission helper Claude calls before a tool runs. Prefer the copy that
+    /// Set up Claude Code installs; when it is missing, use the copy inside this app.
+    /// Without either, Claude exits 1 at the first tool that needs permission.
+    static func permissionArguments(session: String, cwd: URL, home: URL, bundled: URL? = Bundle.main.resourceURL) -> [String] {
+        let installed = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions")
+        let inApp = bundled?.appendingPathComponent("claude-integration/scripts/pulsar-permissions")
+        let fm = FileManager.default
+        guard !fm.isExecutableFile(atPath: installed.path), let inApp, fm.isExecutableFile(atPath: inApp.path) else {
+            return PermissionBridge.arguments(session: session, name: "Orchestrator", cwd: cwd, home: home)
+        }
+        let config: [String: Any] = ["mcpServers": ["pulsar_permissions": ["command": inApp.path,
+            "args": ["--session", session, "--name", "Orchestrator", "--cwd", cwd.path]]]]
+        let json = String(decoding: (try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
+        return ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config", json]
     }
     static func line(_ object: [String: Any]) throws -> Data {
         var data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])

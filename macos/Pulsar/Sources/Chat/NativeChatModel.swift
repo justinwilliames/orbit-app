@@ -531,11 +531,19 @@ final class NativeChatModel: ObservableObject {
     private func exited(_ code: Int32) {
         let wasBusy = busy, reason = exitReason
         disconnect()
-        if wasBusy, let lastPrompt, entries.last?.kind == .user { failedPrompt = lastPrompt }
+        // The turn did not finish: keep the message and offer Retry, wherever the reply got to.
+        if wasBusy, let lastPrompt { failedPrompt = lastPrompt }
         if wasBusy {
             status = decoder.hasRemainder ? "Claude closed an incomplete stream. Send to resume."
-                : reason.map { "Claude stopped: \($0)" } ?? "Claude exited (\(code)). Send to resume."
+                : reason.map(Self.exitReason) ?? "Claude exited (\(code)). Send to resume."
         }
+    }
+    /// The CLI's own words, except where a plainer line says what to do.
+    nonisolated static func exitReason(_ reason: String) -> String {
+        if reason.contains("--permission-prompt-tool") {
+            return "Claude couldn’t reach Pulsar’s permission helper. Open Settings and run Set up Claude Code."
+        }
+        return "Claude stopped: " + reason
     }
     private static func same(_ a: String, _ b: String) -> Bool {
         a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)

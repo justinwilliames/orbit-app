@@ -549,4 +549,31 @@ final class NativeChatRemoteTests: XCTestCase {
             XCTAssertNotEqual(line, "Running a command"); XCTAssertNotEqual(line, name); XCTAssertFalse(line.isEmpty)
         }
     }
+
+    /// Live failure, 7 Dec: the installed permission helper was missing, so Claude exited 1
+    /// at its first tool call. The chat now uses the copy inside the app.
+    func testPermissionHelperFallsBackToTheCopyInsideTheApp() throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let bundle = root.appendingPathComponent("Resources")
+        let helper = bundle.appendingPathComponent("claude-integration/scripts/pulsar-permissions")
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let cwd = URL(fileURLWithPath: "/fixture/cwd")
+        let args = ChatWire.permissionArguments(session: "s", cwd: cwd, home: root, bundled: bundle)
+        XCTAssertEqual(Array(args.prefix(3)), ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config"])
+        XCTAssertTrue(args[3].contains(helper.path.replacingOccurrences(of: "/", with: "\\/")) || args[3].contains(helper.path), args[3])
+        // An installed helper still wins.
+        let installed = root.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions")
+        try FileManager.default.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: installed)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: installed.path)
+        XCTAssertEqual(ChatWire.permissionArguments(session: "s", cwd: cwd, home: root, bundled: bundle),
+                       PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: root))
+        let diagnostics = ChatDiagnostics()
+        diagnostics.append(Data(("Error: MCP tool mcp__pulsar_permissions__approve (passed via --permission-prompt-tool) not found. Available MCP tools: " + String(repeating: "mcp__x__tool, ", count: 600) + "\n").utf8))
+        XCTAssertTrue(try XCTUnwrap(diagnostics.reason).hasPrefix("Error: MCP tool mcp__pulsar_permissions__approve"))
+        XCTAssertEqual(NativeChatModel.exitReason("Error: MCP tool mcp__pulsar_permissions__approve (passed via --permission-prompt-tool) not found. Available MCP tools: a, b"),
+                       "Claude couldn’t reach Pulsar’s permission helper. Open Settings and run Set up Claude Code.")
+    }
 }
