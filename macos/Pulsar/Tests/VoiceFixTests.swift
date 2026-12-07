@@ -28,6 +28,68 @@ final class VoiceFixTests: XCTestCase {
             }
         }
     }
+    func testCapsWordsSpokenAcronymsSpelled() throws {
+        for british in [false, true] {
+            let n = try normalizer(british: british)
+            for word in ["DONE", "LIVE", "NOT", "WAIT", "READY"] {
+                let out = n.normalize(word)
+                XCTAssertEqual(out, word.lowercased(), "\(word) should be spoken as a word")
+            }
+            for word in ["API", "SMS", "URL", "CLI", "UX", "AI", "QZX"] {
+                let out = n.normalize(word)
+                XCTAssertEqual(out.components(separatedBy: "](/").count - 1, word.count, "\(word) should be spelled: \(out)")
+                assertNoDrops(out, g2p: n.g2p)
+            }
+        }
+    }
+    func testRealWordsNeverSpelled() throws {
+        let n = try normalizer()
+        for word in ["canvases", "booked", "rescheduled", "Sinch", "Twilio", "Inngest", "Everlab", "flurbleQuux", "pulsarQueueDepth", "Zorbified", "replatforming"] {
+            let out = n.normalize(word)
+            print("WORD \(word) -> \(out) -> \(n.g2p(out).phonemes)")
+            XCTAssertFalse(out.contains("[\(word.lowercased().first!)](/"), "\(word) was spelled: \(out)")
+            assertNoDrops(out, g2p: n.g2p)
+        }
+        // camelCase splits into its known parts.
+        XCTAssertEqual(n.pronounce("flurbleQueue")?.hasSuffix(" queue"), true)
+        // Inflections strip to the stem and add the suffix's own sound.
+        XCTAssertEqual(n.pronounce("sinches"), "[sinches](/sˈɪnʧᵻz/)")
+        XCTAssertEqual(n.pronounce("sinched"), "[sinched](/sˈɪnʧt/)")
+        XCTAssertNil(n.letterToSound("xkcd"))
+    }
+    func testSampleSentence() throws {
+        let line = "DONE. The API canvases rescheduled via Braze and Sinch; HubSpot is LIVE, NOT paused."
+        for british in [false, true] {
+            let n = try normalizer(british: british)
+            let out = n.normalize(line)
+            print("SAMPLE \(british ? "en-gb" : "en-us")\nIN:  \(line)\nOUT: \(out)\nPHONEMES: \(n.g2p(out).phonemes)")
+            XCTAssertTrue(out.hasPrefix("done."))
+            XCTAssertTrue(out.contains("is live, not paused."))
+            XCTAssertTrue(out.contains("canvases rescheduled"))
+            XCTAssertTrue(out.contains("[Sinch](/sˈɪnʧ/)"))
+            XCTAssertEqual(out.components(separatedBy: "](/").count - 1, 4) // A P I + Sinch
+            assertNoDrops(out, g2p: n.g2p)
+        }
+    }
+    func testBundledDefaultsMergeIntoExistingLexicon() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("pronunciations.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // An older install: its own copy, one user edit of a bundled word, no Sinch.
+        let user = [SpeechNormalizer.Entry(word: "braze", replacement: "brays"),
+                    SpeechNormalizer.Entry(word: "ExampleWord", replacement: "example", caseSensitive: true)]
+        let original = try JSONEncoder().encode(user)
+        try original.write(to: url)
+        let loaded = try PronunciationLexicon.load(at: url)
+        XCTAssertEqual(Array(loaded.prefix(2)), user)
+        XCTAssertEqual(loaded.filter { $0.word.lowercased() == "braze" }, [user[0]])
+        XCTAssertTrue(loaded.contains { $0.word == "Sinch" })
+        XCTAssertEqual(try Data(contentsOf: url), original, "the user's file is never rewritten")
+        let n = SpeechNormalizer(entries: loaded, g2p: try G2P(british: false, unk: ""))
+        XCTAssertEqual(n.normalize("Braze"), "brays")
+        XCTAssertEqual(n.normalize("Sinch"), "[Sinch](/sˈɪnʧ/)")
+    }
     func testLexiconFeaturesFallbackAndCase() throws {
         let n = try normalizer()
         XCTAssertEqual(n.g2p("[example](/ɛɡzæmpəl/)").phonemes, "ɛɡzæmpəl")
@@ -49,7 +111,8 @@ final class VoiceFixTests: XCTestCase {
         XCTAssertFalse(try PronunciationLexicon.load(at: url).isEmpty)
         let custom = [SpeechNormalizer.Entry(word: "ExampleWord", replacement: "example", caseSensitive: true)]
         try JSONEncoder().encode(custom).write(to: url)
-        XCTAssertEqual(try PronunciationLexicon.load(at: url), custom)
+        XCTAssertEqual(try PronunciationLexicon.load(at: url), PronunciationLexicon.merged(user: custom, bundled: PronunciationLexicon.bundled))
+        XCTAssertEqual(try PronunciationLexicon.load(at: url).first, custom[0])
         try Data("invalid".utf8).write(to: url)
         XCTAssertThrowsError(try PronunciationLexicon.load(at: url))
     }
