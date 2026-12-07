@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var httpServer: PulsarHTTPServer?
     private var terminationSignal: DispatchSourceSignal?
     private var aboutWindow: NSWindow?
+    private var speakingCard: SpeakingCardController?
     /// Live map of the user's Claude sessions — polled for the whole app
     /// lifetime so the menu-bar count and spoken updates work with the window closed.
     let agentStore = AgentMapStore()
@@ -132,6 +133,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         viewModel.onDronesChanged = { [weak self] in self?.agentStore.refresh() }
         viewModel.connect()
+        // A floating card shows who is speaking while Orbit is in the background.
+        speakingCard = SpeakingCardController(playback: viewModel.playback, lipSync: viewModel.lipSync,
+                                              portraitManager: viewModel.portraitManager)
+        speakingCard?.start()
 
         // Start the in-process HTTP server. Phase 5 is complete: the Swift
         // app is now the sole listener on port 7865.
