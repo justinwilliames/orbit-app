@@ -445,7 +445,7 @@ final class AnswerInboxTests: XCTestCase {
         defer { permissions.withdraw(promptID) }
         XCTAssertEqual(permissions.pending.count, 1)
         let name = "PulsarTests.inbox-layout." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let defaults = try XCTUnwrap(TestDefaults.suite(name))
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
         store.savePreset("Review")
@@ -569,7 +569,7 @@ final class AnswerInboxTests: XCTestCase {
     }
 
     func testOwnerIsTheUserNeverAHardCodedName() {
-        let defaults = UserDefaults(suiteName: "AskOwner." + UUID().uuidString)!
+        let defaults = TestDefaults.suite("AskOwner." + UUID().uuidString)!
         XCTAssertTrue(AskOwner.isUser("user", defaults: defaults, fullName: "Sam Rivera"))
         XCTAssertTrue(AskOwner.isUser("Sam", defaults: defaults, fullName: "Sam Rivera"))
         XCTAssertFalse(AskOwner.isUser("Alex", defaults: defaults, fullName: "Sam Rivera"))

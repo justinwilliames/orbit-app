@@ -1,4 +1,8 @@
-# Missions answer inbox
+# Menu-bar answer inbox
+
+This inbox is under **Needs you** in the menu-bar popover. The Missions module no
+longer shows asks; it shows the [work log](work-log.md). "Missions" below names
+the delivery code and the prefix on delivered answers.
 
 The Orchestrator uses the Setup-installed `pulsar-needs add`, `resolve` and
 `list` commands as the only way to create user actions. The CLI validates schema
@@ -126,9 +130,9 @@ session/cwd to authenticated `POST /permissions/request`, then waits up to ten
 minutes. The daemon resumes the call only after a card button click; expiry
 returns Deny. A missing bridge or daemon fails closed.
 
-The Orchestrator slot renders Pulsar-owned cards above its chat. Missions Needs
-you renders the same `PermissionCard` from the same pending array. Neither
-surface sends a chat message. Each card shows the session name, tool, and at
+The menu-bar Needs you list renders the `PermissionCard` for a pending prompt,
+inside a pushed permission ask for that session. It is the only decision surface;
+it does not send a chat message. Each card shows the session name, tool, and at
 most 200 characters of the command/path. Allow once preserves the original
 input. Always allow writes one exact tool rule to the actual project/worktree's
 `.claude/settings.local.json`, using atomic replacement and preserving other

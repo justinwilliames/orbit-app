@@ -134,9 +134,7 @@ struct SystemHealthView: View {
                     ForEach(snapshot.processes.filter { !$0.runaway }) { process in processRow(process) }
                     if let error = model.stopError { Text(UserFacingText.line(error)).font(.caption).foregroundStyle(DesignTokens.danger) }
                 }
-                section("Usage headroom", subtitle: "Cached CLI reports · checked at most every 5 min") {
-                    ForEach(snapshot.usage.isEmpty ? ["Claude · unknown", "Codex · unknown"] : snapshot.usage, id: \.self) { Text(UserFacingText.line($0)).font(.caption) }
-                }
+                UsageHeadroomSection(lines: snapshot.usage)
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
         .onChange(of: model.reviewRequest) { _, _ in scrollToReview(proxy) }
@@ -273,6 +271,8 @@ struct HealthWindowOpen: NSViewRepresentable {
         var changed: (Bool) -> Void
         private var observers: [NSObjectProtocol] = []
         init(changed: @escaping (Bool) -> Void) { self.changed = changed; super.init(frame: .zero) }
+        /// Watches only: never takes a click or a scroll from the content it sits on.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow(); stop()
@@ -285,5 +285,21 @@ struct HealthWindowOpen: NSViewRepresentable {
             DispatchQueue.main.async { [weak self, weak window] in self?.changed(window?.isVisible == true) }
         }
         func stop() { observers.forEach(NotificationCenter.default.removeObserver); observers = [] }
+    }
+}
+
+/// Session and weekly use for every Claude account, from Claude Code's status
+/// line, plus the Codex line. Read-only.
+struct UsageHeadroomSection: View {
+    let lines: [String]
+    static let subtitle = "From Claude Code's status line · every account"
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Usage headroom").font(.headline)
+            Text(Self.subtitle).font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            ForEach(lines.isEmpty ? ["Main · no usage seen yet", "Codex · unknown"] : lines, id: \.self) {
+                Text(UserFacingText.line($0)).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }

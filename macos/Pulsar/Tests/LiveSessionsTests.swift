@@ -20,11 +20,14 @@ final class LiveSessionsTests: XCTestCase {
             if scheduled { raw["scheduledTaskId"] = "routine" }
             try write(raw, to: record)
         }
-        @discardableResult func append(tool: String? = nil, description: String = "Checking build", type: String = "assistant", to url: URL? = nil, now: Date = Date()) throws -> Int {
+        @discardableResult func append(tool: String? = nil, description: String? = nil, model: String = "claude-opus-5-5", type: String = "assistant", to url: URL? = nil, now: Date = Date()) throws -> Int {
             let date = ISO8601DateFormatter(); date.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let blocks: [[String: Any]] = tool.map { [["type": "tool_use", "name": $0, "input": ["description": description, "file_path": "/project/main.swift"]]] }
-                ?? [["type": "text", "text": "Checking the implementation. More detail follows."]]
-            let raw: [String: Any] = ["type": type, "timestamp": date.string(from: now), "message": ["role": type, "content": blocks]]
+            let blocks: [[String: Any]] = tool.map { name in
+                var input = ["file_path": "/project/main.swift"]
+                if let description = description ?? (name == "Bash" ? "Checking build" : nil) { input["description"] = description }
+                return [["type": "tool_use", "name": name, "input": input]]
+            } ?? [["type": "text", "text": "Checking the implementation. More detail follows."]]
+            let raw: [String: Any] = ["type": type, "timestamp": date.string(from: now), "message": ["role": type, "model": model, "content": blocks]]
             var data = try JSONSerialization.data(withJSONObject: raw); data.append(10)
             let url = url ?? transcript
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -45,7 +48,7 @@ final class LiveSessionsTests: XCTestCase {
                 throw CancellationError()
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: 3_000_000_000)
+                try await SafeSleep.sleep(nanoseconds: 3_000_000_000)
                 throw NSError(domain: "LiveSessionsTimeout", code: 1)
             }
             defer { group.cancelAll() }
@@ -243,7 +246,7 @@ final class LiveSessionsTests: XCTestCase {
                 + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
         }
         let start = cpu()
-        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try await SafeSleep.sleep(nanoseconds: 1_000_000_000)
         print("IDLE SESSION ENGINE PROCESS CPU over 1 second: \((cpu() - start) * 100)%")
         let after = await engine.bytesRead
         XCTAssertEqual(before, after)
@@ -518,19 +521,30 @@ final class LiveSessionsTests: XCTestCase {
         await engine.stop()
     }
 
+    func testTranscriptRetainsLatestModelAndAction() async throws {
+        let writer = Writer(); defer { writer.clean() }
+        try writer.metadata()
+        try writer.append(tool: "Bash", description: "Testing map zoom")
+        let engine = LiveSessions(home: writer.home)
+        await engine.refresh()
+        var row = await engine.snapshot().live.first
+        XCTAssertEqual(row?.lastAction, "Testing map zoom")
+        XCTAssertEqual(row?.routeLine, "Opus 5.5")
+        try writer.append(model: "claude-sonnet-5-5")
+        await engine.refresh()
+        row = await engine.snapshot().live.first
+        XCTAssertEqual(row?.routeLine, "Sonnet 5.5")
+        XCTAssertEqual(row?.lastAction, "Testing map zoom")
+        await engine.stop()
+    }
+
     func testStatusTemplates() {
-        let inputs: [String: Any] = ["file_path": "/project/source.swift", "description": "Checking tests"]
-        for (tool, sentence) in [("Bash", "Checking tests"), ("Edit", "Editing source.swift"), ("Write", "Editing source.swift"),
-                                 ("MultiEdit", "Editing source.swift"), ("Read", "Reading source.swift"), ("Grep", "Searching the code"),
-                                 ("Glob", "Searching the code"), ("Agent", "Briefing a sub-agent: Checking tests"),
-                                 ("Task", "Briefing a sub-agent: Checking tests"), ("WebFetch", "Reading the web"),
-                                 ("WebSearch", "Reading the web"), ("mcp__service__search", "Using service tools")] {
-            XCTAssertEqual(SessionStatusSentence.make(tool: tool, input: inputs), sentence)
+        for tool in ["Bash", "Read", "Edit", "Write", "MultiEdit", "Grep", "Glob", "Agent", "Task", "WebSearch", "WebFetch", "SendMessage", "mcp__service__search"] {
+            XCTAssertEqual(SessionStatusSentence.make(tool: tool, input: ["description": "Checking tests"]), "Checking tests")
         }
-        XCTAssertEqual(SessionStatusSentence.make(tool: "Bash"), "Running a command")
-        XCTAssertEqual(SessionStatusSentence.make(tool: "Bash", input: ["description": ""]), "Running a command")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "Bash", assistant: "Build map"), "Build map")
         XCTAssertEqual(SessionStatusSentence.make(tool: "Other", assistant: "Inspecting results. Next sentence."), "Inspecting results")
-        XCTAssertEqual(SessionStatusSentence.make(tool: nil, assistant: String(repeating: "x", count: 90)).count, 90, "A single identifier must never be cut mid-word")
+        XCTAssertEqual(SessionStatusSentence.make(tool: nil, assistant: String(repeating: "x", count: 90)).count, 90)
     }
 
     func testJSONShapeAllLiveRowsAndSharedFlowMembership() throws {

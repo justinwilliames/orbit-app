@@ -43,7 +43,7 @@ struct LiveMapRenderer {
             guard let frame = item.card else { continue }
             var context = context
             context.opacity *= scene.opacity(item.node.id, at: now)
-            let state = rows[item.node.id].map(activity) ?? .idle, color = color(item.node, state)
+            let state = rows[item.node.id].map(activity) ?? .idle, color = droneColor(for: item.node.category)
             let path = RoundedRectangle(cornerRadius: 12, style: .continuous).path(in: frame)
             var shadow = context
             shadow.addFilter(.shadow(color: DesignTokens.shadow.opacity(0.06), radius: 8, x: 0, y: 3))
@@ -59,7 +59,7 @@ struct LiveMapRenderer {
         for item in visible {
             let node = item.node
             let face = item.face
-            let state = rows[node.id].map(activity) ?? .idle, color = color(node, state)
+            let state = rows[node.id].map(activity) ?? .idle, color = droneColor(for: node.category)
             var local = context
             local.opacity *= item.opacity * scene.opacity(node.id, at: now)
             if state == .done { local.opacity *= 0.55 }
@@ -81,6 +81,7 @@ struct LiveMapRenderer {
             }
             if focused == node.id {
                 let ring = face.insetBy(dx: -6, dy: -6)
+                // Keyboard focus, not identity: the accent stays distinct from every cast ring.
                 local.stroke(Path(ellipseIn: ring), with: .color(DesignTokens.accent), lineWidth: width(ring.width))
             }
         }
@@ -101,9 +102,6 @@ struct LiveMapRenderer {
         }
     }
     private func width(_ size: CGFloat) -> CGFloat { LiveMapScene.keyline(size: size, scale: transform.scale) }
-    private func color(_ node: LiveMapScene.Node, _ state: LiveSession.Activity) -> Color {
-        state == .waiting ? DesignTokens.warning : state == .stale ? DesignTokens.textSecondary : droneColor(for: node.category)
-    }
     private func labels(_ item: LiveMapScene.DisplayNode, context: inout GraphicsContext) {
         let node = item.node, face = item.face, row = rows[node.id]
         let core = node.id == LiveMapGraph.centreID, unit = 1 / transform.scale

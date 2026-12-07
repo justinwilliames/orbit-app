@@ -34,24 +34,20 @@ struct PulsarApp: App {
 struct MenuBarLabel: View {
     let viewModel: DashboardViewModel
     @ObservedObject var store: AgentMapStore
-    @ObservedObject private var inbox = AnswerInbox.shared
-    @ObservedObject private var connection = ClaudeConnection.shared
-    @ObservedObject private var sessions = LiveSessionStore.shared
-    @ObservedObject private var permissions = PermissionCenter.shared
-    @ObservedObject private var recovery = StallRecoveryService.shared
-    @ObservedObject private var watch = ModelWatchService.shared
-    @ObservedObject private var systemHealth = HealthAlertStore.shared
+    /// Replaced in tests.
+    @ObservedObject var sessions = LiveSessionStore.shared
+    @ObservedObject var workLog = WorkLogStore.shared
     @ObservedObject var meeting = MeetingAutoMute.shared
 
     var body: some View {
-        let needs = inbox.snapshot.attentionCount(sessions.snapshot, permissions: permissions.pending, recoveryCount: recovery.cards.count, hasProposal: watch.proposal != nil, healthCount: systemHealth.alerts.count, snoozed: inbox.snoozed)
+        let needs = UserWaits(log: workLog.log, sessions: sessions.snapshot.sessions).count
         HStack(spacing: 3) {
             if meeting.isMuted {
                 Text("Muted · in a meeting").font(.caption)
             } else {
                 BrandMark(size: 18).opacity(viewModel.isMuted ? 0.4 : 1)
             }
-            if inbox.unavailable && needs == 0 { Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption) }
+            if workLog.problem != nil && needs == 0 { Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption) }
             else if needs > 0 { Label("\(needs)", systemImage: "hand.raised.fill").monospacedDigit().foregroundStyle(DesignTokens.warning).accessibilityLabel("Waiting on you: \(needs)") }
         }
     }

@@ -68,6 +68,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     @Published private(set) var viewingSession = false
     @Published private(set) var pasteNotice: String?
+    private var pasteHint: String?
     @Published private(set) var contextSessionId: String?
     private var pendingContext: String?
     @Published private(set) var pendingVoiceDraft: String? {
@@ -214,7 +215,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         Task { _ = await stageVoiceText("") { VoiceChatService.shared.enqueueReply($0) } }
     }
 
-    func accept(_ context: String, sessionId: String, title: String = "Session") {
+    /// `hint` is the row's own words, shown once the draft is in the composer.
+    func accept(_ context: String, sessionId: String, title: String = "Session", hint: String? = nil) {
         if NativeChatSettings.enabled() {
             NativeChatModel.shared.stage(context)
             return
@@ -226,6 +228,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(context, forType: .string)
         pendingContext = context
+        pasteHint = hint
         pasteNotice = "Copied — paste into the Orchestrator"
         goHome()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -238,39 +241,39 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         _ = webView.window?.makeFirstResponder(webView)
         pendingContext = nil
         let activityID = chatActivityID
-        let title = chatTitle
+        let title = chatTitle, hint = pasteHint
         Task { @MainActor in
             do { try await ComposerCoordinator.shared.acquire() } catch { return }
             defer { ComposerCoordinator.shared.release() }
             let generation = self.documentGeneration
             guard let url = webView.url, Self.isClaude(url), url.path.hasPrefix("/code/") else {
-                self.copiedFallback(context: context, id: activityID, title: title); return
+                self.copiedFallback(context: context, id: activityID, title: title, hint: hint); return
             }
             guard webView.url == self.sessionURL else {
-                self.copiedFallback(context: context, id: activityID, title: title); return
+                self.copiedFallback(context: context, id: activityID, title: title, hint: hint); return
             }
             // draftInsertion wraps OrchestratorComposer.insertion(context) in a
             // versioned page-shape check and never dispatches a Send event.
             let result = try? await webView.evaluateJavaScript(OrchestratorComposer.draftInsertion(context)) as? String
             if result == "inserted", self.documentGeneration == generation, webView.url == self.sessionURL {
-                self.pasteNotice = "Ready in Orchestrator — review and send"
+                self.pasteNotice = hint
                 self.recordChatInserted(id: activityID, title: title); return
             }
-            self.copiedFallback(context: context, id: activityID, title: title)
+            self.copiedFallback(context: context, id: activityID, title: title, hint: hint)
         }
     }
 
     private func recordChatInserted(id: String, title: String) {
-        ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Ready in Orchestrator")
+        ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Added to Orchestrator")
     }
 
-    private func copiedFallback(context: String, id: String, title: String) {
+    private func copiedFallback(context: String, id: String, title: String, hint: String?) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(context, forType: .string)
         ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Copied · paste into Orchestrator",
                                      retry: { [weak self] in
                                          guard let self else { return }
-                                         self.chatActivityID = id; self.chatTitle = title
+                                         self.chatActivityID = id; self.chatTitle = title; self.pasteHint = hint
                                          self.pendingContext = context; self.pasteContextIfReady()
                                      })
         pasteNotice = "Copied — paste into the Orchestrator"

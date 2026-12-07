@@ -42,6 +42,7 @@ swiftc \
   "$ENGINE/ClockedAudioPlayer.swift" \
   "$ENGINE/SpeechVisemes.swift" \
   "$ENGINE/PulsarConfig.swift" \
+  "$APP_DIR/Sources/Support/MemoryDefaults.swift" \
   "$APP_DIR/Sources/Support/UISnapshotMode.swift" \
   "$APP_DIR/Sources/Support/SafeSleep.swift" \
   "$APP_DIR/Sources/Support/LocalEvents.swift" \

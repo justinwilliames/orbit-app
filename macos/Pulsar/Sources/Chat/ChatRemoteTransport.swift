@@ -82,7 +82,10 @@ final class ChatRemoteTransport: ChatTransport {
         do {
             // No prompt has been delivered to the PTY yet. Reuse the allocated
             // session if one exists, so startup failures cannot create a second turn.
-            let output = try fallback.start(executable: executable, arguments: ChatWire.arguments(resume: resume, session: session, cwd: cwd, home: workspace.home), cwd: cwd)
+            // The PTY may already have created this session; reusing --session-id then
+            // exits 1 ("Session ID … is already in use"), so resume it instead.
+            let existing = resume ?? (FileManager.default.fileExists(atPath: workspace.transcript(session: session).path) ? session : nil)
+            let output = try fallback.start(executable: executable, arguments: ChatWire.arguments(resume: existing, session: session, cwd: cwd, home: workspace.home), cwd: cwd)
             reader = Task { [weak self] in
                 for await event in output {
                     guard !Task.isCancelled, let self else { return }

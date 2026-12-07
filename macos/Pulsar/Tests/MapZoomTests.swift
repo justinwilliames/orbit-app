@@ -100,16 +100,22 @@ final class MapZoomTests: XCTestCase {
 
     func testClampAtEveryEdge() {
         let zoomed = state().zoomed(by: 2, at: .zero)
+        // Content bigger than the view stops at its own edges: no slack, no momentum past them.
         for (delta, expected) in [(CGSize(width: 9999, height: 0), CGSize(width: 0, height: 0)), (CGSize(width: -9999, height: 0), CGSize(width: -400, height: 0)),
                                   (CGSize(width: 0, height: 9999), CGSize(width: 0, height: 0)), (CGSize(width: 0, height: -9999), CGSize(width: 0, height: -300)),
                                   (CGSize(width: -9999, height: -9999), CGSize(width: -400, height: -300))] {
             XCTAssertEqual(zoomed.panned(by: delta).viewport.offset, expected)
         }
         XCTAssertEqual(zoomed.panned(by: CGSize(width: -30, height: -20)).viewport.offset, CGSize(width: -30, height: -20))
-        // Content smaller than the viewport is centred and cannot be pushed out.
+        // Content smaller than the viewport is centred, and moves at most half a viewport from there.
         let small = MapZoom.pan(MapViewport(), by: CGSize(width: 500, height: -500), content: CGSize(width: 100, height: 50), size: size)
-        XCTAssertEqual(small.offset, CGSize(width: 150, height: 125))
-        XCTAssertEqual(state().panned(by: CGSize(width: 50, height: 50)), state(), "Fit does not move")
+        XCTAssertEqual(small.offset, CGSize(width: 350, height: -25))
+        XCTAssertEqual(MapZoom.clamp(MapViewport(offset: CGSize(width: 500, height: -500)), content: CGSize(width: 100, height: 50), size: size).offset,
+                       CGSize(width: 150, height: 125), "A clamp without slack still centres")
+        let moved = state().panned(by: CGSize(width: 50, height: 50))
+        XCTAssertEqual(moved.viewport, MapViewport(scale: 1, offset: CGSize(width: 50, height: 50)), "Fit moves")
+        XCTAssertEqual(moved.choice, .free)
+        XCTAssertEqual(state().panned(by: CGSize(width: 9999, height: -9999)).viewport.offset, CGSize(width: 200, height: -150))
         XCTAssertEqual(MapZoom.clamp(MapViewport(scale: 2, offset: CGSize(width: CGFloat.nan, height: 0)), content: size, size: size).offset, .zero)
     }
 
@@ -117,7 +123,7 @@ final class MapZoomTests: XCTestCase {
         let s = state(height: 900)
         XCTAssertEqual(s.viewport, MapViewport(scale: 1, offset: CGSize(width: 0, height: -300)))
         XCTAssertTrue(s.canPan); XCTAssertFalse(s.isZoomed); XCTAssertFalse(state().canPan)
-        XCTAssertEqual(s.panned(by: CGSize(width: 40, height: 40)).viewport.offset, CGSize(width: 0, height: -260))
+        XCTAssertEqual(s.panned(by: CGSize(width: 40, height: 40)).viewport.offset, CGSize(width: 40, height: -260))
         XCTAssertEqual(s.panned(by: CGSize(width: 0, height: 9999)).viewport.offset.height, 0)
         XCTAssertEqual(s.panned(by: CGSize(width: 0, height: -9999)).viewport.offset.height, -600)
         XCTAssertEqual(s.panned(by: CGSize(width: 0, height: 40)).choice, .free)
@@ -145,7 +151,7 @@ final class MapZoomTests: XCTestCase {
         XCTAssertEqual(grown.choice, .free); XCTAssertEqual(grown.viewport.scale, 2); assertClose(centre(grown), before)
         assertClose(centre(grown.updated(geometry: map(), size: size)), before)
         let shrunk = free.panned(by: CGSize(width: -9999, height: -9999)).updated(geometry: MapGeometry(size: CGSize(width: 400, height: 160)), size: size)
-        XCTAssertEqual(shrunk.viewport.offset.height, -20, "Held, but never past an edge")
+        XCTAssertEqual(shrunk.viewport.offset.height, -20, "Held, but never past the content's own edge")
         // Focused: follows its node; when it goes, the view stays put and is free.
         let focused = state(height: 900).focused(on: "a").stepped(by: 0.8)
         XCTAssertEqual(focused.choice, .focused("a"), "Buttons keep the focus")
@@ -170,9 +176,10 @@ final class MapZoomTests: XCTestCase {
         model.update(geometry: map(), size: size)
         var published = 0
         let watch = model.objectWillChange.sink { published += 1 }
-        model.update(geometry: map(), size: size); model.fit(); model.zoomOut(); model.pan(by: CGSize(width: 9, height: 9)); model.focus("missing")
+        model.update(geometry: map(), size: size); model.fit(); model.zoomOut(); model.pan(by: .zero); model.focus("missing")
         XCTAssertEqual(published, 0)
         model.zoomIn(); XCTAssertEqual(published, 1); XCTAssertEqual(model.state.percent, 125)
+        model.fit(); model.pan(by: CGSize(width: 9, height: 9)); XCTAssertEqual(published, 3, "A pan at Fit moves the map")
         watch.cancel()
     }
 
@@ -318,11 +325,32 @@ final class MapZoomTests: XCTestCase {
         XCTAssertEqual(rig.clicks.nodes, [])
         try await click(rig, end)
         XCTAssertEqual(rig.clicks.nodes, ["a"], "and the next click works")
+    }
+
+    func testDragPansAtFitFromFirstOpenAndNeverClicks() async throws {
+        let rig = try await rig()
+        XCTAssertEqual(rig.model.state.choice, .fit); XCTAssertFalse(rig.model.state.isZoomed)
+        // On empty map and on a node alike, at the zoom the map opens at.
+        for (start, moved) in [(CGPoint(x: 20, y: 280), CGSize(width: 40, height: -30)), (CGPoint(x: 100, y: 60), CGSize(width: 30, height: 20))] {
+            rig.model.fit(); try await settle(rig.window)
+            let before = rig.model.viewport.offset
+            send(rig, try mouse(rig, .leftMouseDown, start))
+            for step in 1...5 {
+                let at = CGPoint(x: start.x + moved.width * CGFloat(step) / 5, y: start.y + moved.height * CGFloat(step) / 5)
+                send(rig, try mouse(rig, .leftMouseDragged, at)); try await settle(rig.window)
+            }
+            send(rig, try mouse(rig, .leftMouseUp, CGPoint(x: start.x + moved.width, y: start.y + moved.height))); try await settle(rig.window)
+            XCTAssertEqual(rig.model.viewport.offset.width, before.width + moved.width, accuracy: 0.001)
+            XCTAssertEqual(rig.model.viewport.offset.height, before.height + moved.height, accuracy: 0.001)
+            XCTAssertEqual(rig.model.state.choice, .free)
+        }
+        XCTAssertEqual(rig.clicks.nodes, [], "A drag that started on a node did not click it")
+        try await click(rig, CGPoint(x: 100, y: 60).applying(rig.model.viewport.transform))
+        XCTAssertEqual(rig.clicks.nodes, ["a"], "A click at the panned position selects the node drawn there")
+        // A pinch zooms straight from Fit.
         rig.model.fit(); try await settle(rig.window)
-        send(rig, try mouse(rig, .leftMouseDown, CGPoint(x: 20, y: 280)))
-        let drag = try mouse(rig, .leftMouseDragged, CGPoint(x: 60, y: 280))
-        XCTAssertTrue(rig.surface.handle(drag) === drag, "At fit a drag belongs to whatever is beneath")
-        send(rig, try mouse(rig, .leftMouseUp, CGPoint(x: 60, y: 280)))
+        XCTAssertNil(rig.surface.handle(event(rig, .magnify, at: CGPoint(x: 200, y: 150)) { $0.pinch = 0.25 }))
+        XCTAssertEqual(rig.model.viewport.scale, 1.25, accuracy: 0.001)
     }
 
     func testDoubleClickFocusesAJobOnly() async throws {

@@ -8,7 +8,7 @@ struct LiveMapView: View {
     let visible: Bool
     var open: (AgentNode) -> Void
     @WindowObservedObject private var live = LiveSessionStore.shared
-    @WindowObservedObject private var inbox = AnswerInbox.shared
+    @WindowObservedObject private var workLog = WorkLogStore.shared
     @StateObject private var viewport = LiveMapViewport()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var fetchState = LiveMapFetchState()
@@ -32,29 +32,31 @@ struct LiveMapView: View {
     @FocusState private var searchFocus: Bool
     init(flow: RoutingFlowSnapshot, metadata: AgentMapSnapshot, missions: MissionBoard = MissionBoard(),
          visible: Bool, open: @escaping (AgentNode) -> Void,
-         routeCache: LiveMapRouteCache = LiveMapRouteCache(), sessionStore: LiveSessionStore = .shared) {
+         routeCache: LiveMapRouteCache = LiveMapRouteCache(), sessionStore: LiveSessionStore = .shared,
+         viewModel: DashboardViewModel? = nil) {
+        self.viewModel = viewModel
         self.flow = flow; self.metadata = metadata; self.missions = missions
         self.visible = visible; self.open = open
         _routes = StateObject(wrappedValue: LiveMapRoutes(cache: routeCache))
         _live = WindowObservedObject(wrappedValue: sessionStore)
     }
+    private let viewModel: DashboardViewModel?
     private struct Membership: Equatable {
         let flow: RoutingFlowSnapshot
         let live: LiveSessionsSnapshot
         let missions: MissionBoard
-        let inbox: InboxSnapshot
+        let waiting: Set<String>
         let visible: Bool
         let failed: Bool
         let loaded: Bool
     }
+    private var waits: UserWaits { UserWaits(log: workLog.log, sessions: live.snapshot.sessions) }
     private func refreshRows() {
         defer { refreshReading() }
         // Resolve attention once per input change, rather than once per session/frame.
-        let needs = inbox.snapshot.needsYou
-        let locals = Set(needs.compactMap { $0.target.session_local_id })
-        let cli = Set(needs.compactMap { $0.target.cli_session_id })
-        let waiting = Set(live.snapshot.sessions.filter { locals.contains($0.id) || cli.contains($0.cliSessionId ?? $0.id) }.map(\.id))
-        guard let snapshot = fetchState.receive(live.snapshot, at: Date()) else { return }
+        let waiting = waits.sessionIDs
+        _ = fetchState.receive(live.snapshot, at: Date())
+        let snapshot = live.snapshot
         let next = LiveMapGraph.rows(flow: flow, live: snapshot, missions: missions, waiting: waiting)
         if rows != next {
             rows = next
@@ -91,14 +93,16 @@ struct LiveMapView: View {
                 if stacked && !listOnly {
                     let top = 48 + bannerHeight
                     StackedMapView(rows: current, byID: byID, portraits: images,
-                        size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - StackedMapView.controlsHeight)), stale: staleHint,
+                        size: CGSize(width: proxy.size.width, height: max(120, proxy.size.height - top - StackedMapView.controlsHeight)), stale: live.readerError != nil,
                         isSeat: isSeat,
                         ask: { openSession($0) }, key: { key($0, size: proxy.size) },
                         interactive: visible && !showsList && !searching,
                         zoomKey: { event in
                             let find = event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "f"
                             return find ? key(event, size: proxy.size) : false
-                        }, reading: reading, metadata: metadata, flow: flow)
+                        }, reading: reading, voice: viewModel,
+                        talking: visible ? viewModel.flatMap { SpeakingFace.id($0.playback, rows: current, isSeat: isSeat) }.map { id in current.contains { $0.id == id && isSeat($0) } ? MapGeometry.pulsarID : id } : nil,
+                        metadata: metadata, flow: flow, waiting: waits.sessionIDs)
                         .equatable()
                         .frame(width: proxy.size.width, alignment: .top)
                         .padding(.top, top)
@@ -190,19 +194,9 @@ struct LiveMapView: View {
                 guard !stacked else { return }
                 await routes.update(scene: scene, key: routeKey)
             }
-            .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, inbox: inbox.snapshot, visible: visible,
+            .task(id: Membership(flow: flow, live: live.snapshot, missions: missions, waiting: waits.sessionIDs, visible: visible,
                                  failed: live.readerError != nil, loaded: live.updatedAt != nil)) {
                 refreshRows()
-                guard visible else { return }
-                // Expire at the exact working boundary even without another disk event.
-                for expiry in Set(rows.compactMap { $0.lastTurnEndedAt ?? ($0.recoveryEvidence?.turnEnded == true ? $0.lastActivityAt : nil) }.map { $0.addingTimeInterval(LiveMapGraph.grace) }).sorted() {
-                    let remaining = expiry.timeIntervalSinceNow
-                    guard !Task.isCancelled else { return }
-                    if remaining > 0 {
-                        do { try await SafeSleep.sleep(.milliseconds(Int64(ceil(remaining * 1000)))) } catch { return }
-                        refreshRows()
-                    }
-                }
             }
             .onDisappear { viewport.stop(); selected = nil }
             .onChange(of: visible) { _, value in if !value { viewport.stop(); selected = nil } }
@@ -230,7 +224,7 @@ struct LiveMapView: View {
             Spacer(minLength: 0)
             if !rows.isEmpty {
                 Circle().fill(DesignTokens.success).frame(width: 6, height: 6)
-                Text(plural(rows.filter { !$0.isAgent && !isSeat($0) }.count, "session") + ", " + plural(rows.filter(\.isAgent).count, "agent"))
+                Text(AgentBreakdown(rows: LiveMapGraph.counted(rows, flow: flow)).countLabel)
                     .font(.system(size: 12)).monospacedDigit().foregroundStyle(DesignTokens.textSecondary).lineLimit(1).padding(.trailing, 6)
             }
             if listOnly {
@@ -279,10 +273,8 @@ struct LiveMapView: View {
             .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4, y: 2).position(x: frame.midX, y: frame.midY)
             .accessibilityElement(children: .contain).accessibilityLabel("Agent details")
     }
-    /// Pulsar himself is the centre; his own session is never a second node or a counted job.
-    private func isSeat(_ row: LiveSession) -> Bool {
-        row.id == flow.team?.id || row.id == flow.seat?.id || row.recoverySeat?.lowercased() == "orchestrator"
-    }
+    /// The Orchestrator seat is drawn as Pulsar: one identity for layout, counts and speech.
+    private func isSeat(_ row: LiveSession) -> Bool { LiveMapGraph.isOrchestratorSeat(row, flow: flow) }
     private func openSession(_ row: LiveSession?) {
         guard let ref = row?.openSessionId ?? flow.team?.id else { return }
         if let node = metadata.requestNodes.first(where: { $0.id == ref }) { open(node); return }
@@ -293,16 +285,16 @@ struct LiveMapView: View {
     private func list(_ rows: [LiveSession]) -> some View {
         LiveMapListViewport {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(rows.sorted { $0.sortRank == $1.sortRank ? $0.id < $1.id : $0.sortRank < $1.sortRank }) { row in
+                ForEach(rows) { row in
                     EventButton(id: "LiveMapView.opensession", surface: "map") { openSession(row) } label: {
                         HStack(spacing: 8) {
                             FaceView(category: row.castCategory, size: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(UserFacingText.line(LiveMapGraph.title(row))).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
-                                LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id)), label: row.mapLabel(row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: inbox.snapshot.waiting(local: row.id, cli: row.cliSessionId ?? row.id))))
+                                LiveMapStateLabel(activity: row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: waits.contains(row)), label: row.mapLabel(row.activity(now: Date(), stale: live.readerError != nil).resolving(waitingOnYou: waits.contains(row))))
                                 age(row)
                             }
-                        }.padding(.leading, row.parentId == nil ? 0 : 16).frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.leading, CGFloat(live.snapshot.depth(of: row)) * 16).frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(GhostButtonStyle()).accessibilityHint("Open session")
                 }
             }.padding(8)
@@ -438,7 +430,7 @@ struct LiveMapListViewport<Content: View>: View {
                             Color.clear.preference(key: LiveMapListContentHeight.self, value: geometry.size.height)
                         })
                 }
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.never)
                 .frame(maxHeight: .infinity).clipped()
                 .overlay(alignment: .topTrailing) {
                     GeometryReader { geometry in

@@ -1,3 +1,6 @@
+import CryptoKit
+import Darwin
+import Foundation
 import AppKit
 import SwiftUI
 import XCTest
@@ -106,6 +109,19 @@ final class AccountRoutingTests: XCTestCase {
         XCTAssertEqual(try store.assigned(to: home.appendingPathComponent("code/side-project").path), work)
         XCTAssertThrowsError(try store.map("relative", to: work))
         XCTAssertEqual(try store.orchestrator(), work)
+    }
+    func testUsageAccountSetsChatAndNewSessionsWhileFolderRulesStillWin() throws {
+        let home = try home(), store = ClaudeAccounts(home: home)
+        let work = try store.add("Work"), personal = try store.add("Personal")
+        try store.map("~/code/client-project", to: work)
+        try store.setUsageAccount(personal)
+        XCTAssertEqual(try store.orchestrator(), personal); XCTAssertEqual(try store.selected(), personal)
+        XCTAssertEqual(try store.assigned(to: home.appendingPathComponent("code/other").path), personal)
+        XCTAssertEqual(try store.assigned(to: home.appendingPathComponent("code/client-project/src").path), work)
+        try store.setUsageAccount(.default)
+        XCTAssertEqual(try store.orchestrator(), .default); XCTAssertEqual(try store.selected(), .default)
+        XCTAssertThrowsError(try store.setUsageAccount(ClaudeAccount("missing")!))
+        XCTAssertEqual(try store.load().mappings.count, 1)
     }
     func testLegacySelectionMigratesAndRemovalOnlyTouchesChosenFolder() throws {
         let home = try home(), store = ClaudeAccounts(home: home), fm = FileManager.default
@@ -313,5 +329,193 @@ final class AccountRoutingTests: XCTestCase {
         let text = labels(host).joined(separator: " ")
         XCTAssertTrue(text.contains("Account: Work") || text.contains("Work"), text)
         try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/pulsar-account-card.png"))
+    }
+}
+
+/// Every test runs in its own temp home. Nothing here reads or writes the real config directory.
+final class AccountFolderSetupTests: XCTestCase {
+    private let fm = FileManager.default
+
+    private func home() throws -> URL {
+        let home = fm.temporaryDirectory.appendingPathComponent("account-setup-" + UUID().uuidString).resolvingSymlinksInPath()
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        addTeardownBlock { [fm] in
+            _ = try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.appendingPathComponent(".claude/projects").path)
+            try? fm.removeItem(at: home)
+        }
+        return home
+    }
+
+    /// A main config dir holding shared setup, history and private sign-in state.
+    @discardableResult
+    private func populate(_ main: URL) throws -> URL {
+        try fm.createDirectory(at: main, withIntermediateDirectories: true)
+        try Data("{\"fixtureSetting\":true}".utf8).write(to: main.appendingPathComponent("settings.json"))
+        try Data("# fixture instructions\n".utf8).write(to: main.appendingPathComponent("CLAUDE.md"))
+        for folder in ["skills/fixture-skill", "agents", "hooks", "projects/-fixture-project", "statsig", "todos", "sessions", "shell-snapshots"] {
+            try fm.createDirectory(at: main.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try Data("skill body".utf8).write(to: main.appendingPathComponent("skills/fixture-skill/SKILL.md"))
+        try Data("{}\n".utf8).write(to: main.appendingPathComponent("projects/-fixture-project/fixture.jsonl"))
+        try Data("{\"fixture\":\"sign-in\"}".utf8).write(to: main.appendingPathComponent(".credentials.json"))
+        try Data("{}".utf8).write(to: main.appendingPathComponent("history.jsonl"))
+        try Data("{}".utf8).write(to: main.appendingPathComponent(".claude.json"))
+        return main
+    }
+
+    /// Relative path, type and content hash of every entry, without following links.
+    private func listing(_ root: URL) throws -> [String] {
+        var rows: [String] = []
+        guard let walker = fm.enumerator(atPath: root.path) else { return rows }
+        while let relative = walker.nextObject() as? String {
+            let path = root.appendingPathComponent(relative).path
+            var info = stat()
+            XCTAssertEqual(lstat(path, &info), 0)
+            switch info.st_mode & S_IFMT {
+            case S_IFLNK: rows.append(relative + " link " + ((try? fm.destinationOfSymbolicLink(atPath: path)) ?? "?"))
+            case S_IFDIR: rows.append(relative + " dir")
+            default:
+                let digest = SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: path)))
+                rows.append(relative + " file " + digest.map { String(format: "%02x", $0) }.joined())
+            }
+        }
+        return rows.sorted()
+    }
+
+    private func isLink(_ url: URL, to target: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+            && (try? fm.destinationOfSymbolicLink(atPath: url.path)) == target.path
+    }
+
+    func testCleanHomeWithoutMainDirAddsNothingAndCreatesNothingOutsideTheAccount() throws {
+        let home = try home(), store = ClaudeAccounts(home: home), work = try store.add("work")
+        let setup = AccountFolderSetup(home: home, environment: [:])
+        let report = try setup.setUp(account: work)
+        XCTAssertEqual(report.added, []); XCTAssertEqual(report.conflicts, []); XCTAssertNil(report.probe)
+        XCTAssertFalse(fm.fileExists(atPath: home.appendingPathComponent(".claude").path))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: work.configDirectory(home: home)!.path), [])
+        XCTAssertEqual(report.lines, ["Nothing to share yet."])
+    }
+
+    func testPopulatedMainDirSharesSetupAndHistoryButNeverSignIn() throws {
+        let home = try home(), store = ClaudeAccounts(home: home), work = try store.add("work")
+        let main = try populate(home.appendingPathComponent(".claude"))
+        let before = try listing(main)
+        let setup = AccountFolderSetup(home: home, environment: [:])
+        XCTAssertEqual(setup.mainDirectory.path, main.path)
+        let report = try setup.setUp(account: work)
+        print(try XCTUnwrap(report.probe))
+        XCTAssertEqual(report.added, ["settings.json", "CLAUDE.md", "skills", "agents", "hooks", "projects"])
+        XCTAssertEqual(report.conflicts, [])
+        let folder = try XCTUnwrap(work.configDirectory(home: home))
+        for name in report.added { XCTAssertTrue(isLink(folder.appendingPathComponent(name), to: main.appendingPathComponent(name)), name) }
+        for name in [".credentials.json", ".claude.json", "statsig", "todos", "sessions", "shell-snapshots", "history.jsonl"] {
+            var info = stat()
+            XCTAssertNotEqual(lstat(folder.appendingPathComponent(name).path, &info), 0, name)
+        }
+        XCTAssertTrue(try XCTUnwrap(report.probe).hasPrefix("Probe self-check work: wrote .orbit-probe-"))
+        XCTAssertEqual(try listing(main), before, "the probe is removed and the main dir is untouched")
+        XCTAssertTrue(fm.fileExists(atPath: folder.appendingPathComponent("projects/-fixture-project/fixture.jsonl").path))
+        XCTAssertEqual(setup.loadManifest().links.count, 6)
+        XCTAssertEqual(report.lines.first, "Shared: settings.json, CLAUDE.md, skills, agents, hooks, projects")
+    }
+
+    func testConfigDirOverrideIsTheMainDirUnlessItIsAnAccountFolder() throws {
+        let home = try home(), store = ClaudeAccounts(home: home), work = try store.add("work")
+        let custom = try populate(home.appendingPathComponent("custom-config"))
+        let setup = AccountFolderSetup(home: home, environment: ["CLAUDE_CONFIG_DIR": custom.path])
+        XCTAssertEqual(setup.mainDirectory.path, custom.path)
+        let report = try setup.setUp(account: work)
+        print(try XCTUnwrap(report.probe))
+        let folder = try XCTUnwrap(work.configDirectory(home: home))
+        XCTAssertTrue(isLink(folder.appendingPathComponent("projects"), to: custom.appendingPathComponent("projects")))
+        XCTAssertFalse(fm.fileExists(atPath: home.appendingPathComponent(".claude").path))
+        XCTAssertEqual(AccountFolderSetup(home: home, environment: ["CLAUDE_CONFIG_DIR": "~/custom-config"]).mainDirectory.path, custom.path)
+        let inside = AccountFolderSetup(home: home, environment: ["CLAUDE_CONFIG_DIR": folder.path])
+        XCTAssertEqual(inside.mainDirectory.path, home.appendingPathComponent(".claude").path)
+        XCTAssertEqual(AccountFolderSetup(home: home, environment: ["CLAUDE_CONFIG_DIR": ""]).mainDirectory.path, home.appendingPathComponent(".claude").path)
+    }
+
+    func testExistingEntriesAreConflictsAndNeverTouched() throws {
+        let home = try home(), store = ClaudeAccounts(home: home), work = try store.add("work")
+        let main = try populate(home.appendingPathComponent(".claude"))
+        let folder = try XCTUnwrap(work.configDirectory(home: home))
+        let own = Data("{\"accountOwn\":true}".utf8)
+        try own.write(to: folder.appendingPathComponent("settings.json"))
+        let elsewhere = home.appendingPathComponent("elsewhere-skills")
+        try fm.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("skills"), withDestinationURL: elsewhere)
+        let report = try AccountFolderSetup(home: home, environment: [:]).setUp(account: work)
+        XCTAssertEqual(report.conflicts, ["settings.json", "skills"])
+        XCTAssertFalse(report.added.contains("settings.json")); XCTAssertFalse(report.added.contains("skills"))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("settings.json")), own)
+        XCTAssertTrue(isLink(folder.appendingPathComponent("skills"), to: elsewhere))
+        XCTAssertTrue(report.lines.contains("Left as is (the account has its own): settings.json, skills"))
+        XCTAssertNotNil(main)
+    }
+
+    func testRerunIsIdempotentAndSetUpAllCoversEveryAccount() throws {
+        let home = try home(), store = ClaudeAccounts(home: home)
+        let work = try store.add("work"), personal = try store.add("personal")
+        try populate(home.appendingPathComponent(".claude"))
+        let setup = AccountFolderSetup(home: home, environment: [:])
+        let first = try setup.setUp(account: work)
+        let again = try setup.setUp(account: work)
+        XCTAssertEqual(again.added, []); XCTAssertEqual(again.alreadyPresent, first.added); XCTAssertEqual(again.conflicts, [])
+        let all = setup.setUpAll()
+        XCTAssertEqual(all.map(\.account), ["work", "personal"])
+        XCTAssertEqual(all[0].added, []); XCTAssertEqual(all[1].added, first.added); XCTAssertTrue(all.allSatisfy { $0.error == nil })
+        XCTAssertEqual(setup.setUpAll().flatMap(\.added), [])
+        XCTAssertEqual(setup.loadManifest().links.count, 12)
+        XCTAssertNotNil(personal)
+    }
+
+    func testUndoRemovesOnlyOurLinksAndLeavesMainDirByteIdentical() throws {
+        let home = try home(), store = ClaudeAccounts(home: home), work = try store.add("work")
+        let main = try populate(home.appendingPathComponent(".claude"))
+        let before = try listing(main)
+        let setup = AccountFolderSetup(home: home, environment: [:])
+        _ = try setup.setUp(account: work)
+        let folder = try XCTUnwrap(work.configDirectory(home: home))
+        // The user re-points one link themselves: undo must leave it alone.
+        let replacement = home.appendingPathComponent("user-agents")
+        try fm.createDirectory(at: replacement, withIntermediateDirectories: true)
+        try fm.removeItem(at: folder.appendingPathComponent("agents"))
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("agents"), withDestinationURL: replacement)
+        let report = setup.undoAll()
+        XCTAssertEqual(Set(report.removed), Set(["settings.json", "CLAUDE.md", "skills", "hooks", "projects"].map { "work/" + $0 }))
+        XCTAssertEqual(report.conflicts, ["work/agents"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), ["agents"])
+        XCTAssertTrue(isLink(folder.appendingPathComponent("agents"), to: replacement))
+        XCTAssertEqual(try listing(main), before)
+        XCTAssertEqual(setup.loadManifest().links, [])
+        XCTAssertEqual(setup.undoAll().removed, [])
+    }
+
+    func testHistoryProbeFailureThrowsAClearError() throws {
+        let home = try home(), store = ClaudeAccounts(home: home), work = try store.add("work")
+        let main = try populate(home.appendingPathComponent(".claude"))
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: main.appendingPathComponent("projects").path)
+        let setup = AccountFolderSetup(home: home, environment: [:])
+        XCTAssertThrowsError(try setup.setUp(account: work)) { error in
+            let message = error.localizedDescription
+            print("Probe failure message: " + message)
+            XCTAssertTrue(message.hasPrefix("Couldn’t share session history with work: "), message)
+        }
+        let all = setup.setUpAll()
+        XCTAssertTrue(all[0].error?.hasPrefix("Couldn’t share session history with work") == true)
+        // The links made before the failure are still recorded for undo.
+        XCTAssertEqual(setup.loadManifest().links.count, 6)
+    }
+
+    func testRemovingAnAccountFolderLeavesTheSharedMainDirIntact() throws {
+        let home = try home(), store = ClaudeAccounts(home: home), work = try store.add("work")
+        let main = try populate(home.appendingPathComponent(".claude"))
+        let before = try listing(main)
+        _ = try AccountFolderSetup(home: home, environment: [:]).setUp(account: work)
+        try store.remove(work, deleteFolder: true)
+        XCTAssertFalse(fm.fileExists(atPath: work.configDirectory(home: home)!.path))
+        XCTAssertEqual(try listing(main), before)
     }
 }

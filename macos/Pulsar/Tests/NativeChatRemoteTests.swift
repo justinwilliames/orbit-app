@@ -1,3 +1,7 @@
+import AppKit
+import ImageIO
+import SwiftUI
+import UniformTypeIdentifiers
 import Foundation
 import Darwin
 import XCTest
@@ -17,6 +21,13 @@ private final class RemoteFixtureTransport: ChatTransport {
     func write(_ data: Data) throws { writes.append(data) }
     func interrupt() throws { writes.append(Data([3])) }
     func stop() { continuation?.finish() }
+}
+
+private final class FailingFixtureTransport: ChatTransport {
+    func start(executable: URL, arguments: [String], cwd: URL) throws -> AsyncStream<ChatTransportEvent> { AsyncStream { $0.finish() } }
+    func write(_ data: Data) throws { throw CocoaError(.fileWriteUnknown) }
+    func interrupt() throws {}
+    func stop() {}
 }
 
 final class NativeChatRemoteTests: XCTestCase {
@@ -328,6 +339,37 @@ final class NativeChatRemoteTests: XCTestCase {
         XCTAssertTrue(permissions.pending.isEmpty)
     }
 
+    /// The sender's message shows the moment it is sent on the real (remote) transport, the CLI's echo
+    /// takes that row over instead of adding a second, and a failed send keeps it with Retry.
+    @MainActor
+    func testASentMessageShowsAtOnceAndStaysOnFailureWithRetry() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let terminal = RemoteFixtureTransport()
+        let workspace = ChatWorkspace(home: root)
+        let model = NativeChatModel(transport: ChatRemoteTransport(workspace: workspace, terminal: terminal), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        defer { model.disconnect() }
+        model.draft = "Hello from the fixture"; model.sendDraft()
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.map(\.text), ["Hello from the fixture"], "Visible before Claude answers")
+        XCTAssertNil(model.failedPrompt)
+        let echo = try ChatWire.line(["uuid": "echo-uuid", "type": "user", "sessionId": "fixture-session", "message": ["content": "Hello from the fixture"]])
+        model.receiveTranscript(echo)
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.map(\.id), ["echo-uuid"], "The CLI's echo takes the row over, never a second row")
+        model.receiveTranscript(echo)
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.count, 1)
+        // A send that cannot reach Claude keeps the message and offers Retry.
+        let broken = NativeChatModel(transport: FailingFixtureTransport(), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        broken.draft = "Will not arrive"; broken.sendDraft()
+        XCTAssertEqual(broken.entries.filter { $0.kind == .user }.map(\.text), ["Will not arrive"])
+        XCTAssertEqual(broken.failedPrompt, "Will not arrive")
+        XCTAssertFalse(broken.busy)
+        broken.retry()
+        XCTAssertEqual(broken.entries.filter { $0.kind == .user }.count, 1, "Retry resends without a second copy")
+        XCTAssertEqual(broken.failedPrompt, "Will not arrive", "Still failing, still offered")
+        let view = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Chat/NativeChatView.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("EventButton(id: \"NativeChatView.retry\""))
+    }
+
     @MainActor
     func testTranscriptRevisionsToolsAndResumeReplayDoNotDuplicateRows() throws {
         let model = NativeChatModel(transport: RemoteFixtureTransport(), resolve: { nil })
@@ -434,4 +476,544 @@ final class NativeChatRemoteTests: XCTestCase {
         XCTAssertFalse(model.busy)
     }
 
+
+    /// Live failure, 7 Dec: the PTY start-up created the session, then the stream-json
+    /// fallback reused --session-id and the CLI exited 1 ("Session ID … is already in use").
+    @MainActor
+    func testFallbackResumesASessionThePTYAlreadyCreated() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = ChatWorkspace(home: root)
+        let terminal = RemoteFixtureTransport(), fallback = RemoteFixtureTransport()
+        let remote = ChatRemoteTransport(workspace: workspace, terminal: terminal, fallback: fallback)
+        let model = NativeChatModel(transport: remote, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        defer { model.disconnect() }
+        model.draft = "Testing 123"; model.sendDraft()
+        let index = try XCTUnwrap(terminal.arguments.firstIndex(of: "--session-id"))
+        let session = terminal.arguments[index + 1]
+        let transcript = workspace.transcript(session: session)
+        try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: transcript)
+        terminal.continuation?.yield(.exited(1))
+        try await waitUntil { fallback.writes.count == 1 }
+        XCTAssertFalse(fallback.arguments.contains("--session-id"), "\(fallback.arguments)")
+        let resume = try XCTUnwrap(fallback.arguments.firstIndex(of: "--resume"))
+        XCTAssertEqual(fallback.arguments[resume + 1], session)
+    }
+
+    /// A failed exit tells the user the CLI's own reason in the reply bubble, keeps the message and offers Retry.
+    @MainActor
+    func testAFailedExitShowsTheCLIReasonOverRealPipes() async throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("fake-in-use")
+        try Data("#!/bin/sh\necho 'Error: Session ID fixture is already in use.' >&2\nexit 1\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let model = NativeChatModel(transport: ChatProcessTransport(environment: ChatEnvironment.clean(home: root)), resolve: { executable })
+        defer { model.disconnect() }
+        model.draft = "Testing 123"; model.sendDraft()
+        try await waitUntil { !model.busy }
+        XCTAssertEqual(model.status, "Claude stopped: Error: Session ID fixture is already in use.")
+        XCTAssertEqual(model.failedPrompt, "Testing 123")
+        XCTAssertNil(model.activity)
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.map(\.text), ["Testing 123"])
+    }
+
+    /// The reply bubble says Sending, then Thinking, then the tool in plain words, then streams text.
+    @MainActor
+    func testTheReplyBubbleShowsSendingThinkingToolThenText() async throws {
+        let transport = RemoteFixtureTransport()
+        let model = NativeChatModel(transport: transport, resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        defer { model.disconnect() }
+        model.draft = "Find the map labels"; model.sendDraft()
+        XCTAssertEqual(model.activity, "Sending")
+        func send(_ object: [String: Any]) async throws {
+            transport.continuation?.yield(.bytes(try ChatWire.line(object)))
+            try await SafeSleep.sleep(nanoseconds: 30_000_000)
+        }
+        try await send(["type": "system", "subtype": "init", "session_id": "s"])
+        XCTAssertEqual(model.activity, "Thinking")
+        try await send(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "t1", "name": "Grep", "input": ["pattern": "label"]]]]])
+        XCTAssertEqual(model.activity, "Searching for “label”")
+        try await send(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "ok"]]]])
+        XCTAssertEqual(model.activity, "Thinking")
+        try await send(["type": "stream_event", "event": ["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": "Found it"]]])
+        XCTAssertNil(model.activity)
+        XCTAssertEqual(model.entries.last?.text, "Found it")
+        try await send(["type": "result", "session_id": "s"])
+        XCTAssertFalse(model.busy); XCTAssertNil(model.activity)
+    }
+
+    func testToolActivityPrefersTheDescriptionAndNeverLeaksAShellCommand() {
+        XCTAssertEqual(ChatToolActivity.describe(name: "Bash", input: ["command": "swift test", "description": "Run the chat tests"]), "Run the chat tests")
+        XCTAssertEqual(ChatToolActivity.describe(name: "Bash", input: ["command": "API_KEY=fixture-secret /usr/bin/curl https://x"]), "Running curl")
+        XCTAssertEqual(ChatToolActivity.describe(name: "Read", input: ["file_path": "/a/b/NativeChatView.swift"]), "Reading NativeChatView.swift")
+        XCTAssertEqual(ChatToolActivity.describe(name: "SendMessage", input: ["to": "test-session"]), "Messaging test-session")
+        XCTAssertEqual(ChatToolActivity.describe(name: "mcp__claude-artifacts__publish_version", input: [:]), "Using publish version")
+        for name in ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch", "Task", "Agent", "Unknown"] {
+            let line = ChatToolActivity.describe(name: name, input: [:])
+            XCTAssertNotEqual(line, "Running a command"); XCTAssertNotEqual(line, name); XCTAssertFalse(line.isEmpty)
+        }
+    }
+
+    /// Live failure, 7 Dec: the installed permission helper was missing, so Claude exited 1
+    /// at its first tool call. The chat now uses the copy inside the app.
+    func testPermissionHelperFallsBackToTheCopyInsideTheApp() throws {
+        let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
+        let bundle = root.appendingPathComponent("Resources")
+        let helper = bundle.appendingPathComponent("claude-integration/scripts/pulsar-permissions")
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let cwd = URL(fileURLWithPath: "/fixture/cwd")
+        let args = ChatWire.permissionArguments(session: "s", cwd: cwd, home: root, environment: [:], bundled: bundle)
+        XCTAssertEqual(Array(args.prefix(3)), ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config"])
+        XCTAssertTrue(args[3].contains(helper.path.replacingOccurrences(of: "/", with: "\\/")) || args[3].contains(helper.path), args[3])
+        // An installed helper still wins.
+        let installed = root.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions")
+        try FileManager.default.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: installed)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: installed.path)
+        XCTAssertEqual(ChatWire.permissionArguments(session: "s", cwd: cwd, home: root, environment: [:], bundled: bundle),
+                       PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: root, environment: [:], bundled: bundle))
+        let diagnostics = ChatDiagnostics()
+        diagnostics.append(Data(("Error: MCP tool mcp__pulsar_permissions__approve (passed via --permission-prompt-tool) not found. Available MCP tools: " + String(repeating: "mcp__x__tool, ", count: 600) + "\n").utf8))
+        XCTAssertTrue(try XCTUnwrap(diagnostics.reason).hasPrefix("Error: MCP tool mcp__pulsar_permissions__approve"))
+        XCTAssertEqual(NativeChatModel.exitReason("Error: MCP tool mcp__pulsar_permissions__approve (passed via --permission-prompt-tool) not found. Available MCP tools: a, b"),
+                       "Claude couldn’t reach Orbit’s permission helper. Open Settings and run Set up Claude Code.")
+    }
+}
+
+// MARK: - Permission helper resolver
+
+/// Live failure, 7 Dec: the MCP config named a helper Setup had never installed, so Claude
+/// reported a spawn failure and exited 1 at its first tool call.
+final class PermissionBridgeTests: XCTestCase {
+    private func root() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("permission-bridge-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+    @discardableResult
+    private func helper(at url: URL, mode: Int = 0o700) throws -> URL {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+        return url
+    }
+    private func installed(_ config: URL) -> URL { config.appendingPathComponent("skills/pulsar/scripts/pulsar-permissions") }
+    private func bundled(_ resources: URL) -> URL { resources.appendingPathComponent("claude-integration/scripts/pulsar-permissions") }
+    private let cwd = URL(fileURLWithPath: "/fixture/cwd")
+
+    /// The command inside --mcp-config, after checking the config's exact shape.
+    private func command(_ args: [String], file: StaticString = #filePath, line: UInt = #line) throws -> String {
+        XCTAssertEqual(args.count, 4, file: file, line: line)
+        XCTAssertEqual(Array(args.prefix(3)), ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config"], file: file, line: line)
+        let config = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(args[3].utf8)) as? [String: Any])
+        let servers = try XCTUnwrap(config["mcpServers"] as? [String: Any])
+        XCTAssertEqual(Array(servers.keys), ["pulsar_permissions"], file: file, line: line)
+        let server = try XCTUnwrap(servers["pulsar_permissions"] as? [String: Any])
+        XCTAssertEqual(Set(server.keys), ["command", "args"], file: file, line: line)
+        XCTAssertEqual(server["args"] as? [String], ["--session", "s", "--name", "Orchestrator", "--cwd", "/fixture/cwd"], file: file, line: line)
+        let command = try XCTUnwrap(server["command"] as? String)
+        XCTAssertNotEqual(command, "stdio", file: file, line: line)
+        XCTAssertTrue(command.hasPrefix("/"), file: file, line: line)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: command), "the config never names a missing command: \(command)", file: file, line: line)
+        return command
+    }
+
+    func testInstalledCopyWinsOverTheAppCopy() throws {
+        let home = try root(), resources = home.appendingPathComponent("Resources")
+        let app = try helper(at: bundled(resources))
+        let setup = try helper(at: installed(home.appendingPathComponent(".claude")))
+        let args = ChatWire.permissionArguments(session: "s", cwd: cwd, home: home, environment: [:], bundled: resources)
+        XCTAssertEqual(try command(args), setup.path)
+        XCTAssertNotEqual(setup.path, app.path)
+        XCTAssertEqual(args, PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: [:], bundled: resources),
+                       "the chat and the sessions Orbit starts share one resolver")
+    }
+
+    func testAppCopyIsUsedWhenSetupNeverInstalledOne() throws {
+        let home = try root(), resources = home.appendingPathComponent("Resources")
+        let app = try helper(at: bundled(resources))
+        // A non-executable installed file is not a helper.
+        try helper(at: installed(home.appendingPathComponent(".claude")), mode: 0o600)
+        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: [:], bundled: resources)), app.path)
+    }
+
+    func testNoHelperMeansNoPermissionFlagsAtAll() throws {
+        let home = try root(), resources = home.appendingPathComponent("Resources")
+        XCTAssertNil(PermissionBridge.helper(home: home, environment: [:], bundled: resources))
+        XCTAssertEqual(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: [:], bundled: resources), [])
+        XCTAssertEqual(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: [:], bundled: nil), [])
+        XCTAssertEqual(ChatWire.permissionArguments(session: "s", cwd: cwd, home: home, environment: [:], bundled: resources), [])
+    }
+
+    func testMainConfigDirectoryHonoursCLAUDE_CONFIG_DIRButNotAnOrbitAccountFolder() throws {
+        let home = try root()
+        let main = home.appendingPathComponent("custom-claude")
+        let custom = try helper(at: installed(main))
+        let env = ["CLAUDE_CONFIG_DIR": main.path]
+        XCTAssertEqual(PermissionBridge.configDirectory(home: home, environment: env).path, main.path)
+        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: env, bundled: nil)), custom.path)
+
+        let account = home.appendingPathComponent("Library/Application Support/Pulsar/accounts/work")
+        try helper(at: installed(account))
+        let fallback = try helper(at: installed(home.appendingPathComponent(".claude")))
+        for path in [account.path, account.path + "/", home.appendingPathComponent("Library/Application Support/Pulsar/accounts").path] {
+            XCTAssertEqual(PermissionBridge.configDirectory(home: home, environment: ["CLAUDE_CONFIG_DIR": path]).path,
+                           home.appendingPathComponent(".claude").path, path)
+        }
+        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home,
+                                                              environment: ["CLAUDE_CONFIG_DIR": account.path], bundled: nil)), fallback.path)
+        XCTAssertEqual(PermissionBridge.configDirectory(home: home, environment: ["CLAUDE_CONFIG_DIR": ""]).path, home.appendingPathComponent(".claude").path)
+    }
+
+    /// The shipped helper is executable in the source tree, so a built app carries a usable copy.
+    func testShippedHelperIsExecutable() {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Resources/claude-integration/scripts/pulsar-permissions")
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: script.path), script.lastPathComponent)
+    }
+}
+
+// MARK: - Image attach
+
+@MainActor
+private final class ImageChatTransport: ChatTransport {
+    var writes: [[String: Any]] = []
+    var starts: [[String]] = []
+    var continuation: AsyncStream<ChatTransportEvent>.Continuation?
+    func start(executable: URL, arguments: [String], cwd: URL) throws -> AsyncStream<ChatTransportEvent> {
+        starts.append(arguments)
+        let (stream, continuation) = AsyncStream<ChatTransportEvent>.makeStream()
+        self.continuation = continuation
+        return stream
+    }
+    func write(_ data: Data) throws { writes.append(try JSONSerialization.jsonObject(with: data) as! [String: Any]) }
+    func interrupt() throws {}
+    func stop() { continuation?.finish() }
+    func send(_ object: [String: Any]) throws { continuation?.yield(.bytes(try ChatWire.line(object))) }
+}
+
+final class ChatImageAttachTests: XCTestCase {
+    // MARK: Fixtures
+
+    /// A gradient (or noise) bitmap encoded as the given type. Fixture pixels only.
+    private func image(width: Int, height: Int, type: UTType, noise: Bool = false) throws -> Data {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        if noise, let pixels = context.data {
+            var generator = SystemRandomNumberGenerator()
+            let bytes = pixels.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * height)
+            for index in 0..<(context.bytesPerRow * height) { bytes[index] = index % 4 == 3 ? 255 : UInt8.random(in: 0...255, using: &generator) }
+        } else {
+            let colours = [CGColor(red: 0.2, green: 0.4, blue: 0.9, alpha: 1), CGColor(red: 0.95, green: 0.6, blue: 0.2, alpha: 1)]
+            let gradient = try XCTUnwrap(CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colours as CFArray, locations: [0, 1]))
+            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: width, y: height), options: [])
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.85))
+            context.fill(CGRect(x: width / 8, y: height / 3, width: width * 3 / 4, height: height / 6))
+        }
+        let cgImage = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+    private func chatImage(_ width: Int = 320, _ height: Int = 200) throws -> ChatImage {
+        try XCTUnwrap(ChatImageAttach.prepare(try image(width: width, height: height, type: .png)))
+    }
+    private func temp() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("chat-image-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+    @MainActor private func model(_ transport: ImageChatTransport) throws -> NativeChatModel {
+        let home = try temp()
+        return NativeChatModel(transport: transport, cwd: home, accounts: ClaudeAccounts(home: home),
+                               permissions: PermissionCenter(home: home), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+    }
+    private func content(_ wire: [String: Any]?) -> Any? { (wire?["message"] as? [String: Any])?["content"] }
+
+    // MARK: Preparing images
+
+    func testAcceptedImagesPassThroughAndOthersBecomePNG() throws {
+        let png = try image(width: 120, height: 80, type: .png)
+        let kept = try XCTUnwrap(ChatImageAttach.prepare(png))
+        XCTAssertEqual(kept.mediaType, "image/png"); XCTAssertEqual(kept.data, png, "an accepted image is sent byte for byte")
+        XCTAssertEqual(kept.pixelSize, CGSize(width: 120, height: 80))
+        XCTAssertEqual(try XCTUnwrap(ChatImageAttach.prepare(try image(width: 120, height: 80, type: .jpeg))).mediaType, "image/jpeg")
+        XCTAssertEqual(try XCTUnwrap(ChatImageAttach.prepare(try image(width: 120, height: 80, type: .gif))).mediaType, "image/gif")
+        // Screenshots reach the pasteboard as TIFF; photos are often HEIC.
+        for type in [UTType.tiff, .heic, .bmp] {
+            let source = try image(width: 120, height: 80, type: type)
+            let converted = try XCTUnwrap(ChatImageAttach.prepare(source), type.identifier)
+            XCTAssertEqual(converted.mediaType, "image/png", type.identifier)
+            XCTAssertEqual(ChatImageAttach.mediaType(of: converted.data), "image/png", type.identifier)
+        }
+        XCTAssertNil(ChatImageAttach.prepare(Data("not an image".utf8)))
+        // Tiny images convert too (a 30 px TIFF once came back nil).
+        XCTAssertEqual(try XCTUnwrap(ChatImageAttach.prepare(try image(width: 30, height: 20, type: .tiff))).pixelSize, CGSize(width: 30, height: 20))
+        XCTAssertEqual(ChatImageAttach.mediaType(of: Data("RIFF\0\0\0\0WEBPVP8 ".utf8)), "image/webp")
+    }
+
+    func testLargeImagesAreScaledToTwoThousandPixelsAndFiveMegabytes() throws {
+        let wide = try XCTUnwrap(ChatImageAttach.prepare(try image(width: 3_000, height: 1_500, type: .png)))
+        XCTAssertEqual(wide.pixelSize, CGSize(width: 2_000, height: 1_000))
+        XCTAssertEqual(wide.mediaType, "image/png")
+        // Noise does not compress: its PNG is far over the limit, so it must shrink or become JPEG.
+        let noise = try image(width: 1_900, height: 1_900, type: .png, noise: true)
+        XCTAssertGreaterThan(noise.count, ChatImageAttach.maxBytes)
+        let fitted = try XCTUnwrap(ChatImageAttach.prepare(noise))
+        XCTAssertLessThanOrEqual(fitted.data.count, ChatImageAttach.maxBytes)
+        XCTAssertLessThanOrEqual(fitted.data.base64EncodedString().utf8.count, 5 * 1_024 * 1_024)
+        XCTAssertLessThanOrEqual(max(fitted.pixelSize.width, fitted.pixelSize.height), 2_000)
+        XCTAssertNotNil(ChatImageAttach.mediaType(of: fitted.data))
+    }
+
+    // MARK: Wire
+
+    func testUserMessageWithImagesHasTheExactContentShape() throws {
+        let first = try chatImage(40, 30), second = try XCTUnwrap(ChatImageAttach.prepare(try image(width: 40, height: 30, type: .jpeg)))
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: try ChatWire.user("What is this?", images: [first, second])) as? NSDictionary)
+        let expected: NSDictionary = ["type": "user", "parent_tool_use_id": NSNull(), "message": ["role": "user", "content": [
+            ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": first.data.base64EncodedString()]],
+            ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": second.data.base64EncodedString()]],
+            ["type": "text", "text": "What is this?"]]]]
+        XCTAssertEqual(wire, expected)
+        // Image only: no empty text block.
+        let only = try XCTUnwrap(JSONSerialization.jsonObject(with: try ChatWire.user("", images: [first])) as? [String: Any])
+        XCTAssertEqual((content(only) as? [[String: Any]])?.map { $0["type"] as? String }, ["image"])
+        // Text only is unchanged: a plain string.
+        XCTAssertEqual(try ChatWire.user("Hi", images: []), try ChatWire.user("Hi"))
+        XCTAssertEqual(content(try JSONSerialization.jsonObject(with: try ChatWire.user("Hi")) as? [String: Any]) as? String, "Hi")
+    }
+
+    // MARK: Model
+
+    @MainActor
+    func testSendTakesTheStripImagesAndTheQueueKeepsItsOwn() async throws {
+        let transport = ImageChatTransport(), model = try model(transport)
+        defer { model.disconnect() }
+        let a = try chatImage(), b = try chatImage()
+        model.attach([a, b])
+        XCTAssertEqual(model.pendingImages.map(\.id), [a.id, b.id])
+        model.draft = "Compare these"; model.sendDraft()
+        XCTAssertTrue(model.pendingImages.isEmpty, "sending clears the strip")
+        let blocks = try XCTUnwrap(content(transport.writes.last) as? [[String: Any]])
+        XCTAssertEqual(blocks.map { $0["type"] as? String }, ["image", "image", "text"])
+        XCTAssertEqual(model.entries.last?.kind, .user)
+        XCTAssertEqual(model.entries.last?.images.map(\.id), [a.id, b.id], "the bubble shows what was sent")
+
+        // While busy: an image-only message queues with its image.
+        let c = try chatImage()
+        model.attach([c]); model.sendDraft()
+        XCTAssertEqual(model.queued.count, 1); XCTAssertTrue(model.pendingImages.isEmpty)
+        try transport.send(["type": "result", "session_id": "s"])
+        try await SafeSleep.sleep(nanoseconds: 50_000_000)
+        let queued = try XCTUnwrap(content(transport.writes.last) as? [[String: Any]])
+        XCTAssertEqual(queued.count, 1)
+        XCTAssertEqual((queued.first?["source"] as? [String: Any])?["data"] as? String, c.data.base64EncodedString())
+        XCTAssertEqual(model.entries.last?.images.map(\.id), [c.id])
+
+        // At most ten per message; remove takes one out.
+        model.attach((0..<12).map { _ in a })
+        XCTAssertEqual(model.pendingImages.count, ChatImageAttach.maxCount)
+        model.removeImage(a.id)
+        XCTAssertTrue(model.pendingImages.isEmpty, "the same image id is removed everywhere")
+        model.attach([b]); model.removeImage(b.id)
+        XCTAssertTrue(model.pendingImages.isEmpty)
+    }
+
+    @MainActor
+    func testRetryAfterAFailedExitResendsTheImages() async throws {
+        let transport = ImageChatTransport(), model = try model(transport)
+        defer { model.disconnect() }
+        let image = try chatImage()
+        model.attach([image]); model.draft = "Read this"; model.sendDraft()
+        transport.continuation?.yield(.exited(1))
+        try await SafeSleep.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(model.failedPrompt, "Read this")
+        model.retry()
+        let blocks = try XCTUnwrap(content(transport.writes.last) as? [[String: Any]])
+        XCTAssertEqual(blocks.map { $0["type"] as? String }, ["image", "text"])
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.count, 1, "retry does not add a second row")
+    }
+
+    /// Live failure, 7 Dec: a tool call failed and Claude exited 1. The footer says why and
+    /// the next message resumes the same conversation.
+    @MainActor
+    func testFailedToolThenFailedExitKeepsTheSessionResumable() async throws {
+        let transport = ImageChatTransport(), model = try model(transport)
+        defer { model.disconnect() }
+        model.draft = "List the folder"; model.sendDraft()
+        try transport.send(["type": "system", "subtype": "init", "session_id": "fixture-session"])
+        try transport.send(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "ls"]]]]])
+        try transport.send(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "Permission denied"]]]])
+        transport.continuation?.yield(.failed("Error: fixture failure after a tool"))
+        transport.continuation?.yield(.exited(1))
+        try await SafeSleep.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(model.entries.first { $0.id == "t1" }?.text, "Bash · failed")
+        XCTAssertEqual(model.status, "Claude stopped: Error: fixture failure after a tool")
+        XCTAssertEqual(model.failedPrompt, "List the folder")
+        XCTAssertFalse(model.busy)
+        model.draft = "Try again"; model.sendDraft()
+        XCTAssertEqual(transport.starts.count, 2)
+        let resume = try XCTUnwrap(transport.starts.last)
+        XCTAssertEqual(resume[try XCTUnwrap(resume.firstIndex(of: "--resume")) + 1], "fixture-session")
+        XCTAssertFalse(resume.contains("--session-id"))
+
+        // A failed exit after the turn finished still says why, and still resumes.
+        try transport.send(["type": "result", "session_id": "fixture-session"])
+        try await SafeSleep.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(model.busy)
+        transport.continuation?.yield(.failed("Error: fixture exit after the turn"))
+        transport.continuation?.yield(.exited(1))
+        try await SafeSleep.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(model.status, "Claude stopped: Error: fixture exit after the turn. Send to resume.")
+        XCTAssertNil(model.failedPrompt, "the finished turn is not offered for retry")
+        model.draft = "Third"; model.sendDraft()
+        XCTAssertEqual(transport.starts.count, 3)
+        XCTAssertTrue(try XCTUnwrap(transport.starts.last).contains("fixture-session"))
+    }
+
+    @MainActor
+    func testHeaderNamesTheCLIChatAndAccount() throws {
+        let transport = ImageChatTransport(), model = try model(transport)
+        XCTAssertEqual(model.headerLine, "CLI chat · Main")
+        XCTAssertFalse(model.usesPhoneTransport)
+        model.disconnect()
+        XCTAssertEqual(model.headerLine, "CLI chat · Main", "a paused chat still names itself, not phone access")
+        let home = try temp()
+        let phone = NativeChatModel(transport: ChatRemoteTransport(workspace: ChatWorkspace(home: home, account: .default)), cwd: home,
+                                    accounts: ClaudeAccounts(home: home), permissions: PermissionCenter(home: home), resolve: { nil })
+        XCTAssertTrue(phone.usesPhoneTransport)
+        XCTAssertEqual(phone.headerLine, UserFacingText.line(phone.remoteControlStatus))
+    }
+
+    // MARK: Paste and drop
+
+    @MainActor
+    func testPasteAttachesImagesButLeavesTextToTheTextView() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("chat-image-test-" + UUID().uuidString))
+        defer { pasteboard.releaseGlobally() }
+        var attached: [ChatImage] = []
+        let view = ChatComposerTextView()
+        view.attachImages = { attached += $0 }
+        // A screenshot copied to the clipboard: PNG and TIFF, no text.
+        pasteboard.clearContents()
+        pasteboard.setData(try image(width: 64, height: 48, type: .png), forType: .png)
+        pasteboard.setData(try image(width: 64, height: 48, type: .tiff), forType: .tiff)
+        XCTAssertTrue(view.pasteImages(from: pasteboard))
+        XCTAssertEqual(attached.map(\.mediaType), ["image/png"])
+        // TIFF only becomes PNG.
+        pasteboard.clearContents(); pasteboard.setData(try image(width: 64, height: 48, type: .tiff), forType: .tiff)
+        XCTAssertTrue(view.pasteImages(from: pasteboard))
+        XCTAssertEqual(attached.last?.mediaType, "image/png")
+        // Text pastes as text.
+        pasteboard.clearContents(); pasteboard.setString("plain words", forType: .string)
+        XCTAssertFalse(view.pasteImages(from: pasteboard))
+        // A copied image file: the file, not its icon.
+        let file = try temp().appendingPathComponent("photo.jpg")
+        try image(width: 90, height: 60, type: .jpeg).write(to: file)
+        pasteboard.clearContents(); pasteboard.writeObjects([file as NSURL])
+        XCTAssertTrue(view.pasteImages(from: pasteboard))
+        XCTAssertEqual(attached.last?.mediaType, "image/jpeg"); XCTAssertEqual(attached.last?.pixelSize, CGSize(width: 90, height: 60))
+        XCTAssertEqual(attached.count, 3)
+    }
+
+    @MainActor
+    func testDroppedFilesAndImageDataAttach() async throws {
+        let transport = ImageChatTransport(), model = try model(transport)
+        let file = try temp().appendingPathComponent("drop.png")
+        try image(width: 50, height: 50, type: .png).write(to: file)
+        let data = NSItemProvider(item: try image(width: 30, height: 30, type: .tiff) as NSData, typeIdentifier: UTType.tiff.identifier)
+        XCTAssertFalse(NativeChatView.drop([NSItemProvider(object: "words" as NSString)], into: model))
+        func waitFor(_ count: Int) async throws {
+            let deadline = Date().addingTimeInterval(3)
+            while model.pendingImages.count < count && Date() < deadline { try await SafeSleep.sleep(nanoseconds: 20_000_000) }
+        }
+        XCTAssertTrue(NativeChatView.drop([NSItemProvider(object: file as NSURL)], into: model))
+        try await waitFor(1)
+        XCTAssertEqual(model.pendingImages.map(\.pixelSize), [CGSize(width: 50, height: 50)], "a dropped file attaches")
+        XCTAssertTrue(NativeChatView.drop([data], into: model))
+        try await waitFor(2)
+        XCTAssertEqual(model.pendingImages.map(\.pixelSize), [CGSize(width: 50, height: 50), CGSize(width: 30, height: 30)], "dropped image data attaches")
+        XCTAssertEqual(Set(model.pendingImages.map(\.mediaType)), ["image/png"])
+    }
+
+    // MARK: Rendered offscreen
+
+    private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+    private func accessible(_ value: AnyObject, depth: Int = 0) -> [AnyObject] {
+        guard depth < 40 else { return [] }
+        return [value] + (value.accessibilityChildren?() ?? []).flatMap { accessible($0 as AnyObject, depth: depth + 1) }
+    }
+    private func settle(_ host: NSView) async throws {
+        for _ in 0..<4 {
+            host.layoutSubtreeIfNeeded(); host.window?.displayIfNeeded()
+            try await SafeSleep.sleep(.milliseconds(60))
+        }
+    }
+
+    /// Two turns, an image in the first bubble and one waiting in the strip. Writes PNG proof
+    /// to PULSAR_CHAT_PROOF_DIR when set; otherwise only checks what is on screen.
+    @MainActor
+    func testChatWithImagesRendersOffscreenInLightAndDark() async throws {
+        _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApplication.shared.accessibilityAttributeValue(enhanced)
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApplication.shared.accessibilitySetValue(previous, forAttribute: enhanced) }
+        let transport = ImageChatTransport(), model = try model(transport)
+        defer { model.disconnect() }
+        model.attach([try chatImage(640, 400)])
+        model.draft = "What does this screenshot show?"; model.sendDraft()
+        try transport.send(["type": "stream_event", "event": ["type": "content_block_delta", "index": 0,
+            "delta": ["type": "text_delta", "text": "A blue-to-orange gradient with a white bar across the middle."]]])
+        try transport.send(["type": "result", "session_id": "fixture-session"])
+        try await SafeSleep.sleep(nanoseconds: 50_000_000)
+        model.draft = "Which colour is on the left?"; model.sendDraft()
+        try transport.send(["type": "stream_event", "event": ["type": "content_block_delta", "index": 0,
+            "delta": ["type": "text_delta", "text": "Blue, fading to orange on the right."]]])
+        try transport.send(["type": "result", "session_id": "fixture-session"])
+        try await SafeSleep.sleep(nanoseconds: 50_000_000)
+        model.attach([try chatImage(300, 300)])
+        model.draft = "And this one?"
+
+        let size = CGSize(width: 720, height: 640)
+        let host = NSHostingView(rootView: NativeChatView(model: model, embedded: true, previews: ChatArtifactPreviews(permitsLoading: false))
+            .frame(width: size.width, height: size.height))
+        host.sizingOptions = []
+        let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.pinnedBackingScale = 1 // real size: one pixel per point
+        window.contentView = host; window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await settle(host)
+            let text = UISnapshotHarness.visibleText(in: window)
+            XCTAssertTrue(text.contains("cli chat · main"), text)
+            XCTAssertFalse(text.contains("phone access"), text)
+            XCTAssertTrue(text.contains("you sent an image"), text)
+            XCTAssertTrue(text.contains("1 image attached"), text)
+            XCTAssertTrue(text.contains("blue, fading to orange"), text)
+            XCTAssertTrue(accessible(host).contains { $0.accessibilityLabel?() == "Attach images" })
+            XCTAssertTrue(accessible(host).contains { $0.accessibilityLabel?() == "Remove image" })
+            if let directory = ProcessInfo.processInfo.environment["PULSAR_CHAT_PROOF_DIR"], !directory.isEmpty {
+                let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+                try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("chat-images-\(dark ? "dark" : "light").png"))
+            }
+        }
+        // The strip's remove button works through the shipping SwiftUI button.
+        let remove = try XCTUnwrap(accessible(host).first { $0.accessibilityLabel?() == "Remove image" })
+        XCTAssertTrue(remove.accessibilityPerformPress?() ?? false)
+        try await settle(host)
+        XCTAssertTrue(model.pendingImages.isEmpty)
+        XCTAssertFalse(window.isOnAnyScreen)
+    }
 }

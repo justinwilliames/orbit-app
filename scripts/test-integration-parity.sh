@@ -57,7 +57,7 @@ for name in pulsar-events pulsar-events.py pulsar-needs pulsar-spawn spawn-guard
   grep -q "\"$name\"" "$installer"
 done
 cmp "$REPO_ROOT/pulsar-spawn/SKILL.md" "$CLAUDE_PAYLOAD/skills/pulsar-spawn/SKILL.md"
-grep -q '^Version: 3 ' "$REPO_ROOT/ORCHESTRATOR.md"
+grep -q '^Version: 5 ' "$REPO_ROOT/ORCHESTRATOR.md"
 grep -q 'lsregister -f' "$REPO_ROOT/scripts/install-pulsar-app.sh"
 
 # Shell install/uninstall obey the same ownership rule as Setup: a neighboring

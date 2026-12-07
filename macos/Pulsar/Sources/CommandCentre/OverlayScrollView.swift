@@ -14,7 +14,9 @@ struct OverlayScrollView<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(OverlayScrollProbe(state: scroll))
         }
-        .scrollIndicators(.hidden)
+        // Not .hidden: with a mouse that still shows bars, and SwiftUI then reserves width for one
+        // this view removes, back and forth, when the content nearly fits.
+        .scrollIndicators(.never)
         .onHover { scroll.hovering = $0 }
         .overlay(alignment: .topTrailing) { OverlayScrollThumb(scroll: scroll) }
     }
@@ -164,6 +166,8 @@ struct OverlayScrollProbe: NSViewRepresentable {
     final class Probe: NSView {
         let state: OverlayScrollState
         init(state: OverlayScrollState) { self.state = state; super.init(frame: .zero) }
+        /// Watches only: never takes a click or a scroll from the content it sits on.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); connect() }
         func connect() {

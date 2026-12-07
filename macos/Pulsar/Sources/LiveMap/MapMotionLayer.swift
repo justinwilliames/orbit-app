@@ -6,6 +6,7 @@ import SwiftUI
 /// starts from a real event: no timer, display link, repeat or idle movement. Takes no clicks.
 struct MapMotionLayer: NSViewRepresentable {
     let geometry: MapGeometry
+    var categories: [String: String] = [:]
     let viewport: MapViewport
     /// Recent events. Each id plays once; ones already present at mount or while hidden never play.
     let events: [MapEvent]
@@ -16,6 +17,7 @@ struct MapMotionLayer: NSViewRepresentable {
 
     func makeNSView(context: Context) -> MapMotionSurface { MapMotionSurface() }
     func updateNSView(_ view: MapMotionSurface, context: Context) {
+        view.categories = categories
         view.update(geometry: geometry, viewport: viewport, events: events, speaker: speaker, visible: visible, reduceMotion: reduceMotion)
     }
     static func dismantleNSView(_ view: MapMotionSurface, coordinator: ()) { view.clear() }
@@ -54,6 +56,13 @@ final class MapMotionSurface: NSView {
     private var busy: [String: UUID] = [:]
     private var waiting: [String: [Waiting]] = [:]
     private var effects: [UUID: Effect] = [:]
+    private var recentCategories: [String: String] = [:]
+    var categories: [String: String] = [:] {
+        didSet {
+            if categories != oldValue { speakerNode = nil }
+            recentCategories.merge(oldValue) { _, latest in latest }
+        }
+    }
     private var speakerRing: CALayer?
     private var speaker: String?
     private var speakerNode: MapGeometry.Node?
@@ -121,7 +130,7 @@ final class MapMotionSurface: NSView {
     /// Back to nothing on screen and nothing running.
     func clear() {
         stopMotion(); dropSpeaker()
-        departed.removeAll(); running = false
+        departed.removeAll(); recentCategories.removeAll(); running = false
         geometry = MapGeometry(); edges = [:]; nodes = [:]
     }
 
@@ -188,6 +197,7 @@ final class MapMotionSurface: NSView {
             if let node = nextNodes[pulse.target] { pulse.arrival?.position = node.centre }
         }
         for effect in effects.values { if let node = nextNodes[effect.node] { effect.layer.position = node.centre } }
+        recentCategories = recentCategories.filter { nextNodes[$0.key] != nil || departed[$0.key] != nil }
         geometry = next; nodes = nextNodes; edges = nextEdges
         return gone
     }
@@ -258,7 +268,7 @@ final class MapMotionSurface: NSView {
             parts.insert((head, 0), at: 0)
             for part in parts.reversed() { part.layer.opacity = 0; root.addSublayer(part.layer) }
             if let node = node(target) {
-                let flash = ring(node.radius + 13, colour, width: 1.4)
+                let flash = ring(node.radius + 13, identityColour(node.id), width: 1.4)
                 flash.position = node.centre; flash.opacity = 0
                 root.addSublayer(flash); arrival = flash
                 let grow = CABasicAnimation(keyPath: "transform.scale")
@@ -320,11 +330,11 @@ final class MapMotionSurface: NSView {
     }
 
     private func finish(_ node: MapGeometry.Node) {
-        let mark = ring(node.radius + 8, colour(.done), width: 1.6)
+        let mark = ring(node.radius + 8, identityColour(node.id), width: 1.6)
         show(mark, at: node, from: 0.7, grow: reduceMotion ? nil : ((node.radius + 3) / (node.radius + 8), 1), duration: reduceMotion ? Self.fade : 0.7)
     }
     private func leave(_ node: MapGeometry.Node) {
-        let ghost = dot(node.radius, colour(.textSecondary))
+        let ghost = dot(node.radius, identityColour(node.id))
         show(ghost, at: node, from: 0.5, grow: reduceMotion ? nil : (1, 0.82), duration: Self.fade)
     }
     private func show(_ layer: CALayer, at node: MapGeometry.Node, from: Float, grow: (from: CGFloat, to: CGFloat)?, duration: Double) {
@@ -368,7 +378,7 @@ final class MapMotionSurface: NSView {
         let root = CALayer()
         root.position = node.centre
         for (reach, alpha) in [(CGFloat(7), CGFloat(0.5)), (13, 0.22)] {
-            root.addSublayer(ring(node.radius + reach, colour(.waiting).copy(alpha: alpha)!, width: 1.2))
+            root.addSublayer(ring(node.radius + reach, identityColour(node.id).copy(alpha: alpha)!, width: 1.2))
         }
         content.insertSublayer(root, at: 0)
         speakerRing = root; speakerNode = node
@@ -406,6 +416,13 @@ final class MapMotionSurface: NSView {
             }
         }
         return points
+    }
+
+    private func identityColour(_ id: String) -> CGColor {
+        let category = id == MapGeometry.pulsarID ? "pulsar" : categories[id] ?? recentCategories[id] ?? DroneRegistry.assignedCategory(id: id)
+        var resolved = NSColor(droneColor(for: category)).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { resolved = NSColor(droneColor(for: category)).cgColor }
+        return resolved
     }
 
     /// The theme's tokens for this appearance: success (done) goes out, warning (waiting) comes back.

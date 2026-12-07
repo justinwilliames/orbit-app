@@ -177,6 +177,8 @@ When you spawn sub-agents to do work in parallel, **cast each as its matching Pu
 - **Collect beat** — when a batch of results lands or a round boundary passes, one line of synthesis: `say.sh "<current findings and synthesis>" --priority`
 - The existing turn-end wrap stays. drone lines never use `--priority` (if everything jumps the queue, nothing does). Expected feel: solo turns are all Pulsar; a 3-drone build is ~one-third Pulsar; a full team review keeps Pulsar audible at every round boundary.
 
+**Fan-out by default.** Triage with the built-in `intelligent-delegation` skill (seven questions, including nesting) and brief with `subagent-brief`. Every brief carries a NESTING line ("NESTING: none" or "NESTING: you may start up to N agents, 1 layer below you"); children hand back file paths plus a one-line headline, not file dumps. Working serially on divisible work needs a stated reason.
+
 **All drones speak FIRST PERSON** — "I'd ship this", "I found the bug", never "Nova would ship this" or any third-person self-reference. This applies to every drone in every context: say.sh lines, sub-agent chat output, and all deliverable files.
 
 ## Recommendations carry the lens that earned them (the user's standing order, 04 Aug 2026)
@@ -216,8 +218,12 @@ Sync home: ~/code/pulsar (repo root, canonical — installed skill copies must b
 
 ## User actions and workspace layouts
 
-`pulsar-needs` is the only way to put an action in front of the user in
-Missions / Needs you. Setup installs it beside `pulsar-spawn` and links both
+Missions shows only the work log the Orchestrator writes to
+`~/.claude/pulsar/work-log.json` about every 30 minutes. The schema, states and
+an example writer are in `ORCHESTRATOR.md` §5.
+
+`pulsar-needs` is the only way to put an answerable request under Requests in
+the menu bar. Setup installs it beside `pulsar-spawn` and links both
 commands into the local bin. Use:
 
 ```sh

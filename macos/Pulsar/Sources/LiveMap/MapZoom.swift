@@ -6,6 +6,9 @@ enum MapZoom {
     static let minimum: CGFloat = 1, maximum: CGFloat = 3, step: CGFloat = 1.25, arrowStep: CGFloat = 60
     /// How much of the viewport a focused node may fill.
     static let focusFill: CGFloat = 0.7
+    /// A drag or pinch may carry the content this far past its edges, as a share of the viewport,
+    /// so the map moves at Fit too. Fit, focus and resizes stay tight.
+    static let slack: CGFloat = 0.5
 
     static func clampScale(_ scale: CGFloat) -> CGFloat {
         scale.isFinite ? min(maximum, max(minimum, scale)) : minimum
@@ -14,20 +17,23 @@ enum MapZoom {
         CGPoint(x: (point.x - viewport.offset.width) / viewport.scale, y: (point.y - viewport.offset.height) / viewport.scale)
     }
     /// Content larger than the viewport covers it edge to edge; smaller content sits centred.
-    static func clamp(_ viewport: MapViewport, content: CGSize, size: CGSize) -> MapViewport {
+    /// With slack, either may move that share of the viewport further each way.
+    static func clamp(_ viewport: MapViewport, content: CGSize, size: CGSize, slack: CGFloat = 0) -> MapViewport {
         let scale = clampScale(viewport.scale)
         func axis(_ offset: CGFloat, _ length: CGFloat, _ room: CGFloat) -> CGFloat {
-            let extent = length * scale
-            if extent <= room { return (room - extent) / 2 }
-            return min(0, max(room - extent, offset.isFinite ? offset : 0))
+            // Content bigger than the view stops at its own edges; smaller content may still be nudged.
+            let extent = length * scale, give = extent > room ? 0 : max(0, room * slack)
+            let low = extent <= room ? (room - extent) / 2 : room - extent
+            let high = extent <= room ? low : 0
+            return min(high + give, max(low - give, offset.isFinite ? offset : 0))
         }
         return MapViewport(scale: scale, offset: CGSize(width: axis(viewport.offset.width, content.width, size.width),
                                                         height: axis(viewport.offset.height, content.height, size.height)))
     }
-    static func centred(on point: CGPoint, scale: CGFloat, content: CGSize, size: CGSize) -> MapViewport {
+    static func centred(on point: CGPoint, scale: CGFloat, content: CGSize, size: CGSize, slack: CGFloat = 0) -> MapViewport {
         let scale = clampScale(scale)
         return clamp(MapViewport(scale: scale, offset: CGSize(width: size.width / 2 - point.x * scale, height: size.height / 2 - point.y * scale)),
-                     content: content, size: size)
+                     content: content, size: size, slack: slack)
     }
     /// The content under `point` stays under it, except where that would show past an edge.
     static func zoom(_ viewport: MapViewport, by factor: CGFloat, at point: CGPoint, content: CGSize, size: CGSize) -> MapViewport {
@@ -35,11 +41,11 @@ enum MapZoom {
         let anchor = Self.content(point, in: viewport), scale = clampScale(viewport.scale * factor)
         guard scale != viewport.scale else { return viewport }
         return clamp(MapViewport(scale: scale, offset: CGSize(width: point.x - anchor.x * scale, height: point.y - anchor.y * scale)),
-                     content: content, size: size)
+                     content: content, size: size, slack: slack)
     }
     static func pan(_ viewport: MapViewport, by delta: CGSize, content: CGSize, size: CGSize) -> MapViewport {
         clamp(MapViewport(scale: viewport.scale, offset: CGSize(width: viewport.offset.width + delta.width, height: viewport.offset.height + delta.height)),
-              content: content, size: size)
+              content: content, size: size, slack: slack)
     }
     /// Scale 1 is fit. A taller map opens with Pulsar in the middle.
     static func fit(_ geometry: MapGeometry, size: CGSize) -> MapViewport {
@@ -62,7 +68,9 @@ struct MapZoomState: Equatable {
     var size = CGSize.zero
 
     var isZoomed: Bool { viewport.scale > 1.0005 }
-    var canPan: Bool { isZoomed || geometry.size.height > size.height + 1 }
+    var canPan: Bool { isZoomed || canPanAcross || geometry.size.height > size.height + 1 }
+    /// The canvas is wider than the panel: it scrolls sideways as well.
+    var canPanAcross: Bool { isZoomed || geometry.size.width > size.width + 1 }
     /// At fit, a map taller than the panel with work under its lower edge.
     var hasMoreBelow: Bool { !isZoomed && viewport.offset.height + geometry.size.height > size.height + 1 }
     var percent: Int { Int((viewport.scale * 100).rounded()) }
@@ -128,7 +136,8 @@ struct MapZoomState: Equatable {
             next.choice = .free
             fallthrough
         case .free:
-            next.viewport = MapZoom.centred(on: MapZoom.content(middle, in: viewport), scale: viewport.scale, content: geometry.size, size: size)
+            // Where the user moved it stays reachable: the same give as the drag that put it there.
+            next.viewport = MapZoom.centred(on: MapZoom.content(middle, in: viewport), scale: viewport.scale, content: geometry.size, size: size, slack: MapZoom.slack)
             return next
         }
     }
@@ -245,7 +254,7 @@ struct MapZoomSurface: NSViewRepresentable {
                 // AppKit has already applied the natural-scrolling preference; in a flipped view
                 // the delivered deltas are the content's displacement. Line wheels count lines.
                 let unit: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
-                model.pan(by: CGSize(width: model.state.isZoomed ? event.scrollingDeltaX * unit : 0, height: event.scrollingDeltaY * unit))
+                model.pan(by: CGSize(width: model.state.canPanAcross ? event.scrollingDeltaX * unit : 0, height: event.scrollingDeltaY * unit))
             }
             return nil
         }
@@ -258,7 +267,8 @@ struct MapZoomSurface: NSViewRepresentable {
                 model.focus(job.id); surface?.focused(job.id)
                 return nil
             }
-            if model.state.isZoomed { press = .pending; last = point }
+            // A drag pans at any zoom, Fit included; a press that never moves stays a click.
+            press = .pending; last = point
             return event
         }
         private func handleDrag(_ event: NSEvent) -> NSEvent? {
@@ -312,8 +322,8 @@ struct MapZoomSurface: NSViewRepresentable {
                 let step = MapZoom.arrowStep
                 switch event.keyCode {
                 case 53 where model.state.choice != .fit: model.fit(); return nil
-                case 123 where model.state.isZoomed: model.pan(by: CGSize(width: step, height: 0)); return nil
-                case 124 where model.state.isZoomed: model.pan(by: CGSize(width: -step, height: 0)); return nil
+                case 123 where model.state.canPanAcross: model.pan(by: CGSize(width: step, height: 0)); return nil
+                case 124 where model.state.canPanAcross: model.pan(by: CGSize(width: -step, height: 0)); return nil
                 case 125 where model.state.canPan: model.pan(by: CGSize(width: 0, height: -step)); return nil
                 case 126 where model.state.canPan: model.pan(by: CGSize(width: 0, height: step)); return nil
                 default: break

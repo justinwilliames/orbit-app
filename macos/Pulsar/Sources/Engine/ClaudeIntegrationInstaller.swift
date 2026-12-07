@@ -71,13 +71,23 @@ final class ClaudeIntegrationInstaller {
     /// `Bundle.main.resourceURL/claude-integration`; tests point it at a fixture.
     let payloadDir: URL?
 
-    init(claudeDir: URL? = nil, payloadDir: URL? = nil) {
-        self.claudeDir = claudeDir
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".claude", isDirectory: true)
+    init(claudeDir: URL? = nil, payloadDir: URL? = nil,
+         environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.claudeDir = claudeDir ?? Self.defaultClaudeDir(environment: environment)
         self.payloadDir = payloadDir
             ?? Bundle.main.resourceURL?
                 .appendingPathComponent("claude-integration", isDirectory: true)
+    }
+
+    /// `CLAUDE_CONFIG_DIR` when it is set and is not one of Pulsar's own account
+    /// folders (those share the main settings.json); otherwise `~/.claude`.
+    static func defaultClaudeDir(environment: [String: String],
+                                 home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        if let configured = environment["CLAUDE_CONFIG_DIR"], !configured.isEmpty,
+           !(configured.hasSuffix("/") ? configured : configured + "/").contains("/Pulsar/accounts/") {
+            return URL(fileURLWithPath: (configured as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return home.appendingPathComponent(".claude", isDirectory: true)
     }
 
     // Files that make up the payload. Kept in lockstep with
@@ -86,14 +96,24 @@ final class ClaudeIntegrationInstaller {
         "pulsar-spawn", "pulsar-events", "pulsar-events.py", "pulsar-needs", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py",
         "pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh",
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
-        "chime.sh", "turn-start.sh", "statusline.sh",
+        "chime.sh", "turn-start.sh", "statusline.sh", "usage-record.sh", "statusline-usage.sh",
         "subagent-start.sh", "subagent-stop.sh",
         "runtime-python.sh", "session-ref.sh", "cast-data.py",
+        "intelligent-delegation-primer.sh", "subagent-delegation-primer.sh",
         // Shipped so a user who wants to reverse the wiring by hand has the
         // script locally (the in-app "Remove Pulsar" button is the primary path).
         "uninstall-hooks.sh",
     ]
     private static let rootFiles = ["SKILL.md", "CANON.md", "ORCHESTRATOR.md", "voices.json"]
+
+    /// Built-in skills that ship with the app. Each installs twice: a private copy
+    /// at `skills/pulsar/builtin/<name>/` (the only copy the delegation primer reads)
+    /// and a discoverable `skills/<name>/` unless the user already has their own
+    /// skill of that name. Ownership of the discoverable copy is the marker line.
+    static let builtInSkills = ["intelligent-delegation", "subagent-brief"]
+    static let builtInMarker = "orbit-built-in"
+    /// Hooks that are part of core setup, wired whatever groups are chosen.
+    static let delegationHookScripts: Set<String> = ["intelligent-delegation-primer.sh", "subagent-delegation-primer.sh"]
 
     // MARK: - Public entry
 
@@ -169,6 +189,8 @@ final class ClaudeIntegrationInstaller {
 
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
         let wiring = try unwireHooks(settingsPath: settingsPath)
+        // Links Orbit made in its own account folders go too; the user's files never.
+        _ = accountFolderSetup()?.undoAll()
 
         if (try? fm.destinationOfSymbolicLink(atPath: eventsLink.path)) == eventsExecutable.path {
             try? fm.removeItem(at: eventsLink)
@@ -197,6 +219,11 @@ final class ClaudeIntegrationInstaller {
             let directory = claudeDir.appendingPathComponent("skills/" + name)
             let body = (try? String(contentsOf: directory.appendingPathComponent("SKILL.md"), encoding: .utf8)) ?? ""
             if body.contains("name: " + name) { try? fm.removeItem(at: directory) }
+        }
+        for name in Self.builtInSkills {
+            let directory = claudeDir.appendingPathComponent("skills/" + name)
+            let body = (try? String(contentsOf: directory.appendingPathComponent("SKILL.md"), encoding: .utf8)) ?? ""
+            if body.contains(Self.builtInMarker) { try? fm.removeItem(at: directory) }
         }
 
         // settings.json didn't exist before Pulsar and is empty again: remove it,
@@ -292,6 +319,11 @@ final class ClaudeIntegrationInstaller {
                     try fm.setAttributes(execPerms, ofItemAtPath: target.path)
                 }
             }
+
+            for (source, dest) in builtInSkillPairs(payloadDir: payloadDir, skillDir: skillDir) {
+                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try copyReplacing(source, to: dest)
+            }
         } catch let e as InstallError {
             throw e
         } catch {
@@ -324,6 +356,26 @@ final class ClaudeIntegrationInstaller {
                 try body.write(to: skill, atomically: true, encoding: .utf8)
             }
         }
+    }
+
+    /// (bundled SKILL.md, installed SKILL.md) for every built-in skill copy this
+    /// install owns: always the private copy, plus the discoverable copy when it is
+    /// absent or carries the Orbit marker. A user's own skill of the same name is
+    /// never overwritten.
+    private func builtInSkillPairs(payloadDir: URL, skillDir: URL) -> [(URL, URL)] {
+        let fm = FileManager.default
+        var pairs: [(URL, URL)] = []
+        for name in Self.builtInSkills {
+            let source = payloadDir.appendingPathComponent("skills/\(name)/SKILL.md")
+            guard fm.fileExists(atPath: source.path) else { continue }
+            pairs.append((source, skillDir.appendingPathComponent("builtin/\(name)/SKILL.md")))
+            let visible = skillDir.deletingLastPathComponent().appendingPathComponent("\(name)/SKILL.md")
+            let existing = (try? String(contentsOf: visible, encoding: .utf8)) ?? ""
+            if !fm.fileExists(atPath: visible.deletingLastPathComponent().path) || existing.contains(Self.builtInMarker) {
+                pairs.append((source, visible))
+            }
+        }
+        return pairs
     }
 
     private func copyReplacing(_ src: URL, to dest: URL) throws {
@@ -451,6 +503,8 @@ final class ClaudeIntegrationInstaller {
         .init(event: "UserPromptSubmit", scriptName: "turn-start.sh", label: "UserPromptSubmit", timeout: 5, group: .voice),
         .init(event: "SubagentStart", scriptName: "subagent-start.sh", label: "SubagentStart (drones)", timeout: 5, group: .drones),
         .init(event: "SubagentStop", scriptName: "subagent-stop.sh", label: "SubagentStop (drones)", timeout: 5, group: .drones),
+        .init(event: "SessionStart", scriptName: "intelligent-delegation-primer.sh", label: "Delegation triage (SessionStart)", timeout: 5, group: .voice),
+        .init(event: "SubagentStart", scriptName: "subagent-delegation-primer.sh", label: "Delegation triage (SubagentStart)", timeout: 5, group: .voice),
     ]
 
     private func wireHooks(settingsPath: URL, scriptsDir: URL) throws -> WiringResult {
@@ -489,25 +543,38 @@ final class ClaudeIntegrationInstaller {
         var root = original ?? [:]
         var hooks = (root["hooks"] as? [String: Any]) ?? [:]
         var outcomes: [String] = []
-        let previousStatusLine: [String: Any]? = nil
+        var previousStatusLine: [String: Any]? = nil
 
         _ = removeHook(from: &hooks, event: "PreToolUse", scriptName: "spawn-routing-hint.sh")
-        for managed in managedHooks where options.groups.contains(managed.group) || managed.scriptName == "spawn-guard.sh" {
+        for managed in managedHooks where options.groups.contains(managed.group) || managed.scriptName == "spawn-guard.sh"
+            || Self.delegationHookScripts.contains(managed.scriptName) {
             let command = scriptsDir.appendingPathComponent(managed.scriptName).path
+            // The user's own copy of a delegation primer already does this job:
+            // never add a second one beside it.
+            if Self.delegationHookScripts.contains(managed.scriptName),
+               hookCommands(in: hooks, event: managed.event).contains(where: {
+                   $0.hasSuffix("/" + managed.scriptName) && !$0.hasSuffix("skills/pulsar/scripts/" + managed.scriptName) }) {
+                outcomes.append("\(managed.label): left as-is (yours)")
+                continue
+            }
             let outcome = upsertHook(into: &hooks, event: managed.event, command: command,
                                      scriptName: managed.scriptName, timeout: managed.timeout, matcher: managed.matcher)
             outcomes.append("\(managed.label): \(outcome)")
         }
         if !hooks.isEmpty || root["hooks"] != nil { root["hooks"] = hooks }
 
-        // Status line. Ours is identified by its installed path; anything else
-        // belongs to the user or another tool and is never replaced.
+        // Status line. Ours is identified by its installed path (Orbit's own
+        // line, the usage wrapper, or a legacy chain wrapper). A status line of
+        // the user's own is wrapped, never rewritten: the wrapper records usage,
+        // then runs their command unchanged and prints only its output. The
+        // original object is kept so uninstall puts it back exactly.
         let ours = scriptsDir.appendingPathComponent("statusline.sh").path
+        let wrapper = scriptsDir.appendingPathComponent("statusline-usage.sh").path
         let chain = scriptsDir.appendingPathComponent("statusline-chain.sh").path
-        let existing = (root["statusLine"] as? [String: Any])?["command"] as? String
-        let isOurs = existing.map {
-            statusLineCommand($0, matches: URL(fileURLWithPath: ours))
-                || statusLineCommand($0, matches: URL(fileURLWithPath: chain))
+        let existingLine = root["statusLine"] as? [String: Any]
+        let existing = existingLine?["command"] as? String
+        let isOurs = existing.map { command in
+            [ours, wrapper, chain].contains { statusLineCommand(command, matches: URL(fileURLWithPath: $0)) }
         } ?? false
         switch options.statusLine {
         case .skip:
@@ -518,6 +585,12 @@ final class ClaudeIntegrationInstaller {
                 outcomes.append("statusLine: added")
             } else if isOurs {
                 outcomes.append("statusLine: already present")
+            } else if var wrapped = existingLine, let command = existing,
+                      !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                previousStatusLine = existingLine
+                wrapped["command"] = wrapper
+                root["statusLine"] = wrapped
+                outcomes.append("statusLine: yours kept, wrapped to record usage")
             } else {
                 outcomes.append("statusLine: left as-is (yours)")
             }
@@ -546,33 +619,22 @@ final class ClaudeIntegrationInstaller {
         }
 
         if let previousStatusLine, let cmd = previousStatusLine["command"] as? String {
-            try writeChainScript(at: URL(fileURLWithPath: chain), originalCommand: cmd)
+            try writeChainScript(at: URL(fileURLWithPath: wrapper), originalCommand: cmd, original: previousStatusLine)
         }
         try writeSettings(root, to: settingsPath, backupPath: backupPath)
         return WiringResult(backupPath: backupPath, outcomes: outcomes, changed: true, previousStatusLine: previousStatusLine)
     }
 
-    /// The chain wrapper: runs the status line the user had, then Pulsar's, on
-    /// one line. The original command is kept beside it, not inlined, so it is
-    /// never re-quoted.
-    private func writeChainScript(at url: URL, originalCommand: String) throws {
-        let script = """
-        #!/bin/bash
-        # Written by Pulsar: your own status line first, then Pulsar's.
-        # Uninstalling Pulsar puts your original status line back.
-        DIR="$(cd "$(dirname "$0")" && pwd)"
-        INPUT="$(cat)"
-        ORIG="$(cat "$DIR/statusline-chain.cmd" 2>/dev/null)"
-        A=""; [ -n "$ORIG" ] && A="$(printf '%s' "$INPUT" | /bin/bash -c "$ORIG" 2>/dev/null)"
-        B="$(printf '%s' "$INPUT" | "$DIR/statusline.sh" 2>/dev/null)"
-        if [ -n "$A" ] && [ -n "$B" ]; then printf '%s  │  %s' "$A" "$B"; else printf '%s%s' "$A" "$B"; fi
-
-        """
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try script.write(to: url, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        try originalCommand.write(to: url.deletingLastPathComponent().appendingPathComponent("statusline-chain.cmd"),
-                                  atomically: true, encoding: .utf8)
+    /// Side files for the usage wrapper (`statusline-usage.sh`, shipped in the
+    /// payload): the user's original command, kept as-is so it is never
+    /// re-quoted, and their whole original statusLine object, so uninstall can
+    /// restore it exactly even when no setup manifest was written.
+    private func writeChainScript(at wrapper: URL, originalCommand: String, original: [String: Any]) throws {
+        let dir = wrapper.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try originalCommand.write(to: dir.appendingPathComponent("statusline-usage.cmd"), atomically: true, encoding: .utf8)
+        let object = try JSONSerialization.data(withJSONObject: original, options: [.sortedKeys, .withoutEscapingSlashes])
+        try object.write(to: dir.appendingPathComponent("statusline-usage.orig.json"), options: .atomic)
     }
 
     /// Serialize, re-parse, atomic write, re-read. Shared by install and uninstall.
@@ -603,6 +665,62 @@ final class ClaudeIntegrationInstaller {
             throw InstallError.validationFailed("settings.json failed its post-write validation. "
                 + (backupPath.map { "Restore from \($0) if needed." } ?? ""))
         }
+    }
+
+    /// The statusLine part of uninstall: Orbit's own line is removed; a wrapper (usage
+    /// or legacy chain) gives back the user's original object exactly.
+    private func unwrapStatusLine(_ root: inout [String: Any]) -> String {
+        let scriptsDir = claudeDir.appendingPathComponent("skills/pulsar/scripts", isDirectory: true)
+        if let sl = root["statusLine"] as? [String: Any],
+           let existing = sl["command"] as? String,
+           ["statusline-usage.sh", "statusline-chain.sh"].contains(where: {
+               statusLineCommand(existing, matches: scriptsDir.appendingPathComponent($0)) }) {
+            let sideFile = (try? Data(contentsOf: scriptsDir.appendingPathComponent("statusline-usage.orig.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if let previous = sideFile ?? SetupManifest.load(claudeDir: claudeDir)?.previousStatusLine {
+                root["statusLine"] = previous
+                return "statusLine: your original restored"
+            } else {
+                root.removeValue(forKey: "statusLine")
+                return "statusLine: removed (original not recorded)"
+            }
+        } else if let sl = root["statusLine"] as? [String: Any],
+           let existing = sl["command"] as? String,
+           statusLineCommand(existing, matches: scriptsDir.appendingPathComponent("statusline.sh")) {
+            root.removeValue(forKey: "statusLine")
+            return "statusLine: removed"
+        } else if root["statusLine"] != nil {
+            return "statusLine: left as-is (not Pulsar's)"
+        } else {
+            return "statusLine: not present"
+        }
+    }
+
+    /// Settings → Undo: removes the account-folder links Orbit made and puts the user's
+    /// original status line back. Hooks, skills and everything else stay as they are.
+    func undoAccountSetup(folders: AccountFolderSetup) throws -> [String] {
+        var lines = folders.undoAll().lines
+        let settingsPath = claudeDir.appendingPathComponent("settings.json")
+        guard var root = try loadSettings(settingsPath) else { return lines + ["statusLine: not present"] }
+        let before = root
+        let outcome = unwrapStatusLine(&root)
+        lines.append(outcome)
+        guard !NSDictionary(dictionary: before).isEqual(to: root) else { return lines }
+        let backup = settingsPath.deletingLastPathComponent().appendingPathComponent("settings.json.pulsar-bak.\(Int(Date().timeIntervalSince1970))")
+        if !FileManager.default.fileExists(atPath: backup.path) { try FileManager.default.copyItem(at: settingsPath, to: backup) }
+        try writeSettings(root, to: settingsPath, backupPath: backup.path)
+        return lines
+    }
+
+    /// Account folders follow the main setup this installer targets. Only for a real
+    /// `<home>/.claude` (or CLAUDE_CONFIG_DIR) target: a test's temp dir never reaches
+    /// the user's real account folders.
+    func accountFolderSetup() -> AccountFolderSetup? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let env = ProcessInfo.processInfo.environment
+        let main = AccountFolderSetup(home: home, environment: env).mainDirectory.standardizedFileURL
+        guard claudeDir.standardizedFileURL == main else { return nil }
+        return AccountFolderSetup(home: home, environment: env)
     }
 
     private func statusLineCommand(_ command: String, matches script: URL) -> Bool {
@@ -675,28 +793,7 @@ final class ClaudeIntegrationInstaller {
             root["hooks"] = hooks
         }
 
-        // statusLine: remove ONLY if it's Pulsar's installed statusline.sh.
-        let scriptsDir = claudeDir.appendingPathComponent("skills/pulsar/scripts", isDirectory: true)
-        if let sl = root["statusLine"] as? [String: Any],
-           let existing = sl["command"] as? String,
-           statusLineCommand(existing, matches: scriptsDir.appendingPathComponent("statusline-chain.sh")) {
-            if let previous = SetupManifest.load(claudeDir: claudeDir)?.previousStatusLine {
-                root["statusLine"] = previous
-                outcomes.append("statusLine: your original restored")
-            } else {
-                root.removeValue(forKey: "statusLine")
-                outcomes.append("statusLine: removed (original not recorded)")
-            }
-        } else if let sl = root["statusLine"] as? [String: Any],
-           let existing = sl["command"] as? String,
-           statusLineCommand(existing, matches: scriptsDir.appendingPathComponent("statusline.sh")) {
-            root.removeValue(forKey: "statusLine")
-            outcomes.append("statusLine: removed")
-        } else if root["statusLine"] != nil {
-            outcomes.append("statusLine: left as-is (not Pulsar's)")
-        } else {
-            outcomes.append("statusLine: not present")
-        }
+        outcomes.append(unwrapStatusLine(&root))
 
         // Serialize + validate + atomic-write, identical to install.
         let outData: Data
@@ -987,6 +1084,20 @@ extension ClaudeIntegrationInstaller {
             if let b = wiring.backupPath { m.backups.append(b) }
             m.save(claudeDir: claudeDir)
         }
+        // Orbit account folders share this setup (individual links + session history).
+        if let folders = accountFolderSetup() {
+            let accounts = (try? ClaudeAccounts(home: folders.home).load().accounts) ?? []
+            if dryRun {
+                if !accounts.isEmpty {
+                    report.changes.append(SetupChange(group: .voice, text: "Share your Claude setup and session history with \(accounts.count) Orbit account\(accounts.count == 1 ? "" : "s")", isChange: true))
+                }
+            } else {
+                for result in folders.setUpAll() {
+                    let changed = !result.added.isEmpty || result.error != nil
+                    report.changes.append(SetupChange(group: .voice, text: result.account + ": " + result.lines.joined(separator: " · "), isChange: changed))
+                }
+            }
+        }
         eventOK = true
         return report
     }
@@ -999,8 +1110,24 @@ extension ClaudeIntegrationInstaller {
         let skillDir = claudeDir.appendingPathComponent("skills/pulsar", isDirectory: true)
         guard let payloadDir, FileManager.default.fileExists(atPath: payloadDir.path),
               FileManager.default.fileExists(atPath: skillDir.path) else { return 0 }
+        let missingHooks = installedGroups().isEmpty ? 0 : missingDelegationHooks().count
         return payloadDifferences(payloadDir: payloadDir, skillDir: skillDir,
-                                  scriptsDir: skillDir.appendingPathComponent("scripts", isDirectory: true))
+                                  scriptsDir: skillDir.appendingPathComponent("scripts", isDirectory: true)) + missingHooks
+    }
+
+    /// Delegation hook events with no primer wired, read from settings.json. A
+    /// user's own primer of the same script name counts as present.
+    func missingDelegationHooks() -> [String] {
+        let root = (try? loadSettings(claudeDir.appendingPathComponent("settings.json"))) ?? nil
+        let hooks = (root?["hooks"] as? [String: Any]) ?? [:]
+        return managedHooks.filter { Self.delegationHookScripts.contains($0.scriptName) }.compactMap { managed in
+            hookCommands(in: hooks, event: managed.event).contains { $0.hasSuffix("/" + managed.scriptName) } ? nil : managed.event
+        }
+    }
+
+    private func hookCommands(in hooks: [String: Any], event: String) -> [String] {
+        ((hooks[event] as? [[String: Any]]) ?? []).flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }
+            .compactMap { $0["command"] as? String }
     }
 
     /// How many payload files differ from (or are missing in) the installed skill.
@@ -1023,6 +1150,7 @@ extension ClaudeIntegrationInstaller {
                 }
             }
         }
+        pairs += builtInSkillPairs(payloadDir: payloadDir, skillDir: skillDir)
         return pairs.filter { !fm.contentsEqual(atPath: $0.0.path, andPath: $0.1.path) }.count
     }
 

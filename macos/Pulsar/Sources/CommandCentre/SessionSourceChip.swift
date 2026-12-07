@@ -42,9 +42,16 @@ struct HeadlessSessionTag: View {
 /// One secondary account label shared by cards, rows, and the native chat header.
 struct AccountNameTag: View {
     var name: String?
+    var configuredAccountCount: Int? = nil
+    static func text(name: String?, accountCount: Int) -> String? {
+        guard accountCount > 1 else { return nil }
+        return "Account: " + (ClaudeAccount(name ?? "default")?.label ?? "unknown")
+    }
     var label: String { ClaudeAccount(name ?? "default")?.label ?? "unknown" }
     var body: some View {
-        Text(label).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
-            .accessibilityLabel("Account: " + label)
+        if let text = Self.text(name: name, accountCount: configuredAccountCount ?? (1 + ((try? ClaudeAccounts().load().accounts.count) ?? 0))) {
+            Text(text).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+                .accessibilityLabel(text)
+        }
     }
 }

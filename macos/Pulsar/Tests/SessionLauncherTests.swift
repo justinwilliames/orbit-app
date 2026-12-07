@@ -116,6 +116,8 @@ final class SessionLauncherTests: XCTestCase {
 
     func testRequestLaunchesSafeArgvWritesResultAuditAndImmediateLiveRow() async throws {
         let home = try home(), fake = FakeClaudeRunner(), live = LiveSessions(home: try self.home())
+        // Permission flags are added only when a helper exists (no helper, no flags).
+        try executable(home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions"))
         let cli = try client(home, runner: fake)
         let launcher = SessionLauncher(home: home, cli: cli, started: { await live.recordLaunched($0) })
         let printed = UUID().uuidString.lowercased()
@@ -214,7 +216,7 @@ final class SessionLauncherTests: XCTestCase {
         await launcher.processPending(enabled: false)
         XCTAssertEqual(try result(home).status, .queued)
         let calls = await fake.launches(); XCTAssertTrue(calls.isEmpty)
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = TestDefaults.suite(UUID().uuidString)!
         XCTAssertTrue(SessionLauncherService.automaticStarts(defaults: defaults))
         defaults.set(true, forKey: SessionLauncherService.approvalSetting)
         XCTAssertFalse(SessionLauncherService.automaticStarts(defaults: defaults))
@@ -571,8 +573,8 @@ final class SessionLauncherTests: XCTestCase {
             }
             XCTAssertFalse(text.contains("#if DEBUG"))
         }
-        let missions = try String(contentsOf: source.appendingPathComponent("CommandCentre/MissionsView.swift"), encoding: .utf8)
-        XCTAssertTrue(missions.contains("AnswerInboxView("), "Missions must retain readable asks while disconnected")
+        let popover = try String(contentsOf: source.appendingPathComponent("Views/Popover/PopoverRootView.swift"), encoding: .utf8)
+        XCTAssertTrue(popover.contains("AnswerInboxView("), "The menu bar must retain readable asks while disconnected")
         let inbox = try String(contentsOf: source.appendingPathComponent("CommandCentre/AnswerInbox.swift"), encoding: .utf8)
         XCTAssertTrue(inbox.contains("guard connection.connected else"), "Answer writes still require Claude connection")
     }

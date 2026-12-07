@@ -5,7 +5,7 @@ final class MapTruthTests: XCTestCase {
     private let now = Date()
     private func session(_ id: String, busy: Bool?, state: LiveSession.State = .idle) -> LiveSession {
         var row = LiveSession(id: id, title: "Fixture " + id, startedAt: now, lastActivityAt: now)
-        row.isRunning = true; row.processBusy = busy; row.state = state
+        row.live = true; row.isRunning = true; row.processBusy = busy; row.state = state
         return row
     }
     private func ids(_ rows: [LiveSession], seat: String? = nil) -> [String] {
@@ -16,27 +16,27 @@ final class MapTruthTests: XCTestCase {
         var row = session("a", busy: true); row.lastActivityAt = now.addingTimeInterval(-3600)
         XCTAssertEqual(ids([row]), ["a"])
     }
-    func testIdleProcessIsNotShownWhateverItsTranscriptSays() {
+    func testIdleProcessMatchesAgentsMembership() {
         var row = session("a", busy: false, state: .thinking)
         row.recoveryEvidence = SessionRecoveryEvidence(backgroundJobs: ["old"])
         row.lastTurnEndedAt = now
-        XCTAssertEqual(ids([row]), [])
+        XCTAssertEqual(ids([row]), ["a"])
     }
     func testEndedAgentLeavesWhileItsParentLives() {
         var agent = LiveSession(id: "a/agent-1", title: "Agent", startedAt: now, lastActivityAt: now)
         agent.parentId = "a"; agent.state = .ended
         XCTAssertEqual(ids([session("a", busy: true), agent]), ["a"])
-        agent.state = .tool
+        agent.state = .tool; agent.live = true
         XCTAssertEqual(ids([session("a", busy: false), agent]), ["a", "a/agent-1"], "A working agent keeps its idle owner")
     }
-    func testBusyRoutineIsShownAndAnIdleOneIsNot() {
-        var row = session("cron", busy: true); row.isExcluded = true
-        XCTAssertEqual(ids([row]), ["cron"])
+    func testExcludedRoutineMatchesAgentsMembership() {
+        var row = session("cron", busy: true); row.isExcluded = true; row.live = false
+        XCTAssertEqual(ids([row]), [])
         row.processBusy = false
         XCTAssertEqual(ids([row]), [])
     }
-    func testIdleSeatIsNotASecondPulsar() {
-        XCTAssertEqual(ids([session("seat", busy: false)], seat: "seat"), [])
+    func testIdleSeatHasItsOwnSessionNode() {
+        XCTAssertEqual(ids([session("seat", busy: false)], seat: "seat"), ["seat"])
         XCTAssertEqual(ids([session("seat", busy: true)], seat: "seat"), ["seat"])
     }
     func testRegistryStartIsUTCAndCarriesBusy() throws {
@@ -47,11 +47,11 @@ final class MapTruthTests: XCTestCase {
         XCTAssertEqual(process.applyingRegistry(raw, processStart: ProcessTable.registryStart(reading)).busy, true)
         XCTAssertNil(process.applyingRegistry(raw, processStart: "Mon Nov 30 21:18:51 2026").busy, "A reused pid is not this process")
     }
-    func testSilentAgentFadesAtTenMinutesAndLeavesAtThirty() {
+    func testSilentAgentDimsButStaysWhileItsAgentsRowIsLive() {
         var agent = LiveSession(id: "a/agent-1", title: "Agent", startedAt: now, lastActivityAt: now)
-        agent.parentId = "a"; agent.state = .thinking
+        agent.parentId = "a"; agent.live = true; agent.state = .thinking
         let owner = session("a", busy: false)
-        for (minutes, shown, label) in [(9.0, true, nil), (12, true, "Quiet 12 min"), (29, true, "Quiet 29 min"), (31, false, "Quiet 31 min")] as [(Double, Bool, String?)] {
+        for (minutes, shown, label) in [(9.0, true, nil), (12, true, "Quiet 12 min"), (29, true, "Quiet 29 min"), (31, true, "Quiet 31 min")] as [(Double, Bool, String?)] {
             agent.lastActivityAt = now.addingTimeInterval(-minutes * 60 - 1)
             XCTAssertEqual(ids([owner, agent]).contains("a/agent-1"), shown, "\(minutes)")
             XCTAssertEqual(agent.quietLabel(now: now), label)
@@ -100,8 +100,8 @@ final class MapTruthTests: XCTestCase {
             ("handback", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "content": "{\"success\":true}"]]]], false),
             ("failed handback", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "is_error": true, "content": "Schema mismatch"]]]], true),
             ("woken", ["type": "user", "isMeta": true, "message": ["role": "user", "content": [["type": "text", "text": "The coordinator sent a message while you were working: again"]]]], true),
-            ("api error", ["type": "assistant", "isApiErrorMessage": true, "message": ["role": "assistant", "content": [["type": "text", "text": "API Error"]]]], false),
-            ("ended", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "end_turn", "content": [["type": "text", "text": "Done"]]]], false),
+            ("api error", ["type": "assistant", "isApiErrorMessage": true, "message": ["role": "assistant", "content": [["type": "text", "text": "API Error"]]]], true),
+            ("ended", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "end_turn", "content": [["type": "text", "text": "Done"]]]], true),
             ("running", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "tool_use", "content": [["type": "tool_use", "id": "t2", "name": "Bash", "input": ["command": "sleep 900"]]]]], true)]
         for (name, last, expected) in endings {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()

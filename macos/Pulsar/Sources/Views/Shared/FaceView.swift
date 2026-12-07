@@ -14,11 +14,10 @@ struct AvatarShape: InsettableShape {
 struct FaceGeometry {
     let size: CGFloat
     var ringWidth: CGFloat { min(4, max(1.5, size * 0.08)) }
-    var insetGap: CGFloat { min(4, max(1.5, size * 0.08)) }
     var radius: CGFloat { size * DesignTokens.Layout.faceRadiusRatio }
 }
 
-/// The same filled squircle, inset gap and proportional cast keyline at every size.
+/// The same filled squircle and proportional cast keyline at every size.
 struct FaceView: View {
     let category: String
     let size: CGFloat
@@ -62,8 +61,7 @@ struct FaceView: View {
         .frame(width: size, height: size, alignment: .top)
         .clipShape(shape)
         .overlay {
-            shape.inset(by: geometry.ringWidth)
-                .strokeBorder(DesignTokens.cardSurface, lineWidth: geometry.insetGap)
+            // The keyline sits directly on the picture, with no gap inside it.
             shape.strokeBorder(droneColor(for: resolved), lineWidth: geometry.ringWidth)
         }
         .scaleEffect(animated && !reduceMotion ? 1 + CGFloat(amplitude) * 0.025 : 1)

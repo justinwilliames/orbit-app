@@ -65,7 +65,7 @@ struct AnswerInboxView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(compact ? "Missions" : "Needs you · \(needsCount)").font(.headline)
+                Text(compact ? "Requests" : "Needs you · \(needsCount)").font(.headline)
                     // Focus the navigation target, never the container of all controls.
                     .focusable().focused($keyboardFocused)
                 Spacer()
@@ -99,7 +99,7 @@ struct AnswerInboxView: View {
                     GeometryReader { bounds in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            if !inbox.unavailable && needsCount == 0 { Text("Nothing needs you").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 8) }
+                            if !inbox.unavailable && needsCount == 0 { Text(compact ? "No open requests" : "Nothing needs you").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 8) }
                             section(.needs)
                             if showWaitingOnOthers { DisclosureGroup("Waiting on others", isExpanded: $othersExpanded) { section(.others) } }
                             DisclosureGroup("Done today · \(rows(.done).count)", isExpanded: $showDone) { section(.done) }.id(InboxGroup.done)

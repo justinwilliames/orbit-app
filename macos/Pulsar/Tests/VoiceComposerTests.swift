@@ -27,7 +27,7 @@ final class VoiceComposerTests: XCTestCase {
 
     private func defaults() throws -> UserDefaults {
         let name = "Pulsar.VoiceComposerTests." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let defaults = try XCTUnwrap(TestDefaults.suite( name))
         addTeardownBlock { defaults.removePersistentDomain(forName: name) }
         return defaults
     }

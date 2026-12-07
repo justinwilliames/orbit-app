@@ -267,7 +267,23 @@ enum ClaudeAddOns {
        Provider health, routing, permissions, brief size, accounts and the cap
        still guard launches; queued requests show their reason. Never bypass
        permissions or credentials. Check interrupted launches before retrying.
+       Fan-out by default: triage with the built-in `intelligent-delegation`
+       skill (7 questions: scope, context, fresh window, parallelism, large
+       surface, model fit, nesting; any of the first four yes means delegate).
+       Working serially on divisible work needs a stated reason. Brief with the
+       `subagent-brief` skill: every brief carries a NESTING line ("NESTING:
+       none" or "NESTING: you may start up to N agents, 1 layer below you"), and
+       children hand back file paths plus a one-line headline, not file dumps.
+       A long work session hands off to a fresh session instead of bloating.
        The permanent-seat rule above still applies.
+
+    9. Give the Orchestrator seat its work log: Pulsar's Missions shows only
+       `~/.claude/pulsar/work-log.json`, and the Orchestrator writes it. Tell the
+       seat to read `~/.claude/skills/pulsar/ORCHESTRATOR.md` now, write the first
+       log with the §5 rules (an empty `rows` list is fine), and start the one
+       recurring check-in in §7, about every 30 minutes, in its own session. Confirm
+       the file exists before reporting setup done; if the check-in could not
+       start, say so.
     """
 
     // MARK: - Helpers

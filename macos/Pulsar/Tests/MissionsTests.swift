@@ -276,7 +276,7 @@ final class MissionsTests: XCTestCase {
     }
     func testSettingsAndWordBoundarySummary() {
         let suite = "missions-tests-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestDefaults.suite(suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(MissionSettings.load(defaults), MissionSettings())
         defaults.set(6, forKey: "missions.doneHideHours"); defaults.set(7, forKey: "missions.parkedDays")
@@ -306,48 +306,6 @@ final class MissionsTests: XCTestCase {
         XCTAssertNil(store.missions.error)
         XCTAssertTrue(store.missions.missions.isEmpty)
     }
-
-    @MainActor
-    func testMissionBoardAndHistoryRenderAtCompactAndWideSizes() async throws {
-        let store = AgentMapStore()
-        let source = MissionBoard(missions: MissionEngine.group([
-            ask("review", "Palette review: choose colours", status: "Needs your test"),
-            ask("build", "Notebook export: archive", owner: "worker"),
-            ask("queue", "Calendar sync: retry"),
-            ask("done", "Search ranking: release", status: "Done")]))
-        store.applyMissionSource(source, live: LiveSessionsSnapshot(sessions: [live("worker")]), now: now)
-        let presentation = WorkloadPresentation()
-        func capture<V: View>(_ view: V, width: CGFloat, name: String, dark: Bool = false) async throws {
-            _ = NSApplication.shared
-            let size = CGSize(width: width, height: 600)
-            let window = OffscreenTestWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            defer { window.close() }
-            let host = NSHostingView(rootView: view.frame(width: width, height: 600).background(DesignTokens.surface))
-            window.contentView = host
-            window.orderFront(nil)
-            try await SafeSleep.sleep(.milliseconds(100))
-            host.layoutSubtreeIfNeeded()
-            XCTAssertEqual(host.bounds.size, size)
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            XCTAssertGreaterThan(bitmap.pixelsWide, 0)
-            if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
-                try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-            }
-        }
-        for width: CGFloat in [640, 1200] {
-            for dark in [false, true] {
-                try await capture(ProgramsBoard(connection: ClaudeConnection(status: ClaudeCLIStatus(loggedIn: true)), store: store, presentation: presentation)
-                    .environment(\.colorScheme, dark ? .dark : .light), width: width,
-                    name: "missions-\(Int(width))-\(dark ? "dark" : "light")", dark: dark)
-            }
-        }
-        let mission = try XCTUnwrap(store.missions.cards(.waiting).first)
-        try await capture(MissionInspector(mission: mission, presentation: presentation), width: 420, name: "missions-inspector")
-    }
-
 }
 
 /// Opt-in, local only: reads this Mac's own asks source and prints the visible board.

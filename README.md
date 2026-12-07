@@ -134,7 +134,8 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   `/pulsar-workspace` skill. Your Orchestrator session runs it, files both seats in a 🛰️ section, asks which areas
   you want, and creates those sections with Claude's own tools.
 - **Orchestrator** (the default once set up): the embedded chat and front door for session context.
-- **Missions / Needs you**: only the Orchestrator pushes user actions with `pulsar-needs`. Waiting on other people and automatic session signals stay out.
+- **Missions**: a compact log of ongoing work, read only from the work log your Orchestrator keeps up to date. See [the work log](docs/work-log.md).
+- **Needs you** (menu bar): only the Orchestrator pushes answerable requests with `pulsar-needs`. Waiting on other people and automatic session signals stay out.
 - **Map focus** (⌘3): the Orchestrator sits above the transparent Orbit core, with active session cards around it. Cards require a readable title and status from a real session file, including nested and worktree sessions. A session is active while running or when its own transcript or `lastActivityAt` changed within ten minutes. Scheduled routine runs, retired, archived and tucked sessions stay out. Bright comets show confirmed delivered/queued messages; ambient packets are illustrative. Sending to an idle session alone does not make it active.
 - **Home** is hidden unless the `feature.home` UserDefaults flag is enabled.
 
@@ -263,8 +264,12 @@ visible System Health and a connected session stream at 830 sessions on disk.
 
 ## User actions and workspace layouts
 
-`pulsar-needs` is the only way to put an action in front of the user in
-Missions / Needs you. Setup installs it beside `pulsar-spawn` and links both
+Missions shows only the work log the Orchestrator writes to
+`~/.claude/pulsar/work-log.json` about every 30 minutes. The schema, states and
+an example writer are in `ORCHESTRATOR.md` §5.
+
+`pulsar-needs` is the only way to put an answerable request under Needs you in
+the menu bar. Setup installs it beside `pulsar-spawn` and links both
 commands into the local bin. Use:
 
 ```sh

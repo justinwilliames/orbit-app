@@ -84,12 +84,12 @@ final class SessionNamingTests: XCTestCase {
                 XCTAssertFalse(presenter.calls.contains("activate"))
             }
         }
-        let name = UUID().uuidString, defaults = UserDefaults(suiteName: name)!
+        let name = UUID().uuidString, defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let state = CommandCentreWindowState(defaults: defaults)
         let frame = NSRect(x: 20, y: 30, width: 1100, height: 750)
         state.save(open: true, frame: frame)
-        let reopened = CommandCentreWindowState(defaults: UserDefaults(suiteName: name)!)
+        let reopened = CommandCentreWindowState(defaults: TestDefaults.suite(name)!)
         XCTAssertTrue(reopened.wasOpen); XCTAssertEqual(reopened.frame, frame)
         state.save(open: false, frame: frame)
         XCTAssertFalse(reopened.wasOpen)

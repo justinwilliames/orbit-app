@@ -17,6 +17,7 @@ class NeedsCLI(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='pulsar-needs-test-')
         self.addCleanup(self.temp.cleanup)
         self.environment = dict(os.environ, HOME=self.temp.name)
+        self.environment.pop('CLAUDE_CODE_SESSION_ID', None)
         self.path = Path(self.temp.name) / '.claude/pulsar/asks.json'
 
     def run_cli(self, *args, ok=True):
@@ -36,6 +37,13 @@ class NeedsCLI(unittest.TestCase):
         self.assertEqual(len(self.run_cli('list')['asks']), 1)
         self.assertEqual(self.run_cli('resolve', '--id', 'sample', '--note', 'Handled')['state'], 'done')
         self.assertEqual(self.run_cli('list')['asks'][0]['note'], 'Handled')
+
+    def test_target_defaults_to_the_calling_session(self):
+        self.assertEqual(self.add('bare')['target'], {})
+        self.environment['CLAUDE_CODE_SESSION_ID'] = '11111111-2222-3333-4444-555555555555'
+        self.assertEqual(self.add('own')['target'], {'cli_session_id': '11111111-2222-3333-4444-555555555555'})
+        named = self.run_cli('add', '--id', 'named', '--title', 'A', '--question', 'B?', '--session', 'chosen-session')
+        self.assertEqual(named['target'], {'cli_session_id': 'chosen-session'})
 
     def test_invalid_input_preserves_file(self):
         self.add()

@@ -254,10 +254,17 @@ final class HotfixTests: XCTestCase {
     func testFaceSnapshotsAndProportionalKeylines() throws {
         for (size, expected) in [(16.0, 1.5), (24, 1.92), (30, 2.4), (48, 3.84), (96, 4)] {
             XCTAssertEqual(FaceGeometry(size: size).ringWidth, expected, accuracy: 0.001)
-            XCTAssertEqual(FaceGeometry(size: size).insetGap, expected, accuracy: 0.001)
             let renderer = ImageRenderer(content: FaceView(category: "nova", size: size))
             renderer.scale = 2
             let image = try XCTUnwrap(renderer.nsImage)
+            // The coloured keyline sits on the picture: just inside it is the portrait, never a card-coloured gap.
+            let bitmap = try XCTUnwrap(renderer.cgImage.map(NSBitmapImageRep.init(cgImage:)))
+            let card = try XCTUnwrap(NSColor(DesignTokens.cardSurface).usingColorSpace(.sRGB))
+            for x in [Int(ceil(expected * 2)) + 1, Int(ceil(expected * 2)) + 2] {
+                let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                let distance = abs(pixel.redComponent - card.redComponent) + abs(pixel.greenComponent - card.greenComponent) + abs(pixel.blueComponent - card.blueComponent)
+                XCTAssertGreaterThan(distance, 0.08, "Size \(size): a gap the colour of the card at x \(x)")
+            }
             XCTAssertEqual(image.size, CGSize(width: size, height: size))
             let attachment = XCTAttachment(image: image); attachment.name = "face-\(Int(size))"; attachment.lifetime = .keepAlways; add(attachment)
         }
@@ -336,7 +343,7 @@ final class HotfixTests: XCTestCase {
         XCTAssertFalse(bar.contains("Button(\"Latest\")"))
         XCTAssertTrue(bar.contains(".move(edge: .top)"))
         XCTAssertTrue(bar.contains("? 24 : 32"))
-        XCTAssertTrue(bar.contains("rows(collapsed: collapsedSessions)"))
+        XCTAssertFalse(bar.contains("rows(collapsed: collapsedSessions)"), "user rule 7 Dec: Agents module shows only the transcript")
         XCTAssertTrue(bar.contains(".task { await viewModel.playback.loadSpokenHistory() }"))
     }
 
@@ -371,7 +378,7 @@ final class HotfixTests: XCTestCase {
             XCTAssertEqual(snapshot.rows(collapsed: [owner.id]).count, 4)
             XCTAssertEqual(snapshot.rows(collapsed: [owner.id]).filter { $0.parentId == owner.id }.count, 0)
             for child in rows[(start + 1)...(start + 2)] {
-                XCTAssertEqual(child.displayTitle, DroneRegistry.speaker(for: child.castCategory).name)
+                XCTAssertTrue(LiveMapGraph.title(child).hasPrefix(DroneRegistry.speaker(for: child.castCategory).name + " · "), "Role, then task title")
                 XCTAssertNotEqual(child.displayTitle.lowercased(), "sub-agent")
             }
         }
@@ -479,13 +486,13 @@ final class HotfixTests: XCTestCase {
     func testAgentBarUsesSharedOverlayAndHasNoLatestJumpPill() throws {
         let code = try String(contentsOf: sources.appendingPathComponent("CommandCentre/AgentBar.swift"), encoding: .utf8)
         XCTAssertFalse(code.contains("Latest"), "The jump pill must stay removed")
-        XCTAssertTrue(code.contains("New lines above"), "The map lane jump hook follows wave B transcript order")
+        XCTAssertFalse(code.contains("New lines above"), "Newest lines are at the top, so a pill pointing up only covers a line")
         XCTAssertNil(code.range(of: #"\bScrollView\s*\{"#, options: .regularExpression), "Every agent-bar scroll view uses the shared overlay")
-        XCTAssertEqual(code.components(separatedBy: "OverlayScrollView {").count - 1, 3, "Role picker, transcript and live rows scroll independently")
+        XCTAssertEqual(code.components(separatedBy: "OverlayScrollView {").count - 1, 1, "Only the transcript scrolls (user rule 7 Dec: Agents module shows only the transcript); the speaking head never scrolls")
         XCTAssertTrue(code.contains("recentLines.enumerated()"))
         XCTAssertFalse(code.contains("recentLines.reversed()"))
         let overlay = try String(contentsOf: sources.appendingPathComponent("CommandCentre/OverlayScrollView.swift"), encoding: .utf8)
-        XCTAssertTrue(overlay.contains(".scrollIndicators(.hidden)"))
+        XCTAssertTrue(overlay.contains(".scrollIndicators(.never)"), "Never: hidden bars still take width when a mouse is attached")
         XCTAssertTrue(overlay.contains("accessibilityReduceMotion"))
         XCTAssertTrue(overlay.contains(".increased ? DesignTokens.textPrimary"))
     }
@@ -551,7 +558,7 @@ final class HotfixTests: XCTestCase {
         model.playback = PlaybackState(spokenHistoryURL: history)
         let sessions = LiveSessionStore()
         let suite = "Pulsar.AgentBarTests." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "agentBar.expanded")
         var mounts = 0

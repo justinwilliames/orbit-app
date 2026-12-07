@@ -11,8 +11,13 @@ chat: bring previews, questions and results back here. Never tell the user to go
 to another session to type, approve or check anything. Live outward steps
 (sends, CRM writes) happen in the Orchestrator's own session on the user's direct
 ask there.
+Triage first with the built-in intelligent-delegation skill; fan-out is the default.
 Prepare every brief with the subagent-brief skill. Include files, success criteria,
 verification, and "report back to the from= address on this message".
+Every brief carries a NESTING line ("NESTING: none" or "NESTING: you may start up
+to N agents, 1 layer below you") and asks for file paths plus a one-line headline
+back, not file dumps. A long-lived owner that runs long hands off to a fresh
+session with a self-contained handover instead of bloating.
 
 Run the installed canonical script:
 

@@ -99,7 +99,7 @@ final class VoiceHotfixTests: XCTestCase {
         let config = PulsarConfig(storageRoot: storage)
         let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
         let defaultsName = "VoiceToolbarFixture." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let defaults = try XCTUnwrap(TestDefaults.suite( defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName) }
         let model = DashboardViewModel()
         let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: model)
@@ -139,7 +139,7 @@ final class VoiceHotfixTests: XCTestCase {
     func testProductionToolbarReflectsSpeechAndMeetingChanges() async throws {
         _ = NSApplication.shared
         let name = "Pulsar.VoiceToolbarUpdates." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let defaults = try XCTUnwrap(TestDefaults.suite( name))
         defer { defaults.removePersistentDomain(forName: name) }
         let model = DashboardViewModel()
         let meeting = MeetingAutoMute(defaults: defaults, apply: { _ in })
@@ -177,7 +177,7 @@ final class VoiceHotfixTests: XCTestCase {
 
     func testHotkeyDefaultsOffAndOptInRoutesToComposerWithoutSending() async throws {
         let name = "VoiceHotkeyFixture." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let defaults = try XCTUnwrap(TestDefaults.suite( name))
         defer { defaults.removePersistentDomain(forName: name) }
         let capture = VoiceCaptureFixture(), permissions = VoicePermissionFixture()
         let model = NativeChatModel(resolve: { XCTFail("A draft must not launch CLI"); return nil })
@@ -400,7 +400,7 @@ final class VoiceHotfixTests: XCTestCase {
     func testSpeechAnimatesOnlyVisibleAgentsAndNeverCreatesAWindow() async throws {
         _ = NSApplication.shared
         let name = "Pulsar.SpeechSurface." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let defaults = try XCTUnwrap(TestDefaults.suite( name))
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
         store.reveal(.cast)
@@ -583,7 +583,7 @@ extension VoiceHotfixTests {
         let directory = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let name = "Pulsar.VoiceScreenshots." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let defaults = try XCTUnwrap(TestDefaults.suite( name))
         defer { defaults.removePersistentDomain(forName: name) }
         func save(_ view: NSView, _ name: String) throws {
             view.layoutSubtreeIfNeeded(); view.displayIfNeeded()

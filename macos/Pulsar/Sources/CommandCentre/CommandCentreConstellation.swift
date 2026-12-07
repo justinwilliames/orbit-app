@@ -186,7 +186,7 @@ struct CommandCentreListControl: View {
 }
 
 struct CommandCentreSessionCard: View {
-    @ObservedObject private var inbox = AnswerInbox.shared
+    @ObservedObject private var workLog = WorkLogStore.shared
     @WindowObservedObject private var inboxSessions = LiveSessionStore.shared
     let source: SessionSource
     let status: String
@@ -194,9 +194,13 @@ struct CommandCentreSessionCard: View {
     var displayTitle: String? = nil
     var clockActive = false
 
+    private var row: LiveSession? { inboxSessions.snapshot.sessions.first { $0.id == source.id || $0.cliSessionId == source.id } }
     private var activity: LiveSession.Activity {
-        inboxSessions.presentation(for: source, now: Date(), waitingOnYou: inbox.snapshot.waiting(local: source.id,
-            cli: inboxSessions.snapshot.sessions.first(where: { $0.id == source.id })?.cliSessionId ?? source.id)).activity
+        let waiting = UserWaits(log: workLog.log, sessions: inboxSessions.snapshot.sessions).sessionIDs
+        if let row {
+            return inboxSessions.presentation(for: row, now: Date(), waitingOnYou: waiting.contains(row.id)).activity
+        }
+        return inboxSessions.presentation(for: source, now: Date(), waitingOnYou: waiting.contains(source.id)).activity
     }
     private var needsYou: Bool { activity == .waiting }
 
@@ -212,7 +216,7 @@ struct CommandCentreSessionCard: View {
     }
     var sectionAccent: Color? {
         guard let sectionName else { return nil }
-        return DesignTokens.castRing(for: DroneRegistry.assignedCategory(id: sectionName))
+        return droneColor(for: DroneRegistry.assignedCategory(id: sectionName))
     }
     var body: some View {
         HStack(spacing: 6) {
@@ -220,14 +224,18 @@ struct CommandCentreSessionCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(UserFacingText.line(displayTitle ?? source.label)).pulsarText(.title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 AccountNameTag(name: source.account)
-                let route = inboxSessions.snapshot.sessions.first { $0.id == source.id || $0.cliSessionId == source.id }?.routeLine ?? "Model unknown: route not recorded"
-                Text(UserFacingText.line(route)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(route))
+                if let route = row?.routeLine {
+                    Text(UserFacingText.line(route)).font(.caption2).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).help(UserFacingText.line(route))
+                }
                 if source.isHeadless { HeadlessSessionTag() }
                 if needsYou { WaitingOnYou() } else {
                     Label(activity.rawValue, systemImage: activity.symbol)
                         .pulsarText(.label).foregroundStyle(activity == .stale ? DesignTokens.warning : DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel(activity.rawValue)
-                        .help(UserFacingText.line(status))
+                        .help(UserFacingText.line(row?.activityLine(activity, now: Date()) ?? activity.rawValue))
+                    if activity == .working, let row {
+                        Text(UserFacingText.line(row.activityLine(activity, now: Date()))).pulsarText(.label).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                    }
                 }
 
             }.frame(maxWidth: .infinity, alignment: .leading)

@@ -16,21 +16,19 @@ struct CommandCentreView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var savePreset = false
     @State private var presetName = ""
+    @State private var renamingView: String?
+    @State private var showRequests = false
     @AppStorage("onboarding.complete") private var onboardingComplete = false
     @AppStorage("onboarding.skipped") private var onboardingSkipped = false
     @State private var onboardingPanel: OnboardingPanel?
     @State private var checked = false
     private let meeting: MeetingAutoMute
-    @State private var confirmSkip = false
     private let initialTab: Tab?
-    private let inboxAskID: String?
-    private let inboxShowCompleted: Bool
 
     init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
          viewModel: DashboardViewModel, initialTab: Tab? = nil, presentation: WorkloadPresentation? = nil,
-         inboxAskID: String? = nil, inboxShowCompleted: Bool = false, meeting: MeetingAutoMute = .shared) {
+         meeting: MeetingAutoMute = .shared) {
         self.meeting = meeting
-        self.inboxAskID = inboxAskID; self.inboxShowCompleted = inboxShowCompleted
         self.store = store; self.slack = slack; self.setup = setup; self.viewModel = viewModel; self.initialTab = initialTab
     }
     static func clampSplit(_ w: CGFloat, window: CGFloat) -> CGFloat {
@@ -41,7 +39,7 @@ struct CommandCentreView: View {
             DaemonRecoveryBanner()
             if onboardingSkipped && !onboardingComplete {
                 HStack {
-                    Text("Finish connecting Pulsar to unlock live work.").font(.caption)
+                    Text("Finish connecting Orbit to unlock live work.").font(.caption)
                     Spacer()
                     EventButton(id: "CommandCentreView.finish_setup", surface: "CommandCentreView", "Finish setup") { onboardingSkipped = false }
                 }.padding(8).background(DesignTokens.surfaceAlt)
@@ -61,7 +59,6 @@ struct CommandCentreView: View {
                 VStack {
                     if checked {
                         ScrollView {
-                            HStack { Spacer(); EventButton(id: "CommandCentreView.finish_later", surface: "CommandCentreView", "Finish later") { confirmSkip = true } }.padding(12)
                             OnboardingView(setup: setup, slack: slack, store: store,
                                 openPulsarTeam: { modules.reveal(.chat); onboardingPanel = .team },
                                 openSlack: { modules.reveal(.slack); onboardingPanel = .slack }, finish: finishOnboarding)
@@ -71,22 +68,33 @@ struct CommandCentreView: View {
                 }.background(DesignTokens.raised)
             }
         }
-        .background(ModuleToolbar(store: modules, openSettings: showSettings, viewModel: viewModel, meeting: meeting))
-        .confirmationDialog("Leave setup unfinished?", isPresented: $confirmSkip, titleVisibility: .visible) {
-            EventButton(id: "CommandCentreView.finish_later_2", surface: "CommandCentreView", "Finish later") { onboardingSkipped = true; UISnapshotMode.defaults.set(true, forKey: "onboarding.skipConfirmed") }
-            EventButton(id: "CommandCentreView.continue_setup", surface: "CommandCentreView", "Continue setup", role: .cancel) {}
-        } message: { Text("Live work stays locked until you connect Claude Code. Resume with Finish setup at any time.") }
-        .alert("Save current as preset", isPresented: $savePreset) {
-            TextField("Preset name", text: $presetName)
-            EventButton(id: "CommandCentreView.save", surface: "CommandCentreView", "Save") { modules.savePreset(presetName); presetName = "" }
-                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || ModulePreset.allCases.contains { $0.rawValue == presetName.trimmingCharacters(in: .whitespacesAndNewlines) })
+        .background(ModuleToolbar(store: modules, openSettings: showSettings, viewModel: viewModel, meeting: meeting, inSetup: !onboardingComplete && !onboardingSkipped))
+        .alert(renamingView == nil ? "Save view" : "Rename view", isPresented: $savePreset) {
+            TextField("View name", text: $presetName)
+            EventButton(id: "CommandCentreView.save", surface: "CommandCentreView", renamingView == nil ? "Save" : "Rename") {
+                if let renamingView { modules.renameView(renamingView, to: presetName) } else { modules.savePreset(presetName) }
+                presetName = ""
+            }.disabled(!modules.canName(presetName, renaming: renamingView))
             EventButton(id: "CommandCentreView.cancel", surface: "CommandCentreView", "Cancel", role: .cancel) { presetName = "" }
+        } message: { Text("Keeps which modules show, where they sit and their sizes. Names must be different from each other.") }
+        .sheet(isPresented: $showRequests) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Requests").font(.headline)
+                    Spacer()
+                    EventButton(id: "CommandCentreView.close_requests", surface: "CommandCentreView", "Close") { showRequests = false }
+                        .buttonStyle(SecondaryButtonStyle()).keyboardShortcut(.cancelAction)
+                }.padding(16)
+                AnswerInboxView(compact: true)
+            }.frame(width: 460, height: 560).background(DesignTokens.surface)
         }
         .sheet(item: $headlessLogs.selected, onDismiss: { headlessLogs.close() }) { row in
             HeadlessSessionLogPane(model: headlessLogs, row: row)
         }
         .overlay(alignment: .bottomTrailing) { DownloadToast() }
-        .onReceive(NotificationCenter.default.publisher(for: ModuleMenu.saveRequested)) { _ in savePreset = true }
+        .onReceive(NotificationCenter.default.publisher(for: ModuleMenu.saveRequested)) { note in
+            renamingView = note.object as? String; presetName = renamingView ?? ""; savePreset = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: Self.navigate)) { note in
             guard let route = note.object as? String else { return }
             switch route {
@@ -133,16 +141,20 @@ struct CommandCentreView: View {
     }
     @ViewBuilder private func moduleContent(_ id: ModuleID) -> some View {
         switch id {
-        case .missions: AnswerInboxView(initialAskID: inboxAskID, showCompleted: inboxShowCompleted)
+        case .missions: WorkLogView()
         case .chat: OrchestratorChatSlot()
         case .slack: SlackPanel(model: slack)
-        case .map: RoutingFlowView(store: store, open: { node in SessionLink.open(node) })
+        case .map: RoutingFlowView(store: store, viewModel: viewModel, open: { node in SessionLink.open(node) })
         case .cast: CastTranscriptModule(viewModel: viewModel, meeting: meeting)
         case .systemHealth: SystemHealthView(embedded: true)
         }
     }
     private func revealWaiting() {
         modules.reveal(.missions)
+        // Missions is a log: questions and permission prompts are answered here.
+        if AnswerInbox.shared.snapshot.attentionCount(LiveSessionStore.shared.snapshot, permissions: PermissionCenter.shared.pending, recoveryCount: StallRecoveryService.shared.cards.count, hasProposal: ModelWatchService.shared.proposal != nil, healthCount: SystemHealthModel.shared.snapshot.alerts.count, snoozed: AnswerInbox.shared.snoozed) > 0 {
+            showRequests = true
+        }
         NotificationCenter.default.post(name: AnswerInboxView.focusWaiting, object: nil)
     }
     private func revealEnvironmentRoute() {
@@ -185,9 +197,11 @@ struct CastTranscriptModule: View {
                     Spacer(minLength: 0)
                 }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                ScrollView {
+                // A fixed size from the module. Left to size itself the panel takes its height from
+                // the lazy transcript's estimates, and every new line re-estimates it without end.
+                OverlayScrollView {
                     AgentBar(viewModel: viewModel, sessions: .shared, embedded: true, meeting: meeting)
-                        .frame(minHeight: 640)
+                        .frame(width: geometry.size.width, height: max(640, geometry.size.height))
                 }
             }
         }.frame(minHeight: 0, maxHeight: .infinity).clipped()

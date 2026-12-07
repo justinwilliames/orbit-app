@@ -126,8 +126,11 @@ final class NativeChatTests: XCTestCase {
         model.draft = "Resume"; model.sendDraft()
         XCTAssertEqual(Array(try XCTUnwrap(fake.starts.last).suffix(2)), ["--resume", "00000000-0000-4000-8000-000000000001"])
         let start = try XCTUnwrap(fake.starts.first)
-        XCTAssertTrue(start.contains("mcp__pulsar_permissions__approve"))
-        XCTAssertTrue(start.contains("--mcp-config"))
+        // The flags appear only when a helper exists (PermissionBridgeTests covers each case);
+        // a config naming a missing helper made Claude exit 1 (7 Dec).
+        let hasHelper = PermissionBridge.helper(home: FileManager.default.homeDirectoryForCurrentUser) != nil
+        XCTAssertEqual(start.contains("mcp__pulsar_permissions__approve"), hasHelper)
+        XCTAssertEqual(start.contains("--mcp-config"), hasHelper)
         XCTAssertFalse(start.contains("stdio"))
         for forbidden in ["--bg", "bypassPermissions", "--dangerously-skip-permissions"] {
             XCTAssertFalse(fake.starts.flatMap { $0 }.contains(forbidden))
@@ -184,7 +187,7 @@ final class NativeChatTests: XCTestCase {
     @MainActor
     func testSettingsOverrideAndTransportFailuresFailClosed() throws {
         let suite = "NativeChatTests." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(NativeChatSettings.enabled(in: defaults), NativeChatSettings.defaultEnabled)
         defaults.set(true, forKey: NativeChatSettings.fallbackKey); XCTAssertFalse(NativeChatSettings.enabled(in: defaults))
@@ -274,5 +277,24 @@ final class NativeChatTests: XCTestCase {
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/pulsar-native-chat-fixture.png"))
+    }
+}
+
+final class ChatLaunchOptionsTests: XCTestCase {
+    func testOptionsBecomeFlagsAndForkNeedsAResume() {
+        var options = ChatLaunchOptions(model: "sonnet", effort: "high", permissionRoute: .stdio, appendSystemPrompt: "  Be brief.  ", allowedTools: ["WebSearch", "WebFetch"])
+        options.forkSession = true
+        let resumed = ChatWire.arguments(resume: "abc", session: "s", options: options)
+        XCTAssertTrue(resumed.contains(["--permission-prompt-tool", "stdio"]))
+        XCTAssertFalse(resumed.contains("--mcp-config"))
+        XCTAssertTrue(resumed.contains(["--model", "sonnet"]))
+        XCTAssertTrue(resumed.contains(["--effort", "high"]))
+        XCTAssertTrue(resumed.contains(["--append-system-prompt", "Be brief."]))
+        XCTAssertTrue(resumed.contains(["--allowedTools", "WebSearch,WebFetch"]))
+        XCTAssertEqual(Array(resumed.suffix(3)), ["--resume", "abc", "--fork-session"])
+        let fresh = ChatWire.arguments(resume: nil, session: "s", options: options)
+        XCTAssertFalse(fresh.contains("--fork-session"))
+        XCTAssertEqual(Array(fresh.suffix(2)), ["--session-id", "s"])
+        XCTAssertEqual(ChatLaunchOptions().arguments, [])
     }
 }

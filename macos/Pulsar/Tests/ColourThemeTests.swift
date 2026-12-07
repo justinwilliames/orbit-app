@@ -97,7 +97,7 @@ final class ColourThemeTests: XCTestCase {
             XCTAssertEqual(Set(ColourTheme.allCases.map { $0.palette(dark: dark)[.accent] }).count, 10)
         }
         let suite = "ColourThemeTests-" + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("retired-theme", forKey: ThemeStore.preferenceKey)
         let store = ThemeStore(defaults: defaults)

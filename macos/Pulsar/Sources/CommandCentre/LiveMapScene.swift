@@ -1,109 +1,52 @@
 import AppKit
 import SwiftUI
 
-/// Live process evidence plus current work, children and a bounded turn grace.
+/// The same ordered hierarchy and titles shown in the Agents panel.
 enum LiveMapGraph {
-    static let grace: TimeInterval = 300
     static let centreID = "pulsar-orchestrator"
     static func rows(flow: RoutingFlowSnapshot, live: LiveSessionsSnapshot, missions: MissionBoard,
                      waiting: Set<String> = [], at now: Date = Date()) -> [LiveSession] {
-        let seats = Set([flow.seat?.id, flow.team?.id].compactMap { $0 })
-        let all = Dictionary(live.sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        func seat(_ row: LiveSession) -> Bool {
-            let refs = [row.id, row.cliSessionId].compactMap { $0 }
-            return refs.contains { ref in seats.contains(ref) || seats.contains("local_" + ref) || (ref.hasPrefix("local_") && seats.contains(String(ref.dropFirst(6)))) }
-                || row.recoverySeat?.lowercased() == "orchestrator"
-        }
-        func eligible(_ row: LiveSession) -> Bool {
-            if seat(row) && row.isRunning { return true }
-            // A routine or tucked session that is mid-turn is running work like any other.
-            if row.processBusy == true || row.runsCommand == true { return !row.isArchived }
-            // A running process with a background job is working even while a reply waits.
-            let background = row.isRunning && row.processBusy == nil && row.recoveryEvidence?.backgroundJobs.isEmpty == false
-            return !row.isExcluded && !row.isArchived && !row.isRetired
-                && row.recoveryEvidence?.exited != true && row.recoveryEvidence?.intentionallyStopped != true
-                && (background || (!row.hasPendingAttention && row.state != .waiting_on_user && !waiting.contains(row.id)))
-                && flow.sources[row.id].map { !$0.excludedFromFlow && !$0.isRetired && !$0.isTucked && !$0.isSuperseded } != false
-        }
-        func hasProcess(_ row: LiveSession) -> Bool {
-            var current = row, seen = Set<String>()
-            while seen.insert(current.id).inserted {
-                if current.isRunning { return true }
-                guard let parent = current.parentId, let owner = all[parent], eligible(owner) else { return false }
-                current = owner
-            }
-            return false
-        }
-        func working(_ row: LiveSession) -> Bool {
-            guard eligible(row), hasProcess(row) else { return false }
-            // Pulsar is already the centre; its own session is a node only while it works.
-            if seat(row) && row.isRunning { return row.processBusy != false || row.runsCommand == true }
-            if row.parentId != nil {
-                // Open tool calls stay until they end; a silent thought leaves at its limit.
-                if row.isAgent, row.externalWorker != true, row.state == .thinking, now.timeIntervalSince(row.lastActivityAt) >= LiveSession.quietLimit { return false }
-                return row.state != .ended && (row.state == .thinking || row.state == .tool || row.isRunning) }
-            // The process says whether a turn is running; transcripts only guess.
-            if let busy = row.processBusy { return busy || row.runsCommand == true }
-            let evidence = row.recoveryEvidence
-            let background = evidence.map { !$0.backgroundJobs.isEmpty || $0.toolNames.values.contains { ["Agent", "Task", "Monitor"].contains($0) } } == true
-            let midTurn = row.state == .thinking || row.state == .tool || evidence?.midTurn == true
-            let age = now.timeIntervalSince(row.lastTurnEndedAt ?? row.lastActivityAt)
-            let turnFinished = row.lastTurnEndedAt != nil || evidence?.turnEnded == true
-            let completedTurn = row.state != .ended || row.lastTurnEndedAt != nil
-            let recent = completedTurn && turnFinished && age >= -0.001 && age < grace
-            return background || midTurn || recent
-        }
-        var rows = all.filter { working($0.value) }
-        // A live child keeps its owning session visible between turns.
-        for child in Array(rows.values) {
-            var parent = child.parentId, seen = Set<String>()
-            while let id = parent, seen.insert(id).inserted, let owner = all[id], eligible(owner), hasProcess(owner) {
-                rows[id] = owner; parent = owner.parentId
-            }
-        }
-        var counts: [String: Int] = [:]
-        for (id, row) in all {
-            let reason: String
-            if rows[id] != nil { reason = "included" }
-            else if row.isExcluded { reason = "excluded" }
-            else if row.isArchived { reason = "archived" }
-            else if row.isRetired { reason = "retired" }
-            else if row.hasPendingAttention || row.state == .waiting_on_user || waiting.contains(id) { reason = "waiting" }
-            else if row.recoveryEvidence?.exited == true || row.recoveryEvidence?.intentionallyStopped == true { reason = "stopped" }
-            else if flow.sources[id].map({ $0.excludedFromFlow || $0.isRetired || $0.isTucked || $0.isSuperseded }) == true { reason = "source_excluded" }
-            else if !hasProcess(row) { reason = "no_process" }
-            else { reason = "inactive" }
-            counts[reason, default: 0] += 1
-        }
-        LocalEvents.shared.record("map.filter", surface: "map", props: ["counts": counts, "included": rows.count, "excluded": all.count - rows.count, "ids": Array(rows.keys.sorted().prefix(24))])
+        // Same rows as the Agents panel; a mission tag only groups them into sectors.
         let missionIDs = Dictionary(missions.missions.flatMap { mission in
             (Array(mission.sessionIDs) + mission.liveSessions.map(\.id)).map { ($0, mission.id) }
         }, uniquingKeysWith: { a, b in min(a, b) })
-        for id in rows.keys.sorted() {
-            guard var row = rows[id] else { continue }
-            row.mission = row.mission ?? missionIDs[id] ?? row.cliSessionId.flatMap { missionIDs[$0] }
-            rows[id] = row
+        var rows = live.breakdown.rows
+        for index in rows.indices {
+            rows[index].mission = rows[index].mission ?? missionIDs[rows[index].id] ?? rows[index].cliSessionId.flatMap { missionIDs[$0] }
         }
-        for _ in 0..<rows.count {
+        var byID = Dictionary(rows.map { ($0.id, $0.mission) }, uniquingKeysWith: { first, _ in first })
+        for _ in rows.indices {
             var changed = false
-            for id in rows.keys.sorted() where rows[id]?.mission == nil {
-                if let parent = rows[id]?.parentId, let mission = rows[parent]?.mission {
-                    rows[id]?.mission = mission; changed = true
+            for index in rows.indices where rows[index].mission == nil {
+                if let parent = rows[index].parentId, let mission = byID[parent] ?? nil {
+                    rows[index].mission = mission; byID[rows[index].id] = mission; changed = true
                 }
             }
             if !changed { break }
         }
-        return rows.values.sorted { $0.id < $1.id }
+        return rows
     }
+
+    /// The Orchestrator seat is the hub, never a session beside it. Marked on the row by
+    /// `LiveSessions`; the routing snapshot's registered seat is checked too, in case the
+    /// row was published before the registry was read.
+    static func isOrchestratorSeat(_ row: LiveSession, flow: RoutingFlowSnapshot) -> Bool {
+        guard row.parentId == nil, !row.isAgent else { return false }
+        return row.isOrchestratorSeat || OrchestratorSeat.sameSession(row.id, flow.team?.id)
+    }
+    /// What the map counts around Pulsar: everyone drawn except his own seat.
+    static func counted(_ rows: [LiveSession], flow: RoutingFlowSnapshot) -> [LiveSession] {
+        rows.filter { !isOrchestratorSeat($0, flow: flow) }
+    }
+
+    /// Agents panel and map share this title. A sub-agent leads with its role.
     static func title(_ row: LiveSession) -> String {
-        let task = SessionTitle.plain(String((row.taskBrief ?? row.title).split(separator: "\n").first ?? ""))
-        if row.id.contains("/fan-") { return task }
-        if row.parentId != nil {
-            let name = DroneRegistry.speaker(for: row.castCategory).name
-            return task.isEmpty || task == name || task == "Agent" ? name : name + " · " + task
-        }
-        let plain = SessionTitle.plain(row.displayTitle)
-        return plain.isEmpty ? DroneRegistry.speaker(for: row.castCategory).name : plain
+        // A collapsed fan already reads "<Role> ×N".
+        guard row.parentId != nil, !row.id.contains("/fan-") else { return row.displayTitle }
+        let role = DroneRegistry.speaker(for: row.castCategory).name
+        let task = row.isAgent ? row.agentTaskTitle : SessionTitle.plain(row.displayTitle)
+        if task.isEmpty || task == role || task == "Agent" { return role }
+        return task.hasPrefix(role + " · ") ? task : role + " · " + task
     }
 }
 

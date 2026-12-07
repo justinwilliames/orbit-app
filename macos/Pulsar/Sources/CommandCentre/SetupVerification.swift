@@ -55,7 +55,7 @@ struct SetupVerificationView: View {
     @State private var actionError: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Welcome to Pulsar").font(.title2.bold())
+            Text("Welcome to " + AppName.short).font(.title2.bold())
             Text("Connect Claude Code, then verify the integrations used by your workspace.")
                 .font(.callout).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
             HStack {

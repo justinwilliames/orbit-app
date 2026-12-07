@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# statusline.sh — Pulsar's status line for Claude Code.
+# statusline.sh — Orbit's status line for Claude Code.
 #
-# Renders: Pulsar mark · model · project · diff · session cost · turn
+# Renders: Orbit mark · model · project · diff · session cost · turn
 # duration · a rotating quip. Reads config.json for mute state so a muted
 # dial shows a hush marker (⊘). No network — instant and free.
 #
@@ -11,6 +11,10 @@ input=$(cat 2>/dev/null)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG="$REPO_ROOT/config.json"
+
+# Record session and weekly usage (rate_limits) for Orbit's System health.
+# Quick, silent, and it never fails the status line.
+printf '%s' "$input" | "$SCRIPT_DIR/usage-record.sh" >/dev/null 2>&1
 
 J() { printf '%s' "$input" | /usr/bin/jq -r "$1" 2>/dev/null; }
 C() { [ -f "$CONFIG" ] && /usr/bin/jq -r "$1 // empty" "$CONFIG" 2>/dev/null; }
@@ -29,7 +33,7 @@ D=$'\033[2m'; R=$'\033[0m'
 A=$'\033[38;5;75m'; G=$'\033[38;5;108m'; Y=$'\033[38;5;179m'; M=$'\033[38;5;245m'; HAT=$'\033[38;5;180m'
 SEP="${D} · ${R}"
 
-if [ "$muted" = "1" ]; then mark="${HAT}⊘ Pulsar${R}"; else mark="${HAT}◆ Pulsar${R}"; fi
+if [ "$muted" = "1" ]; then mark="${HAT}⊘ Orbit${R}"; else mark="${HAT}◆ Orbit${R}"; fi
 out="${mark}${SEP}${A}${model}${R}${SEP}${base}"
 
 if [ -n "$add" ] && [ "$add" != "null" ]; then

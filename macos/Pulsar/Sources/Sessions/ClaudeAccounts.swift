@@ -9,7 +9,7 @@ struct ClaudeAccount: Equatable, Sendable {
         guard name.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$", options: .regularExpression) != nil else { return nil }
         self.name = name
     }
-    var label: String { name == "default" ? "Default" : name }
+    var label: String { name == "default" ? "Main" : name }
     func configDirectory(home: URL) -> URL? {
         name == "default" ? nil : home.appendingPathComponent("Library/Application Support/Pulsar/accounts/" + name)
     }
@@ -131,6 +131,36 @@ struct ClaudeAccounts {
         if state.orchestrator == nil { state.orchestrator = state.selected }
         state.selected = account.name
         try save(state)
+    }
+    /// The one Settings choice: the CLI chat and new sessions both use this account.
+    /// Folder-prefix rules still win for sessions started in a mapped folder.
+    func setUsageAccount(_ account: ClaudeAccount) throws {
+        var state = try load()
+        guard account == .default || state.accounts.contains(account.name) else { throw CocoaError(.fileNoSuchFile) }
+        try prepare(account)
+        state.orchestrator = account.name
+        state.selected = account.name
+        try save(state)
+    }
+    /// A safe folder name for what the user typed: keeps letters, digits, _ and -,
+    /// turns everything else into -, collapses runs, trims, caps at 64, starts with a letter or digit.
+    static func folderName(for typed: String) -> String? {
+        var result = "", lastDash = false
+        for scalar in typed.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars {
+            let keep = scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-")
+            if keep && scalar != "-" { result.unicodeScalars.append(scalar); lastDash = false }
+            else if !lastDash { result.append("-"); lastDash = true }
+        }
+        func trim(_ value: String) -> String {
+            String(value.drop { !($0.isASCII && ($0.isLetter || $0.isNumber)) }).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        }
+        result = trim(result)
+        result = trim(String(result.prefix(64)))
+        return ClaudeAccount(result)?.name
+    }
+    /// Case-insensitive: folder names must stay distinct on a case-insensitive disk.
+    static func isTaken(_ folder: String, in state: State) -> Bool {
+        (["default"] + state.accounts).contains { $0.lowercased() == folder.lowercased() }
     }
     func pinOrchestrator(_ account: ClaudeAccount) throws {
         var state = try load()

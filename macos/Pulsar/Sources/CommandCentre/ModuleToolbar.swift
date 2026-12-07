@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Capture the action in a SwiftUI-managed scene: the main workspace is hosted by
@@ -29,9 +30,12 @@ struct SettingsActionBridge: View {
 final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let store: ModuleLayoutStore
     var settings: (() -> Void)?
+    var toggleVoice: (() -> Void)?
     private var inheritedViewItems: [NSMenuItem] = []
     static let saveRequested = Notification.Name("Pulsar.saveModulePreset")
     init(store: ModuleLayoutStore) { self.store = store }
+    /// The current view's name, with a quiet mark once the layout differs from it.
+    static func viewTitle(_ store: ModuleLayoutStore) -> String { store.currentViewName + (store.isEdited ? " · edited" : "") }
     func installViewMenu(in mainMenu: NSMenu) {
         let item = mainMenu.item(withTitle: "View") ?? NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = item.submenu ?? NSMenu(title: "View")
@@ -43,29 +47,22 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     func menuNeedsUpdate(_ menu: NSMenu) { populate(menu) }
     func populate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if menu.title == "Modules popup" {
-            menu.addItem(withTitle: "+ Modules", action: nil, keyEquivalent: "")
-            for id in ModuleID.allCases {
-                let item = add("Show " + id.title, route: "show:" + id.rawValue, to: menu)
-                item.state = store.layout.hidden.contains(id) ? .off : .on
-            }
-            return
+        if menu.title == "Modules popup" { addToggles(to: menu); return }
+        if menu.title == "Layout popup" { menu.addItem(withTitle: Self.viewTitle(store), action: nil, keyEquivalent: "") }
+        for (index, name) in store.viewNames.enumerated() {
+            let item = add(name, key: index < 9 ? "\(index + 1)" : "", route: "view:" + name, to: menu)
+            item.state = store.currentViewName == name ? .on : .off
         }
-        if menu.title == "Layout popup" { menu.addItem(withTitle: "Layout", action: nil, keyEquivalent: "") }
-        for (index, preset) in ModulePreset.allCases.enumerated() {
-            let item = add(preset.rawValue, key: "\(index + 1)", route: "preset:" + preset.rawValue, to: menu)
-            item.state = store.selectedPreset == preset ? .on : .off
-        }
-        for name in store.savedPresets.keys.sorted() { add(name, route: "saved:" + name, to: menu) }
         menu.addItem(.separator())
-        add("Save current as preset…", route: "save", to: menu)
-        add("Reset layout", route: "reset", to: menu)
-        if menu.title == "Layout popup" { return }
+        add("Save view…", route: "save", to: menu)
+        add("Update current view", route: "update", to: menu)
+        add("Rename current view…", route: "rename", to: menu)
+        add("Delete current view", route: "delete", to: menu)
+        if let deleted = store.deletedView { add("Undo delete of “\(deleted.view.name)”", route: "undelete", to: menu) }
+        add("Reset to default", route: "reset", to: menu)
+        if menu.title == "Layout popup" || menu.title == "Layout overflow" { return }
         menu.addItem(.separator())
-        for id in ModuleID.allCases {
-            let item = add("Show " + id.title, route: "show:" + id.rawValue, to: menu)
-            item.state = store.layout.hidden.contains(id) ? .off : .on
-        }
+        addToggles(to: menu)
         menu.addItem(.separator())
         let move = add("Move module", key: "m", route: "move", to: menu)
         move.keyEquivalentModifierMask = [.command, .shift]
@@ -80,6 +77,24 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
             for item in inheritedViewItems { menu.addItem(item) }
         }
     }
+    /// What the toolbar's own overflow menu shows when the window is too narrow.
+    func overflowItem(_ title: String, route: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(select(_:)), keyEquivalent: "")
+        item.target = self; item.representedObject = route
+        return item
+    }
+    func overflowMenu(_ label: String, title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: label, action: nil, keyEquivalent: ""), menu = NSMenu(title: title)
+        populate(menu); menu.delegate = self; item.submenu = menu
+        return item
+    }
+    private func addToggles(to menu: NSMenu) {
+        for (index, id) in ModuleID.toggleOrder.enumerated() {
+            let item = add("Show " + id.title, key: "\(index + 1)", route: "toggle:" + id.rawValue, to: menu)
+            item.keyEquivalentModifierMask = [.command, .option]
+            item.state = store.layout.hidden.contains(id) ? .off : .on
+        }
+    }
     @discardableResult private func add(_ title: String, key: String = "", route: String, to menu: NSMenu) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: #selector(select(_:)), keyEquivalent: key)
         item.target = self; item.representedObject = route; item.keyEquivalentModifierMask = .command
@@ -88,6 +103,8 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.representedObject as? String {
         case "return": return store.expanded != nil
+        case "update": return store.selectedView != nil && store.isEdited
+        case "rename", "delete": return store.selectedView != nil
         case "move": return store.expanded == nil && store.moving == nil && !store.layout.hidden.contains(store.focused)
         default: return true
         }
@@ -98,11 +115,17 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
     func perform(_ route: String) {
         if route.hasPrefix("preset:"), let preset = ModulePreset(rawValue: String(route.dropFirst(7))) { store.apply(preset) }
-        else if route.hasPrefix("saved:") { store.applySaved(String(route.dropFirst(6))) }
+        else if route.hasPrefix("view:") { store.applyView(String(route.dropFirst(5))) }
+        else if route.hasPrefix("toggle:"), let id = ModuleID(rawValue: String(route.dropFirst(7))) { store.toggle(id) }
         else if route.hasPrefix("show:"), let id = ModuleID(rawValue: String(route.dropFirst(5))) { store.reveal(id) }
         else {
             switch route {
             case "save": NotificationCenter.default.post(name: Self.saveRequested, object: nil)
+            case "update": store.updateCurrentView()
+            case "rename": NotificationCenter.default.post(name: Self.saveRequested, object: store.selectedView)
+            case "delete": if let name = store.selectedView { store.deleteView(name) }
+            case "undelete": store.restoreDeletedView()
+            case "voice": toggleVoice?()
             case "reset": store.reset()
             case "move": store.moveRequested?(store.focused)
             case "expand": store.expand(store.focused)
@@ -116,6 +139,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
     @objc func openSettings() { perform("settings") }
+    @objc func saveView() { perform("save") }
 }
 
 struct ModuleToolbar: NSViewRepresentable {
@@ -123,117 +147,207 @@ struct ModuleToolbar: NSViewRepresentable {
     let openSettings: () -> Void
     let viewModel: DashboardViewModel
     @ObservedObject var meeting = MeetingAutoMute.shared
+    /// Setup has the window to itself: only the app's name stays in the toolbar.
+    var inSetup = false
     func makeCoordinator() -> Coordinator { Coordinator(store: store, viewModel: viewModel, meeting: meeting) }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         let theme = ThemeStore.shared.selected
         context.coordinator.actions.settings = openSettings
         DispatchQueue.main.async { [weak view, coordinator = context.coordinator] in
-            if let window = view?.window { coordinator.install(on: window); coordinator.refreshColours(theme: theme) }
+            if let window = view?.window { coordinator.install(on: window); coordinator.refreshColours(theme: theme); coordinator.show(setup: inSetup) }
         }
     }
     @MainActor final class Coordinator: NSObject, NSToolbarDelegate {
         let actions: ModuleMenu
         var voice: LiveVoiceToolbarView
         private var toolbar: NSToolbar?
-        private let identifiers = ["Pulsar.voice", "Pulsar.addModule", "Pulsar.layout", "Pulsar.settings"].map { NSToolbarItem.Identifier($0) }
+        private let identifiers = ["Pulsar.voice", "Pulsar.saveView", "Pulsar.layout", "Pulsar.settings"].map { NSToolbarItem.Identifier($0) }
+        let toggles: ModuleToggleBar
+        private var viewTitle: AnyCancellable?
         init(store: ModuleLayoutStore, viewModel: DashboardViewModel, meeting: MeetingAutoMute = .shared) {
             actions = ModuleMenu(store: store)
+            toggles = ModuleToggleBar(store: store)
             voice = LiveVoiceToolbarView(viewModel: viewModel, meeting: meeting)
         }
         func install(on window: NSWindow) {
             guard toolbar == nil else { return }
             let bar = NSToolbar(identifier: "Pulsar.modules")
+            toggles.updateLabels(windowWidth: window.frame.width)
+            bar.centeredItemIdentifiers = [.init("Pulsar.modules")]
             bar.delegate = self; bar.displayMode = .iconOnly; bar.allowsUserCustomization = false
             toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
-            window.title = "Pulsar"; window.titleVisibility = .hidden
+            window.title = AppName.full; window.titleVisibility = .hidden
+            appearanceWatch = window.observe(\.effectiveAppearance) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.applyColours() }
+            }
+            applyColours()
+        }
+        private(set) var showingSetup = false
+        func show(setup: Bool) {
+            guard showingSetup != setup, let toolbar else { return }
+            showingSetup = setup
+            let wanted = setup ? [NSToolbarItem.Identifier("Pulsar.mark")] : toolbarDefaultItemIdentifiers(toolbar)
+            while !toolbar.items.isEmpty { toolbar.removeItem(at: toolbar.items.count - 1) }
+            for (index, identifier) in wanted.enumerated() { toolbar.insertItem(withItemIdentifier: identifier, at: index) }
+            toolbar.centeredItemIdentifiers = setup ? [] : [.init("Pulsar.modules")]
         }
         private var renderedTheme: ColourTheme?
+        private var appearanceWatch: NSKeyValueObservation?
+        /// Recolour every control in the bar from the selected theme's accent. The colour is
+        /// adaptive, so light and dark resolve at draw time; this runs again on a theme change,
+        /// on an appearance change, and whenever the bar's items are rebuilt.
         func refreshColours(theme: ColourTheme) {
-            guard renderedTheme != theme else { return }
+            let changed = renderedTheme != theme
             renderedTheme = theme
+            applyColours()
+            if changed { for item in toolbar?.items ?? [] { item.view?.needsDisplay = true } }
+        }
+        func applyColours() {
+            let accent = DesignTokens.nativeColour(.accent)
+            toggles.selectedSegmentBezelColor = accent
+            toggles.needsDisplay = true
             for item in toolbar?.items ?? [] {
-                (item.view as? NSButton)?.contentTintColor = DesignTokens.nativeColour(.text)
-                item.view?.needsDisplay = true
+                if let popup = item.view as? NSPopUpButton { popup.bezelColor = accent; popup.contentTintColor = accent }
+                if item.itemIdentifier.rawValue == "Pulsar.saveView" || item.itemIdentifier.rawValue == "Pulsar.settings" {
+                    if #available(macOS 26, *) { item.backgroundTintColor = accent }
+                }
             }
         }
-        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.init("Pulsar.mark"), .flexibleSpace] + identifiers }
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.init("Pulsar.mark"), .flexibleSpace, .init("Pulsar.modules"), .flexibleSpace] + identifiers }
         func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
         func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
             if identifier.rawValue == "Pulsar.mark" {
                 let item = NSToolbarItem(itemIdentifier: identifier)
-                item.label = "Pulsar"
-                let host = NSHostingView(rootView: PulsarToolbarTitle())
+                item.label = AppName.short
+                let host = NSHostingView(rootView: PulsarToolbarTitle(windowWidth: toggles.windowWidth))
+                toggles.widthChanged = { [weak host] width in
+                    guard let host, (host.rootView.windowWidth >= PulsarToolbarTitle.fullNameWidth) != (width >= PulsarToolbarTitle.fullNameWidth) else { return }
+                    host.rootView = PulsarToolbarTitle(windowWidth: width); host.frame.size = host.fittingSize
+                }
                 host.frame.size = host.fittingSize
                 item.view = host; item.isBordered = false; item.visibilityPriority = .high
                 return item
             }
+            if identifier.rawValue == "Pulsar.modules" {
+                let item = NSToolbarItem(itemIdentifier: identifier)
+                item.label = "Modules"; item.paletteLabel = "Modules"
+                item.view = toggles; item.visibilityPriority = .user
+                item.menuFormRepresentation = actions.overflowMenu("Modules", title: "Modules popup")
+                return item
+            }
             guard let index = identifiers.firstIndex(of: identifier) else { return nil }
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = ["Voice", "Modules", "Layout", "Settings"][index]
+            item.label = ["Voice", "Save view", "Layout", "Settings"][index]
             item.paletteLabel = item.label; item.toolTip = item.label
-            if index == 1 || index == 2 {
-                let popup = ModuleToolbarPopup(frame: CGRect(x: 0, y: 0, width: index == 2 ? 154 : 100, height: 28), pullsDown: true)
-                popup.controlTitle = index == 2 ? "Layout" : "+ Modules"
-                popup.contentTintColor = DesignTokens.nativeColour(.text)
-                popup.addItem(withTitle: index == 2 ? "Layout" : "+ Modules")
+            if index == 1 {
+                item.title = "Save view"; item.isBordered = true
+                item.toolTip = "Save this arrangement as a view"
+                item.target = actions; item.action = #selector(ModuleMenu.saveView)
+            } else if index == 2 {
+                let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+                popup.bezelStyle = .toolbar
+                popup.addItem(withTitle: ModuleMenu.viewTitle(actions.store))
                 let menu = popup.menu!
-                menu.title = index == 2 ? "Layout popup" : "Modules popup"
+                menu.title = "Layout popup"
                 actions.populate(menu)
                 menu.delegate = actions
-                popup.setAccessibilityLabel(index == 2 ? "Layout presets" : "Restore modules")
-                for menuItem in popup.itemArray {
-                    menuItem.attributedTitle = NSAttributedString(string: menuItem.title, attributes: [.foregroundColor: DesignTokens.nativeColour(.text)])
+                popup.setAccessibilityLabel("Views")
+                item.toolTip = "Views"
+                popup.sizeToFit()
+                popup.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
+                viewTitle = actions.store.objectWillChange.receive(on: DispatchQueue.main).sink { [weak popup, weak store = actions.store] in
+                    MainActor.assumeIsolated {
+                        guard let popup, let store, let first = popup.item(at: 0) else { return }
+                        let title = ModuleMenu.viewTitle(store)
+                        guard first.title != title else { return }
+                        first.title = title; popup.synchronizeTitleAndSelectedItem(); popup.sizeToFit()
+                        popup.setAccessibilityValueDescription(title)
+                    }
                 }
                 item.view = popup
+                item.menuFormRepresentation = actions.overflowMenu("Views", title: "Layout overflow")
             } else if index == 0 {
                 var liveVoice = voice
                 liveVoice.statusChanged = { [weak item] status in item?.toolTip = status }
                 let control = NSHostingView(rootView: liveVoice)
-                control.frame.size = CGSize(width: 88, height: 32)
+                control.frame.size = CGSize(width: 96, height: 32)
                 item.view = control
+                actions.toggleVoice = { liveVoice.control.toggle() }
+                item.menuFormRepresentation = actions.overflowItem("Agents speak", route: "voice")
             } else {
-                let button = ModuleToolbarButton(title: item.label, image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: item.label)!, target: actions, action: #selector(ModuleMenu.openSettings))
-                button.contentTintColor = DesignTokens.nativeColour(.text)
-                button.attributedTitle = NSAttributedString(string: item.label, attributes: [.foregroundColor: DesignTokens.nativeColour(.text), .font: NSFont.systemFont(ofSize: 13, weight: .medium)])
-                button.bezelStyle = NSButton.BezelStyle.texturedRounded; button.frame.size = CGSize(width: 90, height: 28)
-                item.view = button
+                item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: item.label)
+                item.isBordered = true
+                item.target = actions; item.action = #selector(ModuleMenu.openSettings)
             }
+            let accent = DesignTokens.nativeColour(.accent)
+            if index == 1 || index == 3, #available(macOS 26, *) { item.backgroundTintColor = accent }
+            if let popup = item.view as? NSPopUpButton { popup.bezelColor = accent; popup.contentTintColor = accent }
             return item
         }
     }
 }
 
-/// Custom toolbar views keep enabled labels legible even when AppKit dims an inactive
-/// title bar. Native button/menu tracking, keyboard handling and accessibility remain intact.
-private enum ModuleToolbarDrawing {
-    static func draw(title: String, symbol: NSImage?, popup: Bool, in bounds: CGRect, enabled: Bool, pressed: Bool) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
-        (pressed ? DesignTokens.nativeColour(.accentTint) : DesignTokens.nativeColour(.fill)).setFill(); shape.fill()
-        DesignTokens.nativeColour(.border).setStroke(); shape.lineWidth = 1; shape.stroke()
-        let color = enabled ? DesignTokens.nativeColour(.text) : DesignTokens.nativeColour(.textTertiary)
-        let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 13, weight: .medium)]
-        let textSize = (title as NSString).size(withAttributes: attributes)
-        let leading: CGFloat = symbol == nil ? 10 : 28
-        if let symbol {
-            let tinted = symbol.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color])) ?? symbol
-            tinted.draw(in: CGRect(x: 9, y: bounds.midY - 7, width: 14, height: 14))
-        }
-        (title as NSString).draw(at: CGPoint(x: leading, y: bounds.midY - textSize.height / 2), withAttributes: attributes)
-        if popup, let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color])) {
-            chevron.draw(in: CGRect(x: bounds.maxX - 17, y: bounds.midY - 4, width: 9, height: 8))
+/// One native segmented control, so the system supplies glass, selection shape, focus ring,
+/// contrast and transparency settings. A segment is selected while its module is shown.
+@MainActor
+final class ModuleToggleBar: NSSegmentedControl {
+    /// Below this window width only symbols fit beside the other toolbar items.
+    static let labelWidth: CGFloat = 1380
+    let store: ModuleLayoutStore
+    private var layoutChange: AnyCancellable?
+    private var showsLabels: Bool?
+    private(set) var windowWidth: CGFloat = 0
+    var widthChanged: ((CGFloat) -> Void)?
+    init(store: ModuleLayoutStore) {
+        self.store = store
+        super.init(frame: .zero)
+        segmentCount = ModuleID.toggleOrder.count
+        trackingMode = .selectAny
+        segmentStyle = .automatic
+        controlSize = .large
+        target = self; action = #selector(changed)
+        setAccessibilityLabel("Modules")
+        updateLabels(windowWidth: 0)
+        layoutChange = store.$layout.sink { [weak self] layout in
+            MainActor.assumeIsolated { self?.render(layout) }
         }
     }
-}
-private final class ModuleToolbarButton: NSButton {
-    override func draw(_ dirtyRect: NSRect) {
-        ModuleToolbarDrawing.draw(title: title, symbol: image, popup: false, in: bounds, enabled: isEnabled, pressed: isHighlighted)
+    required init?(coder: NSCoder) { nil }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
+        guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowResized), name: NSWindow.didResizeNotification, object: window)
+        updateLabels(windowWidth: window.frame.width)
     }
-}
-private final class ModuleToolbarPopup: NSPopUpButton {
-    var controlTitle = ""
-    override func draw(_ dirtyRect: NSRect) {
-        ModuleToolbarDrawing.draw(title: controlTitle, symbol: nil, popup: true, in: bounds, enabled: isEnabled, pressed: isHighlighted)
+    @objc private func windowResized(_ note: Notification) {
+        if let window { updateLabels(windowWidth: window.frame.width) }
+    }
+    func updateLabels(windowWidth: CGFloat) {
+        self.windowWidth = windowWidth; widthChanged?(windowWidth)
+        let labels = windowWidth >= Self.labelWidth
+        guard showsLabels != labels else { return }
+        showsLabels = labels
+        for (segment, id) in ModuleID.toggleOrder.enumerated() {
+            setLabel(labels ? id.title : "", forSegment: segment)
+            setWidth(labels ? 0 : 40, forSegment: segment)
+        }
+        invalidateIntrinsicContentSize(); sizeToFit()
+    }
+    private func render(_ layout: ModuleLayout) {
+        for (segment, id) in ModuleID.toggleOrder.enumerated() {
+            let shown = !layout.hidden.contains(id)
+            setSelected(shown, forSegment: segment)
+            setImage(NSImage(systemSymbolName: id.symbol(shown: shown), accessibilityDescription: id.title), forSegment: segment)
+            setToolTip((shown ? "Hide " : "Show ") + id.title + " (⌥⌘\(segment + 1))", forSegment: segment)
+        }
+    }
+    @objc private func changed() {
+        for (segment, id) in ModuleID.toggleOrder.enumerated()
+        where isSelected(forSegment: segment) == store.layout.hidden.contains(id) { store.toggle(id); break }
+        // A refused change must never leave the control out of step with the window.
+        render(store.layout)
     }
 }
 
@@ -244,15 +358,18 @@ struct PulsarToolbarTitle: View {
     // Account for that padding without cropping or replacing the asset.
     static let markCanvasSize = font.capHeight * 1024 / 423
     static let markWidth = font.capHeight * 667 / 423
+    /// The full name needs room beside the module toggles.
+    static let fullNameWidth: CGFloat = 1100
+    var windowWidth: CGFloat = 0
     var body: some View {
         HStack(alignment: .center, spacing: 7) {
             BrandMark(size: Self.markCanvasSize)
                 .frame(width: Self.markWidth, height: Self.font.capHeight)
-            Text("Pulsar").font(.system(size: 13, weight: .semibold))
+            Text(windowWidth >= Self.fullNameWidth ? AppName.full : AppName.short).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
         }
         .foregroundStyle(DesignTokens.textPrimary)
         .frame(height: 28)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Orbit Pulsar")
+        .accessibilityLabel(AppName.full)
     }
 }

@@ -8,7 +8,7 @@ import XCTest
 final class ModuleSystemTests: XCTestCase {
     private func isolatedStore() -> (ModuleLayoutStore, UserDefaults, String) {
         let name = "PulsarTests.modules." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite(name)!
         defaults.removePersistentDomain(forName: name)
         return (ModuleLayoutStore(defaults: defaults), defaults, name)
     }
@@ -163,7 +163,7 @@ final class ModuleSystemTests: XCTestCase {
         store.resizeColumns(0, delta: 0.07, initial: store.layout.widths)
         store.resizeRows(.missions, .cast, firstHeight: 240, secondHeight: 120)
         store.persist(); store.savePreset("Review")
-        let restored = ModuleLayoutStore(defaults: UserDefaults(suiteName: name)!)
+        let restored = ModuleLayoutStore(defaults: TestDefaults.suite(name)!)
         XCTAssertEqual(restored.layout, store.layout)
         XCTAssertEqual(restored.savedPresets["Review"], store.layout)
         restored.apply(.mapFocus); restored.applySaved("Review")
@@ -322,33 +322,34 @@ final class ModuleSystemTests: XCTestCase {
         for _ in 0..<20 { workspace.refresh() }
         XCTAssertEqual(store.layout, original); XCTAssertEqual(workspace.modules.mapValues(\.frame), frames)
     }
-    func testEveryEmptyColumnExplainsHiddenModulesAndRestoresRetainedChat() throws {
+    /// 3 Dec: an empty column now closes and its width goes to the rest, so the Restore
+    /// list appears only when nothing is open. The retained chat host survives throughout.
+    func testEmptyWorkspaceExplainsHiddenModulesAndRestoresRetainedChat() throws {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
         let (window, workspace) = workspace(store); defer { window.contentView = nil }
         let chat = try XCTUnwrap(workspace.modules[.chat])
-        store.hide(.chat); store.toggleCollapse(.cast)
-        let placeholder = workspace.emptyColumns[1]
-        XCTAssertFalse(placeholder.isHidden)
-        XCTAssertEqual(placeholder.frame, workspace.columnFrames[1])
-        let restore = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSButton }.first)
-        XCTAssertEqual(restore.title, "Restore Orchestrator")
-        restore.performClick(nil)
-        XCTAssertTrue(placeholder.isHidden)
-        XCTAssertFalse(chat.isHidden)
-        XCTAssertTrue(workspace.modules[.chat] === chat)
+        store.hide(.chat)
+        XCTAssertTrue(workspace.emptyState.isHidden)
+        XCTAssertEqual(workspace.columnFrames[1].width, 0)
+        store.restore(.chat)
         store.toggleCollapse(.chat)
-        XCTAssertFalse(placeholder.isHidden, "A column with only a collapsed header must explain the remaining space")
-        XCTAssertGreaterThanOrEqual(placeholder.frame.minY, chat.frame.maxY)
-        try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSButton }.first).performClick(nil)
-        XCTAssertTrue(placeholder.isHidden)
-        store.drop(.chat, at: .insert(column: 0, before: nil))
-        XCTAssertFalse(placeholder.isHidden)
-        XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSButton }.contains { $0.title == "Restore Default layout" })
-        store.expand(.map)
-        XCTAssertTrue(workspace.emptyColumns.allSatisfy(\.isHidden))
-        store.expand(nil)
+        XCTAssertTrue(workspace.emptyState.isHidden)
+        XCTAssertEqual(chat.frame.height, 32); XCTAssertGreaterThan(chat.frame.width, 180)
+        store.toggleCollapse(.chat)
         for id in ModuleID.allCases { store.hide(id) }
-        XCTAssertTrue(workspace.emptyColumns.allSatisfy { !$0.isHidden })
+        XCTAssertFalse(workspace.emptyState.isHidden)
+        XCTAssertTrue(workspace.emptyState.subviews.compactMap { $0 as? NSButton }.contains { $0.title == "Restore Default layout" })
+        let restore = try XCTUnwrap(workspace.emptyState.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Restore Orchestrator" })
+        restore.performClick(nil)
+        XCTAssertTrue(workspace.emptyState.isHidden)
+        XCTAssertFalse(chat.isHidden); XCTAssertTrue(workspace.modules[.chat] === chat)
+        XCTAssertEqual(chat.frame, workspace.bounds.insetBy(dx: 8, dy: 8))
+        // Every open module shrunk to its header: the list returns below the headers.
+        store.toggleCollapse(.chat)
+        XCTAssertFalse(workspace.emptyState.isHidden)
+        XCTAssertGreaterThanOrEqual(workspace.emptyState.frame.minY, chat.frame.maxY)
+        store.expand(.chat)
+        XCTAssertTrue(workspace.emptyState.isHidden)
     }
 
     func testRowResizePreservesThirdRowShareAndWidthsClamp() {
@@ -378,7 +379,7 @@ final class ModuleSystemTests: XCTestCase {
         XCTAssertTrue(items.first(where: { $0.label == "Layout" })?.view is NSPopUpButton)
         let menu = try XCTUnwrap((items.first(where: { $0.label == "Layout" })?.view as? NSPopUpButton)?.menu)
         (menu.delegate as? ModuleMenu)?.menuNeedsUpdate(menu)
-        XCTAssertEqual(menu.items.prefix(ModulePreset.allCases.count + 1).map(\.title), ["Layout"] + ModulePreset.allCases.map(\.rawValue))
+        XCTAssertEqual(menu.items.prefix(ModulePreset.allCases.count + 1).map(\.title), ["Default"] + ModulePreset.allCases.map(\.rawValue))
         XCTAssertFalse(window.isVisible)
     }
     func testFrameControlsUseMinimumTargetsAndFiveFaceSizes() {

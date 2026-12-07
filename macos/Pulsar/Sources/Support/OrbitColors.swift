@@ -7,7 +7,7 @@ extension Color {
     static var orbit: Color { DesignTokens.accent }
     static var orbitHover: Color { DesignTokens.accentStrong }
     static var orbitMuted: Color { DesignTokens.accentTint }
-    static var pulsarGlow: Color { DesignTokens.castRing(for: "pulsar") }
-    static var pulsarGlowLight: Color { DesignTokens.castRing(for: "pulsar") }
-    static var pulsarGlowMuted: Color { DesignTokens.accentText }
+    static var pulsarGlow: Color { droneColor(for: "pulsar") }
+    static var pulsarGlowLight: Color { droneColor(for: "pulsar") }
+    static var pulsarGlowMuted: Color { droneColor(for: "pulsar") }
 }

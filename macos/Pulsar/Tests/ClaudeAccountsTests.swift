@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import Foundation
 import XCTest
 @testable import Pulsar
@@ -250,5 +252,224 @@ final class ClaudeAccountsTests: XCTestCase {
         try process.run()
         let output = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 1, String(decoding: output, as: UTF8.self))
+    }
+}
+
+/// Records what the Accounts screen asked for. Nothing here runs the CLI, Terminal, the chat or the Claude app.
+@MainActor
+private final class AccountsProbe {
+    var logins: [String] = []
+    var chats: [String] = []
+    var opened: [URL] = []
+    var statuses: [String: ClaudeCLIStatus] = [:]
+    var app: URL?
+
+    func services(home: URL) -> AccountsServices {
+        AccountsServices(
+            store: ClaudeAccounts(home: home),
+            setup: AccountFolderSetup(home: home, environment: [:]),
+            status: { [unowned self] account in self.statuses[account.name] },
+            overflow: { _ in [:] },
+            login: { [unowned self] account in self.logins.append(account.name) },
+            changeChat: { [unowned self] account in self.chats.append(account.name) },
+            desktop: ClaudeDesktopApp(locate: { [unowned self] in self.app }, open: { [unowned self] url in self.opened.append(url) }))
+    }
+}
+
+@MainActor
+final class AccountsViewTests: XCTestCase {
+    private let fm = FileManager.default
+
+    private func home() throws -> URL {
+        let home = fm.temporaryDirectory.appendingPathComponent("accounts-view-" + UUID().uuidString).resolvingSymlinksInPath()
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        addTeardownBlock { [fm] in try? fm.removeItem(at: home) }
+        return home
+    }
+
+    private func populate(_ home: URL) throws {
+        let main = home.appendingPathComponent(".claude")
+        try fm.createDirectory(at: main.appendingPathComponent("projects/-fixture"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: main.appendingPathComponent("skills"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: main.appendingPathComponent("settings.json"))
+    }
+
+    private func status(_ account: String, loggedIn: Bool, email: String? = nil) -> ClaudeCLIStatus {
+        var value = ClaudeCLIStatus(); value.loggedIn = loggedIn; value.email = email; value.account = ClaudeAccount(account)!
+        return value
+    }
+
+    // MARK: Add account
+
+    func testAddAccountIsAlwaysAvailableAndOpensTheSheet() throws {
+        let home = try home(), probe = AccountsProbe(), model = AccountsScreenModel(services: probe.services(home: home))
+        model.newName = "left over"
+        model.addTapped()
+        XCTAssertTrue(model.showingAdd); XCTAssertEqual(model.newName, "")
+        model.cancelAdd()
+        XCTAssertFalse(model.showingAdd)
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Sessions/ClaudeAccountsView.swift"), encoding: .utf8)
+        let line = try XCTUnwrap(source.split(separator: "\n").first { $0.contains("ClaudeAccountsView.add_account") })
+        XCTAssertFalse(line.contains(".disabled"), "+ Add account is never greyed out")
+    }
+
+    func testAddIsEnabledOnlyForAValidUniqueName() {
+        var existing = ClaudeAccounts.State(); existing.accounts = ["Work"]
+        func form(_ typed: String) -> AddAccountForm { AddAccountForm(typed: typed, existing: existing) }
+        XCTAssertFalse(form("").canAdd); XCTAssertNil(form("").message); XCTAssertNil(form("").savedAs)
+        XCTAssertFalse(form("   ").canAdd); XCTAssertNil(form("   ").message)
+        XCTAssertFalse(form("!!!").canAdd); XCTAssertEqual(form("!!!").message, "Use at least one letter or number.")
+        XCTAssertTrue(form("Personal").canAdd); XCTAssertEqual(form("Personal").savedAs, "Saved as: Personal"); XCTAssertNil(form("Personal").message)
+        XCTAssertEqual(form("fixture.user@example.com").folder, "fixture-user-example-com")
+        XCTAssertEqual(form("My   side  account").folder, "My-side-account")
+        XCTAssertEqual(form("-_client--work-").folder, "client-work")
+        XCTAssertEqual(form("Ünïcode name").folder, "n-code-name")
+        XCTAssertEqual(form(String(repeating: "a", count: 63) + " b" + String(repeating: "c", count: 20)).folder, String(repeating: "a", count: 63))
+        XCTAssertEqual(form(String(repeating: "x", count: 100)).folder?.count, 64)
+        XCTAssertFalse(form("work").canAdd); XCTAssertEqual(form("work").message, "An account saved as work already exists.")
+        XCTAssertFalse(form("Default").canAdd)
+        XCTAssertEqual(AddAccountForm.helper, "A name you’ll recognise, like Work or your email. Orbit makes a folder for this account’s sign-in.")
+        for typed in ["Personal", "fixture.user@example.com", "My   side  account", String(repeating: "x", count: 100)] {
+            XCTAssertNotNil(ClaudeAccount(form(typed).folder!), typed)
+        }
+    }
+
+    func testSheetOpensWithTheNameFieldFocused() async throws {
+        _ = NSApplication.shared
+        var name = ""
+        let binding = Binding(get: { name }, set: { name = $0 })
+        let host = NSHostingView(rootView: AddAccountSheet(name: binding, existing: .init(), onCancel: {}, onAdd: { _ in }))
+        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host; window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        var focused = false
+        for _ in 0..<40 where !focused {
+            try await SafeSleep.sleep(.milliseconds(25))
+            focused = (window.firstResponder as? NSTextView)?.isFieldEditor == true || window.firstResponder is NSTextField
+        }
+        XCTAssertFalse(window.isOnAnyScreen)
+        XCTAssertTrue(focused, "first responder: \(String(describing: window.firstResponder))")
+    }
+
+    func testAddCreatesFolderSharesSetupAndOffersSignInWithoutLoggingIn() throws {
+        let home = try home(); try populate(home)
+        let probe = AccountsProbe(), model = AccountsScreenModel(services: probe.services(home: home))
+        model.addTapped(); model.newName = "Client work"
+        let folder = try XCTUnwrap(AddAccountForm(typed: model.newName, existing: model.state).folder)
+        model.add(folder: folder)
+        XCTAssertNil(model.error); XCTAssertFalse(model.showingAdd)
+        XCTAssertEqual(model.state.accounts, ["Client-work"]); XCTAssertEqual(model.added?.name, "Client-work")
+        XCTAssertEqual(model.changes.first, "Shared: settings.json, skills, projects")
+        XCTAssertTrue(fm.fileExists(atPath: home.appendingPathComponent("Library/Application Support/Pulsar/accounts/Client-work").path))
+        XCTAssertEqual(probe.logins, [], "adding never opens the Terminal login")
+        model.signIn(try XCTUnwrap(model.added))
+        XCTAssertEqual(probe.logins, ["Client-work"])
+    }
+
+    func testAddShowsTheHistoryErrorWhenTheProbeFails() throws {
+        let home = try home(); try populate(home)
+        let projects = home.appendingPathComponent(".claude/projects")
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: projects.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: projects.path) }
+        let model = AccountsScreenModel(services: AccountsProbe().services(home: home))
+        model.add(folder: "work")
+        XCTAssertEqual(model.added?.name, "work")
+        XCTAssertTrue(model.error?.hasPrefix("Couldn’t share session history with work: ") == true, model.error ?? "nil")
+    }
+
+    // MARK: Account for usage
+
+    func testUsageSwitchSetsBothAccountsAndShowsTheConfirmationLine() async throws {
+        let home = try home(), probe = AccountsProbe(), model = AccountsScreenModel(services: probe.services(home: home))
+        model.add(folder: "work")
+        await model.setUsage("work")
+        let state = try ClaudeAccounts(home: home).load()
+        XCTAssertEqual(state.orchestrator, "work"); XCTAssertEqual(state.selected, "work")
+        XCTAssertEqual(probe.chats, ["work"])
+        XCTAssertEqual(model.confirmation?.text, "Now using work for the CLI chat and new sessions · sign-in not checked yet")
+        XCTAssertEqual(model.confirmation?.needsSignIn, false)
+
+        probe.statuses["work"] = status("work", loggedIn: false)
+        await model.setUsage("work")
+        XCTAssertEqual(model.confirmation?.text, "Now using work for the CLI chat and new sessions · Not signed in")
+        XCTAssertEqual(model.confirmation?.needsSignIn, true)
+
+        probe.statuses["default"] = status("default", loggedIn: true, email: "fixture@example.com")
+        await model.setUsage("default")
+        XCTAssertEqual(model.confirmation?.text, "Now using Main for the CLI chat and new sessions · Signed in as fixture@example.com")
+        XCTAssertEqual(model.confirmation?.needsSignIn, false)
+        XCTAssertEqual(probe.chats, ["work", "work", "default"]); XCTAssertEqual(probe.logins, [])
+    }
+
+    func testClaudeAppFlagOnlyWhenTheAppIsFound() async throws {
+        let home = try home(), probe = AccountsProbe(), model = AccountsScreenModel(services: probe.services(home: home))
+        model.add(folder: "work")
+        await model.setUsage("work")
+        XCTAssertNil(model.desktopFlag)
+        model.openClaude(); XCTAssertEqual(probe.opened, [])
+        let app = URL(fileURLWithPath: "/Applications/Claude.app")
+        probe.app = app
+        await model.setUsage("default")
+        XCTAssertEqual(model.desktopFlag, "Claude app still uses its own sign-in. To move it too: in the Claude app, log out of Claude.ai, then sign in as Main.")
+        model.openClaude(); XCTAssertEqual(probe.opened, [app])
+        XCTAssertEqual(ClaudeDesktopApp.bundleIdentifier, "com.anthropic.claudefordesktop")
+    }
+
+    // MARK: Proof renders
+
+    private func proofDirectory() throws -> URL {
+        let value = ProcessInfo.processInfo.environment["PULSAR_PROOF_DIR"] ?? ""
+        let url = value.isEmpty ? fm.temporaryDirectory.appendingPathComponent("accounts-proof") : URL(fileURLWithPath: value)
+        try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func render<V: View>(_ view: V, size: CGSize, dark: Bool, name: String) async throws -> String {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: view)
+        let window = OffscreenTestWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.pinnedBackingScale = 2
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = host; window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        try await SafeSleep.sleep(.milliseconds(150))
+        host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+        XCTAssertFalse(window.isOnAnyScreen)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: bitmap)
+        let file = try proofDirectory().appendingPathComponent("accounts-\(name)-\(dark ? "dark" : "light").png")
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
+        print("Proof render: " + file.lastPathComponent + " \(bitmap.pixelsWide)x\(bitmap.pixelsHigh)")
+        return file.path
+    }
+
+    private func screen(_ model: AccountsScreenModel) -> some View {
+        Form { ClaudeAccountsView(model: model) }.formStyle(.grouped)
+            .foregroundStyle(DesignTokens.text).background(DesignTokens.surface).font(.system(size: 13))
+            .buttonStyle(SecondaryButtonStyle())
+    }
+
+    func testProofRendersOfScreenSheetAndSwitch() async throws {
+        for dark in [false, true] {
+            let home = try home(); try populate(home)
+            let probe = AccountsProbe()
+            probe.statuses["default"] = status("default", loggedIn: true, email: "fixture@example.com")
+            let model = AccountsScreenModel(services: probe.services(home: home))
+            model.add(folder: "work")
+            _ = try await render(screen(model), size: CGSize(width: 760, height: 680), dark: dark, name: "screen")
+
+            var name = "fixture.user@example.com"
+            let binding = Binding(get: { name }, set: { name = $0 })
+            _ = try await render(AddAccountSheet(name: binding, existing: model.state, onCancel: {}, onAdd: { _ in }),
+                                 size: CGSize(width: 420, height: 230), dark: dark, name: "add-sheet")
+
+            probe.app = URL(fileURLWithPath: "/Applications/Claude.app")
+            probe.statuses["work"] = status("work", loggedIn: false)
+            await model.setUsage("work")
+            XCTAssertEqual(model.confirmation?.text, "Now using work for the CLI chat and new sessions · Not signed in")
+            XCTAssertNotNil(model.desktopFlag)
+            _ = try await render(screen(model), size: CGSize(width: 760, height: 680), dark: dark, name: "after-switch")
+            XCTAssertEqual(probe.logins, []); XCTAssertEqual(probe.opened, [])
+        }
     }
 }

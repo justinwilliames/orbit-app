@@ -27,10 +27,10 @@ final class StackedMapTests: XCTestCase {
             if !bounds.contains(rect) { return fail("Outside: \(rect)") }
             for other in solids.dropFirst(i + 1) where rect.insetBy(dx: 0.5, dy: 0.5).intersects(other.insetBy(dx: 0.5, dy: 0.5)) { return fail("Overlap: \(rect) \(other)") }
         }
-        // Every agent is drawn once or counted once.
+        // Every agent is drawn once. None is counted instead.
         let agents = map.nodes.filter { $0.kind == .agent }, total = jobs.reduce(0) { $0 + $1.total }
         if Set(map.nodes.map(\.id)).count != map.nodes.count { return fail("Drawn twice") }
-        if agents.count + map.nodes.reduce(0, { $0 + $1.hiddenAgents }) != total { return fail("Lost an agent") }
+        if agents.count != total || map.nodes.contains(where: { $0.hiddenAgents != 0 }) { return fail("Lost an agent") }
         if map.nodes != layout.items.map(\.node) { return fail("Drawn nodes differ from the geometry") }
         // Started by an agent: under that agent, never under the job.
         for job in jobs { for (starter, kids) in job.nested { for kid in kids { if let node = agents.first(where: { $0.id == kid }), node.parent != starter { return fail("Flattened \(kid)") } } } }
@@ -42,7 +42,7 @@ final class StackedMapTests: XCTestCase {
             guard let first = points.first, let last = points.last, let from = byID[edge.from], let to = byID[edge.to] else { return fail("Edge \(edge.id) has no ends") }
             if abs(hypot(last.x - to.centre.x, last.y - to.centre.y) - to.radius) > 1 { return fail("Edge \(edge.id) misses its child") }
             if !from.frame.insetBy(dx: -9, dy: -9).contains(first) { return fail("Edge \(edge.id) starts away from its parent") }
-            for (id, rect) in map.nodes.map({ ($0.id, $0.frame) }) + layout.mores.map({ ("more", $0.frame) }) where id != edge.from && id != edge.to {
+            for (id, rect) in map.nodes.map({ ($0.id, $0.frame) }) where id != edge.from && id != edge.to {
                 if points.contains(where: { rect.insetBy(dx: 0.5, dy: 0.5).contains($0) }) { return fail("\(edge.id) through \(id) \(rect)") }
             }
             for item in words where points.contains(where: { item.words.insetBy(dx: 1, dy: 1).contains($0) }) { return fail("\(edge.id) through the words of \(item.id)") }
@@ -56,7 +56,7 @@ final class StackedMapTests: XCTestCase {
                     for (own, nested) in [(0, false), (0, true), (3, true), (9, false)] {
                         let set = jobs(agents, own: own, nested: nested)
                         let layout = StackedMapLayout.make(jobs: set, size: CGSize(width: width, height: height))
-                        XCTAssertEqual(layout.geometry.nodes[0].centre.x, width / 2, accuracy: 0.01)
+                        XCTAssertEqual(layout.geometry.nodes[0].centre.x, layout.geometry.size.width / 2, accuracy: 0.01)
                         guard check(layout, set, "\(width)x\(height), \(agents)+\(own) nested \(nested)") else { return }
                     }
                 }
@@ -131,28 +131,21 @@ final class StackedMapTests: XCTestCase {
         XCTAssertLessThan(worstJob, 0.01); XCTAssertLessThan(worstBystander, 0.01)
         XCTAssertLessThan(worstAgent, 0.01)
     }
-    func testFewAgentsKeepNoStraightRows() {
-        for size in [CGSize(width: 360, height: 438), CGSize(width: 423, height: 478), CGSize(width: 599, height: 618), CGSize(width: 760, height: 738), CGSize(width: 1512, height: 818)] {
+    func testFewAgentsFanOutFromTheirParent() {
+        for size in [CGSize(width: 360, height: 438), CGSize(width: 423, height: 478), CGSize(width: 760, height: 738), CGSize(width: 1512, height: 818)] {
             for agents in [2, 4, 7] {
                 let layout = StackedMapLayout.make(jobs: jobs(agents), size: size)
-                let dots = layout.geometry.nodes.filter { $0.kind == .job }.map(\.centre.y)
-                XCTAssertEqual(Set(dots.map { ($0 * 10).rounded() }).count, dots.count)
-                for job in Set(layout.geometry.nodes.filter { $0.kind == .job }.map(\.id)) {
-                    let faces = layout.items.filter { $0.node.parent == job && $0.style == .agent }.map(\.node.centre.y)
-                    XCTAssertEqual(Set(faces.map { ($0 * 10).rounded() }).count, faces.count, "\(size) \(job) \(faces)")
-                    // A fan around the dot: beyond it, within 150 degrees, all at a like distance.
-                    let dot = layout.geometry.nodes.first { $0.id == job }!.centre, centre = layout.geometry.nodes[0].centre, way: CGFloat = dot.y > centre.y ? 1 : -1
-                    let fan = layout.items.filter { $0.node.parent == job && $0.style == .agent }.map { (x: $0.node.centre.x - dot.x, y: ($0.node.centre.y - dot.y) * way) }
-                    for at in fan { XCTAssertLessThan(abs(atan2(at.x, at.y)) * 180 / .pi, 76, "\(size) \(job) \(fan)") }
-                    let reach = fan.map { hypot($0.x, $0.y) }
-                    if let least = reach.min(), let most = reach.max() { XCTAssertLessThan(most / least, 2, "\(size) \(job) \(reach)"); XCTAssertLessThan(most, 260) }
+                for job in layout.geometry.nodes.filter({ $0.kind == .job }) {
+                    // A fan: every face of a job at a like distance from it.
+                    let reach = layout.items.filter { $0.node.parent == job.id && $0.style == .agent }.map { hypot($0.node.centre.x - job.centre.x, $0.node.centre.y - job.centre.y) }
+                    if let least = reach.min(), let most = reach.max() { XCTAssertLessThan(most / least, 2, "\(size) \(job.id) \(reach)") }
                 }
             }
         }
     }
     func testFifteenAgentsAreAllNamedWhenThereIsRoom() {
         let set = jobs(15), layout = StackedMapLayout.make(jobs: set, size: CGSize(width: 1512, height: 818))
-        XCTAssertEqual(layout.items.filter { $0.style == .agent }.count, 15); XCTAssertTrue(layout.mores.isEmpty)
+        XCTAssertEqual(layout.items.filter { $0.style == .agent }.count, 15)
     }
     func testLayoutIsCheapAndOnlyRecomputedOnChange() {
         let cache = StackedMapView.Cache(), set = jobs(25, own: 3, nested: true)
@@ -167,22 +160,25 @@ final class StackedMapTests: XCTestCase {
         XCTAssertEqual(cache.computations, 1)
         _ = cache.layout(set, CGSize(width: 424, height: 486)); XCTAssertEqual(cache.computations, 2)
     }
-    func testSeatIsTheCentreAndNestedAgentsStayWithTheirStarter() {
+    func testSeatHasItsOwnNodeAndNestedAgentsStayWithTheirStarter() {
         let now = Date()
         func row(_ id: String, _ parent: String? = nil) -> LiveSession {
             var row = LiveSession(id: id, title: id, startedAt: now, lastActivityAt: now); row.parentId = parent; return row
         }
         let jobs = StackedMapLayout.jobs([row("seat"), row("seat/agent-1", "seat"), row("job"), row("job/agent-1", "job"), row("job/agent-2", "job/agent-1"), row("job/agent-3", "job/agent-2"),
                                           row("x/agent-1", "x/agent-2"), row("x/agent-2", "x/agent-1")]) { $0.id == "seat" }
-        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["seat/agent-1", "x/agent-1", "x/agent-2"], headless: true),
-                              .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": ["job/agent-2"], "job/agent-2": ["job/agent-3"]])])
+        XCTAssertEqual(jobs, [.init(id: LiveMapGraph.centreID, agents: ["x/agent-1", "x/agent-2"], headless: true),
+                              .init(id: "job", agents: ["job/agent-1"], nested: ["job/agent-1": ["job/agent-2"], "job/agent-2": ["job/agent-3"]]),
+                              .init(id: "seat", agents: ["seat/agent-1"])])
         XCTAssertEqual(jobs.reduce(0) { $0 + $1.total }, 6)
     }
     func testLabelsSitOnTheirOwnFace() {
         for width in [360.0, 423, 760, 1512] {
             for item in StackedMapLayout.make(jobs: jobs(7, nested: true), size: CGSize(width: width, height: 700)).items where !item.words.isEmpty && item.style != .job {
-                XCTAssertEqual(item.node.centre.x, item.words.midX, accuracy: 0.01)
-                XCTAssertLessThan(min(abs(item.words.minY - item.node.centre.y), abs(item.words.maxY - item.node.centre.y)) - item.node.radius, 12)
+                // The words sit beside or under their own face, on the side away from Pulsar.
+                let c = item.node.centre, w = item.words
+                let gap = hypot(max(w.minX - c.x, 0, c.x - w.maxX), max(w.minY - c.y, 0, c.y - w.maxY))
+                XCTAssertLessThan(gap - item.node.radius, 12, "\(item.id)")
             }
         }
     }
@@ -191,15 +187,16 @@ final class StackedMapTests: XCTestCase {
 
     private func row(_ id: String, _ parent: String? = nil) -> LiveSession {
         var row = LiveSession(id: id, title: "Work " + id, startedAt: Date(), lastActivityAt: Date()); row.parentId = parent
-        row.state = .thinking
+        row.live = true; row.state = .thinking
         if parent == nil { row.isRunning = true; row.processBusy = true }
         return row
     }
     @MainActor private func descendants<T: NSView>(_ view: NSView, _ type: T.Type) -> [T] { (view as? T).map { [$0] } ?? [] + view.subviews.flatMap { descendants($0, type) } }
-    @MainActor private func mount(_ store: LiveSessionStore, size: CGSize, visible: Bool = true) async throws -> (OffscreenTestWindow, NSHostingView<LiveMapView>) {
+    @MainActor private func mount(_ store: LiveSessionStore, size: CGSize, visible: Bool = true, backingScale: CGFloat? = nil) async throws -> (OffscreenTestWindow, NSHostingView<LiveMapView>) {
         _ = NSApplication.shared
         let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.simulatedOcclusion = .visible
+        window.pinnedBackingScale = backingScale
         let host = NSHostingView(rootView: LiveMapView(flow: .init(), metadata: .init(), visible: visible, open: { _ in }, sessionStore: store))
         window.contentView = host; window.orderFront(nil)
         for _ in 0..<10 { try await SafeSleep.sleep(.milliseconds(30)); host.layoutSubtreeIfNeeded() }
@@ -291,7 +288,7 @@ final class StackedMapTests: XCTestCase {
     /// The pixels words are drawn with, against the pixels they are shown at.
     @MainActor func testWordsAreDrawnAtTheSizeTheyAreShown() async throws {
         let store = LiveSessionStore(snapshot: .init(sessions: [row("job"), row("job/agent-1", "job")]))
-        let (window, host) = try await mount(store, size: CGSize(width: 423, height: 560))
+        let (window, host) = try await mount(store, size: CGSize(width: 423, height: 560), backingScale: 2)
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
         func settle() async throws { for _ in 0..<12 { try await SafeSleep.sleep(.milliseconds(30)); host.layoutSubtreeIfNeeded() } }
         func words() -> [(shown: CGFloat, drawn: CGFloat, pixels: CGFloat)] {

@@ -81,7 +81,7 @@ final class ArtifactCardTests: XCTestCase {
     }
     func testFallbackKeySelectsModuleAndIgnoresRetiredBetaKey() throws {
         let suite = "ArtifactSettings." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertFalse(NativeChatSettings.enabled(in: defaults), "claude.ai is the default Orchestrator chat")
         defaults.set(true, forKey: NativeChatSettings.key)
@@ -94,7 +94,7 @@ final class ArtifactCardTests: XCTestCase {
     func testFallbackPreferenceActuallySwitchesTheMountedChatModule() async throws {
         _ = NSApplication.shared
         let suite = "ArtifactModule." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let connection = ClaudeConnection()
         connection.accept(ClaudeCLIStatus(loggedIn: true, verifiedAt: Date()))
@@ -176,6 +176,17 @@ final class ArtifactCardTests: XCTestCase {
         let card = try XCTUnwrap(model.entries.first { $0.kind == .artifact })
         for _ in 0..<4 { try await settle(host) }
         let button = try XCTUnwrap(accessible(host).first { $0.accessibilityIdentifier?() == "chat-artifact-card" })
+        func cardOnScreen() throws -> CGRect {
+            try XCTUnwrap(accessible(host).first { $0.accessibilityIdentifier?() == "chat-artifact-card" }?.accessibilityFrame())
+        }
+        // The card's distance from the top of the transcript document, in points.
+        func cardInDocument() throws -> CGFloat {
+            let document = try XCTUnwrap(clip.documentView)
+            let rect = document.convert(window.convertFromScreen(try cardOnScreen()), from: nil)
+            return document.isFlipped ? rect.minY : document.frame.height - rect.maxY
+        }
+        let seen = try cardOnScreen(), above = try cardInDocument()
+        XCTAssertGreaterThan(seen.height, 0)
         let origin = clip.bounds.origin
         XCTAssertGreaterThan(origin.y, 0, "Exercise a scrolled transcript, not just its origin")
         // Invoke the shipping SwiftUI button without showing or clicking a window.
@@ -188,7 +199,12 @@ final class ArtifactCardTests: XCTestCase {
         XCTAssertTrue(close.accessibilityPerformPress?() ?? false)
         try await settle(host)
         XCTAssertNil(model.openedLink)
-        XCTAssertEqual(clip.bounds.origin, origin)
+        // What the reader sees stays put. Lazy rows above the card may be remeasured (they are
+        // with always-visible scroll bars), and the offset must move by exactly that much.
+        // A remeasure below the card changes the document height but must not move the offset.
+        XCTAssertEqual(try cardOnScreen(), seen)
+        let remeasured = try cardInDocument() - above
+        XCTAssertEqual(clip.bounds.origin, CGPoint(x: origin.x, y: origin.y + remeasured))
         XCTAssertFalse(window.isOnAnyScreen)
     }
     func testLivePublishedArtifactProducesVisibleCard() async throws {

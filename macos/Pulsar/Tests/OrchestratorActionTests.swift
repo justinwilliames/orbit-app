@@ -26,7 +26,7 @@ final class OrchestratorActionTests: XCTestCase {
         XCTAssertFalse(defaultsRoute.contains("NSWorkspace.shared.open"))
         XCTAssertTrue(routing.contains("guard developerActions(), canOpen(id)"))
         let suite = "Pulsar.ActionTests." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertFalse(SessionLink.developerActions(in: defaults))
         defaults.set(true, forKey: SessionLink.developerActionsKey)

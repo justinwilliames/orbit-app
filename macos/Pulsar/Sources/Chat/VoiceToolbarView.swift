@@ -30,9 +30,10 @@ struct VoiceToolbarView: View {
             Label("Voice", systemImage: symbol)
                 .labelStyle(.titleAndIcon)
                 .font(.system(size: 13, weight: .medium))
-                .frame(height: 28)
+                .padding(.horizontal, 8).frame(height: 28)
         }
-        .buttonStyle(SecondaryButtonStyle(selected: !muted && !meetingMuted))
+        // The toolbar supplies the glass; a fill of its own would be glass on glass.
+        .buttonStyle(GhostButtonStyle())
         .disabled(meetingMuted)
         .help(status)
         .accessibilityLabel("Agents speak")

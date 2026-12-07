@@ -176,7 +176,10 @@ final class MainWindowPerformanceTests: XCTestCase {
         var processes: [SessionProcess] = []
         for index in 0..<830 {
             let id = "local_scale-\(index)"
-            let record: [String: Any] = ["sessionId": id, "cliSessionId": "scale-\(index)", "title": "Sample task \(index)", "lastActivityAt": now.timeIntervalSince1970 * 1000]
+            // Installed scale: 830 records on disk, only the 30 with a process were active in the last ten minutes.
+            // The map mirrors Agents membership, so every recently active record would be a node.
+            let active = index < 30 ? now : now.addingTimeInterval(-3600)
+            let record: [String: Any] = ["sessionId": id, "cliSessionId": "scale-\(index)", "title": "Sample task \(index)", "lastActivityAt": active.timeIntervalSince1970 * 1000]
             try JSONSerialization.data(withJSONObject: record).write(to: records.appendingPathComponent("\(id).json"))
             if index < 30 { processes.append(try XCTUnwrap(SessionProcess.parse(pid: 20_000 + index, arguments: ["claude", "--resume", "scale-\(index)"]))) }
         }

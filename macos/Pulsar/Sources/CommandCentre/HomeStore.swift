@@ -105,6 +105,14 @@ final class HomeStore: ObservableObject {
     }
 
     func skip(_ item: HomeItem) { perform(.skip, item: item) }
+    /// Finished rows leave the list.
+    var openRows: [HomeRow] {
+        rows.filter { row in
+            guard case .item(let item) = row.content else { return true }
+            return statuses[item.id]?.state != .done
+        }
+    }
+
     func start(_ item: HomeItem) { perform(.start, item: item) }
 
     private func perform(_ action: HomeAction.Kind, item: HomeItem) {

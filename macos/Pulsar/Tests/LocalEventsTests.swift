@@ -79,7 +79,7 @@ final class LocalEventsTests: XCTestCase {
     func testSettingsBeforeAfterAndSecretPreferenceAreRedacted() throws {
         let directory = try temporary(), events = LocalEvents(directory: directory, mirror: false)
         let suite = "Pulsar.EventsFixture." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("light", forKey: "appearance.mode")
         defaults.set("fixture-private-before", forKey: "routing.token")

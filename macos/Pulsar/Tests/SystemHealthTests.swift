@@ -172,7 +172,7 @@ final class SystemHealthTests: XCTestCase {
         XCTAssertEqual(cache.lines(accounts: ["work"], now: date.addingTimeInterval(300)), ["Claude · work · unknown", "Codex · unknown"])
     }
     func testHiddenHealthSamplerDoesNoReadsAndResumesWhenVisible() async throws {
-        let sampler = SystemHealthSampler()
+        let sampler = SystemHealthSampler(usage: { ["Main · no usage seen yet"] })
         await sampler.configure(.hidden) { _ in }
         try await SafeSleep.sleep(.milliseconds(1100))
         let hidden = await sampler.current()
@@ -187,7 +187,7 @@ final class SystemHealthTests: XCTestCase {
         XCTAssertEqual(stopped.sampleCount, visible.sampleCount)
     }
     func testVisibleSamplerOwnCPUUnderOnePercentForThirtySeconds() async throws {
-        let sampler = SystemHealthSampler()
+        let sampler = SystemHealthSampler(usage: { ["Main · no usage seen yet"] })
         let before = try XCTUnwrap(ProcessTable.read(pid: getpid())?.cpuNanoseconds)
         let start = ProcessInfo.processInfo.systemUptime
         await sampler.configure(.visible) { _ in }
@@ -215,7 +215,7 @@ final class SystemHealthTests: XCTestCase {
         let migrated = old.addingHealthIfNeeded
         XCTAssertTrue(migrated.isValid); XCTAssertTrue(migrated.hidden.contains(.systemHealth)); XCTAssertTrue(migrated.hidden.contains(.slack))
         let name = "PulsarTests.health." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
         store.reveal(.systemHealth); store.drop(.systemHealth, at: .insert(column: 0, before: .missions))
@@ -230,7 +230,7 @@ final class SystemHealthTests: XCTestCase {
     func testReviewRevealsHiddenCollapsedHealthWithoutRearrangingAndHighlightsEachSection() async throws {
         _ = NSApplication.shared
         let name = "PulsarTests.health-review." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults), model = SystemHealthModel()
         store.drop(.systemHealth, at: .insert(column: 0, before: .missions))
@@ -270,11 +270,317 @@ final class SystemHealthTests: XCTestCase {
     @MainActor
     func testReviewFallsBackToSheetWhenHealthHasNoUsableWorkspace() {
         let name = "PulsarTests.health-sheet." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
+        let defaults = TestDefaults.suite( name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults), model = SystemHealthModel()
         model.review("Pulsar footprint", store: store)
         XCTAssertTrue(model.reviewSheet)
         XCTAssertEqual(model.reviewSection, .memory)
+    }
+}
+
+// MARK: - Usage recorder, status-line wrapper and System health usage lines
+
+/// Shared helpers: the shipped payload and a bash runner with a temp HOME.
+enum UsageFixture {
+    static var payload: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Resources/claude-integration")
+    }
+    static func tempRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("usage-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+    static let input = Data(#"{"model":{"display_name":"Opus"},"session_id":"fixture-session","workspace":{"current_dir":"/fixture/project"},"rate_limits":{"five_hour":{"used_percentage":42,"resets_at":1796620200},"seven_day":{"used_percentage":18.4,"resets_at":"2026-12-10T09:00:00+10:00"}}}"#.utf8)
+    @discardableResult
+    static func run(_ script: URL, input: Data, home: URL, configDir: String? = nil, arguments: [String] = []) throws -> (status: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script.path] + arguments
+        var env = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        if let configDir { env["CLAUDE_CONFIG_DIR"] = configDir }
+        process.environment = env
+        let stdin = Pipe(), stdout = Pipe()
+        process.standardInput = stdin; process.standardOutput = stdout; process.standardError = FileHandle.nullDevice
+        try process.run()
+        stdin.fileHandleForWriting.write(input)
+        try stdin.fileHandleForWriting.close()
+        let out = stdout.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: out, as: UTF8.self))
+    }
+    static func usageFile(_ home: URL, _ account: String) -> URL {
+        AccountUsage.directory(home: home).appendingPathComponent(account + ".json")
+    }
+    static func json(_ url: URL) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    }
+    static func text(_ object: Any) -> String {
+        String(decoding: (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data(), as: UTF8.self)
+    }
+}
+
+final class UsageRecorderTests: XCTestCase {
+    private var recorder: URL { UsageFixture.payload.appendingPathComponent("scripts/usage-record.sh") }
+
+    func testRecordsOnlyPercentAndResetForEpochAndISOResets() throws {
+        let home = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let before = Int(Date().timeIntervalSince1970)
+        let result = try UsageFixture.run(recorder, input: UsageFixture.input, home: home)
+        XCTAssertEqual(result.status, 0); XCTAssertEqual(result.output, "")
+        let file = UsageFixture.usageFile(home, "default")
+        let raw = try String(contentsOf: file, encoding: .utf8)
+        print("USAGE-PROOF usage file default.json: " + raw.trimmingCharacters(in: .newlines))
+        let record = try UsageFixture.json(file)
+        XCTAssertEqual(Set(record.keys), ["account", "five_hour", "seven_day", "seen_at"])
+        XCTAssertEqual(record["account"] as? String, "default")
+        let five = try XCTUnwrap(record["five_hour"] as? [String: Any]), seven = try XCTUnwrap(record["seven_day"] as? [String: Any])
+        XCTAssertEqual(Set(five.keys), ["used_percentage", "resets_at"])
+        XCTAssertEqual(five["used_percentage"] as? Double, 42)
+        XCTAssertEqual(five["resets_at"] as? Double, 1796620200)
+        XCTAssertEqual(seven["used_percentage"] as? Double, 18.4)
+        let iso = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T09:00:00+10:00"))
+        XCTAssertEqual(seven["resets_at"] as? Double, iso.timeIntervalSince1970)
+        XCTAssertGreaterThanOrEqual(record["seen_at"] as? Int ?? 0, before)
+        XCTAssertFalse(raw.contains("fixture-session") || raw.contains("Opus") || raw.contains("/fixture"), "Nothing else from the input")
+        let decoded = try JSONDecoder().decode(AccountUsageRecord.self, from: Data(contentsOf: file))
+        XCTAssertEqual(decoded.fiveHour?.usedPercentage, 42)
+        let dirMode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: AccountUsage.directory(home: home).path)[.posixPermissions] as? NSNumber)
+        let fileMode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(dirMode.intValue, 0o700); XCTAssertEqual(fileMode.intValue, 0o600)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: AccountUsage.directory(home: home).path), ["default.json"], "No temp file left behind")
+
+        // A file argument works as well as stdin; ISO with fractional seconds and Z.
+        let fixture = home.appendingPathComponent("input.json")
+        try Data(#"{"rate_limits":{"five_hour":{"used_percentage":"7","resets_at":"2026-12-07T05:10:00.000Z"}}}"#.utf8).write(to: fixture)
+        XCTAssertEqual(try UsageFixture.run(recorder, input: Data(), home: home, arguments: [fixture.path]).status, 0)
+        let second = try UsageFixture.json(UsageFixture.usageFile(home, "default"))
+        XCTAssertEqual((second["five_hour"] as? [String: Any])?["resets_at"] as? Double, 1796620200)
+        XCTAssertEqual((second["five_hour"] as? [String: Any])?["used_percentage"] as? Double, 7)
+        XCTAssertTrue(second["seven_day"] is NSNull)
+    }
+
+    func testMissingRateLimitsWritesNothingAndNeverFails() throws {
+        let home = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: home) }
+        for input in [#"{"model":{"display_name":"Opus"}}"#, "not json", "", #"{"rate_limits":null}"#] {
+            let result = try UsageFixture.run(recorder, input: Data(input.utf8), home: home)
+            XCTAssertEqual(result.status, 0); XCTAssertEqual(result.output, "")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: AccountUsage.directory(home: home).path))
+    }
+
+    func testAccountComesFromPulsarAccountConfigDir() throws {
+        let home = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let accounts = home.appendingPathComponent("Library/Application Support/Pulsar/accounts").path
+        try UsageFixture.run(recorder, input: UsageFixture.input, home: home, configDir: accounts + "/work")
+        try UsageFixture.run(recorder, input: UsageFixture.input, home: home, configDir: accounts + "/side-2/")
+        try UsageFixture.run(recorder, input: UsageFixture.input, home: home, configDir: home.appendingPathComponent("custom-claude").path)
+        try UsageFixture.run(recorder, input: UsageFixture.input, home: home, configDir: accounts + "/../escape")
+        let names = try FileManager.default.contentsOfDirectory(atPath: AccountUsage.directory(home: home).path).sorted()
+        XCTAssertEqual(names, ["default.json", "side-2.json", "work.json"])
+        XCTAssertEqual(try UsageFixture.json(UsageFixture.usageFile(home, "work"))["account"] as? String, "work")
+    }
+
+    func testOrbitStatusLineRecordsAndShowsOrbitMark() throws {
+        let home = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let result = try UsageFixture.run(UsageFixture.payload.appendingPathComponent("scripts/statusline.sh"), input: UsageFixture.input, home: home)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertTrue(result.output.contains("◆ Orbit"), result.output)
+        XCTAssertFalse(result.output.contains("Pulsar"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: UsageFixture.usageFile(home, "default").path))
+    }
+}
+
+final class StatusLineChainTests: XCTestCase {
+    private func installer(_ root: URL) throws -> ClaudeIntegrationInstaller {
+        let claude = root.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
+        return ClaudeIntegrationInstaller(claudeDir: claude, payloadDir: UsageFixture.payload)
+    }
+    private func settings(_ installer: ClaudeIntegrationInstaller) -> URL { installer.claudeDir.appendingPathComponent("settings.json") }
+    private func scripts(_ installer: ClaudeIntegrationInstaller) -> URL { installer.claudeDir.appendingPathComponent("skills/pulsar/scripts") }
+
+    func testCleanHomeAddsOrbitStatusLineAndSecondRunChangesNothing() throws {
+        let root = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installer = try installer(root)
+        print("USAGE-PROOF clean before: (no settings.json)")
+        let first = try installer.apply(options: .recommended, dryRun: false)
+        XCTAssertTrue(first.changes.contains { $0.text == "statusLine: added" && $0.isChange })
+        let after = try UsageFixture.json(settings(installer))
+        let line = try XCTUnwrap(after["statusLine"] as? [String: Any])
+        print("USAGE-PROOF clean after statusLine: " + UsageFixture.text(line))
+        XCTAssertEqual(line as NSDictionary, ["type": "command", "command": scripts(installer).appendingPathComponent("statusline.sh").path,
+                                              "refreshInterval": 30, "padding": 0] as NSDictionary)
+        let bytes = try Data(contentsOf: settings(installer))
+        let second = try installer.apply(options: .recommended, dryRun: false)
+        XCTAssertFalse(second.anyChange, second.changes.filter(\.isChange).map(\.text).joined(separator: "; "))
+        XCTAssertTrue(second.changes.contains { $0.text == "statusLine: already present" })
+        XCTAssertEqual(try Data(contentsOf: settings(installer)), bytes, "Re-running install changes nothing")
+        try installer.uninstall()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: settings(installer).path), "settings.json Orbit created is removed again")
+    }
+
+    func testForeignStatusLineIsWrappedRecordedAndRestoredExactly() throws {
+        for useApply in [true, false] {
+            let root = try UsageFixture.tempRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let installer = try installer(root)
+            let command = #"input=$(cat); printf 'mine %s | %s' "$(printf '%s' "$input" | /usr/bin/jq -r .model.display_name)" "it's \"quoted\"""#
+            let original: [String: Any] = ["type": "command", "command": command, "padding": 2, "refreshInterval": 5]
+            let before: [String: Any] = ["statusLine": original, "theme": "dark", "env": ["KEEP": "1"]]
+            try JSONSerialization.data(withJSONObject: before, options: [.prettyPrinted, .sortedKeys]).write(to: settings(installer))
+            if useApply { print("USAGE-PROOF foreign before: " + UsageFixture.text(before)) }
+
+            let home = root.appendingPathComponent("home")
+            let originalScript = root.appendingPathComponent("original.sh")
+            try command.write(to: originalScript, atomically: true, encoding: .utf8)
+            let expected = try UsageFixture.run(originalScript, input: UsageFixture.input, home: home).output
+            XCTAssertEqual(expected, #"mine Opus | it's "quoted""#)
+
+            if useApply {
+                let report = try installer.apply(options: .recommended, dryRun: false)
+                XCTAssertTrue(report.changes.contains { $0.text == "statusLine: yours kept, wrapped to record usage" && $0.isChange })
+                XCTAssertEqual(SetupManifest.load(claudeDir: installer.claudeDir)?.previousStatusLine as NSDictionary?, original as NSDictionary)
+            } else {
+                try installer.install()
+            }
+            let after = try UsageFixture.json(settings(installer))
+            if useApply { print("USAGE-PROOF foreign after statusLine: " + UsageFixture.text(after["statusLine"]!)) }
+            let wrapper = scripts(installer).appendingPathComponent("statusline-usage.sh")
+            var wrapped = original; wrapped["command"] = wrapper.path
+            XCTAssertEqual(after["statusLine"] as? NSDictionary, wrapped as NSDictionary)
+            XCTAssertEqual(after["theme"] as? String, "dark")
+            XCTAssertEqual(try String(contentsOf: scripts(installer).appendingPathComponent("statusline-usage.cmd"), encoding: .utf8), command)
+
+            let shown = try UsageFixture.run(wrapper, input: UsageFixture.input, home: home)
+            XCTAssertEqual(shown.output, expected, "The wrapper prints only the original status line's output")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: UsageFixture.usageFile(home, "default").path), "The wrapper recorded usage")
+
+            let bytes = try Data(contentsOf: settings(installer))
+            if useApply {
+                XCTAssertFalse(try installer.apply(options: .recommended, dryRun: false).anyChange)
+            } else {
+                try installer.install()
+            }
+            XCTAssertEqual(try Data(contentsOf: settings(installer)), bytes, "Re-running install changes nothing")
+            XCTAssertTrue(installer.installedGroups().contains(.statusLine))
+            XCTAssertFalse(installer.hasForeignStatusLine())
+
+            let result = try installer.uninstall()
+            XCTAssertTrue(result.hookOutcomes.contains("statusLine: your original restored"), result.hookOutcomes.joined(separator: "; "))
+            let restored = try UsageFixture.json(settings(installer))
+            if useApply { print("USAGE-PROOF foreign after uninstall: " + UsageFixture.text(restored)) }
+            XCTAssertEqual(restored as NSDictionary, before as NSDictionary, "Uninstall restores the exact original")
+        }
+    }
+
+    func testAlreadyOrbitStatusLineIsNotChanged() throws {
+        let root = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installer = try installer(root)
+        for script in ["statusline.sh", "statusline-usage.sh"] {
+            let line: [String: Any] = ["type": "command", "command": scripts(installer).appendingPathComponent(script).path, "padding": 1]
+            try JSONSerialization.data(withJSONObject: ["statusLine": line]).write(to: settings(installer))
+            let report = try installer.apply(options: .recommended, dryRun: false)
+            XCTAssertTrue(report.changes.contains { $0.text == "statusLine: already present" })
+            XCTAssertEqual(try UsageFixture.json(settings(installer))["statusLine"] as? NSDictionary, line as NSDictionary)
+        }
+        XCTAssertNil(SetupManifest.load(claudeDir: installer.claudeDir)?.previousStatusLine)
+    }
+
+    func testDefaultClaudeDirRespectsConfigDirExceptPulsarAccounts() {
+        let home = URL(fileURLWithPath: "/fixture-home")
+        XCTAssertEqual(ClaudeIntegrationInstaller.defaultClaudeDir(environment: [:], home: home).path, "/fixture-home/.claude")
+        XCTAssertEqual(ClaudeIntegrationInstaller.defaultClaudeDir(environment: ["CLAUDE_CONFIG_DIR": ""], home: home).path, "/fixture-home/.claude")
+        XCTAssertEqual(ClaudeIntegrationInstaller.defaultClaudeDir(environment: ["CLAUDE_CONFIG_DIR": "/fixture-home/claude-alt"], home: home).path, "/fixture-home/claude-alt")
+        XCTAssertEqual(ClaudeIntegrationInstaller.defaultClaudeDir(
+            environment: ["CLAUDE_CONFIG_DIR": "/fixture-home/Library/Application Support/Pulsar/accounts/work"], home: home).path, "/fixture-home/.claude")
+        XCTAssertEqual(ClaudeIntegrationInstaller(claudeDir: home, environment: ["CLAUDE_CONFIG_DIR": "/elsewhere"]).claudeDir, home)
+    }
+}
+
+final class SystemHealthUsageTests: XCTestCase {
+    private let zone = TimeZone(identifier: "Australia/Brisbane")!
+    private let now = Date(timeIntervalSince1970: 1796612880) // Mon 7 Dec 2026 1:08 pm Brisbane
+
+    private func write(_ home: URL, _ account: String, seen: Double) throws {
+        let dir = AccountUsage.directory(home: home)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let body = #"{"account":"\#(account)","five_hour":{"used_percentage":42,"resets_at":1796620200},"seven_day":{"used_percentage":18,"resets_at":1796857200},"seen_at":\#(Int(seen))}"#
+        try Data(body.utf8).write(to: dir.appendingPathComponent(account + ".json"))
+    }
+
+    func testLinesForEveryAccountWithFixedDatesAndZone() throws {
+        let home = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write(home, "default", seen: now.timeIntervalSince1970 - 120)
+        try write(home, "work", seen: now.timeIntervalSince1970 - 7 * 3600)
+        let lines = AccountUsage.lines(accounts: ["work", "side"], home: home, now: now, timeZone: zone)
+        print("USAGE-PROOF health lines: " + lines.joined(separator: " | "))
+        XCTAssertEqual(lines, [
+            "Main · Session 42% · resets 3:10 pm · Weekly 18% · resets Thu 9:00 am · seen 2 min ago",
+            "work · Session 42% · resets 3:10 pm · Weekly 18% · resets Thu 9:00 am · seen 7 h ago",
+            "side · no usage seen yet",
+        ])
+        let later = now.addingTimeInterval(86_400)
+        XCTAssertEqual(AccountUsage.lines(accounts: [], home: home, now: later, timeZone: zone),
+                       ["Main · Session 42% · reset Mon 3:10 pm · Weekly 18% · resets Thu 9:00 am · seen 1 d ago"])
+        XCTAssertEqual(AccountUsage.age(30), "just now")
+        for line in lines { XCTAssertEqual(UserFacingText.line(line), line, "Lines pass the presentation filter unchanged") }
+    }
+
+    func testHealthLinesReadAccountsFileAndKeepCodexLine() throws {
+        let home = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let state = home.appendingPathComponent("Library/Application Support/Pulsar/workspace-account.json")
+        try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"accounts":["work"],"selected":"default"}"#.utf8).write(to: state)
+        try write(home, "work", seen: now.timeIntervalSince1970 - 60)
+        let lines = SystemHealthSampler.usageLines(home: home, now: now)
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(lines[0], "Main · no usage seen yet")
+        XCTAssertTrue(lines[1].hasPrefix("work · Session 42%"), lines[1])
+        XCTAssertTrue(lines[2].hasPrefix("Codex · "), lines[2])
+        XCTAssertNil(AccountUsage.read(account: "../escape", home: home))
+    }
+
+    @MainActor
+    func testUsageSectionRendersLightAndDarkOffscreen() async throws {
+        _ = NSApplication.shared
+        let home = try UsageFixture.tempRoot()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write(home, "default", seen: now.timeIntervalSince1970 - 120)
+        try write(home, "work", seen: now.timeIntervalSince1970 - 7 * 3600)
+        let lines = AccountUsage.lines(accounts: ["work", "side"], home: home, now: now, timeZone: zone) + ["Codex · unknown"]
+        XCTAssertEqual(UsageHeadroomSection.subtitle, "From Claude Code's status line · every account")
+        let proof = ProcessInfo.processInfo.environment["PULSAR_USAGE_PROOF"].map { URL(fileURLWithPath: $0) }
+        for dark in [false, true] {
+            let size = CGSize(width: 640, height: 200)
+            let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let host = NSHostingView(rootView: UsageHeadroomSection(lines: lines).padding(16)
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                .environment(\.colorScheme, dark ? .dark : .light).background(DesignTokens.surface))
+            host.frame = CGRect(origin: .zero, size: size)
+            window.contentView = host; window.orderBack(nil)
+            defer { window.orderOut(nil); window.contentView = nil }
+            try await SafeSleep.sleep(.milliseconds(150))
+            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            XCTAssertFalse(window.isOnAnyScreen)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(png.count, 2000)
+            if let proof {
+                try FileManager.default.createDirectory(at: proof, withIntermediateDirectories: true)
+                try png.write(to: proof.appendingPathComponent("usage-\(dark ? "dark" : "light").png"))
+            }
+        }
     }
 }

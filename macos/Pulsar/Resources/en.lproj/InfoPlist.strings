@@ -1,0 +1,4 @@
+/* What people see. The file name, bundle id and process name stay Pulsar, so permissions,
+   the login item and scripts keep working. */
+CFBundleDisplayName = "Orbit: AI Command Centre";
+CFBundleName = "Orbit: AI Command Centre";

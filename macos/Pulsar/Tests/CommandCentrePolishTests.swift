@@ -140,7 +140,7 @@ final class RedesignFoundationTests: XCTestCase {
     func testWindowToolbarRestoresOrbitDirectlyBeforeTitleAtMinimumWidth() async throws {
         _ = NSApplication.shared
         let name = "Pulsar.ToolbarBrand." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let defaults = try XCTUnwrap(TestDefaults.suite(name))
         defer { defaults.removePersistentDomain(forName: name) }
         let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 120), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         defer { window.contentView = nil; window.close() }
@@ -157,7 +157,7 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertLessThan(rect.minX, 160)
         XCTAssertLessThanOrEqual(mark.frame.width, mark.fittingSize.width + 1)
         let text = UISnapshotHarness.visibleText(in: window)
-        XCTAssertTrue(text.contains("pulsar"), text)
+        XCTAssertTrue(text.contains("orbit"), text)
         XCTAssertFalse(window.isOnAnyScreen)
     }
 
@@ -728,7 +728,7 @@ final class CommandCentreMarkTests: XCTestCase {
         XCTAssertFalse(map.contains("\"atlas\""))
         let toolbar = try String(contentsOf: sources.appendingPathComponent("ModuleToolbar.swift"), encoding: .utf8)
         XCTAssertTrue(toolbar.contains("BrandMark(size: Self.markCanvasSize)"))
-        XCTAssertTrue(toolbar.contains("PulsarToolbarTitle()"))
+        XCTAssertTrue(toolbar.contains("PulsarToolbarTitle(windowWidth:"))
         let chips = try XCTUnwrap(shell.range(of: "struct AgentChips: View"))
         XCTAssertTrue(shell[chips.lowerBound...].contains("CommandCentreMark(size: DesignTokens.Layout.inlineIcon)"))
         XCTAssertTrue(strip.contains("CastStageView(viewModel: viewModel"))
