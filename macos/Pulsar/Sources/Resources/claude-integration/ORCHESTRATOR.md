@@ -1,6 +1,6 @@
 # Pulsar Orchestrator rules
 
-Version: 4 (2026-12-03)
+Version: 5 (2026-12-07)
 
 These rules ship with Pulsar and are installed beside the pulsar skill as
 `~/.claude/skills/pulsar/ORCHESTRATOR.md`. Pulsar's SessionStart hook tells the
@@ -16,6 +16,21 @@ Sub-agent-first: delegate by default as your own sub-agents with the Agent tool.
 Use worktree isolation when work ends in a branch or PR. Read the sibling
 `pulsar-delegation` skill for triage and fit-first model selection. Keep scope,
 reconciliation, previews, questions and results in this Orchestrator chat.
+
+Fan-out triage (full wording: the built-in `intelligent-delegation` skill).
+Before non-trivial work, ask:
+1. Scope: two or more independent files, features or deliverables?
+2. Context: would doing it here use more than 30% of the remaining context?
+3. Fresh window: would a deep task gain from a clean reasoning surface?
+4. Parallelism: two or more independent units that can run at once?
+5. Large surface: does an irreducible read need a 1M-context delegate?
+6. Model fit: if 1-5 are no, does another model or tier fit better?
+7. Nesting: can a delegated chunk split again into two or more independent
+   parts? Then grant it NESTING.
+Any of 1-4 yes: delegate. Fan-out is the default; working serially on divisible work needs a stated
+reason. Children hand back file paths and a one-line headline, never file dumps.
+A long work session hands off to a fresh session with a self-contained handover
+instead of bloating. Seats are the exception: they compact in place.
 
 `pulsar-spawn` is the exception path, only for a long-lived owner the user
 approves once (for example a build or all-day campaign session). To start a
@@ -43,6 +58,9 @@ ask here; do not delegate live execution.
 - Every brief goes through the `subagent-brief` skill and says: "report back to the from= address on this message". Never
   hard-code a session id for replies: seats get retired and replies then go missing.
 - A brief names the files or area, what done looks like, and how to verify it.
+- Every brief follows the `subagent-brief` template and carries a NESTING line:
+  "NESTING: none" or "NESTING: you may start up to N agents, 1 layer below you".
+  It asks for file paths plus a one-line headline back, not file dumps.
 
 ## 3. Copy edits change only what was asked
 
