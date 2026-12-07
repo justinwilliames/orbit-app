@@ -28,6 +28,8 @@ struct StackedMapView: View, Equatable {
     var metadata = AgentMapSnapshot()
     var flow = RoutingFlowSnapshot()
     var waiting: Set<String> = []
+    /// Pictures only: where the map is dragged to once it has settled. Zero in the app.
+    var startPan: CGSize = .zero
     private let theme = ThemeStore.shared.selected
     private let personas = AgentPresentation.shared.personasEnabled
     /// Words age by the minute, so no drawing is kept past its ten seconds.
@@ -96,6 +98,10 @@ struct StackedMapView: View, Equatable {
                 }
         }
         .onAppear { LocalEvents.shared.record("map.render", surface: "map", props: ["nodes": rows.count + 1], sampleEvery: 1) }
+        .task {
+            guard startPan != .zero else { return }
+            try? await SafeSleep.sleep(.milliseconds(300)); zoom.pan(by: startPan)
+        }
         .accessibilityElement(children: .contain).accessibilityLabel("Live map")
     }
     /// One change reaches the map twice: with the panel's snapshot, then with the rows read from it.
@@ -125,7 +131,11 @@ struct StackedMapView: View, Equatable {
     }
     @ViewBuilder private func node(_ item: StackedMapLayout.Item, _ jobs: [StackedMapLayout.Job]) -> some View {
         switch item.style {
-        case .pulsar: pulsar(item.node.frame, count: AgentBreakdown(rows: rows).countLabel)
+        case .pulsar:
+            // His own seat is him: its work is his line, and it is not counted beside him.
+            let seat = rows.first(where: isSeat)
+            pulsar(item.node.frame, count: AgentBreakdown(rows: rows.filter { !isSeat($0) }).countLabel,
+                   activity: seat.flatMap { busy($0) ? words($0) : nil })
         case .job: if let row = byID[item.id] { box(row, item) }
         case .agent, .compact, .named, .small, .tiny: if let row = byID[item.id] { agent(row, item) }
         }
@@ -168,13 +178,14 @@ struct StackedMapView: View, Equatable {
             Circle().strokeBorder(ring.opacity(dim), lineWidth: 1.5)
         }.frame(width: frame.width, height: frame.height)
     }
-    /// He says how many are drawn around him: every session and every agent.
-    private func pulsar(_ frame: CGRect, count: String?) -> some View {
+    /// He says what his own seat is doing, then how many are drawn around him.
+    private func pulsar(_ frame: CGRect, count: String?, activity: String? = nil) -> some View {
         VStack(spacing: 2) {
             face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: droneColor(for: "pulsar"), talks: talking == MapGeometry.pulsarID)
                 .background { ZStack { Circle().stroke(warm.opacity(0.35), lineWidth: 1).frame(width: 72, height: 72); Circle().stroke(warm.opacity(0.18), lineWidth: 1).frame(width: 80, height: 80) } }
                 .padding(.top, 8).padding(.bottom, 9)
             Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            if let activity { Text(UserFacingText.line(activity)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
             if let count { Text(count).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
             else if rows.isEmpty { Text("Idle").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
         }.frame(width: frame.width, height: frame.height, alignment: .top)
@@ -183,23 +194,35 @@ struct StackedMapView: View, Equatable {
     private func words(_ row: LiveSession) -> String {
         row.activityLine(state(row), now: Date())
     }
+    /// Words beside the face line up against it; words above or below it are centred on it.
+    private static func alignment(_ item: StackedMapLayout.Item) -> (HorizontalAlignment, Alignment) {
+        let words = item.words, centre = item.node.centre
+        if words.minX >= centre.x { return (.leading, item.above ? .bottomLeading : .leading) }
+        if words.maxX <= centre.x { return (.trailing, .trailing) }
+        return (.center, item.above ? .bottom : .top)
+    }
+    /// A face at its centre and its words in their own box: the same card for sessions and agents.
+    private func card<Words: View>(_ row: LiveSession, _ item: StackedMapLayout.Item, dim: Double, @ViewBuilder words: () -> Words) -> some View {
+        let frame = item.node.frame, r = item.node.radius
+        return ZStack(alignment: .topLeading) {
+            face(Self.drone(row), CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r), ring: ring(row), dim: dim, talks: talking == row.id)
+                .overlay(alignment: .topTrailing) { waitingDot(row, size: 2 * r) }
+                .offset(x: item.node.centre.x - r - frame.minX, y: item.node.centre.y - r - frame.minY)
+            words().opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: Self.alignment(item).1)
+                .offset(x: item.words.minX - frame.minX, y: item.words.minY - frame.minY)
+        }.frame(width: frame.width, height: frame.height, alignment: .topLeading).contentShape(Rectangle())
+    }
     private func box(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
-        let frame = item.node.frame, dim = busy(row) ? 1.0 : 0.6
+        let dim = busy(row) ? 1.0 : 0.6, align = Self.alignment(item).0
         return EventButton(id: "StackedMap.job", surface: "map") { selected = row.id } label: {
-            ZStack(alignment: .topLeading) {
-                Group {
-                    face(Self.drone(row), CGRect(x: 0, y: 0, width: 24, height: 24), ring: ring(row), dim: dim, talks: talking == row.id)
-                        .overlay(alignment: .topTrailing) { waitingDot(row, size: 24) }
-                }.frame(width: 2 * item.node.radius, height: 2 * item.node.radius)
-                    .offset(x: item.node.centre.x - item.node.radius - frame.minX, y: item.node.centre.y - item.node.radius - frame.minY)
-                VStack(alignment: item.words.midX < item.node.centre.x ? .trailing : .leading, spacing: 1) {
+            card(row, item, dim: dim) {
+                VStack(alignment: align, spacing: 1) {
                     Text(Self.label(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
-                    Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
-                }.opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: item.words.midX < item.node.centre.x ? .trailing : .leading)
-                    .offset(x: item.words.minX - frame.minX, y: item.words.minY - frame.minY)
-            }.frame(width: frame.width, height: frame.height, alignment: .topLeading).contentShape(Rectangle())
-        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row)).popover(isPresented: shows(row.id)) { detail(row) }
-            .offset(x: frame.minX, y: frame.minY)
+                    Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2).truncationMode(.tail)
+                }.multilineTextAlignment(align == .trailing ? .trailing : align == .center ? .center : .leading)
+            }
+        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row) + ". " + words(row)).popover(isPresented: shows(row.id)) { detail(row) }
+            .offset(x: item.node.frame.minX, y: item.node.frame.minY)
     }
     /// Working now, by the same rule as the words under the name.
     private func state(_ row: LiveSession) -> LiveSession.Activity {
@@ -243,25 +266,19 @@ struct StackedMapView: View, Equatable {
     }
     private func spoken(_ row: LiveSession) -> String { Self.agentLabel(row, activity: state(row)).spoken }
     private func agent(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
-        let frame = item.node.frame, size = 2 * item.node.radius, dim = busy(row) ? 1.0 : 0.55
-        let portrait = face(Self.drone(row), CGRect(x: 0, y: 0, width: size, height: size), ring: ring(row), dim: dim, talks: talking == row.id)
-            .overlay(alignment: .topTrailing) { waitingDot(row, size: size) }
-        let label = Self.agentLabel(row, activity: state(row))
-        let text = VStack(spacing: 1) {
-            if item.style == .agent {
-            Text(label.role).font(.system(size: 11, weight: .medium)).lineLimit(1)
-            Text(label.title).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
-            } else {
-                Text(row.isAgent ? label.role + " · " + label.title : label.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
-            }
-            Text(label.activity).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
-        }.opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: item.above ? .bottom : .top)
+        let dim = busy(row) ? 1.0 : 0.55, label = Self.agentLabel(row, activity: state(row)), align = Self.alignment(item).0
+        // Name on one line, task on the next, what it is doing on the last; hover for the whole of it.
         return EventButton(id: "StackedMap.agent", surface: "map") { selected = row.id } label: {
-            VStack(spacing: size == 0 ? 0 : 2) { if size == 0 { text } else if item.above { text; portrait } else { portrait; text } }
-                .frame(width: frame.width, height: frame.height).contentShape(Rectangle())
+            card(row, item, dim: dim) {
+                VStack(alignment: align, spacing: 1) {
+                    Text(label.role).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    Text(label.title).font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
+                    Text(label.activity).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
+                }
+            }
         }.buttonStyle(StackedNodeStyle()).help(spoken(row)).accessibilityLabel(spoken(row))
             .popover(isPresented: shows(row.id)) { detail(row) }
-            .offset(x: frame.minX, y: frame.minY)
+            .offset(x: item.node.frame.minX, y: item.node.frame.minY)
     }
 
     private func shows(_ id: String) -> Binding<Bool> {

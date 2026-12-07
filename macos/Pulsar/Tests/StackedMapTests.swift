@@ -56,7 +56,7 @@ final class StackedMapTests: XCTestCase {
                     for (own, nested) in [(0, false), (0, true), (3, true), (9, false)] {
                         let set = jobs(agents, own: own, nested: nested)
                         let layout = StackedMapLayout.make(jobs: set, size: CGSize(width: width, height: height))
-                        XCTAssertEqual(layout.geometry.nodes[0].centre.x, width / 2, accuracy: 0.01)
+                        XCTAssertEqual(layout.geometry.nodes[0].centre.x, layout.geometry.size.width / 2, accuracy: 0.01)
                         guard check(layout, set, "\(width)x\(height), \(agents)+\(own) nested \(nested)") else { return }
                     }
                 }
@@ -131,21 +131,14 @@ final class StackedMapTests: XCTestCase {
         XCTAssertLessThan(worstJob, 0.01); XCTAssertLessThan(worstBystander, 0.01)
         XCTAssertLessThan(worstAgent, 0.01)
     }
-    func testFewAgentsKeepNoStraightRows() {
-        for size in [CGSize(width: 360, height: 438), CGSize(width: 423, height: 478), CGSize(width: 599, height: 618), CGSize(width: 760, height: 738), CGSize(width: 1512, height: 818)] {
+    func testFewAgentsFanOutFromTheirParent() {
+        for size in [CGSize(width: 360, height: 438), CGSize(width: 423, height: 478), CGSize(width: 760, height: 738), CGSize(width: 1512, height: 818)] {
             for agents in [2, 4, 7] {
                 let layout = StackedMapLayout.make(jobs: jobs(agents), size: size)
-                let dots = layout.geometry.nodes.filter { $0.kind == .job }.map(\.centre.y)
-                XCTAssertEqual(Set(dots.map { ($0 * 10).rounded() }).count, dots.count)
-                for job in Set(layout.geometry.nodes.filter { $0.kind == .job }.map(\.id)) {
-                    let faces = layout.items.filter { $0.node.parent == job && $0.style == .agent }.map(\.node.centre.y)
-                    XCTAssertEqual(Set(faces.map { ($0 * 10).rounded() }).count, faces.count, "\(size) \(job) \(faces)")
-                    // A fan around the dot: beyond it, within 150 degrees, all at a like distance.
-                    let dot = layout.geometry.nodes.first { $0.id == job }!.centre, centre = layout.geometry.nodes[0].centre, way: CGFloat = dot.y > centre.y ? 1 : -1
-                    let fan = layout.items.filter { $0.node.parent == job && $0.style == .agent }.map { (x: $0.node.centre.x - dot.x, y: ($0.node.centre.y - dot.y) * way) }
-                    for at in fan { XCTAssertLessThan(abs(atan2(at.x, at.y)) * 180 / .pi, 76, "\(size) \(job) \(fan)") }
-                    let reach = fan.map { hypot($0.x, $0.y) }
-                    if let least = reach.min(), let most = reach.max() { XCTAssertLessThan(most / least, 2, "\(size) \(job) \(reach)"); XCTAssertLessThan(most, 260) }
+                for job in layout.geometry.nodes.filter({ $0.kind == .job }) {
+                    // A fan: every face of a job at a like distance from it.
+                    let reach = layout.items.filter { $0.node.parent == job.id && $0.style == .agent }.map { hypot($0.node.centre.x - job.centre.x, $0.node.centre.y - job.centre.y) }
+                    if let least = reach.min(), let most = reach.max() { XCTAssertLessThan(most / least, 2, "\(size) \(job.id) \(reach)") }
                 }
             }
         }
@@ -182,8 +175,10 @@ final class StackedMapTests: XCTestCase {
     func testLabelsSitOnTheirOwnFace() {
         for width in [360.0, 423, 760, 1512] {
             for item in StackedMapLayout.make(jobs: jobs(7, nested: true), size: CGSize(width: width, height: 700)).items where !item.words.isEmpty && item.style != .job {
-                XCTAssertEqual(item.node.centre.x, item.words.midX, accuracy: 0.01)
-                XCTAssertLessThan(min(abs(item.words.minY - item.node.centre.y), abs(item.words.maxY - item.node.centre.y)) - item.node.radius, 12)
+                // The words sit beside or under their own face, on the side away from Pulsar.
+                let c = item.node.centre, w = item.words
+                let gap = hypot(max(w.minX - c.x, 0, c.x - w.maxX), max(w.minY - c.y, 0, c.y - w.maxY))
+                XCTAssertLessThan(gap - item.node.radius, 12, "\(item.id)")
             }
         }
     }

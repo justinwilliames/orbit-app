@@ -127,7 +127,7 @@ struct AgentBar: View {
                                     // The speaker first; the session it spoke for after it.
                                     Text(DroneRegistry.speaker(for: line.category).name)
                                         .font(.caption.bold()).foregroundStyle(droneColor(for: line.category))
-                                    if let session = sessions.title(sessionRef: line.sessionRef, fallback: line.sessionTitle),
+                                    if let session = sessions.lineSource(sessionRef: line.sessionRef, fallback: line.sessionTitle),
                                        session.caseInsensitiveCompare(DroneRegistry.speaker(for: line.category).name) != .orderedSame {
                                         Text(session).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                                     }

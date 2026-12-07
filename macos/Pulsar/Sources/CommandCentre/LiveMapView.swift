@@ -224,7 +224,7 @@ struct LiveMapView: View {
             Spacer(minLength: 0)
             if !rows.isEmpty {
                 Circle().fill(DesignTokens.success).frame(width: 6, height: 6)
-                Text(AgentBreakdown(rows: rows).countLabel)
+                Text(AgentBreakdown(rows: LiveMapGraph.counted(rows, flow: flow)).countLabel)
                     .font(.system(size: 12)).monospacedDigit().foregroundStyle(DesignTokens.textSecondary).lineLimit(1).padding(.trailing, 6)
             }
             if listOnly {
@@ -273,10 +273,8 @@ struct LiveMapView: View {
             .shadow(color: DesignTokens.shadow.opacity(0.1), radius: 4, y: 2).position(x: frame.midX, y: frame.midY)
             .accessibilityElement(children: .contain).accessibilityLabel("Agent details")
     }
-    /// Seat identity for speech and event attribution; its session remains an Agents row.
-    private func isSeat(_ row: LiveSession) -> Bool {
-        row.id == flow.team?.id || row.id == flow.seat?.id || row.recoverySeat?.lowercased() == "orchestrator"
-    }
+    /// The Orchestrator seat is drawn as Pulsar: one identity for layout, counts and speech.
+    private func isSeat(_ row: LiveSession) -> Bool { LiveMapGraph.isOrchestratorSeat(row, flow: flow) }
     private func openSession(_ row: LiveSession?) {
         guard let ref = row?.openSessionId ?? flow.team?.id else { return }
         if let node = metadata.requestNodes.first(where: { $0.id == ref }) { open(node); return }

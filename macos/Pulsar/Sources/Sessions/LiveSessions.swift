@@ -1518,9 +1518,10 @@ actor LiveSessions {
                 let answered = row.permissionClearedAt.map { (record.lastActivityAt ?? .distantPast) <= $0 } ?? false
                 row.desktopQuestion = record.awaitingPerson && !answered ? true : nil
                 row.cliSessionId = record.cliIDs.first
-                let orchestrator = config.chiefOfStaffSessionId.map { seat in
-                    ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains(seat)
-                } ?? false
+                let orchestrator = OrchestratorSeat.matches(recordIDs: [record.id] + record.cliIDs, registered: config.chiefOfStaffSessionId)
+                // The registered seat is marked on its own row; a process's PULSAR_SEAT marks it below.
+                if orchestrator { row.recoverySeat = OrchestratorSeat.marker }
+                else if row.recoverySeat?.lowercased() == OrchestratorSeat.marker { row.recoverySeat = nil }
                 if let explicit = record.droneCategory ?? config.drones[record.id] ?? (orchestrator ? "pulsar" : nil) {
                     castEvidence[row.id, default: CastEvidence()].explicit = explicit
                     row.castSeat = explicit
@@ -2486,6 +2487,14 @@ final class LiveSessionStore: ObservableObject {
     private var startup: Task<Void, Never>?
     init(snapshot: LiveSessionsSnapshot = LiveSessionsSnapshot(), engine: LiveSessions = .shared) { self.snapshot = snapshot; self.readerError = snapshot.readerError; self.engine = engine }
     func stop() { task?.cancel(); task = nil; startup?.cancel(); startup = nil }
+    /// The session a spoken line names beside its speaker. Lines from Pulsar's own seat, or its
+    /// agents, name nothing: that seat is Pulsar, not a session. Others name their session.
+    func lineSource(sessionRef: String?, fallback: String?, seat: String? = OrchestratorSeat.registeredID()) -> String? {
+        if OrchestratorSeat.sameSession(sessionRef, seat) { return nil }
+        if let sessionRef, let row = snapshot.sessions.first(where: { OrchestratorSeat.sameSession($0.id, sessionRef) || $0.cliSessionId == sessionRef }),
+           row.isOrchestratorSeat { return nil }
+        return title(sessionRef: sessionRef, fallback: fallback)
+    }
     func title(sessionRef: String?, fallback: String?) -> String? {
         if let sessionRef, let row = snapshot.sessions.first(where: { $0.id == sessionRef || $0.id == "local_" + sessionRef || $0.cliSessionId == sessionRef }) { return row.displayTitle }
         return fallback.flatMap { SessionTitle.isMeaningful($0) ? SessionTitle.plain($0) : nil }

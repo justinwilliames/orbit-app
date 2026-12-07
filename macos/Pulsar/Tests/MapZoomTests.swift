@@ -100,10 +100,10 @@ final class MapZoomTests: XCTestCase {
 
     func testClampAtEveryEdge() {
         let zoomed = state().zoomed(by: 2, at: .zero)
-        // A pan may carry the content half a viewport past each edge: 200 across, 150 down.
-        for (delta, expected) in [(CGSize(width: 9999, height: 0), CGSize(width: 200, height: 0)), (CGSize(width: -9999, height: 0), CGSize(width: -600, height: 0)),
-                                  (CGSize(width: 0, height: 9999), CGSize(width: 0, height: 150)), (CGSize(width: 0, height: -9999), CGSize(width: 0, height: -450)),
-                                  (CGSize(width: -9999, height: -9999), CGSize(width: -600, height: -450))] {
+        // Content bigger than the view stops at its own edges: no slack, no momentum past them.
+        for (delta, expected) in [(CGSize(width: 9999, height: 0), CGSize(width: 0, height: 0)), (CGSize(width: -9999, height: 0), CGSize(width: -400, height: 0)),
+                                  (CGSize(width: 0, height: 9999), CGSize(width: 0, height: 0)), (CGSize(width: 0, height: -9999), CGSize(width: 0, height: -300)),
+                                  (CGSize(width: -9999, height: -9999), CGSize(width: -400, height: -300))] {
             XCTAssertEqual(zoomed.panned(by: delta).viewport.offset, expected)
         }
         XCTAssertEqual(zoomed.panned(by: CGSize(width: -30, height: -20)).viewport.offset, CGSize(width: -30, height: -20))
@@ -124,8 +124,8 @@ final class MapZoomTests: XCTestCase {
         XCTAssertEqual(s.viewport, MapViewport(scale: 1, offset: CGSize(width: 0, height: -300)))
         XCTAssertTrue(s.canPan); XCTAssertFalse(s.isZoomed); XCTAssertFalse(state().canPan)
         XCTAssertEqual(s.panned(by: CGSize(width: 40, height: 40)).viewport.offset, CGSize(width: 40, height: -260))
-        XCTAssertEqual(s.panned(by: CGSize(width: 0, height: 9999)).viewport.offset.height, 150)
-        XCTAssertEqual(s.panned(by: CGSize(width: 0, height: -9999)).viewport.offset.height, -750)
+        XCTAssertEqual(s.panned(by: CGSize(width: 0, height: 9999)).viewport.offset.height, 0)
+        XCTAssertEqual(s.panned(by: CGSize(width: 0, height: -9999)).viewport.offset.height, -600)
         XCTAssertEqual(s.panned(by: CGSize(width: 0, height: 40)).choice, .free)
     }
 
@@ -151,7 +151,7 @@ final class MapZoomTests: XCTestCase {
         XCTAssertEqual(grown.choice, .free); XCTAssertEqual(grown.viewport.scale, 2); assertClose(centre(grown), before)
         assertClose(centre(grown.updated(geometry: map(), size: size)), before)
         let shrunk = free.panned(by: CGSize(width: -9999, height: -9999)).updated(geometry: MapGeometry(size: CGSize(width: 400, height: 160)), size: size)
-        XCTAssertEqual(shrunk.viewport.offset.height, -170, "Held, but never more than half a viewport past an edge")
+        XCTAssertEqual(shrunk.viewport.offset.height, -20, "Held, but never past the content's own edge")
         // Focused: follows its node; when it goes, the view stays put and is free.
         let focused = state(height: 900).focused(on: "a").stepped(by: 0.8)
         XCTAssertEqual(focused.choice, .focused("a"), "Buttons keep the focus")

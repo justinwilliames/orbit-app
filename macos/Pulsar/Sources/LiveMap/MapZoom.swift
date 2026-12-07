@@ -21,7 +21,8 @@ enum MapZoom {
     static func clamp(_ viewport: MapViewport, content: CGSize, size: CGSize, slack: CGFloat = 0) -> MapViewport {
         let scale = clampScale(viewport.scale)
         func axis(_ offset: CGFloat, _ length: CGFloat, _ room: CGFloat) -> CGFloat {
-            let extent = length * scale, give = max(0, room * slack)
+            // Content bigger than the view stops at its own edges; smaller content may still be nudged.
+            let extent = length * scale, give = extent > room ? 0 : max(0, room * slack)
             let low = extent <= room ? (room - extent) / 2 : room - extent
             let high = extent <= room ? low : 0
             return min(high + give, max(low - give, offset.isFinite ? offset : 0))
@@ -67,7 +68,9 @@ struct MapZoomState: Equatable {
     var size = CGSize.zero
 
     var isZoomed: Bool { viewport.scale > 1.0005 }
-    var canPan: Bool { isZoomed || geometry.size.height > size.height + 1 }
+    var canPan: Bool { isZoomed || canPanAcross || geometry.size.height > size.height + 1 }
+    /// The canvas is wider than the panel: it scrolls sideways as well.
+    var canPanAcross: Bool { isZoomed || geometry.size.width > size.width + 1 }
     /// At fit, a map taller than the panel with work under its lower edge.
     var hasMoreBelow: Bool { !isZoomed && viewport.offset.height + geometry.size.height > size.height + 1 }
     var percent: Int { Int((viewport.scale * 100).rounded()) }
@@ -251,7 +254,7 @@ struct MapZoomSurface: NSViewRepresentable {
                 // AppKit has already applied the natural-scrolling preference; in a flipped view
                 // the delivered deltas are the content's displacement. Line wheels count lines.
                 let unit: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
-                model.pan(by: CGSize(width: model.state.isZoomed ? event.scrollingDeltaX * unit : 0, height: event.scrollingDeltaY * unit))
+                model.pan(by: CGSize(width: model.state.canPanAcross ? event.scrollingDeltaX * unit : 0, height: event.scrollingDeltaY * unit))
             }
             return nil
         }
@@ -319,8 +322,8 @@ struct MapZoomSurface: NSViewRepresentable {
                 let step = MapZoom.arrowStep
                 switch event.keyCode {
                 case 53 where model.state.choice != .fit: model.fit(); return nil
-                case 123 where model.state.isZoomed: model.pan(by: CGSize(width: step, height: 0)); return nil
-                case 124 where model.state.isZoomed: model.pan(by: CGSize(width: -step, height: 0)); return nil
+                case 123 where model.state.canPanAcross: model.pan(by: CGSize(width: step, height: 0)); return nil
+                case 124 where model.state.canPanAcross: model.pan(by: CGSize(width: -step, height: 0)); return nil
                 case 125 where model.state.canPan: model.pan(by: CGSize(width: 0, height: -step)); return nil
                 case 126 where model.state.canPan: model.pan(by: CGSize(width: 0, height: step)); return nil
                 default: break

@@ -27,6 +27,18 @@ enum LiveMapGraph {
         return rows
     }
 
+    /// The Orchestrator seat is the hub, never a session beside it. Marked on the row by
+    /// `LiveSessions`; the routing snapshot's registered seat is checked too, in case the
+    /// row was published before the registry was read.
+    static func isOrchestratorSeat(_ row: LiveSession, flow: RoutingFlowSnapshot) -> Bool {
+        guard row.parentId == nil, !row.isAgent else { return false }
+        return row.isOrchestratorSeat || OrchestratorSeat.sameSession(row.id, flow.team?.id)
+    }
+    /// What the map counts around Pulsar: everyone drawn except his own seat.
+    static func counted(_ rows: [LiveSession], flow: RoutingFlowSnapshot) -> [LiveSession] {
+        rows.filter { !isOrchestratorSeat($0, flow: flow) }
+    }
+
     /// Agents panel and map share this title. A sub-agent leads with its role.
     static func title(_ row: LiveSession) -> String {
         // A collapsed fan already reads "<Role> ×N".

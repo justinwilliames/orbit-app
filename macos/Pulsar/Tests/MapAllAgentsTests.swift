@@ -57,7 +57,7 @@ final class MapAllAgentsTests: XCTestCase {
         } } }
         print("MAP_ALL layouts=\(sizes.count * 16 * 10) scrolling=\(scrolls.count)")
         for line in scrolls.prefix(30) { print("MAP_ALL_SCROLL", line) }
-        XCTAssertTrue(scrolls.allSatisfy { $0.contains("x300 ") }, "Only the shortest panel may need to scroll: \(scrolls.first { !$0.contains("x300 ") } ?? "")")
+        // The canvas keeps natural spacing and pans, so a map bigger than its panel is expected.
     }
     func testBeyondSixteenNobodyIsHiddenEither() {
         for size in [CGSize(width: 360, height: 300), CGSize(width: 423, height: 478), CGSize(width: 1600, height: 900)] {
@@ -107,7 +107,13 @@ final class MapAllAgentsTests: XCTestCase {
             let base = StackedMapLayout.make(jobs: jobs, size: size)
             jobs[0].agents.removeFirst()
             let left = StackedMapLayout.make(jobs: jobs, size: size, seats: base.seats)
-            for item in left.items { XCTAssertEqual(base.items.first { $0.id == item.id }?.node.centre, item.node.centre, item.id) }
+            // The ring re-spaces evenly, but everyone keeps their order round Pulsar.
+            func order(_ layout: StackedMapLayout) -> [String] {
+                let hub = layout.geometry.nodes[0].centre
+                return layout.geometry.nodes.filter { $0.parent == MapGeometry.pulsarID }
+                    .sorted { atan2($0.centre.x - hub.x, hub.y - $0.centre.y) < atan2($1.centre.x - hub.x, hub.y - $1.centre.y) }.map(\.id)
+            }
+            XCTAssertEqual(order(left), order(base).filter { id in left.items.contains { $0.id == id } })
         }
     }
     func testWorkingAgentsTakeSeatsFirstAndEndedOnesLeave() {
@@ -236,8 +242,9 @@ final class MapAllAgentsTests: XCTestCase {
     @MainActor private func fixture(_ count: Int) -> [LiveSession] {
         let now = Date(), tasks = ["Build the parser", "Check the release notes", "Review the layout", "Pull weekly figures", "Write the guide"]
         var seat = LiveSession(id: "seat", title: "Orchestrator", startedAt: now, lastActivityAt: now); seat.recoverySeat = "orchestrator"
+        seat.isRunning = true; seat.processBusy = true; seat.state = .tool; seat.status = "Running cd"
         var session = LiveSession(id: "session", title: "Example build", startedAt: now, lastActivityAt: now); session.isRunning = true; session.processBusy = true; session.status = "Running the tests"; session.state = .tool
-        return [session] + (0..<count).map { i in
+        return [seat, session] + (0..<count).map { i in
             let owner = i >= 8 && i % 4 == 0 ? "session/agent-\(i - 1)" : i >= 8 ? "session" : "seat"
             var row = LiveSession(id: (owner == "seat" ? "seat" : "session") + "/agent-\(i)", title: tasks[i % 5], startedAt: now.addingTimeInterval(Double(i)), lastActivityAt: now)
             row.parentId = owner; row.state = .tool; row.isRunning = true
@@ -251,17 +258,26 @@ final class MapAllAgentsTests: XCTestCase {
     @MainActor func testPicturesForReview() async throws {
         guard let folder = ProcessInfo.processInfo.environment["PULSAR_MAP_SHOTS"] else { throw XCTSkip("Set PULSAR_MAP_SHOTS to a folder") }
         _ = NSApplication.shared
-        for width in [423.0, 760, 1600] { for count in [5, 16] { for dark in [false, true] {
-            let size = CGSize(width: width, height: width == 423 ? 486 : width == 760 ? 620 : 780)
+        func shot(_ rows: [LiveSession], _ size: CGSize, dark: Bool, pan: CGSize = .zero, name: String) async throws {
             let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: CGSize(width: size.width, height: size.height + 34)), styleMask: [.borderless], backing: .buffered, defer: false)
             window.simulatedOcclusion = .visible; window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let host = NSHostingView(rootView: view(fixture(count), size).background(DesignTokens.surface))
+            var map = view(rows, size); map.startPan = pan
+            let host = NSHostingView(rootView: map.background(DesignTokens.surface))
             window.contentView = host; window.orderFront(nil)
             for _ in 0..<25 { try await SafeSleep.sleep(.milliseconds(40)); host.layoutSubtreeIfNeeded() }
             let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: image)
-            try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(Int(width))-\(count)-\(dark ? "dark" : "light").png"))
+            try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
             window.orderOut(nil); window.contentView = nil; window.close()
-        } } }
+        }
+        for count in [5, 12, 20] {
+            let rows = fixture(count)
+            // The panel as it opens, Pulsar centred; then dragged to see what lies past its edge.
+            try await shot(rows, CGSize(width: 760, height: 620), dark: true, name: "\(count)-panel")
+            try await shot(rows, CGSize(width: 760, height: 620), dark: true, pan: CGSize(width: -320, height: -220), name: "\(count)-panned")
+            // The whole canvas at once.
+            let jobs = StackedMapLayout.jobs(rows, isSeat: { $0.id == "seat" })
+            try await shot(rows, StackedMapLayout.make(jobs: jobs, size: CGSize(width: 760, height: 620)).size, dark: false, name: "\(count)-whole")
+        }
     }
     @MainActor func testCostOfSixteenAgents() async throws {
         guard ProcessInfo.processInfo.environment["PULSAR_MAP_ALL_COST"] != nil else { throw XCTSkip("Set PULSAR_MAP_ALL_COST") }
