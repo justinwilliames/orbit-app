@@ -163,7 +163,7 @@ struct ModuleToolbar: NSViewRepresentable {
         var voice: LiveVoiceToolbarView
         private var toolbar: NSToolbar?
         private let identifiers = ["Pulsar.voice", "Pulsar.saveView", "Pulsar.layout", "Pulsar.settings"].map { NSToolbarItem.Identifier($0) }
-        private let toggles: ModuleToggleBar
+        let toggles: ModuleToggleBar
         private var viewTitle: AnyCancellable?
         init(store: ModuleLayoutStore, viewModel: DashboardViewModel, meeting: MeetingAutoMute = .shared) {
             actions = ModuleMenu(store: store)
@@ -178,6 +178,10 @@ struct ModuleToolbar: NSViewRepresentable {
             bar.delegate = self; bar.displayMode = .iconOnly; bar.allowsUserCustomization = false
             toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
             window.title = AppName.full; window.titleVisibility = .hidden
+            appearanceWatch = window.observe(\.effectiveAppearance) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.applyColours() }
+            }
+            applyColours()
         }
         private(set) var showingSetup = false
         func show(setup: Bool) {
@@ -189,10 +193,26 @@ struct ModuleToolbar: NSViewRepresentable {
             toolbar.centeredItemIdentifiers = setup ? [] : [.init("Pulsar.modules")]
         }
         private var renderedTheme: ColourTheme?
+        private var appearanceWatch: NSKeyValueObservation?
+        /// Recolour every control in the bar from the selected theme's accent. The colour is
+        /// adaptive, so light and dark resolve at draw time; this runs again on a theme change,
+        /// on an appearance change, and whenever the bar's items are rebuilt.
         func refreshColours(theme: ColourTheme) {
-            guard renderedTheme != theme else { return }
+            let changed = renderedTheme != theme
             renderedTheme = theme
-            for item in toolbar?.items ?? [] { item.view?.needsDisplay = true }
+            applyColours()
+            if changed { for item in toolbar?.items ?? [] { item.view?.needsDisplay = true } }
+        }
+        func applyColours() {
+            let accent = DesignTokens.nativeColour(.accent)
+            toggles.selectedSegmentBezelColor = accent
+            toggles.needsDisplay = true
+            for item in toolbar?.items ?? [] {
+                if let popup = item.view as? NSPopUpButton { popup.bezelColor = accent; popup.contentTintColor = accent }
+                if item.itemIdentifier.rawValue == "Pulsar.saveView" || item.itemIdentifier.rawValue == "Pulsar.settings" {
+                    if #available(macOS 26, *) { item.backgroundTintColor = accent }
+                }
+            }
         }
         func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.init("Pulsar.mark"), .flexibleSpace, .init("Pulsar.modules"), .flexibleSpace] + identifiers }
         func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
@@ -260,6 +280,9 @@ struct ModuleToolbar: NSViewRepresentable {
                 item.isBordered = true
                 item.target = actions; item.action = #selector(ModuleMenu.openSettings)
             }
+            let accent = DesignTokens.nativeColour(.accent)
+            if index == 1 || index == 3, #available(macOS 26, *) { item.backgroundTintColor = accent }
+            if let popup = item.view as? NSPopUpButton { popup.bezelColor = accent; popup.contentTintColor = accent }
             return item
         }
     }
