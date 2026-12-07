@@ -116,6 +116,8 @@ final class SessionLauncherTests: XCTestCase {
 
     func testRequestLaunchesSafeArgvWritesResultAuditAndImmediateLiveRow() async throws {
         let home = try home(), fake = FakeClaudeRunner(), live = LiveSessions(home: try self.home())
+        // Permission flags are added only when a helper exists (no helper, no flags).
+        try executable(home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions"))
         let cli = try client(home, runner: fake)
         let launcher = SessionLauncher(home: home, cli: cli, started: { await live.recordLaunched($0) })
         let printed = UUID().uuidString.lowercased()

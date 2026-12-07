@@ -261,7 +261,7 @@ struct ChatPendingImages: View {
                                 .foregroundStyle(DesignTokens.textPrimary, DesignTokens.surface)
                                 .accessibilityHidden(true)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(IconButtonStyle())
                         .accessibilityLabel("Remove image")
                         .offset(x: 5, y: -5)
                     }

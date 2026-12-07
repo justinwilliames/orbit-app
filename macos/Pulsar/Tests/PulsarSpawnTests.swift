@@ -255,6 +255,11 @@ final class PulsarSpawnTests: XCTestCase {
             for mode in ["default", "acceptEdits", "plan"] {
                 let fixture = try fixture()
                 let allow = fixture.home.appendingPathComponent(".claude/pulsar-allow.json")
+                // Permission flags are added only when a helper exists (no helper, no flags).
+                let helper = fixture.home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions")
+                try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("#!/bin/sh\n".utf8).write(to: helper)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
                 let rules = ["Bash(scripts/*)", "Read(Sources/*)"]
                 try JSONSerialization.data(withJSONObject: ["allowedTools": rules]).write(to: allow)
                 if appUp {
@@ -572,7 +577,12 @@ final class PulsarSpawnTests: XCTestCase {
         XCTAssertTrue(installer.spawnInstallationReady())
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: installer.needsLink.path), installer.needsExecutable.path)
         _ = try installer.apply(options: SetupOptions(groups: [], statusLine: .chain), dryRun: false)
-        XCTAssertEqual(try json(settings)["statusLine"] as? NSDictionary, foreign as NSDictionary)
+        // Chaining wraps the user's status line with the usage recorder; the original is kept whole beside it.
+        let wrapped = try XCTUnwrap(json(settings)["statusLine"] as? [String: Any])
+        XCTAssertTrue((wrapped["command"] as? String)?.hasSuffix("/skills/pulsar/scripts/statusline-usage.sh") == true)
+        XCTAssertEqual(wrapped["padding"] as? Int, 7)
+        let kept = claude.appendingPathComponent("skills/pulsar/scripts/statusline-usage.orig.json")
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(contentsOf: kept)) as? NSDictionary, foreign as NSDictionary)
     }
 
     func testBashSpawnGuardDeniesRawLaunchesAndAllowsManagedAndReadOnly() throws {
