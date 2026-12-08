@@ -1,0 +1,7 @@
+{
+  "skills": 86,
+  "tools": 147,
+  "guides": 99,
+  "version": "0.46.0",
+  "generated_from": "scripts/sync-counts.mjs"
+}

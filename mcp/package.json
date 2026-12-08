@@ -1,0 +1,53 @@
+{
+  "name": "orbit-claude-extension",
+  "version": "0.46.0",
+  "private": true,
+  "type": "module",
+  "description": "Orbit - Lifecycle Marketing System for Claude, packaged as a local Claude-first MCP extension.",
+  "scripts": {
+    "start": "node server/index.js",
+    "build:skills-manifest": "node server/build-skill-manifest.js",
+    "build:extension": "node scripts/build-extension.js",
+    "build:codex": "node scripts/build-codex-plugin.js",
+    "check": "node -e \"const r=f=>JSON.parse(require('fs').readFileSync(f,'utf8')).version;const v={'package.json':r('package.json'),'manifest.json':r('manifest.json'),'server.json':r('server.json')};const u=[...new Set(Object.values(v))];if(u.length>1){process.stderr.write('Version mismatch: '+JSON.stringify(v)+'\\n');process.exit(1)}console.log('Version check OK: '+u[0])\" && for f in server/*.js scripts/*.js scripts/*.mjs; do node --check \"$f\" || exit 1; done && echo \"Syntax check OK\" && node -e \"const fs=require('fs');const CEIL=7214;const s=fs.readFileSync('server/index.js','utf8');const n=(s.match(/\\n/g)||[]).length;if(n>CEIL){process.stderr.write('server/index.js is '+n+' lines, over the '+CEIL+' ceiling. '+'This file is FROZEN pending the split in 0.44.0 (deferred refactor #1). Put the code in a '+'domain module under server/ and register it, or raise the ceiling deliberately with a reason.\\\\n');process.exit(1)}console.log('index.js ceiling OK: '+n+'/'+CEIL)\"",
+    "smoke": "node server/smoke.js",
+    "evals": "node server/evals.js",
+    "test": "node tests/run.mjs",
+    "pack": "npm run build:extension && npx @anthropic-ai/mcpb pack .mcpb-build orbit-lifecycle-marketing-system-for-claude.mcpb",
+    "pack:codex": "npm run build:extension && npm run build:codex",
+    "sync:manifest": "node scripts/sync-manifest-annotations.mjs",
+    "verify:counts": "node scripts/verify-count-spine.mjs",
+    "verify:outcomes": "node scripts/verify-outcomes.mjs"
+  },
+  "//overrides": "Force patched TRANSITIVE deps pulled in by the mjml / hono trees. These carry high-severity advisories and gate the release workflow's `npm audit --omit=dev --audit-level=high`. Every pin stays INSIDE the existing major version, so mjml 5.1.0 is untouched \u2014 do NOT let `npm audit fix --force` bump mjml itself, which moved mjml2html to async at 5.1.0 and broke the compiler once already. A caret range here is not a pin; the lockfile is \u2014 commit package-lock.json with every change. Re-check with `npm audit --omit=dev --audit-level=high` and `npm run smoke`.",
+  "overrides": {
+    "brace-expansion": "^5.0.12",
+    "fast-uri": "^3.1.8",
+    "js-yaml": "^4.3.1",
+    "postcss": "^8.5.23",
+    "svgo": "^4.0.2",
+    "undici": "^7.30.0",
+    "nanoid": "^3.3.17",
+    "ip-address": "^10.7.2",
+    "hono": "^4.13.1"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.0.0",
+    "@google/genai": "^1.47.0",
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@resvg/resvg-wasm": "^2.6.2",
+    "cheerio": "^1.2.0",
+    "html-to-text": "^9.0.5",
+    "juice": "^11.1.1",
+    "mjml": "^5.1.0",
+    "pdfkit": "^0.18.0",
+    "svg-to-pdfkit": "^0.1.8",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@anthropic-ai/mcpb": "^2.1.2",
+    "esbuild": "^0.25.10"
+  },
+  "license": "MIT"
+}
