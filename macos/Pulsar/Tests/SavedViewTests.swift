@@ -208,28 +208,25 @@ final class SavedViewTests: XCTestCase {
             actions.select(views[3]); store.toggle(.cast); XCTAssertTrue(actions.validateMenuItem(update))
         }
     }
-    func testToolbarHasSaveViewBesideTheViewsMenuShowingTheCurrentName() async throws {
+    func testNavHasSaveViewBesideTheViewsItemShowingTheCurrentName() async throws {
         let name = "PulsarTests.viewbar." + UUID().uuidString, defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = ModuleLayoutStore(defaults: defaults)
-        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1400, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
-        let coordinator = ModuleToolbar.Coordinator(store: store, viewModel: DashboardViewModel())
-        coordinator.install(on: window)
-        let items = try XCTUnwrap(window.toolbar?.items)
-        XCTAssertEqual(items.suffix(3).map(\.label), ["Save view", "Layout", "Settings"])
-        let popup = try XCTUnwrap(items.first { $0.label == "Layout" }?.view as? NSPopUpButton)
-        XCTAssertEqual(popup.accessibilityLabel(), "Views"); XCTAssertEqual(popup.item(at: 0)?.title, "Default")
+        let nav = NavRailFixture(store: store, meeting: MeetingAutoMute(defaults: defaults, apply: { _ in })); defer { nav.close() }
+        func value() -> String? { nav.element("NavRail.views")?.accessibilityValue?() as Any? as? String }
+        XCTAssertEqual(value(), "Default")
         store.hide(.cast)
         try await SafeSleep.sleep(.milliseconds(60))
-        XCTAssertEqual(popup.item(at: 0)?.title, "Default · edited")
+        XCTAssertEqual(value(), "Default · edited")
         store.savePreset("Mine")
         try await SafeSleep.sleep(.milliseconds(60))
-        XCTAssertEqual(popup.item(at: 0)?.title, "Mine")
+        XCTAssertEqual(value(), "Mine")
         var asked = 0
-        let token = NotificationCenter.default.addObserver(forName: ModuleMenu.saveRequested, object: nil, queue: nil) { _ in asked += 1 }
+        let token = NotificationCenter.default.addObserver(forName: ModuleMenu.saveRequested, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { asked += 1 }
+        }
         defer { NotificationCenter.default.removeObserver(token) }
-        let save = try XCTUnwrap(items.first { $0.label == "Save view" })
-        XCTAssertTrue(NSApp.sendAction(save.action!, to: save.target, from: save)); XCTAssertEqual(asked, 1)
+        XCTAssertTrue(nav.press("NavRail.save_view")); XCTAssertEqual(asked, 1)
     }
     func testBuiltInRoutesUseRawValueNotTitle() {
         store { store, _ in

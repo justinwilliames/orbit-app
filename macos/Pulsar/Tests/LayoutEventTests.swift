@@ -39,7 +39,7 @@ final class LayoutEventTests: XCTestCase {
             let applied = try rows(events, directory, "layout.apply")
             XCTAssertEqual(applied.map { $0["target"] as? String }, ["Comms", "Mine", "Default", "Map focus"])
             XCTAssertEqual(applied.map { ($0["props"] as? [String: Any])?["source"] as? String }, ["built-in", "saved", "built-in", "built-in"])
-            XCTAssertEqual(applied.map { ($0["props"] as? [String: Any])?["cause"] as? String }, ["menu", "app", "reset", "toolbar"])
+            XCTAssertEqual(applied.map { ($0["props"] as? [String: Any])?["cause"] as? String }, ["menu", "app", "reset", "nav"])
             XCTAssertTrue(applied.allSatisfy { $0["surface"] as? String == "layout" })
         }
     }

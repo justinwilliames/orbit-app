@@ -145,9 +145,10 @@ struct ModuleHostedContent<Content: View>: View {
 
 struct ModuleWorkspace: NSViewRepresentable {
     let store: ModuleLayoutStore
+    var nav: ((NavRailPlacement) -> NSView)? = nil
     let content: (ModuleID, ModuleVisibility) -> NSView
     func makeNSView(context: Context) -> ModuleWorkspaceScrollView {
-        ModuleWorkspaceScrollView(workspace: ModuleWorkspaceView(store: store, content: content))
+        ModuleWorkspaceScrollView(workspace: ModuleWorkspaceView(store: store, nav: nav, content: content))
     }
     func updateNSView(_ view: ModuleWorkspaceScrollView, context: Context) {
         _ = ThemeStore.shared.selected
@@ -175,14 +176,38 @@ final class ModuleWorkspaceScrollView: NSScrollView {
     }
     required init?(coder: NSCoder) { nil }
     override func layout() {
+        updateNarrowChrome()
         super.layout()
         updateDocumentSize()
+    }
+    /// In a narrow window the modules stack and scroll; the nav stays above them as a strip,
+    /// clear of the window buttons. On the grid the workspace places it.
+    func updateNarrowChrome() {
+        let narrow = workspace.isNarrow(width: bounds.width)
+        automaticallyAdjustsContentInsets = false
+        let strip = workspace.narrowStripHeight
+        let top: CGFloat = narrow ? (workspace.store.navShown ? strip : ModuleGridGeometry.windowButtons.height) : 0
+        if contentInsets.top != top { contentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0) }
+        guard let nav = workspace.navHost else { return }
+        if narrow {
+            if nav.superview !== self { addSubview(nav) }
+            nav.isHidden = !workspace.store.navShown
+            workspace.navPlacement.strip = true
+            workspace.navPlacement.leadingClearance = ModuleGridGeometry.windowButtons.width + 4
+            workspace.navPlacement.topClearance = 0
+            let frame = CGRect(x: 0, y: bounds.height - strip, width: bounds.width, height: strip)
+            if nav.frame != frame { nav.frame = frame }
+            workspace.placeNarrowWindowDrag(in: self, stripHeight: top)
+        } else if nav.superview !== workspace {
+            workspace.addSubview(nav, positioned: .below, relativeTo: nil)
+        }
     }
     func updateDocumentSize() {
         let viewport = contentView.bounds.size
         let height = workspace.store.expanded == nil
             ? ModuleGeometry.contentHeight(layout: workspace.store.layout, width: viewport.width, viewportHeight: viewport.height)
             : viewport.height
+        if workspace.isNarrow(width: viewport.width) != workspace.isNarrow { workspace.needsLayout = true }
         hasVerticalScroller = height > viewport.height
         let size = CGSize(width: viewport.width, height: height)
         if workspace.frame.size != size { workspace.setFrameSize(size) }
@@ -213,6 +238,8 @@ final class ModuleWorkspaceView: NSView {
     private var closeObserver: NSObjectProtocol?
     private var dragLink: CADisplayLink?
     var trackingDisplayRefresh: Bool { dragLink != nil }
+    /// True while a header or grip is being dragged on the grid.
+    var gridMoving: Bool { gridMove != nil }
     private var pendingPoint: CGPoint?
     private var pendingResize: (() -> Void)?
     private var pointerOffset = CGPoint.zero
@@ -227,10 +254,38 @@ final class ModuleWorkspaceView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    init(store: ModuleLayoutStore, content: (ModuleID, ModuleVisibility) -> NSView) {
+    // MARK: Grid state
+    /// The nav bar, hosted once for the window's lifetime like every module.
+    let navHost: NSView?
+    let navPlacement = NavRailPlacement()
+    let navGrip: ModuleGripView
+    private var resizeHandles: [ModuleResizeHandleView] = []
+    private let topDrag = WindowDragView(), navDrag = WindowDragView(), narrowDrag = WindowDragView()
+    /// The interface size; tests set it directly.
+    var scale: Double = InterfaceScaleStore.shared.scale { didSet { if oldValue != scale { needsLayout = true; arrange(animated: false) } } }
+    private var scaleWatch: AnyCancellable?
+    private(set) var gridFrames: ModuleGridGeometry.Frames?
+    /// A pointer move on the grid: nothing changes until the drop.
+    private(set) var gridMove: (key: GridKey, origin: ModuleGrid, grab: (column: Int, row: Int), candidate: ModuleGrid?)?
+    /// A keyboard move on the grid, from the arrangement at pickup.
+    private(set) var gridKeyMove: (key: GridKey, origin: ModuleGrid)?
+    private var gridResize: (key: GridKey, edges: ModuleGrid.Edges, origin: ModuleGrid, frames: ModuleGridGeometry.Frames)?
+    var usesGrid: Bool { !isNarrow && store.layout.grid != nil }
+    var narrowStripHeight: CGFloat { InterfaceScale.scaled(ModuleGridGeometry.stripHeight, by: scale) }
+
+    init(store: ModuleLayoutStore, nav: ((NavRailPlacement) -> NSView)? = nil, content: (ModuleID, ModuleVisibility) -> NSView) {
         self.store = store
         emptyState = ModuleEmptyStateView(store: store)
+        navGrip = ModuleGripView(key: .nav)
+        navHost = nav?(navPlacement)
         super.init(frame: .zero)
+        if let navHost { addSubview(navHost) }
+        navGrip.toolTip = "Drag to move the navigation bar"
+        addSubview(navGrip)
+        for drag in [topDrag, navDrag] { drag.isHidden = true; addSubview(drag) }
+        scaleWatch = InterfaceScaleStore.shared.$scale.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] value in
+            MainActor.assumeIsolated { self?.scale = value }
+        }
         wantsLayer = true
         setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel("Module workspace")
         for id in ModuleID.allCases {
@@ -254,7 +309,7 @@ final class ModuleWorkspaceView: NSView {
         }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
-            if event.type == .keyDown, self.store.moving != nil {
+            if event.type == .keyDown, self.store.moving != nil || self.gridKeyMove != nil {
                 return self.handleMoveKey(event) ? nil : event
             }
             if event.type == .keyDown, event.keyCode == 53, window.firstResponder is LiveMapInput.InputView { return event }
@@ -275,11 +330,12 @@ final class ModuleWorkspaceView: NSView {
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
     }
     override func layout() { super.layout(); arrange(animated: false) }
-    var isNarrow: Bool { ModuleGeometry.isNarrow(layout: store.layout, width: bounds.width) }
+    var isNarrow: Bool { isNarrow(width: bounds.width) }
+    func isNarrow(width: CGFloat) -> Bool { ModuleGeometry.isNarrow(layout: store.layout, width: width) }
     func refresh() {
         (enclosingScrollView as? ModuleWorkspaceScrollView)?.updateDocumentSize()
-        if store.moving == nil && (!lift.isHidden || keyboardMoving) { resetMovePresentation() }
-        let animate = (store.moving != nil || settling || store.switching || lastExpanded != store.expanded || (lastArrangement.map { $0.columns != store.layout.columns || $0.hidden != store.layout.hidden || $0.collapsed != store.layout.collapsed } ?? false)) && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
+        if store.moving == nil && gridMove == nil && gridKeyMove == nil && (!lift.isHidden || keyboardMoving) { resetMovePresentation() }
+        let animate = (store.moving != nil || settling || store.switching || lastExpanded != store.expanded || (lastArrangement.map { $0.columns != store.layout.columns || $0.hidden != store.layout.hidden || $0.collapsed != store.layout.collapsed || $0.grid != store.layout.grid } ?? false)) && gridResize == nil && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
         lastExpanded = store.expanded; lastArrangement = store.layout
         arrange(animated: animate)
     }
@@ -315,6 +371,12 @@ final class ModuleWorkspaceView: NSView {
     }
 
     private func arrange(animated: Bool) {
+        let header = InterfaceScale.scaled(ModuleWorkspaceView.headerHeight, by: scale)
+        for module in modules.values { module.headerHeight = header; module.header.scale = scale; module.header.showsCollapse = !usesGrid }
+        if usesGrid { arrangeGrid(animated: animated); return }
+        gridFrames = nil
+        navGrip.isHidden = true; topDrag.isHidden = true; navDrag.isHidden = true
+        resizeHandles.forEach { $0.isHidden = true }
         let geometry = ModuleGeometry.frames(layout: store.layout, size: bounds.size, columns: dragColumns)
         let presentation = ModuleGeometry.presentation(layout: store.layout, width: bounds.width)
         columnFrames = geometry.columns
@@ -327,29 +389,8 @@ final class ModuleWorkspaceView: NSView {
             module.setContentVisible(shown && !collapsed)
             module.header.update(collapsed: collapsed, expanded: store.expanded == id)
             // Whole pixels: a module on a fraction of one is resampled, and its text goes soft on 1x displays.
-            if let exact = store.expanded == id ? full : geometry.modules[id], case let destination = onPixels(exact) {
-                if module.frame != destination {
-                    let oldPosition = module.layer?.presentation()?.position ?? module.layer?.position
-                    let oldBounds = module.layer?.presentation()?.bounds ?? module.layer?.bounds
-                    module.frame = destination
-                    if animated && shown && !(store.moving == id && !keyboardMoving), let layer = module.layer {
-                        if reduceMotion && appearing {
-                            // Reduce Motion: it is simply there.
-                        } else if reduceMotion || appearing {
-                            let fade = CABasicAnimation(keyPath: "opacity")
-                            fade.fromValue = appearing ? 0 : 0.65; fade.toValue = 1; fade.duration = 0.12
-                            layer.add(fade, forKey: "reflowFade")
-                        } else {
-                            for (key, from, to) in [("position", oldPosition.map { NSValue(point: $0) }, NSValue(point: layer.position)),
-                                                     ("bounds", oldBounds.map { NSValue(rect: $0) }, NSValue(rect: layer.bounds))] {
-                                let spring = CASpringAnimation(keyPath: key)
-                                spring.mass = 1; spring.stiffness = 300; spring.damping = 32
-                                spring.fromValue = from; spring.toValue = to; spring.duration = spring.settlingDuration
-                                layer.add(spring, forKey: "reflow." + key)
-                            }
-                        }
-                    }
-                }
+            if let exact = store.expanded == id ? full : geometry.modules[id] {
+                place(module, at: onPixels(exact), animated: animated && shown && !(store.moving == id && !keyboardMoving), appearing: appearing)
             }
         }
         // Only when nothing is open is there space left to explain.
@@ -363,6 +404,276 @@ final class ModuleWorkspaceView: NSView {
         }
         rebuildDividers(geometry.modules)
         if !lift.isHidden { addSubview(lift, positioned: .above, relativeTo: nil) }
+    }
+    private func place(_ module: NSView, at destination: CGRect, animated: Bool, appearing: Bool) {
+        guard module.frame != destination else { return }
+        let oldPosition = module.layer?.presentation()?.position ?? module.layer?.position
+        let oldBounds = module.layer?.presentation()?.bounds ?? module.layer?.bounds
+        module.frame = destination
+        guard animated, let layer = module.layer else { return }
+        if reduceMotion && appearing {
+            // Reduce Motion: it is simply there.
+        } else if reduceMotion || appearing {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = appearing ? 0 : 0.65; fade.toValue = 1; fade.duration = 0.12
+            layer.add(fade, forKey: "reflowFade")
+        } else {
+            for (key, from, to) in [("position", oldPosition.map { NSValue(point: $0) }, NSValue(point: layer.position)),
+                                     ("bounds", oldBounds.map { NSValue(rect: $0) }, NSValue(rect: layer.bounds))] {
+                let spring = CASpringAnimation(keyPath: key)
+                spring.mass = 1; spring.stiffness = 300; spring.damping = 32
+                spring.fromValue = from; spring.toValue = to; spring.duration = spring.settlingDuration
+                layer.add(spring, forKey: "reflow." + key)
+            }
+        }
+    }
+
+    // MARK: Grid
+
+    /// The space modules share when one is expanded: the window less the nav and its gutter.
+    private func contentArea(_ frames: ModuleGridGeometry.Frames, grid: ModuleGrid) -> CGRect {
+        let gutter = InterfaceScale.scaled(ModuleGridGeometry.gutter, by: scale)
+        var area = CGRect(x: gutter, y: frames.topInset, width: bounds.width - gutter * 2, height: bounds.height - frames.topInset - gutter)
+        guard !grid.navHidden, let nav = frames.items[.nav], let rect = grid[.nav] else { return area }
+        if grid.navIsStrip {
+            if rect.row == 0 { area.origin.y = nav.maxY + gutter; area.size.height = bounds.height - area.minY - gutter }
+            else if rect.maxRow == GridRect.size { area.size.height = nav.minY - gutter - area.minY }
+        } else if rect.column == 0 {
+            area.origin.x = nav.maxX + gutter; area.size.width = bounds.width - area.minX - gutter
+        } else if rect.maxColumn == GridRect.size {
+            area.size.width = nav.minX - gutter - area.minX
+        }
+        return area
+    }
+    private func arrangeGrid(animated: Bool) {
+        guard let grid = store.layout.grid else { return }
+        let hidden = store.layout.hidden
+        let frames = ModuleGridGeometry.frames(grid: grid, hidden: hidden, size: bounds.size, scale: scale)
+        gridFrames = frames
+        dividers.forEach { $0.isHidden = true }
+        let area = contentArea(frames, grid: grid)
+        // The nav: a dark rail or strip meeting the window edges, clear of the window buttons.
+        let nav = onPixels(frames.items[.nav] ?? .zero)
+        let navShown = !grid.navHidden
+        let buttons = ModuleGridGeometry.windowButtons
+        if let navHost {
+            if navHost.superview !== self { addSubview(navHost, positioned: .below, relativeTo: nil) }
+            navHost.isHidden = !navShown
+            if navHost.frame != nav { navHost.frame = nav }
+        }
+        let strip = grid.navIsStrip
+        let underButtons = nav.minX < buttons.width && nav.minY < buttons.height
+        if navPlacement.strip != strip { navPlacement.strip = strip }
+        let topClearance: CGFloat = strip ? 0 : (nav.minY < 1 ? (underButtons ? buttons.height + 8 : 12) : 0)
+        let leadingClearance: CGFloat = strip && underButtons ? buttons.width + 4 : 0
+        if navPlacement.topClearance != topClearance { navPlacement.topClearance = topClearance }
+        if navPlacement.leadingClearance != leadingClearance { navPlacement.leadingClearance = leadingClearance }
+        let grip = NavRailPlacement.gripLength
+        navGrip.isHidden = !navShown || store.expanded != nil
+        navGrip.frame = strip ? CGRect(x: nav.maxX - grip, y: nav.minY, width: grip, height: nav.height)
+                              : CGRect(x: nav.minX, y: nav.maxY - grip, width: nav.width, height: grip)
+        navGrip.vertical = !strip
+        // Empty space above the grid, and the rail's top band, move the window.
+        if frames.topInset >= buttons.height - 1 {
+            topDrag.isHidden = false
+            topDrag.frame = CGRect(x: 0, y: 0, width: bounds.width, height: frames.topInset)
+        } else { topDrag.isHidden = true }
+        if navShown, !strip, topClearance > 0 {
+            navDrag.isHidden = false
+            navDrag.frame = CGRect(x: nav.minX, y: 0, width: nav.width, height: topClearance)
+        } else if navShown, strip, leadingClearance > 0 {
+            navDrag.isHidden = false
+            navDrag.frame = CGRect(x: nav.minX, y: nav.minY, width: leadingClearance, height: nav.height)
+        } else { navDrag.isHidden = true }
+        for (id, module) in modules {
+            let shown = !hidden.contains(id) && (store.expanded == nil || store.expanded == id)
+            let appearing = module.isHidden && shown
+            if module.isHidden == shown { module.isHidden = !shown }
+            module.setContentVisible(shown)
+            module.header.update(collapsed: false, expanded: store.expanded == id)
+            let exact = store.expanded == id ? area : frames.items[.module(id)] ?? .zero
+            place(module, at: onPixels(exact), animated: animated && shown && gridMove?.key != .module(id), appearing: appearing)
+        }
+        let anyShown = ModuleID.allCases.contains { !hidden.contains($0) }
+        emptyState.isHidden = store.expanded != nil || gridMove != nil || anyShown
+        if !emptyState.isHidden {
+            if emptyState.frame != area { emptyState.frame = area }
+            emptyState.update(ModuleID.allCases, collapsed: false)
+        }
+        rebuildResizeHandles(frames, grid: grid)
+        for view in [topDrag, navDrag] { addSubview(view, positioned: .above, relativeTo: nil) }
+        addSubview(navGrip, positioned: .above, relativeTo: nil)
+        if !preview.isHidden { addSubview(preview, positioned: .above, relativeTo: nil) }
+        if !lift.isHidden { addSubview(lift, positioned: .above, relativeTo: nil) }
+    }
+    /// Edges and corners of every shown item. The nav only resizes along its length.
+    private func rebuildResizeHandles(_ frames: ModuleGridGeometry.Frames, grid: ModuleGrid) {
+        var specs: [(GridKey, ModuleGrid.Edges, CGRect)] = []
+        if store.expanded == nil && gridMove == nil && gridKeyMove == nil {
+            let t: CGFloat = max(6, InterfaceScale.scaled(ModuleGridGeometry.gutter, by: scale)), c: CGFloat = 14
+            for key in grid.shownKeys(hidden: store.layout.hidden) {
+                guard let f = frames.items[key] else { continue }
+                var edges: [(ModuleGrid.Edges, CGRect)] = []
+                let vertical = key != .nav || !grid.navIsStrip, horizontal = key != .nav || grid.navIsStrip
+                if horizontal {
+                    edges.append((.left, CGRect(x: f.minX - t / 2, y: f.minY + c, width: t, height: max(0, f.height - c * 2))))
+                    edges.append((.right, CGRect(x: f.maxX - t / 2, y: f.minY + c, width: t, height: max(0, f.height - c * 2))))
+                }
+                if vertical {
+                    edges.append((.top, CGRect(x: f.minX + c, y: f.minY - t / 2, width: max(0, f.width - c * 2), height: t)))
+                    edges.append((.bottom, CGRect(x: f.minX + c, y: f.maxY - t / 2, width: max(0, f.width - c * 2), height: t)))
+                }
+                if key != .nav {
+                    let corners: [(ModuleGrid.Edges, CGFloat, CGFloat)] = [([.top, .left], f.minX, f.minY), ([.top, .right], f.maxX, f.minY),
+                                                                           ([.bottom, .left], f.minX, f.maxY), ([.bottom, .right], f.maxX, f.maxY)]
+                    for (corner, x, y) in corners {
+                        edges.append((corner, CGRect(x: x - c / 2, y: y - c / 2, width: c, height: c)))
+                    }
+                }
+                // Edges on the window's own border only shrink inward; keep them inside the view.
+                specs += edges.map { (key, $0.0, $0.1.intersection(bounds)) }.filter { !$0.2.isEmpty }
+            }
+        }
+        while resizeHandles.count < specs.count {
+            let handle = ModuleResizeHandleView(workspace: self); resizeHandles.append(handle); addSubview(handle)
+        }
+        for (index, handle) in resizeHandles.enumerated() {
+            handle.isHidden = index >= specs.count
+            guard index < specs.count else { continue }
+            handle.key = specs[index].0; handle.edges = specs[index].1
+            if handle.frame != specs[index].2 { handle.frame = specs[index].2; window?.invalidateCursorRects(for: handle) }
+            addSubview(handle, positioned: .above, relativeTo: nil)
+        }
+    }
+    func beginGridResize(_ key: GridKey, edges: ModuleGrid.Edges) {
+        guard let grid = store.layout.grid, let frames = gridFrames else { return }
+        endMove(commit: false)
+        gridResize = (key, edges, grid, frames)
+    }
+    func dragGridResize(to point: CGPoint) {
+        guard let resize = gridResize else { return }
+        let gutter = InterfaceScale.scaled(ModuleGridGeometry.gutter, by: scale)
+        let column = ModuleGridGeometry.line(near: point.x, lines: resize.frames.columnLines, gutter: gutter)
+        let row = ModuleGridGeometry.line(near: point.y, lines: resize.frames.rowLines, gutter: gutter)
+        let next = resize.origin.resizing(resize.key, edges: resize.edges, toColumnLine: column, rowLine: row, hidden: store.layout.hidden)
+        queueResize { [weak self] in self?.store.setGrid(next, persist: false) }
+    }
+    func endGridResize() {
+        guard let resize = gridResize else { return }
+        let update = pendingResize; pendingResize = nil; update?()
+        stopTracking()
+        gridResize = nil
+        store.commitGrid(from: resize.origin, undoManager: window?.undoManager, name: "Resize module")
+        arrange(animated: false)
+    }
+    /// Pointer move on the grid. Over free cells the item moves there; over another item the
+    /// two swap; anywhere else the drop is refused and the item stays.
+    private func beginGridMove(_ key: GridKey, at point: CGPoint) {
+        guard let grid = store.layout.grid, let frames = gridFrames, let rect = grid[key], store.expanded == nil else { return }
+        let view: NSView? = key == .nav ? navHost : key.module.flatMap { modules[$0] }
+        guard let view else { return }
+        if let id = key.module { store.focused = id }
+        let cell = ModuleGridGeometry.cell(at: point, frames: frames)
+        gridMove = (key, grid, (cell.column - rect.column, cell.row - rect.row), nil)
+        keyboardMoving = false
+        if window?.isVisible == true, (window?.alphaValue ?? 0) > 0 { NSCursor.closedHand.push(); cursorLifted = true }
+        view.layoutSubtreeIfNeeded()
+        if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let image = NSImage(size: view.bounds.size); image.addRepresentation(bitmap)
+            lift.image = image
+        }
+        liftSize = view.frame.size
+        pointerOffset = CGPoint(x: point.x - view.frame.minX, y: point.y - view.frame.minY)
+        lift.frame = view.frame.insetBy(dx: -ModuleLiftView.padding, dy: -ModuleLiftView.padding)
+        lift.isHidden = false; view.alphaValue = 0.25
+        rebuildResizeHandles(frames, grid: grid)
+        addSubview(lift, positioned: .above, relativeTo: nil)
+        window?.makeFirstResponder(self)
+        let link = displayLink(target: self, selector: #selector(dragFrame(_:)))
+        link.add(to: .main, forMode: .common); dragLink = link
+    }
+    private func flushGridMove(_ point: CGPoint) {
+        guard var move = gridMove, let frames = gridFrames else { return }
+        lift.frame.origin = CGPoint(x: point.x - pointerOffset.x - ModuleLiftView.padding, y: point.y - pointerOffset.y - ModuleLiftView.padding)
+        let hidden = store.layout.hidden
+        let over = move.origin.shownKeys(hidden: hidden).first { $0 != move.key && frames.items[$0]?.contains(point) == true }
+        if let over {
+            move.candidate = move.origin.swapping(move.key, with: over, hidden: hidden)
+        } else {
+            let cell = ModuleGridGeometry.cell(at: point, frames: frames)
+            move.candidate = move.origin.moving(move.key, toColumn: cell.column - move.grab.column, row: cell.row - move.grab.row, hidden: hidden)
+        }
+        gridMove = move
+        let target = (move.candidate ?? move.origin)[move.key]!
+        let shown = ModuleGridGeometry.frames(grid: move.candidate ?? move.origin, hidden: hidden, size: bounds.size, scale: scale)
+        preview.blocked = move.candidate == nil
+        preview.marksGap = false; preview.fillsSlot = true
+        preview.frame = onPixels(shown.items[move.key] ?? frames.items[move.key] ?? .zero)
+        preview.isHidden = false
+        previewTarget = ModuleSlot(column: target.column, index: target.row)
+        addSubview(preview, positioned: .above, relativeTo: nil)
+        addSubview(lift, positioned: .above, relativeTo: nil)
+    }
+    private func endGridMove(commit: Bool) {
+        guard let move = gridMove else { return }
+        stopTracking()
+        if cursorLifted { NSCursor.pop(); cursorLifted = false }
+        lift.isHidden = true; lift.image = nil
+        navHost?.alphaValue = 1; modules.values.forEach { $0.alphaValue = 1; $0.header.cancelTracking() }
+        navGrip.cancelTracking()
+        preview.isHidden = true; preview.blocked = false; previewTarget = nil
+        gridMove = nil
+        if commit, let candidate = move.candidate, candidate != move.origin {
+            store.setGrid(candidate, persist: false)
+            store.commitGrid(from: move.origin, undoManager: window?.undoManager, name: "Move module")
+        }
+        arrange(animated: true)
+        let element: Any = move.key.module.flatMap { modules[$0]?.header } ?? self
+        NSAccessibility.post(element: element, notification: .layoutChanged)
+    }
+    /// Arrow keys move one cell, or swap with the item in the way. Return drops, Escape cancels.
+    private func handleGridMoveKey(_ event: NSEvent) -> Bool {
+        guard let move = gridKeyMove else { return false }
+        switch event.keyCode {
+        case 53:
+            store.restoreGrid(move.origin); gridKeyMove = nil; preview.isHidden = true; arrange(animated: true)
+        case 36, 76:
+            gridKeyMove = nil; preview.isHidden = true
+            store.commitGrid(from: move.origin, undoManager: window?.undoManager, name: "Move module")
+            arrange(animated: true)
+        case 123, 124, 125, 126:
+            guard let grid = store.layout.grid, let rect = grid[move.key] else { return true }
+            let delta: (Int, Int) = [123: (-1, 0), 124: (1, 0), 125: (0, 1), 126: (0, -1)][event.keyCode]!
+            let hidden = store.layout.hidden
+            var next = grid.moving(move.key, toColumn: rect.column + delta.0, row: rect.row + delta.1, hidden: hidden)
+            if next == nil || next == grid {
+                // The cell beyond this item's edge in that direction.
+                let column = delta.0 < 0 ? rect.column - 1 : delta.0 > 0 ? rect.maxColumn : rect.column
+                let row = delta.1 < 0 ? rect.row - 1 : delta.1 > 0 ? rect.maxRow : rect.row
+                if let other = grid.occupant(column: column, row: row, hidden: hidden, except: move.key) {
+                    next = grid.swapping(move.key, with: other, hidden: hidden)
+                }
+            }
+            if let next { store.setGrid(next, persist: false) }
+            updateGridKeyPreview()
+            if let rect = store.layout.grid?[move.key] {
+                announce("\(move.key.title), column \(rect.column + 1), row \(rect.row + 1), \(rect.columnSpan) by \(rect.rowSpan)")
+            }
+        default: return false
+        }
+        return true
+    }
+    private func updateGridKeyPreview() {
+        guard let move = gridKeyMove, let frames = gridFrames, let frame = frames.items[move.key] else { preview.isHidden = true; return }
+        preview.blocked = false; preview.marksGap = false; preview.fillsSlot = false
+        preview.frame = onPixels(frame); preview.isHidden = false
+        addSubview(preview, positioned: .above, relativeTo: nil)
+    }
+    /// A narrow window's nav strip moves the window from the space before its first item.
+    func placeNarrowWindowDrag(in scrollView: NSScrollView, stripHeight: CGFloat) {
+        if narrowDrag.superview !== scrollView { scrollView.addSubview(narrowDrag) }
+        narrowDrag.frame = CGRect(x: 0, y: scrollView.bounds.height - stripHeight, width: ModuleGridGeometry.windowButtons.width + 4, height: stripHeight)
     }
     private func onPixels(_ rect: CGRect) -> CGRect {
         let scale = window?.backingScaleFactor ?? 1
@@ -422,6 +733,7 @@ final class ModuleWorkspaceView: NSView {
     var previewFrame: CGRect? { preview.isHidden ? nil : preview.frame }
 
     func beginPointerMove(_ id: ModuleID, at point: CGPoint) {
+        if usesGrid { beginGridMove(.module(id), at: point); return }
         guard let module = modules[id], store.beginMove(id) else { return }
         keyboardMoving = false
         if !isNarrow {
@@ -448,7 +760,9 @@ final class ModuleWorkspaceView: NSView {
         let link = displayLink(target: self, selector: #selector(dragFrame(_:)))
         link.add(to: .main, forMode: .common); dragLink = link
     }
-    func queuePointerMove(to point: CGPoint) { guard store.moving != nil else { return }; pendingPoint = point }
+    func queuePointerMove(to point: CGPoint) { guard store.moving != nil || gridMove != nil else { return }; pendingPoint = point }
+    /// The nav's grip starts a move like a module header does.
+    func beginNavMove(at point: CGPoint) { if usesGrid { beginGridMove(.nav, at: point) } }
     @objc private func dragFrame(_ link: CADisplayLink) {
         flushPointerMove()
         let resize = pendingResize; pendingResize = nil; resize?()
@@ -472,7 +786,9 @@ final class ModuleWorkspaceView: NSView {
         if cursorLifted { NSCursor.pop(); cursorLifted = false }
         lift.isHidden = true; lift.image = nil
         modules.values.forEach { $0.alphaValue = 1; $0.header.cancelTracking() }
-        preview.isHidden = true; previewTarget = nil; keyboardMoving = false
+        navHost?.alphaValue = 1; navGrip.cancelTracking()
+        preview.isHidden = true; preview.blocked = false; previewTarget = nil; keyboardMoving = false
+        gridMove = nil
         endDragColumns()
     }
     private func endDragColumns() { dragColumns = nil; dragStrips = []; inertStrips = []; inertGaps = [] }
@@ -483,6 +799,7 @@ final class ModuleWorkspaceView: NSView {
     }
     /// Coalesce high-rate mouse events to one geometry update per display refresh.
     func flushPointerMove() {
+        if gridMove != nil, let point = pendingPoint { pendingPoint = nil; flushGridMove(point); return }
         guard let point = pendingPoint, let id = store.moving else { return }
         pendingPoint = nil
         lift.frame.origin = CGPoint(x: point.x - pointerOffset.x - liftSize.width * 0.015 - ModuleLiftView.padding,
@@ -520,9 +837,16 @@ final class ModuleWorkspaceView: NSView {
     }
     func endPointerMove(at point: CGPoint) {
         queuePointerMove(to: point); flushPointerMove()
+        if gridMove != nil { endGridMove(commit: bounds.contains(point)); return }
         endMove(commit: bounds.contains(point))
     }
     func endMove(commit: Bool) {
+        if gridMove != nil { endGridMove(commit: commit); return }
+        if let move = gridKeyMove {
+            gridKeyMove = nil; preview.isHidden = true
+            if commit { store.commitGrid(from: move.origin, undoManager: window?.undoManager, name: "Move module") } else { store.restoreGrid(move.origin) }
+            return
+        }
         guard let id = store.moving else { return }
         stopTracking(); endDragColumns()
         modules[id]?.header.cancelTracking()
@@ -538,6 +862,14 @@ final class ModuleWorkspaceView: NSView {
         NSAccessibility.post(element: modules[id]?.header ?? self, notification: .layoutChanged)
     }
     func beginKeyboardMove(_ id: ModuleID) {
+        if usesGrid {
+            guard let grid = store.layout.grid, !store.layout.hidden.contains(id), store.expanded == nil, gridMove == nil else { return }
+            store.focused = id
+            gridKeyMove = (.module(id), grid); keyboardMoving = true
+            arrange(animated: false); updateGridKeyPreview(); window?.makeFirstResponder(self)
+            announce("Moving \(id.title). Use arrow keys, Return to drop, Escape to cancel.")
+            return
+        }
         guard store.beginMove(id) else { return }
         keyboardMoving = true; updateLandingPreview(); window?.makeFirstResponder(self)
         announce("Moving \(id.title). Use arrow keys, Return to drop, Escape to cancel.")
@@ -548,6 +880,7 @@ final class ModuleWorkspaceView: NSView {
                              userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
     private func handleMoveKey(_ event: NSEvent) -> Bool {
+        if gridKeyMove != nil { return handleGridMoveKey(event) }
         switch event.keyCode {
         case 53: endMove(commit: false)
         case 36, 76: endMove(commit: true)
@@ -565,7 +898,7 @@ final class ModuleWorkspaceView: NSView {
         return true
     }
     override func cancelOperation(_ sender: Any?) {
-        if store.moving != nil { endMove(commit: false) } else { store.expand(nil) }
+        if store.moving != nil || gridMove != nil || gridKeyMove != nil { endMove(commit: false) } else { store.expand(nil) }
     }
     /// Keep native text editors' undo chains intact. After a module drop the workspace
     /// owns focus, so Command-Z also works in menu-bar-only app configurations.
@@ -585,7 +918,7 @@ final class ModuleWorkspaceView: NSView {
     }
     override func keyDown(with event: NSEvent) {
         if handleUndoKey(event) { return }
-        if store.moving != nil, handleMoveKey(event) { return }
+        if store.moving != nil || gridKeyMove != nil, handleMoveKey(event) { return }
         if event.keyCode == 53 { store.expand(nil) } else { super.keyDown(with: event) }
     }
 
@@ -666,6 +999,8 @@ private final class ModuleLiftView: NSView {
 
 final class ModuleDropPreview: NSView {
     var fillsSlot = true { didSet { if oldValue != fillsSlot { needsDisplay = true } } }
+    /// The drop would overlap: shown in the danger colour and refused on release.
+    var blocked = false { didSet { if oldValue != blocked { needsDisplay = true } } }
     /// A solid bar where a new column would open.
     var marksGap = false { didSet { if oldValue != marksGap { needsDisplay = true } } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -675,8 +1010,13 @@ final class ModuleDropPreview: NSView {
             NSBezierPath(roundedRect: bounds, xRadius: bounds.width / 2, yRadius: bounds.width / 2).fill()
             return
         }
-        DesignTokens.nativeColour(.accentTint).setFill()
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+        if blocked {
+            DesignTokens.nativeColour(.danger).setStroke(); path.lineWidth = 2
+            path.setLineDash([6, 4], count: 2, phase: 0); path.stroke()
+            return
+        }
+        DesignTokens.nativeColour(.accentTint).setFill()
         if fillsSlot { path.fill() }
         DesignTokens.nativeColour(.accent).setStroke(); path.lineWidth = 2; path.stroke()
     }
@@ -690,6 +1030,8 @@ final class ModuleFrameView: NSView {
     private let eventID: ModuleID
     private var windowShown = true
     private let windowVisibility = FlowWindowVisibility.Probe(changed: { _ in })
+    /// The header's height at the current interface size.
+    var headerHeight: CGFloat = ModuleWorkspaceView.headerHeight { didSet { if oldValue != headerHeight { needsLayout = true } } }
     override var isFlipped: Bool { true }
     init(id: ModuleID, visibility: ModuleVisibility, content: NSView, store: ModuleLayoutStore) {
         self.eventID = id
@@ -711,8 +1053,8 @@ final class ModuleFrameView: NSView {
     override func draw(_ dirtyRect: NSRect) { layer?.borderColor = DesignTokens.nativeColour(.border).cgColor }
     override func layout() {
         super.layout()
-        let headerFrame = CGRect(x: 0, y: 0, width: bounds.width, height: ModuleWorkspaceView.headerHeight)
-        let contentFrame = CGRect(x: 0, y: ModuleWorkspaceView.headerHeight, width: bounds.width, height: max(0, bounds.height - ModuleWorkspaceView.headerHeight))
+        let headerFrame = CGRect(x: 0, y: 0, width: bounds.width, height: headerHeight)
+        let contentFrame = CGRect(x: 0, y: headerHeight, width: bounds.width, height: max(0, bounds.height - headerHeight))
         if header.frame != headerFrame { header.frame = headerFrame }
         if content.frame != contentFrame {
             content.frame = contentFrame
@@ -758,6 +1100,16 @@ final class ModuleHeaderView: NSView {
     private var downPoint: CGPoint?
     private var holdTimer: Timer?
     private var workspace: ModuleWorkspaceView? { superview?.superview as? ModuleWorkspaceView }
+    /// The interface size: title, handle and buttons scale with it.
+    var scale: Double = 1 { didSet { if oldValue != scale { applyScale(); needsLayout = true } } }
+    /// On the grid a module is sized by its cells, so Shrink to header only shows in a narrow window.
+    var showsCollapse = true { didSet { if oldValue != showsCollapse { controls[1].isHidden = !showsCollapse; needsLayout = true; window?.invalidateCursorRects(for: self) } } }
+    private func applyScale() {
+        titleLabel.font = .systemFont(ofSize: InterfaceScale.scaled(12, by: scale), weight: .semibold)
+        handle.font = .systemFont(ofSize: InterfaceScale.scaled(13, by: scale))
+        let config = NSImage.SymbolConfiguration(pointSize: InterfaceScale.scaled(12, by: scale), weight: .regular)
+        (controls + [reloadButton]).forEach { $0.symbolConfiguration = config }
+    }
     override var isFlipped: Bool { true }
     init(id: ModuleID, store: ModuleLayoutStore) {
         self.id = id; self.store = store; titleLabel = NSTextField(labelWithString: id.title)
@@ -791,7 +1143,7 @@ final class ModuleHeaderView: NSView {
         refreshReloadVisibility()
     }
     /// The buttons on the right, left to right: Reload when shown, then the three fixed ones.
-    private var shownButtons: [NSButton] { (reloadButton.isHidden ? [] : [reloadButton]) + controls }
+    private var shownButtons: [NSButton] { (reloadButton.isHidden ? [] : [reloadButton]) + controls.filter { !$0.isHidden } }
     func refreshReloadVisibility() {
         let hidden = !WebModuleReload.isWebModule(id)
         if reloadButton.isHidden != hidden { reloadButton.isHidden = hidden; needsLayout = true; window?.invalidateCursorRects(for: self) }
@@ -817,9 +1169,12 @@ final class ModuleHeaderView: NSView {
         refreshColours()
         refreshReloadVisibility()
         let buttons = shownButtons
-        handle.frame = CGRect(x: 0, y: 8, width: 28, height: 18)
-        titleLabel.frame = CGRect(x: 28, y: 8, width: max(0, bounds.width - 32 - CGFloat(buttons.count) * 28), height: 18)
-        for (index, button) in buttons.enumerated() { button.frame = CGRect(x: bounds.width - CGFloat(buttons.count - index) * 28 - 2, y: 2, width: 28, height: 28) }
+        let s = CGFloat(InterfaceScale.clamp(scale)), side = (28 * s).rounded(), line = (18 * s).rounded()
+        let y = ((bounds.height - line) / 2).rounded()
+        handle.frame = CGRect(x: 0, y: y, width: side, height: line)
+        titleLabel.frame = CGRect(x: side, y: y, width: max(0, bounds.width - side - 4 - CGFloat(buttons.count) * side), height: line)
+        let top = ((bounds.height - side) / 2).rounded()
+        for (index, button) in buttons.enumerated() { button.frame = CGRect(x: bounds.width - CGFloat(buttons.count - index) * side - 2, y: top, width: side, height: side) }
     }
     private var lastState: (collapsed: Bool, expanded: Bool)?
     func update(collapsed: Bool, expanded: Bool) {
@@ -847,7 +1202,7 @@ final class ModuleHeaderView: NSView {
         item.target = self; return menu
     }
     override func resetCursorRects() {
-        addCursorRect(CGRect(x: 0, y: 0, width: max(0, bounds.width - 4 - CGFloat(shownButtons.count) * 28), height: bounds.height), cursor: .openHand)
+        addCursorRect(CGRect(x: 0, y: 0, width: max(0, bounds.width - 4 - CGFloat(shownButtons.count) * (28 * CGFloat(scale)).rounded()), height: bounds.height), cursor: .openHand)
     }
     func cancelTracking() { holdTimer?.invalidate(); holdTimer = nil; downPoint = nil }
     override func mouseDown(with event: NSEvent) {
@@ -867,7 +1222,7 @@ final class ModuleHeaderView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard let workspace, let downPoint else { return }
         let point = workspace.convert(event.locationInWindow, from: nil)
-        if store.moving == nil, hypot(point.x - downPoint.x, point.y - downPoint.y) >= 3 {
+        if store.moving == nil, !workspace.gridMoving, hypot(point.x - downPoint.x, point.y - downPoint.y) >= 3 {
             holdTimer?.invalidate(); holdTimer = nil
             workspace.beginPointerMove(id, at: downPoint)
         }
@@ -875,7 +1230,7 @@ final class ModuleHeaderView: NSView {
     }
     override func mouseUp(with event: NSEvent) {
         holdTimer?.invalidate(); holdTimer = nil; downPoint = nil
-        guard let workspace, store.moving == id else { return }
+        guard let workspace, store.moving == id || workspace.gridMoving else { return }
         workspace.endPointerMove(at: workspace.convert(event.locationInWindow, from: nil))
     }
 
@@ -929,4 +1284,78 @@ final class ModuleDividerView: NSView {
         }
     }
     override func mouseUp(with event: NSEvent) { start = nil; initialKind = nil; workspace?.finishResize() }
+}
+
+/// The grip at the end of the nav: drag it to move the nav to another edge or place.
+@MainActor
+final class ModuleGripView: NSView {
+    let key: GridKey
+    var vertical = true { didSet { if oldValue != vertical { needsDisplay = true } } }
+    private var downPoint: CGPoint?
+    private var workspace: ModuleWorkspaceView? { superview as? ModuleWorkspaceView }
+    override var isFlipped: Bool { true }
+    init(key: GridKey) {
+        self.key = key
+        super.init(frame: .zero)
+        setAccessibilityElement(true); setAccessibilityRole(.handle); setAccessibilityLabel("Move \(key.title)")
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.withAlphaComponent(0.45).setFill()
+        let dots = 3, size: CGFloat = 3, gap: CGFloat = 3
+        let total = CGFloat(dots) * size + CGFloat(dots - 1) * gap
+        for index in 0..<dots {
+            let offset = CGFloat(index) * (size + gap)
+            let rect = vertical
+                ? CGRect(x: bounds.midX - total / 2 + offset, y: bounds.midY - size / 2, width: size, height: size)
+                : CGRect(x: bounds.midX - size / 2, y: bounds.midY - total / 2 + offset, width: size, height: size)
+            NSBezierPath(ovalIn: rect).fill()
+        }
+    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    func cancelTracking() { downPoint = nil }
+    override func mouseDown(with event: NSEvent) {
+        guard let workspace else { return }
+        workspace.endMove(commit: false)
+        downPoint = workspace.convert(event.locationInWindow, from: nil)
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let workspace, let downPoint else { return }
+        let point = workspace.convert(event.locationInWindow, from: nil)
+        if !workspace.gridMoving, hypot(point.x - downPoint.x, point.y - downPoint.y) >= 3 { workspace.beginNavMove(at: downPoint) }
+        workspace.queuePointerMove(to: point)
+    }
+    override func mouseUp(with event: NSEvent) {
+        downPoint = nil
+        guard let workspace, workspace.gridMoving else { return }
+        workspace.endPointerMove(at: workspace.convert(event.locationInWindow, from: nil))
+    }
+}
+
+/// An edge or corner of a module on the grid. Dragging snaps to grid lines.
+@MainActor
+final class ModuleResizeHandleView: NSView {
+    weak var workspace: ModuleWorkspaceView?
+    var key: GridKey = .nav
+    var edges: ModuleGrid.Edges = .right { didSet { if oldValue != edges { setAccessibilityLabel(label) } } }
+    override var isFlipped: Bool { true }
+    init(workspace: ModuleWorkspaceView) {
+        self.workspace = workspace; super.init(frame: .zero)
+        setAccessibilityElement(true); setAccessibilityRole(.splitter); setAccessibilityLabel(label)
+    }
+    required init?(coder: NSCoder) { nil }
+    private var label: String { "Resize \(key.title)" }
+    override func resetCursorRects() {
+        let cursor: NSCursor
+        if edges == .left || edges == .right { cursor = .resizeLeftRight }
+        else if edges == .top || edges == .bottom { cursor = .resizeUpDown }
+        else { cursor = .crosshair }
+        addCursorRect(bounds, cursor: cursor)
+    }
+    override func mouseDown(with event: NSEvent) { workspace?.beginGridResize(key, edges: edges) }
+    override func mouseDragged(with event: NSEvent) {
+        guard let workspace else { return }
+        workspace.dragGridResize(to: workspace.convert(event.locationInWindow, from: nil))
+    }
+    override func mouseUp(with event: NSEvent) { workspace?.endGridResize() }
 }

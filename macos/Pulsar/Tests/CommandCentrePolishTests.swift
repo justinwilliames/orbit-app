@@ -137,71 +137,17 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertLessThan(width(128) + 260, 900)
     }
 
-    func testWindowToolbarRestoresOrbitDirectlyBeforeTitleAtMinimumWidth() async throws {
+    func testWindowHasNoToolbarRowOnlyTheWindowButtons() {
         _ = NSApplication.shared
-        let name = "Pulsar.ToolbarBrand." + UUID().uuidString
-        let defaults = try XCTUnwrap(TestDefaults.suite(name))
-        defer { defaults.removePersistentDomain(forName: name) }
         let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 120), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        defer { window.contentView = nil; window.close() }
-        window.contentView = NSHostingView(rootView: DesignTokens.surface)
-        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: DashboardViewModel())
-        coordinator.install(on: window); window.orderBack(nil)
-        try await SafeSleep.sleep(.milliseconds(80))
-        let items = try XCTUnwrap(window.toolbar?.items)
-        let mark = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.mark" }?.view)
-        let voice = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.voice" }?.view)
-        XCTAssertTrue(mark is NSHostingView<PulsarToolbarTitle>)
-        let rect = mark.convert(mark.bounds, to: nil)
-        XCTAssertLessThan(rect.maxX, voice.convert(voice.bounds, to: nil).minX)
-        XCTAssertLessThan(rect.minX, 160)
-        XCTAssertLessThanOrEqual(mark.frame.width, mark.fittingSize.width + 1)
-        let text = UISnapshotHarness.visibleText(in: window)
-        XCTAssertTrue(text.contains("orbit"), text)
+        defer { window.close() }
+        CommandCentreWindowController.applyChrome(window)
+        XCTAssertNil(window.toolbar)
+        XCTAssertEqual(window.titleVisibility, .hidden)
+        XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
         XCTAssertFalse(window.isOnAnyScreen)
     }
 
-    func testLegacyNativeToolbarKeepsWidthWhenBadgeChanges() async throws {
-        _ = NSApplication.shared
-        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 520),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        window.minSize = NSSize(width: 900, height: 520)
-        window.contentView = NSHostingView(rootView: DesignTokens.surface.frame(minWidth: 900, minHeight: 520))
-        let coordinator = UnifiedToolbar.Coordinator()
-        coordinator.views = [
-            AnyView(SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Missions", 128), (2, "Command Centre", 0)])),
-            AnyView(HStack(spacing: DesignTokens.Space.xs) {
-                Button {} label: { HStack { Icon(.volume2); Text("Voice") } }.buttonStyle(SecondaryButtonStyle())
-                Button {} label: { Icon(.messagesSquare) }.buttonStyle(SecondaryButtonStyle())
-                Button {} label: { Icon(.settings) }.buttonStyle(GhostButtonStyle())
-            })
-        ]
-        coordinator.install(on: window)
-        window.setContentSize(NSSize(width: 900, height: 520))
-        window.orderFront(nil)
-        try await SafeSleep.sleep( .milliseconds(100))
-        let items = try XCTUnwrap(window.toolbar?.items)
-        let navigation = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Pulsar.areas" }?.view)
-        XCTAssertNotNil(items.first { $0.itemIdentifier.rawValue == "Pulsar.controls" }?.view)
-        let navRect = navigation.convert(navigation.bounds, to: nil)
-        XCTAssertEqual(navigation.frame.width, navigation.fittingSize.width, accuracy: 0.5)
-        XCTAssertLessThanOrEqual(navRect.maxX, 900)
-        let previousWidth = navigation.frame.width
-        coordinator.views[0] = AnyView(SegmentedNav(selection: .constant(1), items: [
-            (0, "Orchestrator", 0), (1, "Missions", 9999), (2, "Command Centre", 0)
-        ]))
-        coordinator.install(on: window)
-        try await SafeSleep.sleep( .milliseconds(50))
-        XCTAssertEqual(navigation.frame.width, previousWidth)
-        XCTAssertEqual(navigation.frame.width, navigation.intrinsicContentSize.width, accuracy: 0.5)
-        if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"],
-           let frame = window.contentView?.superview, let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
-            frame.cacheDisplay(in: frame.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("toolbar-640.png"))
-        }
-    }
 
     @MainActor
     func testSessionStatesDoNotCreateMissions() {

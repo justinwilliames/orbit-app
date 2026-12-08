@@ -3,7 +3,8 @@ import SwiftUI
 import XCTest
 @testable import Pulsar
 
-/// Command Centre top toolbar: the colour theme recolours its controls. Offscreen only.
+/// The nav bar replaced the themed top toolbar. It keeps one dark surface in every colour theme
+/// and both appearances, so its white icons and labels stay readable. Offscreen only.
 @MainActor
 final class ToolbarThemeTests: XCTestCase {
     private func rgb(_ colour: NSColor, dark: Bool) -> [CGFloat] {
@@ -15,105 +16,34 @@ final class ToolbarThemeTests: XCTestCase {
         return out
     }
 
-    private struct Fixture {
-        let window: OffscreenTestWindow
-        let coordinator: ModuleToolbar.Coordinator
-        let defaults: UserDefaults
-        let suite: String
-    }
-    private func mount() throws -> Fixture {
-        _ = NSApplication.shared
-        let suite = "Pulsar.ToolbarThemeTests." + UUID().uuidString
-        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
-        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: DashboardViewModel())
-        let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 200),
-                                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 1300, height: 200))
-        window.orderFrontRegardless()
-        coordinator.install(on: window)
-        window.displayIfNeeded()
-        return Fixture(window: window, coordinator: coordinator, defaults: defaults, suite: suite)
-    }
-    private func item(_ id: String, in window: NSWindow) -> NSToolbarItem? {
-        window.toolbar?.items.first { $0.itemIdentifier.rawValue == id }
-    }
-
-    @available(macOS 26, *)
-    func testThemeSwitchRecoloursEveryToolbarControlInLightAndDark() throws {
-        let previous = ThemeStore.shared.selected
-        let stored = UISnapshotMode.defaults.string(forKey: ThemeStore.preferenceKey)
-        defer {
-            ThemeStore.shared.selected = previous
-            if let stored { UISnapshotMode.defaults.set(stored, forKey: ThemeStore.preferenceKey) }
-            else { UISnapshotMode.defaults.removeObject(forKey: ThemeStore.preferenceKey) }
-        }
-        let fixture = try mount()
-        defer { fixture.window.orderOut(nil); fixture.window.close(); fixture.defaults.removePersistentDomain(forName: fixture.suite) }
-        let window = fixture.window, coordinator = fixture.coordinator
-        let popup = try XCTUnwrap(item("Pulsar.layout", in: window)?.view as? NSPopUpButton)
-        let save = try XCTUnwrap(item("Pulsar.saveView", in: window))
-        let settings = try XCTUnwrap(item("Pulsar.settings", in: window))
-
-        var seen: [ColourTheme: [Bool: [[CGFloat]]]] = [:]
-        for theme in [ColourTheme.dusk, .tide, .ember] {
-            ThemeStore.shared.selected = theme
-            coordinator.refreshColours(theme: theme)
-            for dark in [false, true] {
-                let expected = rgb(DesignTokens.nativeColour(.accent), dark: dark)
-                let colours = [
-                    rgb(try XCTUnwrap(coordinator.toggles.selectedSegmentBezelColor), dark: dark),
-                    rgb(try XCTUnwrap(popup.bezelColor), dark: dark),
-                    rgb(try XCTUnwrap(save.backgroundTintColor), dark: dark),
-                    rgb(try XCTUnwrap(settings.backgroundTintColor), dark: dark),
-                ]
-                for colour in colours { XCTAssertEqual(colour, expected, "\(theme) \(dark ? "dark" : "light")") }
-                seen[theme, default: [:]][dark] = colours
-            }
-        }
-        // A different theme gives a different colour, and light differs from dark.
-        XCTAssertNotEqual(seen[.dusk]![false]![0], seen[.tide]![false]![0])
-        XCTAssertNotEqual(seen[.tide]![false]![0], seen[.ember]![false]![0])
-        XCTAssertNotEqual(seen[.tide]![false]![0], seen[.tide]![true]![0])
-    }
-
-    func testAppearanceChangeReappliesTheColours() throws {
+    func testNavSurfaceStaysDarkInEveryThemeAndAppearance() {
         let previous = ThemeStore.shared.selected
         defer { ThemeStore.shared.selected = previous }
-        ThemeStore.shared.selected = .grove
-        let fixture = try mount()
-        defer { fixture.window.orderOut(nil); fixture.window.close(); fixture.defaults.removePersistentDomain(forName: fixture.suite) }
-        fixture.coordinator.toggles.selectedSegmentBezelColor = .systemPink
-        fixture.window.appearance = NSAppearance(named: .darkAqua)
-        fixture.window.displayIfNeeded()
-        XCTAssertEqual(rgb(try XCTUnwrap(fixture.coordinator.toggles.selectedSegmentBezelColor), dark: true),
-                       rgb(DesignTokens.nativeColour(.accent), dark: true))
+        let surface = NSColor(NavRailView.background)
+        var seen: Set<[CGFloat]> = []
+        for theme in [ColourTheme.dusk, .tide, .ember, .grove] {
+            ThemeStore.shared.selected = theme
+            for dark in [false, true] {
+                let c = rgb(surface, dark: dark)
+                let luminance = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+                XCTAssertLessThan(luminance, 0.2, "\(theme) \(dark ? "dark" : "light")")
+                seen.insert(c)
+            }
+        }
+        XCTAssertEqual(seen.count, 2, "one colour per appearance, whatever the theme")
     }
 
-    /// Opt-in proof: the toolbar before (dusk, default) and after (ember), light and dark.
-    func testProofRenders() async throws {
-        guard let dir = ProcessInfo.processInfo.environment["PULSAR_UI_PROOF"] else { throw XCTSkip("Set PULSAR_UI_PROOF for proof renders.") }
-        let previous = ThemeStore.shared.selected
-        let stored = UISnapshotMode.defaults.string(forKey: ThemeStore.preferenceKey)
-        defer {
-            ThemeStore.shared.selected = previous
-            if let stored { UISnapshotMode.defaults.set(stored, forKey: ThemeStore.preferenceKey) }
-            else { UISnapshotMode.defaults.removeObject(forKey: ThemeStore.preferenceKey) }
-        }
+    func testNavRendersInLightAndDarkWindows() async throws {
+        let suite = "Pulsar.ToolbarThemeTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(TestDefaults.suite(suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         for dark in [false, true] {
-            let fixture = try mount()
-            defer { fixture.window.orderOut(nil); fixture.window.close(); fixture.defaults.removePersistentDomain(forName: fixture.suite) }
-            fixture.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            for (label, theme) in [("before-dusk", ColourTheme.dusk), ("after-ember", .ember)] {
-                ThemeStore.shared.selected = theme
-                fixture.coordinator.refreshColours(theme: theme)
-                try await SafeSleep.sleep(.milliseconds(300))
-                fixture.window.displayIfNeeded()
-                let frame = try XCTUnwrap(fixture.window.contentView?.superview)
-                let rep = try XCTUnwrap(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
-                frame.cacheDisplay(in: frame.bounds, to: rep)
-                try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-                    .write(to: URL(fileURLWithPath: dir).appendingPathComponent("ui-toolbar-\(label)-\(dark ? "dark" : "light").png"))
-            }
+            let nav = NavRailFixture(store: ModuleLayoutStore(defaults: defaults), meeting: MeetingAutoMute(defaults: defaults, apply: { _ in }))
+            defer { nav.close() }
+            nav.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await SafeSleep.sleep(.milliseconds(60))
+            XCTAssertTrue(nav.text().contains("Settings"), dark ? "dark" : "light")
+            XCTAssertFalse(nav.window.isOnAnyScreen)
         }
     }
 }

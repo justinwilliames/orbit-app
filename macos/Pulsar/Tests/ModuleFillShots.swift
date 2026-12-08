@@ -26,8 +26,7 @@ final class ModuleFillShots: XCTestCase {
                     window.isReleasedWhenClosed = false
                     window.appearance = NSAppearance(named: appearance)
                     window.contentView = ModuleWorkspaceScrollView(workspace: ModuleWorkspaceView(store: store) { _, _ in NSView() })
-                    let coordinator = ModuleToolbar.Coordinator(store: store, viewModel: DashboardViewModel())
-                    coordinator.install(on: window); window.setContentSize(size); window.orderBack(nil)
+                    window.setContentSize(size); window.orderBack(nil)
                     try await SafeSleep.sleep(.milliseconds(150))
                     let frame = try XCTUnwrap(window.contentView?.superview)
                     frame.layoutSubtreeIfNeeded()
@@ -35,8 +34,7 @@ final class ModuleFillShots: XCTestCase {
                     frame.cacheDisplay(in: frame.bounds, to: bitmap)
                     let file = URL(fileURLWithPath: folder).appendingPathComponent("\(Int(size.width))-\(state)-\(mode).png")
                     try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
-                    print("SHOT \(Int(size.width)) \(state) \(mode)", window.toolbar?.visibleItems?.map(\.label) ?? [],
-                          window.toolbar?.items.compactMap { ($0.view as? ModuleToggleBar)?.frame.size } ?? [])
+                    print("SHOT \(Int(size.width)) \(state) \(mode)")
                     XCTAssertFalse(window.isOnAnyScreen)
                     window.close()
                 }

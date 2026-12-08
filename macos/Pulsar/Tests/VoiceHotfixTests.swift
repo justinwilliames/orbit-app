@@ -102,21 +102,18 @@ final class VoiceHotfixTests: XCTestCase {
         let defaults = try XCTUnwrap(TestDefaults.suite( defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName) }
         let model = DashboardViewModel()
-        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: model)
-        coordinator.voice = LiveVoiceToolbarView(viewModel: model, toggle: {
+        // The menu-bar voice control; the nav's own Voice item is covered in NavRailTests.
+        window.contentView = NSHostingView(rootView: LiveVoiceToolbarView(viewModel: model, toggle: {
             try? config.set("PULSAR_MUTED", value: config.isMuted ? "0" : "1")
-        })
-        window.contentView = NSHostingView(rootView: Color.clear)
-        coordinator.install(on: window); window.orderBack(nil)
+        }))
+        window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previous = NSApp.accessibilityAttributeValue(enhanced)
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
         defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
         try await SafeSleep.sleep(.milliseconds(50))
-        let items = try XCTUnwrap(window.toolbar?.items)
-        XCTAssertEqual(items.filter { $0.label == "Voice" }.count, 1)
-        let host = try XCTUnwrap(items.first { $0.label == "Voice" }?.view)
+        let host = try XCTUnwrap(window.contentView)
         func find(_ object: AnyObject, _ identifier: String, depth: Int = 0) -> AnyObject? {
             guard depth < 30 else { return nil }
             if object.accessibilityIdentifier?() == identifier { return object }
@@ -136,21 +133,17 @@ final class VoiceHotfixTests: XCTestCase {
         XCTAssertFalse(window.isOnAnyScreen)
     }
 
-    func testProductionToolbarReflectsSpeechAndMeetingChanges() async throws {
+    func testNavVoiceReflectsSpeechAndMeetingChanges() async throws {
         _ = NSApplication.shared
         let name = "Pulsar.VoiceToolbarUpdates." + UUID().uuidString
         let defaults = try XCTUnwrap(TestDefaults.suite( name))
         defer { defaults.removePersistentDomain(forName: name) }
         let model = DashboardViewModel()
         let meeting = MeetingAutoMute(defaults: defaults, apply: { _ in })
-        let store = ModuleLayoutStore(defaults: defaults)
-        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = NSHostingView(rootView: Color.clear.background(
-            ModuleToolbar(store: store, openSettings: {}, viewModel: model, meeting: meeting)))
-        window.orderBack(nil)
-        defer { window.contentView = nil; window.close() }
+        let nav = NavRailFixture(store: ModuleLayoutStore(defaults: defaults), model: model, meeting: meeting)
+        defer { nav.close() }
         try await SafeSleep.sleep(.milliseconds(100))
-        func status() -> String? { window.toolbar?.items.first { $0.itemIdentifier.rawValue == "Pulsar.voice" }?.toolTip }
+        func status() -> String? { nav.element("NavRail.voice")?.accessibilityValue?() as Any? as? String }
         XCTAssertEqual(status(), "Agents speak: on")
         // The exact event emitted by POST /settings (say.sh --mute/--unmute).
         for muted in [true, false, true] {
@@ -163,29 +156,19 @@ final class VoiceHotfixTests: XCTestCase {
         try await waitFor { status() == "Muted: meeting" }
         meeting.enabled = false
         try await waitFor { status() == "Agents speak: off" }
-        XCTAssertFalse(window.isOnAnyScreen)
+        XCTAssertFalse(nav.window.isOnAnyScreen)
     }
 
-    func testVoiceToolbarItemIsOneUnborderedCapsule() async throws {
+    func testNavVoiceItemMeetsTheMinimumTarget() throws {
         _ = NSApplication.shared
         let name = "Pulsar.VoiceCapsule." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = NSHostingView(rootView: Color.clear)
-        defer { window.contentView = nil; window.close() }
-        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: DashboardViewModel(),
-                                                    meeting: MeetingAutoMute(defaults: defaults, apply: { _ in }))
-        coordinator.install(on: window); window.orderBack(nil)
-        try await SafeSleep.sleep(.milliseconds(50))
-        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier.rawValue == "Pulsar.voice" })
-        // A bordered item gets a second, larger system pill around the hosted capsule, and the
-        // hover fill then floats inside it. The hosted capsule must be the only shape.
-        XCTAssertFalse(item.isBordered)
-        let view = try XCTUnwrap(item.view)
-        XCTAssertEqual(view.frame.height, ToolbarCapsuleButtonStyle.height, accuracy: 0.5)
-        XCTAssertGreaterThanOrEqual(view.frame.width, ToolbarCapsuleButtonStyle.minWidth - 0.5)
-        XCTAssertFalse(window.isOnAnyScreen)
+        let nav = NavRailFixture(store: ModuleLayoutStore(defaults: defaults), meeting: MeetingAutoMute(defaults: defaults, apply: { _ in }))
+        defer { nav.close() }
+        let frame = try XCTUnwrap(nav.element("NavRail.voice")?.accessibilityFrame?())
+        XCTAssertGreaterThanOrEqual(frame.width, 28); XCTAssertGreaterThanOrEqual(frame.height, 28)
+        XCTAssertFalse(nav.window.isOnAnyScreen)
     }
 
     func testSpeechOutputSymbolsAndMeetingStatus() {
@@ -625,9 +608,8 @@ extension VoiceHotfixTests {
                 model.settings = try JSONDecoder().decode(DaemonSettings.self, from: Data("{\"muted\":\(state == "off")}".utf8))
                 let meeting = MeetingAutoMute(defaults: defaults, apply: { _ in })
                 meeting.update(MeetingSignals(microphone: state == "meeting-muted"))
-                let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: defaults), viewModel: model)
-                coordinator.voice = LiveVoiceToolbarView(viewModel: model, meeting: meeting, toggle: {})
-                coordinator.install(on: window)
+                window.contentView = NSHostingView(rootView: LiveVoiceToolbarView(viewModel: model, meeting: meeting, toggle: {})
+                    .environment(\.colorScheme, dark ? .dark : .light))
                 window.orderBack(nil)
                 try await SafeSleep.sleep(.milliseconds(80))
                 try save(try XCTUnwrap(window.contentView?.superview), "toolbar-\(state)-\(suffix)")
