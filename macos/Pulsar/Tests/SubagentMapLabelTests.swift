@@ -297,21 +297,21 @@ final class MapPresenceTests: XCTestCase {
     /// Justin, 8 Dec 2026: "make sure codes like this dont come through in statuses".
     func testConnectorStatusesNeverShowIDs() {
         let uuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}"
-        let fetch = SessionStatusSentence.make(tool: "mcp__51056587-6874-492f-9368-1fceb6e72eff__notion-fetch", input: ["id": "3fdcd3c7-9a56-810c-af33-f1bcb61fc19a"])
+        let fetch = SessionStatusSentence.make(tool: "mcp__1a2b3c4d-0001-4aaa-8bbb-000000000001__notion-fetch", input: ["id": "9e8d7c6b-5a49-4382-9172-a0b1c2d3e4f5"])
         XCTAssertEqual(fetch, "Reading Notion")
         XCTAssertNil(fetch.range(of: uuid, options: .regularExpression))
-        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__12c8598a-1c37-4ae1-ac82-566daa36e6e2__slack_search_public", input: ["query": "renewal launch"]), "Searching Slack: renewal launch")
-        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__a751c228-74e3-4417-9fb9-f0a5add1a43c__get_canvas_details", input: ["canvas_id": "698b41ad-1111-2222-3333-444455556666"]), "Reading a Braze canvas")
-        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__ad334af7-ddb9-47d2-b842-436ea547d4f4__search_crm_objects", input: [:]), "Searching HubSpot")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__1a2b3c4d-0002-4aaa-8bbb-000000000002__slack_search_public", input: ["query": "renewal launch"]), "Searching Slack: renewal launch")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__1a2b3c4d-0003-4aaa-8bbb-000000000003__get_canvas_details", input: ["canvas_id": "5f4e3d2c-1111-2222-3333-444455556666"]), "Reading a Braze canvas")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__1a2b3c4d-0004-4aaa-8bbb-000000000004__search_crm_objects", input: [:]), "Searching HubSpot")
         XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__0b7c1d2e-aaaa-bbbb-cccc-1234567890ab__frobnicate", input: [:]), "Using a connector")
         XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__notion__notion-fetch", input: ["title": "Acme & Braze | Proposal Review"]), "Reading Notion: Acme & Braze | Proposal Review")
-        let channel = SessionStatusSentence.make(tool: "mcp__x__slack_read_channel", input: ["channel_name": "C09FAD9FJS1"])
+        let channel = SessionStatusSentence.make(tool: "mcp__x__slack_read_channel", input: ["channel_name": "C01ABC2DEF3"])
         XCTAssertEqual(channel, "Reading Slack")
         // A description carrying an id loses the id, keeps the words.
-        let described = SessionStatusSentence.make(tool: "Bash", input: ["description": "Fetch page 3fdcd3c7-9a56-810c-af33-f1bcb61fc19a from Notion"])
+        let described = SessionStatusSentence.make(tool: "Bash", input: ["description": "Fetch page 9e8d7c6b-5a49-4382-9172-a0b1c2d3e4f5 from Notion"])
         XCTAssertNil(described.range(of: uuid, options: .regularExpression))
         XCTAssertEqual(described, "Fetch page from Notion")
-        let failed = SessionStatusSentence.make(tool: "mcp__51056587-6874-492f-9368-1fceb6e72eff__notion-fetch", failed: true)
+        let failed = SessionStatusSentence.make(tool: "mcp__1a2b3c4d-0001-4aaa-8bbb-000000000001__notion-fetch", failed: true)
         XCTAssertNil(failed.range(of: uuid, options: .regularExpression), failed)
     }
     func testShellPlumbingNeverBecomesTheStep() {

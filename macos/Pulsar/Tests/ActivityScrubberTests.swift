@@ -84,7 +84,7 @@ final class ActivityScrubberTests: XCTestCase {
         let kept = [
             "Removed locally · queued for Orchestrator",
             "Draft retained — open the Orchestrator to send it",
-            "Session 3fdcd3c7-9a56-810c-af33-f1bcb61fc19a",
+            "Session 9e8d7c6b-5a49-4382-9172-a0b1c2d3e4f5",
             "local_207c303f-0153-4ffe-8dd9-e47d8cdd4884",
             "/Users/someone/code/pulsar-layout-2/macos/Pulsar/Sources/CommandCentre/ActionActivity.swift",
             "testCanarySecretsNeverReachTheActivityFileWhenRecorded",

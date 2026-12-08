@@ -47,3 +47,9 @@ id_rsa*
 id_ed25519*
 sparkle_private_key*
 ed25519_private*
+
+# Private working notes and superseded art: kept in the private archive only.
+design/handover-*.md
+design/hardening-loop/
+design/wallpaper/
+generated-images/_rescued-*/

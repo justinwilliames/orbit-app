@@ -4,10 +4,10 @@
   "description": "Local macOS voice companion for Claude Code and Codex turn and subagent lifecycle events.",
   "author": {
     "name": "Orbit",
-    "url": "https://github.com/justinwilliames/pulsar-by-orbit"
+    "url": "https://github.com/justinwilliames/orbit-app"
   },
-  "homepage": "https://github.com/justinwilliames/pulsar-by-orbit",
-  "repository": "https://github.com/justinwilliames/pulsar-by-orbit",
+  "homepage": "https://github.com/justinwilliames/orbit-app",
+  "repository": "https://github.com/justinwilliames/orbit-app",
   "license": "MIT",
   "keywords": ["voice", "tts", "macos", "codex", "claude-code"],
   "skills": "./skills/",
@@ -18,7 +18,7 @@
     "developerName": "Orbit",
     "category": "Productivity",
     "capabilities": ["Read"],
-    "websiteURL": "https://github.com/justinwilliames/pulsar-by-orbit",
+    "websiteURL": "https://github.com/justinwilliames/orbit-app",
     "defaultPrompt": [
       "Use Pulsar for spoken turn-completion updates."
     ]

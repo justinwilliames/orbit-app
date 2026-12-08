@@ -583,7 +583,7 @@ enum SessionStatusSentence {
         let digits = core.filter(\.isNumber).count, letters = core.filter(\.isLetter).count
         if core.allSatisfy(\.isHexDigit) && digits > 0 && core.count >= 12 { return true }
         if digits >= 2 && letters >= 2 && !core.contains(where: { $0 == " " }) {
-            // Mixed letters and digits with no lower-case word shape: C09FAD9FJS1, abc123def456gh.
+            // Mixed letters and digits with no lower-case word shape: C01ABC2DEF3, abc123def456gh.
             if core == core.uppercased() && core.count >= 9 { return true }
             if core.count >= 16 { return true }
         }

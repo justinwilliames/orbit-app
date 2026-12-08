@@ -2,9 +2,9 @@ import AppKit
 import SwiftUI
 
 struct AboutView: View {
-    private let repositoryURL = URL(string: "https://github.com/justinwilliames/pulsar-by-orbit")!
+    private let repositoryURL = URL(string: "https://github.com/justinwilliames/orbit-app")!
     private let upstreamURL = URL(string: "https://github.com/tomc98/speak")!
-    private let issuesURL = URL(string: "https://github.com/justinwilliames/pulsar-by-orbit/issues")!
+    private let issuesURL = URL(string: "https://github.com/justinwilliames/orbit-app/issues")!
 
     var body: some View {
         VStack(spacing: 18) {

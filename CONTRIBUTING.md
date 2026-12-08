@@ -17,8 +17,8 @@ Thanks for helping. Pulsar (shipped as Orbit) is free and open source under the
 From a clean clone:
 
 ```bash
-git clone https://github.com/justinwilliames/pulsar-by-orbit.git
-cd pulsar-by-orbit
+git clone https://github.com/justinwilliames/orbit-app.git
+cd orbit-app
 
 cd macos/Pulsar
 swift build

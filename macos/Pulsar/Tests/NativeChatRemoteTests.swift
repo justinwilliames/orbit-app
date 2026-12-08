@@ -548,7 +548,7 @@ final class NativeChatRemoteTests: XCTestCase {
         XCTAssertEqual(ChatToolActivity.describe(name: "Read", input: ["file_path": "/a/b/NativeChatView.swift"]), "Reading NativeChatView.swift")
         XCTAssertEqual(ChatToolActivity.describe(name: "SendMessage", input: ["to": "test-session"]), "Messaging test-session")
         XCTAssertEqual(ChatToolActivity.describe(name: "mcp__claude-artifacts__publish_version", input: [:]), "Updating Claude Artifacts")
-        XCTAssertEqual(ChatToolActivity.describe(name: "mcp__51056587-6874-492f-9368-1fceb6e72eff__notion-fetch", input: [:]), "Reading Notion")
+        XCTAssertEqual(ChatToolActivity.describe(name: "mcp__1a2b3c4d-0001-4aaa-8bbb-000000000001__notion-fetch", input: [:]), "Reading Notion")
         for name in ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch", "Task", "Agent", "Unknown"] {
             let line = ChatToolActivity.describe(name: name, input: [:])
             XCTAssertNotEqual(line, "Running a command"); XCTAssertNotEqual(line, name); XCTAssertFalse(line.isEmpty)

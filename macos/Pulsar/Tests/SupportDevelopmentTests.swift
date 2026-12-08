@@ -67,6 +67,6 @@ final class SupportDevelopmentTests: XCTestCase {
         let text = try String(contentsOf: source, encoding: .utf8)
         XCTAssertFalse(text.contains("yourorbit.team"))
         XCTAssertTrue(text.contains(#"EventLink(id: "AboutView.link2", surface: "AboutView", "Report an issue", destination: issuesURL)"#))
-        XCTAssertTrue(text.contains(#""https://github.com/justinwilliames/pulsar-by-orbit/issues""#))
+        XCTAssertTrue(text.contains(#""https://github.com/justinwilliames/orbit-app/issues""#))
     }
 }
