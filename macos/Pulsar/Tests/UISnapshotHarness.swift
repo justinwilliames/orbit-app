@@ -334,7 +334,7 @@ final class UISnapshotHarness: XCTestCase {
         }
         let infoURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
         PulsarAppInfo.snapshotMetadata = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: infoURL), format: nil) as? [String: Any])
-        PulsarAppInfo.snapshotMetadata["NSHumanReadableCopyright"] = "© 2026 Pulsar contributors. Forked from speak (MIT)."
+        PulsarAppInfo.snapshotMetadata["NSHumanReadableCopyright"] = "© 2026 Orbit contributors. Forked from speak (MIT)."
         _ = NSApplication.shared
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previousAX = NSApplication.shared.accessibilityAttributeValue(enhanced)
@@ -547,7 +547,7 @@ final class UISnapshotHarness: XCTestCase {
             AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: fixtureAsks()))
             let aboutSize = framedSize(content: CGSize(width: 360, height: 420))
             let about = try await mount(AboutView(), size: aboutSize, titled: true)
-            about.title = "About Pulsar"
+            about.title = "About " + AppName.full
             try await capture(about, surface: "about", size: aboutSize, fixture: "shipping AboutView; app version/credits; generic copyright")
             dispose(about)
             for label in ["claude", "slack"] {
@@ -1779,7 +1779,7 @@ final class UISnapshotHarness: XCTestCase {
                 case "voice": expected += ["voice health"]
                 case "models": expected += ["model routing", "watch for new models", "claude code", "codex"]
                 case "panels": expected += ["workspace", "reset layout"]
-                case "setup": expected += ["welcome to pulsar", "connect claude code"]
+                case "setup": expected += ["welcome to orbit", "connect claude code"]
                 case "advanced": expected += ["use the cli chat instead of claude.ai"]
                 default: throw ContentError(message: "Unknown Settings section " + section)
                 }
@@ -1870,14 +1870,14 @@ final class UISnapshotHarness: XCTestCase {
                 throw ContentError(message: "Settings content missing in \(surface): \(text)")
             }
         }
-        else if surface.hasPrefix("system-health") { expected = ["system health", "pulsar", "footprint", "the mac", "memory pressure", "agent processes"] }
+        else if surface.hasPrefix("system-health") { expected = ["system health", "orbit", "footprint", "the mac", "memory pressure", "agent processes"] }
         else if surface == "onboarding-opened-live-work" { expected = ["missions", "orchestrator", "live map", "which sample palette"] }
-        else if surface.hasPrefix("onboarding-") { expected = ["set up pulsar", "step"] }
+        else if surface.hasPrefix("onboarding-") { expected = ["set up orbit", "step"] }
         else if surface.hasPrefix("agent-bar") { expected = ["agents"] }
-        else if surface == "about" { expected = ["pulsar"] }
+        else if surface == "about" { expected = ["orbit"] }
         else if surface.contains("web-") { expected = [surface.contains("claude") ? "claude.ai content" : "slack content", "offline fixture · web content not loaded"] }
         else if surface.hasPrefix("settings-") {
-            let headings = ["set up pulsar", "claude code", "panels", "workspace", "pulsar", "install", "notifications", "microphone", "slack"]
+            let headings = ["set up orbit", "claude code", "panels", "workspace", "orbit", "install", "notifications", "microphone", "slack"]
             guard headings.contains(where: { text.contains($0) }) else {
                 throw ContentError(message: "Missing settings content in \(surface): \(text)")
             }
