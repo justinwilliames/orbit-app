@@ -1,6 +1,7 @@
 import Combine
 import CoreGraphics
 import Foundation
+import Observation
 import SwiftUI
 
 /// The app-wide interface size (density). One factor scales type, icons and spacing
@@ -56,6 +57,7 @@ final class InterfaceScaleStore: ObservableObject {
             let clamped = InterfaceScale.clamp(scale)
             if clamped != scale { scale = clamped }
             defaults.set(scale, forKey: InterfaceScale.preferenceKey)
+            if self === Self.shared, InterfaceScale.live.scale != scale { InterfaceScale.live.scale = scale }
         }
     }
 
@@ -69,6 +71,21 @@ final class InterfaceScaleStore: ObservableObject {
     func scaled(_ points: CGFloat) -> CGFloat { InterfaceScale.scaled(points, by: scale) }
 
     func reset() { scale = InterfaceScale.defaultValue }
+}
+
+/// The shared store's value behind Observation, so a view body that reads a scaled design
+/// token (`DesignTokens.Space`, `Typography`, `TypeSize` and the rest) redraws when it changes,
+/// the same way a theme colour token does.
+@Observable
+final class InterfaceScaleLive {
+    var scale: Double
+    init(scale: Double) { self.scale = scale }
+}
+
+extension InterfaceScale {
+    static let live = InterfaceScaleLive(scale: InterfaceScaleStore.shared.scale)
+    /// The app's current scale. Reading it in a view body tracks it.
+    static var current: Double { live.scale }
 }
 
 private struct InterfaceScaleKey: EnvironmentKey {

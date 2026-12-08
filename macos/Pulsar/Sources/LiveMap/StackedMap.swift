@@ -40,19 +40,24 @@ struct StackedMapView: View, Equatable {
     @State private var selected: String?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Settings > Appearance > Interface size: the layout and every label on it follow it.
+    /// Read through Observation, so the map redraws when it changes even where no ancestor
+    /// injects the environment value.
+    private var interfaceScale: Double { InterfaceScale.current }
+    private func pt(_ points: CGFloat) -> CGFloat { InterfaceScale.scaled(points, by: interfaceScale) }
 
     /// Recomputed only when the set of work or the panel's size changes. It also remembers who
     /// sits where, so one coming or going moves nobody else.
     final class Cache {
-        private var key: ([StackedMapLayout.Job], CGSize)?
+        private var key: ([StackedMapLayout.Job], CGSize, Double)?
         private var value = StackedMapLayout()
         private(set) var computations = 0
         /// Each line's points, worked out with the layout.
         private(set) var lines: [String: [CGPoint]] = [:]
-        func layout(_ jobs: [StackedMapLayout.Job], _ size: CGSize) -> StackedMapLayout {
-            if let key, key.0 == jobs, key.1 == size { return value }
-            key = (jobs, size); computations += 1
-            value = .make(jobs: jobs, size: size, seats: value.seats)
+        func layout(_ jobs: [StackedMapLayout.Job], _ size: CGSize, scale: Double = 1) -> StackedMapLayout {
+            if let key, key.0 == jobs, key.1 == size, key.2 == scale { return value }
+            key = (jobs, size, scale); computations += 1
+            value = .make(jobs: jobs, size: size, seats: value.seats, scale: scale)
             lines = Dictionary(value.geometry.edges.map { ($0.id, MapLayoutPath.points($0.path, MapLayoutCurve.samples)) }, uniquingKeysWith: { first, _ in first })
             return value
         }
@@ -61,7 +66,7 @@ struct StackedMapView: View, Equatable {
     private func identity(_ item: StackedMapLayout.Item, _ layout: StackedMapLayout) -> String { reduceMotion ? "\(item.id)@\(item.place)/\(layout.rows)\(layout.bare)" : item.id }
 
     var body: some View {
-        let jobs = StackedMapLayout.jobs(rows, isSeat: isSeat, working: busy), layout = cache.layout(jobs, size)
+        let jobs = StackedMapLayout.jobs(rows, isSeat: isSeat, working: busy), layout = cache.layout(jobs, size, scale: interfaceScale)
         VStack(spacing: 0) {
             MapZoomStage(model: zoom, geometry: layout.geometry, enabled: interactive, controls: false,
                 focused: { _ in selected = nil },
@@ -143,7 +148,7 @@ struct StackedMapView: View, Equatable {
     /// Light behind whoever is working. Further from Pulsar, less of it.
     @ViewBuilder private func glow(_ item: StackedMapLayout.Item, quiet: Bool) -> some View {
         let pulsar = item.style == .pulsar, colour = colour(of: item.id)
-        let radius: CGFloat = pulsar ? 125 : item.style == .job ? 95 : item.style == .agent ? 52 : item.style == .compact || item.style == .named ? 40 : 30
+        let radius: CGFloat = pt(pulsar ? 125 : item.style == .job ? 95 : item.style == .agent ? 52 : item.style == .compact || item.style == .named ? 40 : 30)
         let strength: Double = pulsar ? (dark ? 0.22 : 0.17) : item.style == .job ? (dark ? 0.17 : 0.13) : (dark ? 0.20 : 0.13)
         if !quiet {
             Circle().fill(RadialGradient(colors: [colour.opacity(strength), colour.opacity(strength * 0.35), colour.opacity(0)], center: .center, startRadius: 0, endRadius: radius))
@@ -181,18 +186,18 @@ struct StackedMapView: View, Equatable {
     /// He says what his own seat is doing, then how many are drawn around him.
     private func pulsar(_ frame: CGRect, count: String?, activity: String? = nil) -> some View {
         VStack(spacing: 2) {
-            face("pulsar", CGRect(x: 0, y: 0, width: 64, height: 64), ring: droneColor(for: "pulsar"), talks: talking == MapGeometry.pulsarID)
-                .background { ZStack { Circle().stroke(warm.opacity(0.35), lineWidth: 1).frame(width: 72, height: 72); Circle().stroke(warm.opacity(0.18), lineWidth: 1).frame(width: 80, height: 80) } }
-                .padding(.top, 8).padding(.bottom, 9)
+            face("pulsar", CGRect(x: 0, y: 0, width: pt(64), height: pt(64)), ring: droneColor(for: "pulsar"), talks: talking == MapGeometry.pulsarID)
+                .background { ZStack { Circle().stroke(warm.opacity(0.35), lineWidth: 1).frame(width: pt(72), height: pt(72)); Circle().stroke(warm.opacity(0.18), lineWidth: 1).frame(width: pt(80), height: pt(80)) } }
+                .padding(.top, pt(8)).padding(.bottom, pt(9))
             // His lines leave from his ring, so the ones heading down pass under these words.
             VStack(spacing: 2) {
-                Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                if let activity { Text(UserFacingText.line(activity)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
-                if let count { Text(count).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
-                else if rows.isEmpty { Text("Idle").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary) }
+                Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: pt(13), weight: .semibold)).lineLimit(1)
+                if let activity { Text(UserFacingText.line(activity)).font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
+                if let count { Text(count).font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
+                else if rows.isEmpty { Text("Idle").font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary) }
             }
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(DesignTokens.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .padding(.horizontal, pt(6)).padding(.vertical, pt(2))
+            .background(DesignTokens.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: pt(6), style: .continuous))
         }.frame(width: frame.width, height: frame.height, alignment: .top)
             .padding(.leading, frame.minX).padding(.top, frame.minY)
     }
@@ -222,8 +227,8 @@ struct StackedMapView: View, Equatable {
         return EventButton(id: "StackedMap.job", surface: "map") { selected = row.id } label: {
             card(row, item, dim: dim) {
                 VStack(alignment: align, spacing: 1) {
-                    Text(Self.label(row)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
-                    Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2).truncationMode(.tail)
+                    Text(Self.label(row)).font(.system(size: pt(12.5), weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                    Text(words(row)).font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary).lineLimit(2).truncationMode(.tail)
                 }.multilineTextAlignment(align == .trailing ? .trailing : align == .center ? .center : .leading)
             }
         }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row) + ". " + words(row))
@@ -254,7 +259,7 @@ struct StackedMapView: View, Equatable {
     /// Waiting on the user: a small warning dot beside the face, apart from the cast ring.
     @ViewBuilder private func waitingDot(_ row: LiveSession, size: CGFloat) -> some View {
         if row.hasOpenQuestion {
-            Circle().fill(DesignTokens.warning).frame(width: max(6, size * 0.28), height: max(6, size * 0.28))
+            Circle().fill(DesignTokens.warning).frame(width: max(pt(6), size * 0.28), height: max(pt(6), size * 0.28))
                 .overlay { Circle().strokeBorder(DesignTokens.surface, lineWidth: 1) }
                 .accessibilityLabel("Waiting on you")
         }
@@ -278,9 +283,9 @@ struct StackedMapView: View, Equatable {
         return EventButton(id: "StackedMap.agent", surface: "map") { selected = row.id } label: {
             card(row, item, dim: dim) {
                 VStack(alignment: align, spacing: 1) {
-                    Text(label.role).font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                    Text(label.title).font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
-                    Text(label.activity).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
+                    Text(label.role).font(.system(size: pt(11), weight: .semibold)).lineLimit(1)
+                    Text(label.title).font(.system(size: pt(11))).lineLimit(1).truncationMode(.tail)
+                    Text(label.activity).font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
                 }
             }
         }.buttonStyle(StackedNodeStyle()).help(spoken(row)).accessibilityLabel(spoken(row))
