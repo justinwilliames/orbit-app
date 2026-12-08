@@ -493,7 +493,7 @@ jobs:
           body: |
             **Orbit gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and authenticated update page use the network. This rolling owner-beta build is refreshed on every push to `main`.
 
-            Built from commit [`${{ env.SOURCE_SHA }}`](https://github.com/justinwilliames/pulsar-by-orbit/commit/${{ env.SOURCE_SHA }}).
+            Built from commit [`${{ env.SOURCE_SHA }}`](https://github.com/justinwilliames/orbit-app/commit/${{ env.SOURCE_SHA }}).
 
             > [!IMPORTANT]
             > **You MUST run a Terminal command before this app will open.**

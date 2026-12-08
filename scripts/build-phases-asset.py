@@ -183,7 +183,7 @@ row(img, [p3path(n) for n in rb], rb, 1136, 136, 34, titles=True)
 
 d.text((70, 1382), "Built on Speak by Thomas Csere.  Open source, MIT.",
        font=F_META, fill=MUTE)
-d.text((70, 1418), "github.com/justinwilliames/pulsar-by-orbit", font=F_META, fill=INDIGO)
+d.text((70, 1418), "github.com/justinwilliames/orbit-app", font=F_META, fill=INDIGO)
 
 out = f"{SP}/pulsar-phases.png"
 img.convert("RGB").save(out, "PNG", optimize=True)

@@ -20,7 +20,7 @@ final class CheckForUpdatesViewModel: ObservableObject {
 /// "Check for updates…" button. Sparkle handles the rest (download, EdDSA
 /// signature validation against SUPublicEDKey, in-place install + relaunch).
 struct CheckForUpdatesView: View {
-    private let releasesURL = URL(string: "https://github.com/justinwilliames/pulsar-by-orbit/releases/latest")!
+    private let releasesURL = URL(string: "https://github.com/justinwilliames/orbit-app/releases/latest")!
     private let updater: SPUUpdater
     @StateObject private var viewModel: CheckForUpdatesViewModel
 
