@@ -120,11 +120,19 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
     @objc func select(_ sender: NSMenuItem) {
         guard let route = sender.representedObject as? String else { return }
-        perform(route)
+        perform(route, cause: Self.cause(for: sender))
     }
-    func perform(_ route: String) {
-        if route.hasPrefix("preset:"), let preset = ModulePreset(rawValue: String(route.dropFirst(7))) { store.apply(preset) }
-        else if route.hasPrefix("view:") { store.applyView(String(route.dropFirst(5))) }
+    /// How a view was picked: a key equivalent, the toolbar's views menu, or the main menu.
+    static func cause(for item: NSMenuItem) -> String {
+        if NSApp.currentEvent?.type == .keyDown, !item.keyEquivalent.isEmpty { return "shortcut" }
+        switch item.menu?.title {
+        case "Layout popup", "Layout overflow": return "toolbar"
+        default: return "menu"
+        }
+    }
+    func perform(_ route: String, cause: String = "menu") {
+        if route.hasPrefix("preset:"), let preset = ModulePreset(rawValue: String(route.dropFirst(7))) { store.apply(preset, cause: cause) }
+        else if route.hasPrefix("view:") { store.applyView(String(route.dropFirst(5)), cause: cause) }
         else if route.hasPrefix("toggle:"), let id = ModuleID(rawValue: String(route.dropFirst(7))) { store.toggle(id) }
         else if route.hasPrefix("show:"), let id = ModuleID(rawValue: String(route.dropFirst(5))) { store.reveal(id) }
         else {
@@ -135,7 +143,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
             case "delete": if let name = store.selectedView { store.deleteView(name) }
             case "undelete": store.restoreDeletedView()
             case "voice": toggleVoice?()
-            case "reset": store.reset()
+            case "reset": store.reset(cause: cause)
             case "fullScreenToolbar": FullScreenChrome.alwaysShowToolbar.toggle()
             case "move": store.moveRequested?(store.focused)
             case "expand": store.expand(store.focused)

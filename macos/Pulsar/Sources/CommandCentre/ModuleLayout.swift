@@ -256,7 +256,11 @@ enum ModuleDrop: Equatable {
 /// Mutations are explicit user actions; counts and content updates never change the layout.
 @MainActor
 final class ModuleLayoutStore: ObservableObject {
-    static let shared = ModuleLayoutStore()
+    static let shared: ModuleLayoutStore = {
+        let store = ModuleLayoutStore()
+        store.startDailyTick()
+        return store
+    }()
     static let storageKey = "modules.layout.v1"
     @Published private(set) var layout: ModuleLayout
     @Published private(set) var savedViews: [SavedView] = []
@@ -279,6 +283,10 @@ final class ModuleLayoutStore: ObservableObject {
     private(set) var newColumn: Int?
     var moveRequested: ((ModuleID) -> Void)?
     private let defaults: UserDefaults
+    /// Where layout events go, and the clock that dates the daily active-view row.
+    private let events: LocalEvents
+    private let clock: () -> Date
+    private var dailyTick: Timer?
     private(set) var selectedPreset: ModulePreset?
     private var presetWidths: [String: [Double]] = [:]
     var changed: (() -> Void)?
@@ -286,9 +294,9 @@ final class ModuleLayoutStore: ObservableObject {
     var revealPresentation: ((ModuleID) -> Bool)?
     let presetApplied = PassthroughSubject<Void, Never>()
 
-    init(defaults: UserDefaults = UISnapshotMode.defaults) {
+    init(defaults: UserDefaults = UISnapshotMode.defaults, events: LocalEvents = .shared, clock: @escaping () -> Date = Date.init) {
         SlackVisibilityMigration.run(defaults)
-        self.defaults = defaults
+        self.defaults = defaults; self.events = events; self.clock = clock
         selectedPreset = defaults.string(forKey: Self.storageKey + ".selected").flatMap(ModulePreset.init(rawValue:))
         presetWidths = (defaults.dictionary(forKey: Self.storageKey + ".widths") as? [String: [Double]] ?? [:])
             .filter { ModulePreset(rawValue: $0.key) != nil }
@@ -321,6 +329,7 @@ final class ModuleLayoutStore: ObservableObject {
         if let name = defaults.string(forKey: Self.storageKey + ".selectedView"), selectedPreset == nil,
            savedViews.contains(where: { $0.name == name }) { selectedView = name }
         if removed && selection != nil { persist() }
+        recordActiveIfNewDay()
     }
     private func persistViews() {
         if let data = ModuleLayoutReader.data(savedViews, unread: unreadViews) { defaults.set(data, forKey: Self.storageKey + ".views") }
@@ -348,11 +357,11 @@ final class ModuleLayoutStore: ObservableObject {
             let wasOpen = !before.hidden.contains(id) && !before.collapsed.contains(id)
             let isOpen = !layout.hidden.contains(id) && !layout.collapsed.contains(id)
             if wasOpen != isOpen {
-                LocalEvents.shared.record(isOpen ? "module.open" : "module.close", surface: id.rawValue, target: id.rawValue)
-                if isOpen && id == .map { LocalEvents.shared.record("map.open", surface: "map") }
+                events.record(isOpen ? "module.open" : "module.close", surface: id.rawValue, target: id.rawValue)
+                if isOpen && id == .map { events.record("map.open", surface: "map") }
             }
             if before.location(id)?.column != layout.location(id)?.column || before.location(id)?.index != layout.location(id)?.index {
-                LocalEvents.shared.record("module.move", surface: id.rawValue, target: id.rawValue, props: ["column": layout.location(id)?.column ?? -1, "index": layout.location(id)?.index ?? -1])
+                events.record("module.move", surface: id.rawValue, target: id.rawValue, props: ["column": layout.location(id)?.column ?? -1, "index": layout.location(id)?.index ?? -1])
             }
         }
         if persist { self.persist() }
@@ -376,7 +385,7 @@ final class ModuleLayoutStore: ObservableObject {
         base.widths = []; now.widths = []; base.filled = nil; now.filled = nil
         return base != now
     }
-    private func switchTo(preset: ModulePreset?, saved: SavedView?, remember: Bool = true) {
+    private func switchTo(preset: ModulePreset?, saved: SavedView?, remember: Bool = true, cause: String) {
         cancelMove()
         expanded = nil
         if remember { persist() }
@@ -392,20 +401,46 @@ final class ModuleLayoutStore: ObservableObject {
             }
         }
         presetApplied.send()
+        // The stored key, never the shown title, so history survives a rename.
+        events.record("layout.apply", surface: "layout", target: saved?.name ?? preset?.rawValue ?? "custom",
+                      props: ["source": saved != nil ? "saved" : "built-in", "cause": cause])
+        recordActiveIfNewDay()
     }
-    func apply(_ preset: ModulePreset) { switchTo(preset: preset, saved: nil) }
-    func reset() {
+    func apply(_ preset: ModulePreset, cause: String = "app") { switchTo(preset: preset, saved: nil, cause: cause) }
+    func reset(cause: String = "reset") {
         presetWidths[ModulePreset.default.rawValue] = ModuleLayout.preset(.default).widths
-        switchTo(preset: .default, saved: nil, remember: false)
+        switchTo(preset: .default, saved: nil, remember: false, cause: cause)
     }
-    func applySaved(_ name: String) {
+    func applySaved(_ name: String, cause: String = "app") {
         guard let saved = savedViews.first(where: { $0.name == name }) else { return }
-        switchTo(preset: nil, saved: saved)
+        switchTo(preset: nil, saved: saved, cause: cause)
     }
-    func applyView(_ name: String) {
-        if let preset = ModulePreset(rawValue: name) { apply(preset) }
-        else if savedViews.contains(where: { $0.name == name }) { applySaved(name) }
-        else if let preset = ModulePreset.named(name) { apply(preset) }
+    func applyView(_ name: String, cause: String = "app") {
+        if let preset = ModulePreset(rawValue: name) { apply(preset, cause: cause) }
+        else if savedViews.contains(where: { $0.name == name }) { applySaved(name, cause: cause) }
+        else if let preset = ModulePreset.named(name) { apply(preset, cause: cause) }
+    }
+    // MARK: Daily active view
+
+    static let activeDayKey = storageKey + ".activeDay"
+    /// One `layout.active` row per calendar day: the view in use the first time Orbit is seen that day.
+    func recordActiveIfNewDay() {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian); formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current; formatter.dateFormat = "yyyy-MM-dd"
+        let now = clock(), day = formatter.string(from: now)
+        guard defaults.string(forKey: Self.activeDayKey) != day else { return }
+        defaults.set(day, forKey: Self.activeDayKey)
+        events.record("layout.active", surface: "layout", target: currentViewKey ?? "custom",
+                      props: ["source": selectedView != nil ? "saved" : selectedPreset != nil ? "built-in" : "custom",
+                              "edited": isEdited, "day": day], at: now)
+    }
+    /// While Orbit stays open past midnight, the next day still gets its row.
+    func startDailyTick(every interval: TimeInterval = 15 * 60) {
+        dailyTick?.invalidate()
+        dailyTick = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recordActiveIfNewDay() }
+        }
     }
     /// A view name people can tell apart from the others.
     func canName(_ raw: String, renaming: String? = nil) -> Bool {
