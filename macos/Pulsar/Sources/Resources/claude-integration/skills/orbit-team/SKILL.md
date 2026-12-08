@@ -1,9 +1,9 @@
 ---
-name: pulsar-team
+name: orbit-team
 description: >
-  Orchestrate a five-round, multi-disciplinary Pulsar product-team review of a
-  product, repository, or feature. Trigger on "pulsar team", "run the pulsar
-  team", "send this to the drones", "team hardening pass", "full team review",
+  Orchestrate a five-round, multi-disciplinary Orbit product-team review of a
+  product, repository, or feature. Trigger on "/orbit-team", "orbit team", "run
+  the orbit team", "pulsar team" or "/pulsar-team" (the old name), "send this to the drones", "team hardening pass", "full team review",
   "product team review", or requests spanning engineering, product, design,
   platform, growth, marketing, data, and operations. Add Meridian when the user requests a
   legal, compliance, or privacy lens. Route each review lane to the appropriate
@@ -20,7 +20,7 @@ The nine-drone, five-round hardening pass. Each drone has a distinct background,
 
 **When to use:** end-of-sprint product gates, pre-launch ship reviews, any "is this actually ready" question too big for a single lens. Also useful when a feature works but something feels off — the team will find it.
 
-**When NOT to use:** for a single design decision (use a lens-specific skill — `advanced-prd-writer` for spec work, `claude-build-hardening` for engineering hardening). For purely operational decisions (use `pulsar-delegation` to pick a one-shot agent). For early-stage exploration with nothing to review yet.
+**When NOT to use:** for a single design decision (use a lens-specific skill — `advanced-prd-writer` for spec work, `claude-build-hardening` for engineering hardening). For purely operational decisions (use `orbit-delegation` to pick a one-shot agent). For early-stage exploration with nothing to review yet.
 
 
 ## Lean mode
@@ -37,7 +37,7 @@ The nine-drone, five-round hardening pass. Each drone has a distinct background,
 
 **When to go full:** work that ships always gets the five rounds. A lean run moves to
 the full five rounds only when two lenses disagree on a fact. Settle that first by the
-reconcile step in `pulsar-delegation` (swap evidence, re-run once); if it still stands,
+reconcile step in `orbit-delegation` (swap evidence, re-run once); if it still stands,
 run the full review.
 
 ---
@@ -241,7 +241,7 @@ its tripwire (first paid surface) until then, watched by the CoS.
 ## 1b. The dissent doctrine — a team, not soldiers (the user's standing order, 21 Jul 2026)
 
 the user's words, verbatim: "Make sure if I ask you to do anything and
-/pulsar-team disagrees they call me out and challenge me - /pulsar-team should
+/orbit-team disagrees they call me out and challenge me - /orbit-team should
 genuinely feel like my team, not just soldiers following orders."
 
 This is a STANDING ORDER that binds every drone in every round, and the
@@ -407,7 +407,7 @@ Pattern: **diagnose → cross-reference → converge → act → re-review**, ha
 
 **Every generated `R*.md` file begins with this one-line header (the orchestrator puts it
 in every brief's output instructions; counsel's standing requirement):**
-`> Personas are fictional cognitive frames — see the disclaimer at the top of the pulsar-team SKILL.md. Nothing here is a statement by or about a real person.`
+`> Personas are fictional cognitive frames — see the disclaimer at the top of the orbit-team SKILL.md. Nothing here is a statement by or about a real person.`
 
 ### Round 1 — Solo diagnoses (parallel, 9 agents)
 
@@ -449,7 +449,7 @@ VERIFY: re-run one instrumented check.
 **Wait condition (MECHANICAL — never eyeball it).** Every spawned drone must land before R2. A backgrounded agent can HANG without ever emitting a completion event, so **"no notification" is NOT evidence of progress** — it means *unknown*. After the wave, build a manifest (`<agentId>|<label>|<expected R1 path>` per drone, captured as you spawn) and poll it on a loop (~every 3 min):
 
 ```
-~/.claude/skills/pulsar-team/scripts/drone-liveness.sh <tasks_dir> 180 <manifest> "$WAVE"   # tasks_dir = the session's dir holding <agentId>.output transcripts
+~/.claude/skills/orbit-team/scripts/drone-liveness.sh <tasks_dir> 180 <manifest> "$WAVE"   # tasks_dir = the session's dir holding <agentId>.output transcripts
 ```
 (Absolute path on purpose — the bare relative form resolved to "no such file" from any
 review cwd other than the Pulsar repo itself, which silently disabled the liveness gate
@@ -657,7 +657,7 @@ That is a valid sign-off, not a skipped one.
 
 ## 3. Routing intelligence — MODEL TRIAGE (do this BEFORE spawning)
 
-Read the sibling `pulsar-delegation` skill and use its shared `policy.json`.
+Read the sibling `orbit-delegation` skill and use its shared `policy.json`.
 Run its seven-question triage for each drone's actual work. A `model_preference`
 is a hint, never an entitlement or a reason to override fit. Claude owns design,
 ambiguous judgment, copy and all outward/connector work. Codex earns precise
@@ -745,4 +745,4 @@ Total: 36 files (38 with `--with-legal`), counting `R1-evidence-audit.md`. Wall-
 
 ## Sync home
 
-Sync home: ~/code/pulsar/pulsar-team — CANONICAL (edit here only). Distribution copies, regenerated never hand-edited: (1) ~/.claude/skills/pulsar-team (the live copy Claude loads — re-copy after every canonical edit); (2) macos/Pulsar/Sources/Resources/claude-integration/skills/pulsar-team (the app payload — build-pulsar-app.sh re-syncs it from canonical on every build).
+Sync home: ~/code/pulsar/orbit-team — CANONICAL (edit here only). Distribution copies, regenerated never hand-edited: (1) ~/.claude/skills/orbit-team (the live copy Claude loads — re-copy after every canonical edit); (2) macos/Pulsar/Sources/Resources/claude-integration/skills/orbit-team (the app payload — build-pulsar-app.sh re-syncs it from canonical on every build).

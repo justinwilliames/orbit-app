@@ -21,7 +21,9 @@ def policy():
     if approved.is_file():
         return json.loads(approved.read_text())
     base = Path(__file__).resolve().parent
-    for path in [base.parent / 'skills/pulsar-delegation/policy.json',
+    for path in [base.parent / 'skills/orbit-delegation/policy.json',
+                 base.parent.parent / 'orbit-delegation/policy.json',
+                 # Compat: installs from before the Orbit skill rename.
                  base.parent.parent / 'pulsar-delegation/policy.json']:
         if path.is_file():
             return json.loads(path.read_text())

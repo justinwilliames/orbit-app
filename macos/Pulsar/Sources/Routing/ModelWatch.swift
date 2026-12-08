@@ -344,9 +344,9 @@ struct RoutingReview: Sendable {
         }
         var changes = [change(managed.appendingPathComponent("policy.json"), policyText),
                        change(managed.appendingPathComponent("SKILL.md"), revised(skill))]
-        let installed = home.appendingPathComponent(".claude/skills/pulsar-delegation")
+        let installed = home.appendingPathComponent(".claude/skills/orbit-delegation")
         if let existing = try? String(contentsOf: installed.appendingPathComponent("SKILL.md"), encoding: .utf8),
-           existing.contains("name: pulsar-delegation") {
+           existing.contains("name: orbit-delegation") {
             changes += [change(installed.appendingPathComponent("policy.json"), policyText),
                         change(installed.appendingPathComponent("SKILL.md"), revised(skill))]
         }
@@ -390,8 +390,8 @@ struct RoutingReview: Sendable {
     func apply(_ proposal: RoutingProposal) throws {
         // Stale previews must be rebuilt; never overwrite edits made after the card was offered.
         let allowed = Set([managed.appendingPathComponent("policy.json").path, managed.appendingPathComponent("SKILL.md").path,
-            home.appendingPathComponent(".claude/skills/pulsar-delegation/policy.json").path,
-            home.appendingPathComponent(".claude/skills/pulsar-delegation/SKILL.md").path,
+            home.appendingPathComponent(".claude/skills/orbit-delegation/policy.json").path,
+            home.appendingPathComponent(".claude/skills/orbit-delegation/SKILL.md").path,
             home.appendingPathComponent(".claude/skills/intelligent-delegation/SKILL.md").path])
         let required = Set([managed.appendingPathComponent("policy.json").path, managed.appendingPathComponent("SKILL.md").path])
         guard proposal.id.range(of: #"^[A-Za-z0-9-]{1,80}$"#, options: .regularExpression) != nil,

@@ -117,7 +117,7 @@ enum ClaudeAddOns {
 
     static func workspacePrefill(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                                  sections: [String], replacing seat: SetupStatus.Seat? = nil) -> String {
-        var lines = ["Set up my Pulsar workspace using the pulsar-workspace skill."]
+        var lines = ["Set up my Orbit workspace using the orbit-workspace skill."]
         let ids = SetupStatus.seatIDs(home: home)
         for key in ["chiefOfStaffSessionId", "commandCentreSessionId"] {
             if let id = ids[key] { lines.append("Existing \(key): \(id)") }
@@ -139,7 +139,7 @@ enum ClaudeAddOns {
         return components.url
     }
 
-    static let workspaceSkillName = "pulsar-workspace"
+    static let workspaceSkillName = "orbit-workspace"
 
     static func workspaceSkillDir(claudeDir: URL = defaultClaudeDir) -> URL {
         claudeDir.appendingPathComponent("skills/\(workspaceSkillName)", isDirectory: true)
@@ -156,6 +156,12 @@ enum ClaudeAddOns {
 
     /// Write the skill. Refuses to overwrite a same-named skill Pulsar didn't write.
     static func installWorkspaceSkill(claudeDir: URL = defaultClaudeDir) throws {
+        try writeWorkspaceSkill(claudeDir: claudeDir)
+        ClaudeIntegrationInstaller(claudeDir: claudeDir, payloadDir: nil).migrateLegacySkills()
+    }
+
+    /// The write alone, for the rename migration (which must not recurse into itself).
+    static func writeWorkspaceSkill(claudeDir: URL = defaultClaudeDir) throws {
         let dir = workspaceSkillDir(claudeDir: claudeDir)
         let f = dir.appendingPathComponent("SKILL.md")
         if FileManager.default.fileExists(atPath: f.path) && !isWorkspaceSkillInstalled(claudeDir: claudeDir) {
@@ -173,16 +179,21 @@ enum ClaudeAddOns {
         if isWorkspaceSkillInstalled(claudeDir: claudeDir) {
             try? FileManager.default.removeItem(at: workspaceSkillDir(claudeDir: claudeDir))
         }
+        // The pre-rename copy, when Pulsar wrote it.
+        let legacy = claudeDir.appendingPathComponent("skills/pulsar-workspace", isDirectory: true)
+        if ClaudeIntegrationInstaller.isOwnedLegacySkill(legacy, name: "pulsar-workspace") {
+            try? FileManager.default.removeItem(at: legacy)
+        }
         markManifest(claudeDir: claudeDir) { $0.workspaceSkill = false }
     }
 
     static let workspaceSkill = """
     ---
-    name: pulsar-workspace
-    description: Set up the two Pulsar seats and optional work areas using Claude desktop tools. Use for /pulsar-workspace or a request to set up the Pulsar workspace.
+    name: orbit-workspace
+    description: Set up the two Orbit seats and optional work areas using Claude desktop tools. Use for /orbit-workspace (formerly /pulsar-workspace) or a request to set up the Orbit workspace.
     ---
 
-    # Set up the Pulsar workspace
+    # Set up the Orbit workspace
 
     Open stays in Pulsar; the arrow icon is the only way out to the Claude app.
     Chat and Accept fill the Orchestrator composer for review, never send.

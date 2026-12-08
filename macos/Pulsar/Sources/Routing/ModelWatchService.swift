@@ -44,7 +44,7 @@ final class ModelWatchService: ObservableObject {
             let catalogs = watch ? await catalog.read() : []
             let policy = try RoutingPolicy.bundled(home: review.home)
             let skillURL = review.managed.appendingPathComponent("SKILL.md")
-            let bundledSkill = PulsarResources.root.appendingPathComponent("claude-integration/skills/pulsar-delegation/SKILL.md")
+            let bundledSkill = PulsarResources.root.appendingPathComponent("claude-integration/skills/orbit-delegation/SKILL.md")
             let skill = try String(contentsOf: FileManager.default.fileExists(atPath: skillURL.path) ? skillURL : bundledSkill, encoding: .utf8)
             var configured = review
             configured.trialGoodOutcomes = max(1, defaults.object(forKey: "routing.trialGoodOutcomes") as? Int ?? 5)

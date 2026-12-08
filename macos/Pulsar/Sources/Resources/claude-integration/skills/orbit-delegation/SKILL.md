@@ -1,6 +1,6 @@
 ---
-name: pulsar-delegation
-description: Triage task scope and select available models through Pulsar's fit-first routing policy. Re-triage when scope, topic, read surface, context or parallelism changes.
+name: orbit-delegation
+description: Triage task scope and select available models through Orbit's fit-first routing policy. Re-triage when scope, topic, read surface, context or parallelism changes.
 ---
 
 # Pulsar delegation

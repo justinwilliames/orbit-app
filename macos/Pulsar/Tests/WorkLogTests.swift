@@ -428,7 +428,7 @@ final class WorkLogTests: XCTestCase {
                      "24 hours", "rename it over", "recurring check-in", "never per session"] {
             XCTAssertTrue(rules.contains(rule), rule)
         }
-        let workspace = try String(contentsOf: claude.appendingPathComponent("skills/pulsar-workspace/SKILL.md"), encoding: .utf8)
+        let workspace = try String(contentsOf: claude.appendingPathComponent("skills/orbit-workspace/SKILL.md"), encoding: .utf8)
         XCTAssertTrue(workspace.contains("work-log.json") && workspace.contains("recurring check-in"))
         XCTAssertTrue(try String(contentsOf: claude.appendingPathComponent("skills/pulsar/SKILL.md"), encoding: .utf8).contains("work-log.json"))
         XCTAssertTrue(rules.contains("Read the sibling"), "Whole file installed")

@@ -22,7 +22,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-SKILL="$REPO_ROOT/pulsar-team/SKILL.md"
+SKILL="$REPO_ROOT/orbit-team/SKILL.md"
 REGISTRY="$REPO_ROOT/macos/Pulsar/Sources/Models/DroneRegistry.swift"
 ROSTER="$REPO_ROOT/macos/Pulsar/Sources/Views/Popover/RosterView.swift"
 RESOURCES_DIR="$REPO_ROOT/macos/Pulsar/Sources/Resources"
@@ -413,7 +413,7 @@ else:
 # 2026-07-20). But the staged copies are COMMITTED, so editing a canonical file
 # without a follow-up build+commit leaves the shipped app carrying stale docs
 # until someone happens to build. That is exactly what happened again on
-# 2026-08-04: pulsar-team/SKILL.md gained §1d in 799c97a and the embedded copy
+# 2026-08-04: orbit-team/SKILL.md gained §1d in 799c97a and the embedded copy
 # was 33 lines behind.
 #
 # The re-sync fixes it at BUILD time; this check fails it at REVIEW time.
@@ -425,8 +425,8 @@ def canonical_for(rel: pathlib.PurePath):
     parts = rel.parts
     if parts[:1] == ("scripts",):
         return pathlib.Path(repo_root) / "scripts" / pathlib.Path(*parts[1:])
-    if parts[:2] == ("skills", "pulsar-team"):
-        return pathlib.Path(repo_root) / "pulsar-team" / pathlib.Path(*parts[2:])
+    if parts[:2] == ("skills", "orbit-team"):
+        return pathlib.Path(repo_root) / "orbit-team" / pathlib.Path(*parts[2:])
     if len(parts) == 1 and parts[0] in {"SKILL.md", "CANON.md", "ORCHESTRATOR.md", "voices.json"}:
         return pathlib.Path(repo_root) / parts[0]
     return None          # not a synced surface (e.g. app-only payload files)

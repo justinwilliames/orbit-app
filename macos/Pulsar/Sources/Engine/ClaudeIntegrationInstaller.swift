@@ -112,6 +112,15 @@ final class ClaudeIntegrationInstaller {
     /// skill of that name. Ownership of the discoverable copy is the marker line.
     static let builtInSkills = ["intelligent-delegation", "subagent-brief"]
     static let builtInMarker = "orbit-built-in"
+    /// Sibling skills discovered one level below `~/.claude/skills`.
+    static let siblingSkills = ["orbit-team", "orbit-spawn", "orbit-delegation"]
+    /// Names the sibling skills shipped under before the Orbit rename, mapped to
+    /// their new names. Install and update migrate owned folders; uninstall
+    /// sweeps them. A folder is owned only when `isOwnedLegacySkill` says so.
+    static let legacySkillNames = [
+        "pulsar-team": "orbit-team", "pulsar-spawn": "orbit-spawn",
+        "pulsar-delegation": "orbit-delegation", "pulsar-workspace": ClaudeAddOns.workspaceSkillName,
+    ]
     /// Hooks that are part of core setup, wired whatever groups are chosen.
     static let delegationHookScripts: Set<String> = ["intelligent-delegation-primer.sh", "subagent-delegation-primer.sh"]
 
@@ -212,10 +221,14 @@ final class ClaudeIntegrationInstaller {
             }
         }
 
-        // The sibling pulsar-team skill, same ownership discipline as install:
+        // The sibling skills, same ownership discipline as install:
         // only remove a dir whose SKILL.md is ours. A user's hand-authored skill
-        // of that name survives an uninstall untouched.
-        for name in ["pulsar-team", "pulsar-spawn", "pulsar-delegation"] {
+        // of that name survives an uninstall untouched. Pre-rename folders go too.
+        for name in Self.legacySkillNames.keys.sorted()
+        where Self.isOwnedLegacySkill(claudeDir.appendingPathComponent("skills/" + name), name: name) {
+            try? fm.removeItem(at: claudeDir.appendingPathComponent("skills/" + name))
+        }
+        for name in Self.siblingSkills {
             let directory = claudeDir.appendingPathComponent("skills/" + name)
             let body = (try? String(contentsOf: directory.appendingPathComponent("SKILL.md"), encoding: .utf8)) ?? ""
             if body.contains("name: " + name) { try? fm.removeItem(at: directory) }
@@ -293,9 +306,9 @@ final class ClaudeIntegrationInstaller {
 
             // Sibling skills are discovered one level below ~/.claude/skills.
             // Preserve any directory whose SKILL.md is not Pulsar-owned.
-            for name in ["pulsar-team", "pulsar-spawn", "pulsar-delegation"] {
+            for name in Self.siblingSkills {
                 let approved = claudeDir.appendingPathComponent("pulsar/delegation")
-                let source = name == "pulsar-delegation" && fm.fileExists(atPath: approved.appendingPathComponent("policy.json").path)
+                let source = name == "orbit-delegation" && fm.fileExists(atPath: approved.appendingPathComponent("policy.json").path)
                     ? approved : payloadDir.appendingPathComponent("skills/" + name)
                 guard fm.fileExists(atPath: source.path) else { continue }
                 let dest = skillDir.deletingLastPathComponent().appendingPathComponent(name)
@@ -325,6 +338,8 @@ final class ClaudeIntegrationInstaller {
                 try copyReplacing(source, to: dest)
             }
 
+            migrateLegacySkills()
+
             // Drone toolkits: the declarations and each drone's skill pack, so
             // cast-data.py can add a toolkit's line to that drone's brief and the
             // drone can read its pack. Replaced whole, so a removed pack goes too.
@@ -346,10 +361,17 @@ final class ClaudeIntegrationInstaller {
     /// Preserve approved routing tables while upgrading the mandatory interaction rule.
     private func refreshManagedDelegationRules(from payloadDir: URL) throws {
         let approved = claudeDir.appendingPathComponent("pulsar/delegation")
+        // The approved copy predates the Orbit rename on older installs. It is the
+        // source for skills/orbit-delegation, so its name line must follow.
+        let managedSkill = approved.appendingPathComponent("SKILL.md")
+        if let body = try? String(contentsOf: managedSkill, encoding: .utf8), body.contains("\nname: pulsar-delegation\n") {
+            try body.replacingOccurrences(of: "\nname: pulsar-delegation\n", with: "\nname: orbit-delegation\n")
+                .write(to: managedSkill, atomically: true, encoding: .utf8)
+        }
         let policy = approved.appendingPathComponent("policy.json")
         guard FileManager.default.fileExists(atPath: policy.path),
               var existing = try JSONSerialization.jsonObject(with: Data(contentsOf: policy)) as? [String: Any],
-              let bundled = try JSONSerialization.jsonObject(with: Data(contentsOf: payloadDir.appendingPathComponent("skills/pulsar-delegation/policy.json"))) as? [String: Any]
+              let bundled = try JSONSerialization.jsonObject(with: Data(contentsOf: payloadDir.appendingPathComponent("skills/orbit-delegation/policy.json"))) as? [String: Any]
         else { return }
         if !NSDictionary(dictionary: existing["delegation"] as? [String: Any] ?? [:])
             .isEqual(to: bundled["delegation"] as? [String: Any] ?? [:]) {
@@ -359,7 +381,7 @@ final class ClaudeIntegrationInstaller {
         }
         let skill = approved.appendingPathComponent("SKILL.md")
         if var body = try? String(contentsOf: skill, encoding: .utf8), !body.lowercased().contains("sub-agent-first") {
-            let bundledSkill = try String(contentsOf: payloadDir.appendingPathComponent("skills/pulsar-delegation/SKILL.md"), encoding: .utf8)
+            let bundledSkill = try String(contentsOf: payloadDir.appendingPathComponent("skills/orbit-delegation/SKILL.md"), encoding: .utf8)
             if let start = bundledSkill.range(of: "Sub-agent-first:"),
                let end = bundledSkill.range(of: "\n\nThis is the public policy", range: start.lowerBound..<bundledSkill.endIndex) {
                 body += "\n\n" + String(bundledSkill[start.lowerBound..<end.lowerBound]) + "\n"
@@ -387,6 +409,69 @@ final class ClaudeIntegrationInstaller {
         }
         return pairs
     }
+
+    /// Moves each owned pre-rename skill folder to `~/.pulsar/skill-backups/<stamp>/`
+    /// once its Orbit-named replacement is in place and ours. A folder the user made
+    /// (or added files to) is left alone, and so is a legacy folder whose new name
+    /// is taken by the user's own skill, so the skill never vanishes.
+    /// Best-effort: a failed move leaves the old folder where it was.
+    @discardableResult
+    func migrateLegacySkills(now: Date = Date()) -> [String] {
+        let fm = FileManager.default
+        let skills = claudeDir.appendingPathComponent("skills", isDirectory: true)
+        let backupRoot = claudeDir.deletingLastPathComponent()
+            .appendingPathComponent(".pulsar/skill-backups/\(Int(now.timeIntervalSince1970))", isDirectory: true)
+        var moved: [String] = []
+        for (old, new) in Self.legacySkillNames.sorted(by: { $0.key < $1.key }) {
+            let legacy = skills.appendingPathComponent(old, isDirectory: true)
+            guard Self.isOwnedLegacySkill(legacy, name: old) else { continue }
+            if old == "pulsar-workspace", !ClaudeAddOns.isWorkspaceSkillInstalled(claudeDir: claudeDir) {
+                // The workspace skill is written on request; carry the request over.
+                guard (try? ClaudeAddOns.writeWorkspaceSkill(claudeDir: claudeDir)) != nil else { continue }
+            }
+            let replacement = (try? String(contentsOf: skills.appendingPathComponent(new + "/SKILL.md"), encoding: .utf8)) ?? ""
+            guard replacement.contains("name: " + new) else { continue }
+            guard fm.fileExists(atPath: legacy.path) else { moved.append(old); continue }
+            do {
+                try fm.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+                let backup = backupRoot.appendingPathComponent(old, isDirectory: true)
+                if fm.fileExists(atPath: backup.path) { try fm.removeItem(at: backup) }
+                try fm.moveItem(at: legacy, to: backup)
+                moved.append(old)
+            } catch {
+                continue
+            }
+        }
+        return moved
+    }
+
+    /// A pre-rename folder is Pulsar's only when its SKILL.md front matter declares
+    /// exactly the old name and every entry is one the old installer could have
+    /// written: SKILL.md, policy.json, scripts/*.sh and `.pulsar-bak.` copies.
+    static func isOwnedLegacySkill(_ directory: URL, name: String) -> Bool {
+        let fm = FileManager.default
+        guard legacySkillNames[name] != nil,
+              let body = try? String(contentsOf: directory.appendingPathComponent("SKILL.md"), encoding: .utf8),
+              body.hasPrefix("---\n"),
+              body.split(separator: "\n", omittingEmptySubsequences: false).dropFirst()
+                .prefix(while: { $0 != "---" }).contains(where: { $0 == "name: " + name })
+        else { return false }
+        func incidental(_ entry: String) -> Bool { entry == ".DS_Store" || entry.contains(".pulsar-bak.") }
+        for entry in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? [] where !incidental(entry) {
+            switch entry {
+            case "SKILL.md", "policy.json":
+                continue
+            case "scripts" where name == "pulsar-team":
+                let scripts = directory.appendingPathComponent("scripts")
+                for file in (try? fm.contentsOfDirectory(atPath: scripts.path)) ?? []
+                where !incidental(file) && !file.hasSuffix(".sh") { return false }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
 
     private func copyReplacing(_ src: URL, to dest: URL) throws {
         let fm = FileManager.default
@@ -1168,9 +1253,9 @@ extension ClaudeIntegrationInstaller {
         var pairs = Self.rootFiles.map { (payloadDir.appendingPathComponent($0), skillDir.appendingPathComponent($0)) }
         pairs += Self.scriptNames.map { (payloadDir.appendingPathComponent("scripts/\($0)"), scriptsDir.appendingPathComponent($0)) }
         pairs.append((PulsarResources.url(forResource: "cast", withExtension: "json")!, skillDir.appendingPathComponent("cast.json")))
-        for name in ["pulsar-team", "pulsar-spawn", "pulsar-delegation"] {
+        for name in Self.siblingSkills {
             let approved = claudeDir.appendingPathComponent("pulsar/delegation")
-            let source = name == "pulsar-delegation" && fm.fileExists(atPath: approved.appendingPathComponent("policy.json").path)
+            let source = name == "orbit-delegation" && fm.fileExists(atPath: approved.appendingPathComponent("policy.json").path)
                 ? approved.appendingPathComponent("SKILL.md") : payloadDir.appendingPathComponent("skills/" + name + "/SKILL.md")
             let dest = skillDir.deletingLastPathComponent().appendingPathComponent(name + "/SKILL.md")
             let existing = (try? String(contentsOf: dest, encoding: .utf8)) ?? ""

@@ -270,23 +270,23 @@ jobs:
             cp "scripts/$f" "$CI_STAGE/scripts/$f"
           done
           chmod +x "$CI_STAGE/scripts/"* 2>/dev/null || true
-          mkdir -p "$CI_STAGE/skills/pulsar-spawn" "$CI_STAGE/skills/pulsar-delegation"
-          cp pulsar-spawn/SKILL.md "$CI_STAGE/skills/pulsar-spawn/SKILL.md"
-          cp skills/pulsar-delegation/* "$CI_STAGE/skills/pulsar-delegation/"
+          mkdir -p "$CI_STAGE/skills/orbit-spawn" "$CI_STAGE/skills/orbit-delegation"
+          cp orbit-spawn/SKILL.md "$CI_STAGE/skills/orbit-spawn/SKILL.md"
+          cp skills/orbit-delegation/* "$CI_STAGE/skills/orbit-delegation/"
 
-          # The pulsar-team skill (the 9-drone review team). The Swift installer
-          # copies this into ~/.claude/skills/pulsar-team, but only if the payload
+          # The orbit-team skill (the 9-drone review team). The Swift installer
+          # copies this into ~/.claude/skills/orbit-team, but only if the payload
           # contains it — and this workflow, which builds EVERY public-release
-          # DMG, never staged it. So the "DMG users finally get /pulsar-team" fix
+          # DMG, never staged it. So the "DMG users finally get /orbit-team" fix
           # was inert for every real download until this block existed
           # (adversarial review 2026-07-30). Mirrors build-pulsar-app.sh:44-50.
-          mkdir -p "$CI_STAGE/skills/pulsar-team/scripts"
-          cp pulsar-team/SKILL.md "$CI_STAGE/skills/pulsar-team/SKILL.md"
-          cp pulsar-team/scripts/*.sh "$CI_STAGE/skills/pulsar-team/scripts/" 2>/dev/null || true
-          chmod +x "$CI_STAGE/skills/pulsar-team/scripts/"*.sh 2>/dev/null || true
+          mkdir -p "$CI_STAGE/skills/orbit-team/scripts"
+          cp orbit-team/SKILL.md "$CI_STAGE/skills/orbit-team/SKILL.md"
+          cp orbit-team/scripts/*.sh "$CI_STAGE/skills/orbit-team/scripts/" 2>/dev/null || true
+          chmod +x "$CI_STAGE/skills/orbit-team/scripts/"*.sh 2>/dev/null || true
           # Fail loudly rather than shipping another silently-inert payload.
-          test -s "$CI_STAGE/skills/pulsar-team/SKILL.md" \
-            || { echo "::error::pulsar-team skill missing from the DMG payload"; exit 1; }
+          test -s "$CI_STAGE/skills/orbit-team/SKILL.md" \
+            || { echo "::error::orbit-team skill missing from the DMG payload"; exit 1; }
 
           # Codex plugin payload — a self-contained local marketplace used by
           # the Settings screen's one-click Codex installer.

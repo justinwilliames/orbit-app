@@ -187,7 +187,7 @@ When you spawn sub-agents to do work in parallel, **cast each as its matching Pu
 
 **Every recommendation the main session puts in front of the user is attributed to the drone whose lane it falls in — and wherever practical it is SOURCED from that drone, not invented by the orchestrator and labelled afterwards.** A recommendation is only worth the lens behind it; an unattributed one is Pulsar guessing in someone else's discipline.
 
-**The lane map** (full definitions in `pulsar-team` §1):
+**The lane map** (full definitions in `orbit-team` §1):
 
 | Lane | Drone |
 |---|---|
@@ -208,9 +208,9 @@ When you spawn sub-agents to do work in parallel, **cast each as its matching Pu
 3. **A drone that already investigated owns the recommendation.** If Sentinel ran the analysis, the recommendation is Sentinel's — do not re-derive it as Pulsar.
 4. **Cross-lane calls are Pulsar's**, and say which lenses they span so the user can see the seams.
 5. **Some decisions are not a drone's to make.** Commercial calls, the user's own time, org ownership — mark those **his**, with the drones' input as context rather than a verdict.
-6. **Disagreement is signal, not noise.** Where two lenses would answer differently, show both and name the tension (per the dissent doctrine, `pulsar-team` §1b). Do not average them into one bland line.
+6. **Disagreement is signal, not noise.** Where two lenses would answer differently, show both and name the tension (per the dissent doctrine, `orbit-team` §1b). Do not average them into one bland line.
 
-This applies to **ordinary main-session work**, not only to a full `pulsar-team` review — that is the whole point of the order. A one-line answer needs no ceremony, but any table of decisions put to the user carries its attributions.
+This applies to **ordinary main-session work**, not only to a full `orbit-team` review — that is the whole point of the order. A one-line answer needs no ceremony, but any table of decisions put to the user carries its attributions.
 
 ## Sync home
 

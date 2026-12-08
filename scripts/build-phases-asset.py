@@ -8,7 +8,7 @@ Three bands, real art from each era:
 
 Branding: Orbit "ink" theme (near-black field, indigo accent), Bricolage
 Grotesque + Inter, and the Orbit app icon. Icon only, never the wordmark.
-Job titles come from pulsar-team/SKILL.md personas and DroneRegistry.swift.
+Job titles come from orbit-team/SKILL.md personas and DroneRegistry.swift.
 
 Text is composited here with PIL, never baked into an AI render.
 """

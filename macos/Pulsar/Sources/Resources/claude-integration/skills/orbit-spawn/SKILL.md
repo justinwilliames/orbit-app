@@ -1,6 +1,6 @@
 ---
-name: pulsar-spawn
-description: Exception path for a user-approved long-lived owner, using Pulsar's managed queue and Mission/parent links.
+name: orbit-spawn
+description: Exception path for a user-approved long-lived owner, using Orbit's managed queue and Mission/parent links.
 ---
 
 Sub-agent-first: the Orchestrator delegates by default as its own sub-agents with
@@ -57,7 +57,7 @@ for the user.
 `--model` is optional. Use a plain title of at most 80 characters, a UTF-8 brief
 of at most 20 KB and a working directory inside the user's home. Parent is the
 spawning SESSION id, never a shell PID or shell parent. Omit model for Pulsar's
-fit-first policy. Read the sibling `pulsar-delegation` skill before choosing a task
+fit-first policy. Read the sibling `orbit-delegation` skill before choosing a task
 kind; its `policy.json` is also used by the app. Use `--task-kind` (reasoning,
 architecture, ambiguous, build, integration, coding, tests, review, copy, outward,
 browser, messaging, crm, large-surface, mechanical, lint, rename, summary, lookup,

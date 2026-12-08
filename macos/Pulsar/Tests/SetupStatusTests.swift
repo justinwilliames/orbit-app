@@ -105,7 +105,7 @@ final class SetupStatusTests: XCTestCase {
         try write(config, #"{"chiefOfStaffSessionId":"local_team","commandCentreSessionId":"router"}"#)
         check(!SetupStatus.readFiles(home: home).hooksAndSkillsReady, "Missing integration")
         try write(".claude/settings.json", #"{"hooks":{"Stop":"skills/pulsar/scripts/stop-hook.sh","SubagentStart":"skills/pulsar/scripts/subagent-start.sh"}}"#)
-        for skill in ["pulsar", "pulsar-team", "pulsar-workspace"] {
+        for skill in ["pulsar", "orbit-team", "orbit-workspace"] {
             try write(".claude/skills/\(skill)/SKILL.md", "name: \(skill)")
         }
         let installer = ClaudeIntegrationInstaller(claudeDir: home.appendingPathComponent(".claude"))
@@ -123,9 +123,9 @@ final class SetupStatusTests: XCTestCase {
                 "command": home.appendingPathComponent(".claude/skills/pulsar/scripts/spawn-guard.sh").path]]]]] as [String: Any]]
         try JSONSerialization.data(withJSONObject: settings).write(to: home.appendingPathComponent(".claude/settings.json"))
         check(SetupStatus.readFiles(home: home).hooksAndSkillsReady, "Read installed hooks, launcher and skills")
-        try FileManager.default.removeItem(at: home.appendingPathComponent(".claude/skills/pulsar-team/SKILL.md"))
+        try FileManager.default.removeItem(at: home.appendingPathComponent(".claude/skills/orbit-team/SKILL.md"))
         check(!SetupStatus.readFiles(home: home).hooksAndSkillsReady, "Missing team skill")
-        try write(".claude/skills/pulsar-team/SKILL.md", "name: pulsar-team")
+        try write(".claude/skills/orbit-team/SKILL.md", "name: orbit-team")
         func read(_ authorization: UNAuthorizationStatus, installed: Bool = false,
                   available: Bool = false, signedIn: Bool = true) async -> SetupStatus {
             var status = await SetupStatus.read(home: home, claudeAppFound: true, claudeCLIFound: true, claudeLoggedIn: true,
@@ -161,7 +161,7 @@ final class SetupStatusTests: XCTestCase {
         missingClaude.claudeLoggedIn = false
         check(!missingClaude.requiredDone, "Login is required even with an installed CLI")
         let prompt = ClaudeAddOns.workspacePrefill(home: home, sections: ["Research & design", "📚"])
-        check(!prompt.hasPrefix("/") && prompt.hasPrefix("Set up my Pulsar workspace using the pulsar-workspace skill."), "Plain-word prompt")
+        check(!prompt.hasPrefix("/") && prompt.hasPrefix("Set up my Orbit workspace using the orbit-workspace skill."), "Plain-word prompt")
         check(prompt.contains("local_team") && prompt.contains("router") && prompt.contains("Research & design"), "Include only discovered context")
         let url = ClaudeAddOns.workspaceURL(prompt: prompt)!
         check(url.absoluteString.hasPrefix("claude://code/new?q=") && !url.absoluteString.contains(" ") && url.absoluteString.contains("%26"), "URL-encode query")
@@ -216,8 +216,8 @@ final class SetupStatusTests: XCTestCase {
         let hook = try String(contentsOf: claude.appendingPathComponent("skills/pulsar/scripts/session-start-voice.sh"), encoding: .utf8)
         XCTAssertTrue(hook.contains("ORCHESTRATOR.md"), "SessionStart hook must point the Orchestrator at its rules")
         for text in [hook, String(decoding: installed, as: UTF8.self),
-                     try String(contentsOf: claude.appendingPathComponent("skills/pulsar-spawn/SKILL.md")),
-                     try String(contentsOf: claude.appendingPathComponent("skills/pulsar-delegation/SKILL.md"))] {
+                     try String(contentsOf: claude.appendingPathComponent("skills/orbit-spawn/SKILL.md")),
+                     try String(contentsOf: claude.appendingPathComponent("skills/orbit-delegation/SKILL.md"))] {
             XCTAssertTrue(text.lowercased().contains("sub-agent-first"))
             XCTAssertTrue(text.contains("Agent tool"))
             XCTAssertTrue(text.contains("worktree isolation"))

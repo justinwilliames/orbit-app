@@ -93,7 +93,7 @@ struct RoutingPolicy: Codable, Sendable {
         // One artifact is used by Swift, offline pulsar-spawn, and installed CLI skills.
         let roots = [PulsarResources.root]
         for root in roots {
-            let url = root.appendingPathComponent("claude-integration/skills/pulsar-delegation/policy.json")
+            let url = root.appendingPathComponent("claude-integration/skills/orbit-delegation/policy.json")
             if let data = try? Data(contentsOf: url) { return try JSONDecoder().decode(Self.self, from: data) }
         }
         throw Failure.message("Orbit routing policy is missing. Reinstall Orbit.")

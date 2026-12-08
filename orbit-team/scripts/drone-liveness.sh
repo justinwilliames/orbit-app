@@ -19,7 +19,7 @@
 # Exit code: 0 if none stalled, 2 if one or more STALLED (so a caller can gate on it).
 #
 # Poll this on a loop (~every 180s) after each parallel wave until every agent is
-# done-or-stalled, with a hard cutoff (pulsar-team default: 10 min stall -> escalate).
+# done-or-stalled, with a hard cutoff (orbit-team default: 10 min stall -> escalate).
 set -uo pipefail
 
 TASKS_DIR="${1:?tasks_dir required (dir holding <agentId>.output transcripts)}"

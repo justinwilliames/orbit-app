@@ -208,9 +208,9 @@ final class DelegationInstallTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "pulsar-test-" + UUID().uuidString))
         try installer().install()
         XCTAssertTrue(try installer().refreshSkillsAfterUpdate(build: "build-1", defaults: defaults))
-        let skill = claude.appendingPathComponent("skills/pulsar-team/SKILL.md")
+        let skill = claude.appendingPathComponent("skills/orbit-team/SKILL.md")
         let shipped = try Data(contentsOf: skill)
-        let edited = Data("---\nname: pulsar-team\n---\nmy hand edit\n".utf8)
+        let edited = Data("---\nname: orbit-team\n---\nmy hand edit\n".utf8)
         try edited.write(to: skill)
 
         XCTAssertFalse(try installer().refreshSkillsAfterUpdate(build: "build-1", defaults: defaults), "same build: no copy")
@@ -229,5 +229,108 @@ final class DelegationInstallTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "pulsar-test-" + UUID().uuidString))
         XCTAssertFalse(try installer().refreshSkillsAfterUpdate(build: "build-1", defaults: defaults))
         XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar").path))
+    }
+
+    // MARK: - Orbit skill rename migration
+
+    private func write(_ text: String, _ path: String) throws {
+        let url = claude.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func exists(_ path: String) -> Bool {
+        FileManager.default.fileExists(atPath: claude.appendingPathComponent(path).path)
+    }
+
+    /// Lays down what the pre-rename installer wrote: three owned pulsar-* skills
+    /// (one with a hand-edit backup), the workspace skill, and the approved
+    /// delegation copy that still carries the old name.
+    private func seedLegacyInstall() throws {
+        try write("---\nname: pulsar-team\ndescription: old\n---\nbody\n", "skills/pulsar-team/SKILL.md")
+        try write("#!/bin/bash\n", "skills/pulsar-team/scripts/drone-liveness.sh")
+        try write("old edit\n", "skills/pulsar-team/SKILL.md.pulsar-bak.1700000000")
+        try write("---\nname: pulsar-spawn\ndescription: old\n---\n", "skills/pulsar-spawn/SKILL.md")
+        try write("---\nname: pulsar-delegation\ndescription: old\n---\n", "skills/pulsar-delegation/SKILL.md")
+        try write("{}\n", "skills/pulsar-delegation/policy.json")
+        try write("---\nname: pulsar-workspace\ndescription: old\n---\n", "skills/pulsar-workspace/SKILL.md")
+    }
+
+    func testInstallMigratesOwnedPulsarSkillsAndKeepsUnownedOnes() throws {
+        try seedLegacyInstall()
+        // Not ours: an extra file the old installer never wrote, so the user has made it their own.
+        try write("my notes\n", "skills/pulsar-spawn/notes.md")
+        // Not ours: the right folder name but a different skill name in the front matter.
+        try write("---\nname: my-delegation\n---\n", "skills/pulsar-delegation/SKILL.md")
+        // Not a migration target at all.
+        try write("---\nname: pulsar-custom\n---\n", "skills/pulsar-custom/SKILL.md")
+
+        try installer().install()
+
+        for name in ClaudeIntegrationInstaller.siblingSkills {
+            let body = try String(contentsOf: claude.appendingPathComponent("skills/\(name)/SKILL.md"), encoding: .utf8)
+            XCTAssertTrue(body.contains("name: \(name)"), name)
+        }
+        XCTAssertTrue(exists("skills/orbit-team/scripts/drone-liveness.sh"))
+        XCTAssertTrue(exists("skills/orbit-workspace/SKILL.md"), "workspace request carried over")
+        // Owned legacy folders are gone from skills/ and sit in a backup outside it.
+        XCTAssertFalse(exists("skills/pulsar-team"))
+        XCTAssertFalse(exists("skills/pulsar-workspace"))
+        let backups = root.appendingPathComponent(".pulsar/skill-backups")
+        let stamps = try FileManager.default.contentsOfDirectory(atPath: backups.path)
+        XCTAssertEqual(stamps.count, 1)
+        let backup = backups.appendingPathComponent(stamps[0])
+        for (name, file) in [("pulsar-team", "SKILL.md"), ("pulsar-team", "scripts/drone-liveness.sh"),
+                             ("pulsar-team", "SKILL.md.pulsar-bak.1700000000"), ("pulsar-workspace", "SKILL.md")] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: backup.appendingPathComponent("\(name)/\(file)").path), name + "/" + file)
+        }
+        // Unowned folders stay exactly where they were.
+        XCTAssertTrue(exists("skills/pulsar-spawn/notes.md"))
+        XCTAssertTrue(exists("skills/pulsar-spawn/SKILL.md"))
+        XCTAssertEqual(try String(contentsOf: claude.appendingPathComponent("skills/pulsar-delegation/SKILL.md"), encoding: .utf8),
+                       "---\nname: my-delegation\n---\n")
+        XCTAssertTrue(exists("skills/pulsar-custom/SKILL.md"))
+        XCTAssertEqual(installer().staleSkillFileCount(), 0)
+    }
+
+    func testMigrationKeepsLegacyFolderWhenUserOwnsTheNewName() throws {
+        try seedLegacyInstall()
+        try write("---\nname: someone-elses-team\n---\n", "skills/orbit-team/SKILL.md")
+        try installer().install()
+        // orbit-team is the user's, so the shipped team skill stays under its old name.
+        XCTAssertEqual(try String(contentsOf: claude.appendingPathComponent("skills/orbit-team/SKILL.md"), encoding: .utf8),
+                       "---\nname: someone-elses-team\n---\n")
+        XCTAssertTrue(exists("skills/pulsar-team/SKILL.md"))
+        XCTAssertFalse(exists("skills/pulsar-spawn"))
+    }
+
+    func testUpdateMigratesLegacySkillsAndRenamesApprovedDelegationCopy() throws {
+        try installer().install()
+        try seedLegacyInstall()
+        let approved = claude.appendingPathComponent("pulsar/delegation")
+        try FileManager.default.createDirectory(at: approved, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: payload.appendingPathComponent("skills/orbit-delegation/policy.json"),
+                                         to: approved.appendingPathComponent("policy.json"))
+        try "---\nname: pulsar-delegation\ndescription: approved\n---\nSub-agent-first: yes\n"
+            .write(to: approved.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "pulsar-test-" + UUID().uuidString))
+        XCTAssertTrue(try installer().refreshSkillsAfterUpdate(build: "build-rename", defaults: defaults))
+        for name in ["pulsar-team", "pulsar-spawn", "pulsar-delegation", "pulsar-workspace"] {
+            XCTAssertFalse(exists("skills/\(name)"), name)
+        }
+        let delegation = try String(contentsOf: claude.appendingPathComponent("skills/orbit-delegation/SKILL.md"), encoding: .utf8)
+        XCTAssertTrue(delegation.contains("\nname: orbit-delegation\n"))
+        XCTAssertFalse(delegation.contains("pulsar-delegation"))
+    }
+
+    func testUninstallSweepsOwnedLegacySkillsOnly() throws {
+        try installer().install()
+        try seedLegacyInstall()
+        try write("mine\n", "skills/pulsar-team/extra.md")
+        try installer().uninstall()
+        for name in ["pulsar-spawn", "pulsar-delegation", "pulsar-workspace"] + ClaudeIntegrationInstaller.siblingSkills {
+            XCTAssertFalse(exists("skills/\(name)"), name)
+        }
+        XCTAssertTrue(exists("skills/pulsar-team/extra.md"), "a folder the user added to is not ours")
     }
 }

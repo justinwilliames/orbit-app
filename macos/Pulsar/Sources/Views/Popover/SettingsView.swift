@@ -686,8 +686,8 @@ struct SettingsView: View {
         let requiredFiles = [
             ".claude/skills/pulsar/SKILL.md",
             ".claude/skills/pulsar/scripts/runtime-python.sh",
-            ".claude/skills/pulsar-team/SKILL.md",
-            ".claude/skills/pulsar-team/scripts/drone-liveness.sh",
+            ".claude/skills/orbit-team/SKILL.md",
+            ".claude/skills/orbit-team/scripts/drone-liveness.sh",
         ]
         guard requiredFiles.allSatisfy({
             FileManager.default.fileExists(atPath: home.appendingPathComponent($0).path)

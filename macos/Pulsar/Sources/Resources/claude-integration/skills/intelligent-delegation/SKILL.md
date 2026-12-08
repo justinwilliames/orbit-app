@@ -116,7 +116,7 @@ grew, so fan-out-shaped work ends up inside one context window, badly.
 - **Another model family**, where one is configured: a second, independent opinion on
   a risky change. Never accept its own "tests pass"; run the checks yourself.
 
-For Orbit's routing table and account checks, read the `pulsar-delegation` skill.
+For Orbit's routing table and account checks, read the `orbit-delegation` skill.
 
 ## Session handoff — long sessions hand off instead of bloating
 

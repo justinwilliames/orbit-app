@@ -4,7 +4,7 @@ import Foundation
 /// recognised the same way on every Mac, never by a title someone typed:
 ///
 /// - `chiefOfStaffSessionId` in `~/.claude/command-centre.json`, which the bundled
-///   `pulsar-workspace` skill writes when Set up creates the seat, or
+///   `orbit-workspace` skill writes when Set up creates the seat, or
 /// - a process started with `PULSAR_SEAT=orchestrator` (a headless CLI seat).
 ///
 /// `LiveSessions` turns either into `recoverySeat == "orchestrator"` on the seat's own row.

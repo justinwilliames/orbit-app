@@ -33,7 +33,7 @@ is sent to a speech service, and there is no account or API key to configure.
    - **0 — Welcome:** read the unsigned-app and Gatekeeper note.
    - **1 — Connect to Claude:** install [Claude desktop](https://claude.ai/download), sign in,
      and start a Code session. Pulsar checks the desktop app, `~/.claude` and the Claude CLI.
-   - **2 — Your two seats:** choose **Set up my workspace**, paste `/pulsar-workspace` into
+   - **2 — Your two seats:** choose **Set up my workspace**, paste `/orbit-workspace` into
      a Claude Code session and run it. It creates two unpinned seats in **🛰️**:
      **🧭 Orchestrator** (voice and front door) and **🛰️ Command Centre** (router).
      Orchestrator enables Remote Control on itself using the desktop session tool.

@@ -35,12 +35,12 @@ check "valid drone still exits 0 with a voice block"  "[ $rc = 0 ] && [ -s '$TMP
 unset PULSAR_SETTINGS_JSON
 
 echo "row 10: Fable ID"
-check "policy.json says claude-fable-5-2"   "grep -q '\"model\": \"claude-fable-5-2\"' '$ROOT/skills/pulsar-delegation/policy.json'"
+check "policy.json says claude-fable-5-2"   "grep -q '\"model\": \"claude-fable-5-2\"' '$ROOT/skills/orbit-delegation/policy.json'"
 check "pulsar-spawn alias says claude-fable-5-2" "grep -q \"'fable': 'claude-fable-5-2'\" '$ROOT/scripts/pulsar-spawn'"
 check "no claude-fable-5-1 left in the repo" "! grep -rIq 'claude-fable-5-1' '$ROOT' --exclude-dir=.git --exclude-dir=.build --exclude=test-persona-fixes.sh"
 
 echo "row 13: drone-liveness.sh"
-D="$ROOT/pulsar-team/scripts/drone-liveness.sh"
+D="$ROOT/orbit-team/scripts/drone-liveness.sh"
 mkdir -p "$TMP/tasks"; : > "$TMP/tasks/live.output"
 head -c 400 /dev/zero | tr '\0' x > "$TMP/stale.md"; touch -t 202511010000 "$TMP/stale.md"
 head -c 400 /dev/zero | tr '\0' x > "$TMP/fresh.md"
@@ -57,7 +57,7 @@ bash "$D" "$TMP/tasks" 180 "$TMP/m2" >"$TMP/o" 2>&1; rc=$?
 check "old call form (no wave start) still works: stale file counts as done" "grep -q 'done' '$TMP/o' && [ $rc = 0 ]"
 bash "$D" "$TMP/tasks" 180 "$TMP/m2" soon >"$TMP/o" 2>&1; rc=$?
 check "non-numeric wave start is rejected" "[ $rc = 64 ]"
-cmp -s "$D" "$ROOT/macos/Pulsar/Sources/Resources/claude-integration/skills/pulsar-team/scripts/drone-liveness.sh" && ok "payload copy identical" || bad "payload copy identical"
+cmp -s "$D" "$ROOT/macos/Pulsar/Sources/Resources/claude-integration/skills/orbit-team/scripts/drone-liveness.sh" && ok "payload copy identical" || bad "payload copy identical"
 
 echo "row 17: uninstall removes both primers, one cast"
 H="$TMP/h/.claude"; mkdir -p "$H/skills/pulsar/scripts"
@@ -89,10 +89,10 @@ echo "rows 11, 14, 15, 16 and decide 3: shipped skill text"
 P="$ROOT/macos/Pulsar/Sources/Resources/claude-integration"
 check "subagent-brief hard stops"      "grep -q 'never trigger an admin or permission prompt' '$P/skills/subagent-brief/SKILL.md'"
 check "subagent-brief lists all drones" "for d in echo iris vector meridian; do grep -q \"| \\\`\$d\\\` |\" '$P/skills/subagent-brief/SKILL.md' || exit 1; done"
-check "reconcile step in delegation"   "grep -q 'swap\$' '$ROOT/skills/pulsar-delegation/SKILL.md' || grep -q 'swap evidence' '$ROOT/skills/pulsar-delegation/SKILL.md'"
+check "reconcile step in delegation"   "grep -q 'swap\$' '$ROOT/skills/orbit-delegation/SKILL.md' || grep -q 'swap evidence' '$ROOT/skills/orbit-delegation/SKILL.md'"
 check "primer: nesting by default"     "grep -q 'No NESTING line: when the work divides, spawn 2 or 3 children' '$P/scripts/subagent-delegation-primer.sh'"
-check "pulsar-team lean mode"          "grep -q '^## Lean mode' '$ROOT/pulsar-team/SKILL.md'"
-check "pulsar-team: no dev-only paths" "! grep -n '~/code/pulsar/scripts\\|~/code/pulsar/pulsar-team/scripts' '$ROOT/pulsar-team/SKILL.md'"
+check "orbit-team lean mode"          "grep -q '^## Lean mode' '$ROOT/orbit-team/SKILL.md'"
+check "orbit-team: no dev-only paths" "! grep -n '~/code/pulsar/scripts\\|~/code/pulsar/orbit-team/scripts' '$ROOT/orbit-team/SKILL.md'"
 
 echo "persona fixes: $pass passed, $fail failed"
 [ "$fail" = 0 ]

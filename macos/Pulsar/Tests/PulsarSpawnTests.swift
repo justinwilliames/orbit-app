@@ -101,10 +101,10 @@ final class PulsarSpawnTests: XCTestCase {
         for name in ["pulsar-worker.py", "pulsar-routing.py"] {
             try FileManager.default.copyItem(at: repo.appendingPathComponent("scripts/" + name), to: scripts.appendingPathComponent(name))
         }
-        let policy = home.appendingPathComponent(".claude/skills/pulsar-delegation")
+        let policy = home.appendingPathComponent(".claude/skills/orbit-delegation")
         try FileManager.default.createDirectory(at: policy, withIntermediateDirectories: true)
         for name in ["policy.json", "SKILL.md"] {
-            try FileManager.default.copyItem(at: repo.appendingPathComponent("skills/pulsar-delegation/" + name), to: policy.appendingPathComponent(name))
+            try FileManager.default.copyItem(at: repo.appendingPathComponent("skills/orbit-delegation/" + name), to: policy.appendingPathComponent(name))
         }
         return fixture
     }
@@ -516,9 +516,9 @@ final class PulsarSpawnTests: XCTestCase {
         try installer.install(); try installer.install()
         XCTAssertFalse(FileManager.default.fileExists(atPath: retired.path))
         for (source, installed) in [("scripts/pulsar-needs", "skills/pulsar/scripts/pulsar-needs"), ("scripts/pulsar-spawn", "skills/pulsar/scripts/pulsar-spawn"),
-            ("pulsar-spawn/SKILL.md", "skills/pulsar-spawn/SKILL.md"),
-            ("skills/pulsar-delegation/SKILL.md", "skills/pulsar-delegation/SKILL.md"),
-            ("skills/pulsar-delegation/policy.json", "skills/pulsar-delegation/policy.json"), ("ORCHESTRATOR.md", "skills/pulsar/ORCHESTRATOR.md")] {
+            ("orbit-spawn/SKILL.md", "skills/orbit-spawn/SKILL.md"),
+            ("skills/orbit-delegation/SKILL.md", "skills/orbit-delegation/SKILL.md"),
+            ("skills/orbit-delegation/policy.json", "skills/orbit-delegation/policy.json"), ("ORCHESTRATOR.md", "skills/pulsar/ORCHESTRATOR.md")] {
             XCTAssertEqual(try Data(contentsOf: repo.appendingPathComponent(source)), try Data(contentsOf: claude.appendingPathComponent(installed)))
         }
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: claude.appendingPathComponent("skills/pulsar/scripts/pulsar-spawn").path))
@@ -539,10 +539,10 @@ final class PulsarSpawnTests: XCTestCase {
             XCTAssertEqual(commands, ["/foreign/live-hook.sh", claude.appendingPathComponent("skills/pulsar/scripts/live-hook.sh").path])
         }
         try installer.uninstall()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar-spawn").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/orbit-spawn").path))
         XCTAssertEqual(try json(settings)["hooks"] as? NSDictionary, foreign["hooks"] as? NSDictionary)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar-delegation").path))
-        let custom = claude.appendingPathComponent("skills/pulsar-spawn")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/orbit-delegation").path))
+        let custom = claude.appendingPathComponent("skills/orbit-spawn")
         try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
         try Data("User-owned skill".utf8).write(to: custom.appendingPathComponent("SKILL.md"))
         try installer.install(); try installer.uninstall()

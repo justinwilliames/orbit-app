@@ -37,7 +37,7 @@ So: put character, materials and personality in the prompt. Put anything countab
    the voice id; everything else is authored.
 2. **Write the brief** into `JOBS` in `cast-generate.py` (§3b).
 3. **Generate and gate in a loop** — `cast-build.py` (§1).
-4. **Review with `pulsar-team`**, cross-assigned, with authority to block and to author new
+4. **Review with `orbit-team`**, cross-assigned, with authority to block and to author new
    gates (§6).
 5. **Cast the voice** and confirm it against the face (§6b).
 6. **Record provenance** — archive, stamp, manifest (§8).
@@ -199,10 +199,10 @@ published-palette pair for failing a test it was never designed to pass.
    `python3 scripts/cast-lint.py` — the new brief must reach the same standard as the
    incumbents before a single pixel is generated. A short brief is the cheapest defect
    to fix and the most expensive to notice later.
-8. Seat it in `pulsar-team`'s roster (§1.x) with its own scar, instruments, failure mode
+8. Seat it in `orbit-team`'s roster (§1.x) with its own scar, instruments, failure mode
    and boundaries against the two nearest lenses — and raise the documented cast cap. A
    drone that reviews without a lens of its own just agrees with the room.
-9. Run `pulsar-team` for sign-off (§6).
+9. Run `orbit-team` for sign-off (§6).
 
 ---
 
@@ -348,7 +348,7 @@ big haircut, which is the cheaper thing to lose. Voyager is the current referenc
 
 ## 6. Sign-off
 
-Run `pulsar-team` and give the drones real authority — SHIP / SHIP WITH CAVEAT / BLOCK.
+Run `orbit-team` and give the drones real authority — SHIP / SHIP WITH CAVEAT / BLOCK.
 
 **Cross-assign the reviews so no drone audits its own portrait.** Self-review produced
 flattery; cross-assignment produced the three findings that mattered most.
@@ -487,4 +487,4 @@ accountability mechanism that replaces reproducibility.
 ## Sync home
 
 Canonical: `~/code/pulsar/drone-forge`. Copy to `~/.claude/skills/drone-forge` after edits,
-alongside the `pulsar` and `pulsar-team` pair.
+alongside the `pulsar` and `orbit-team` pair.

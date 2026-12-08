@@ -24,10 +24,10 @@ for name in "${shared_scripts[@]}"; do
 done
 
 for payload in "$CLAUDE_PAYLOAD" "$CODEX_PAYLOAD"; do
-  cmp "$REPO_ROOT/pulsar-team/SKILL.md" "$payload/skills/pulsar-team/SKILL.md"
-  cmp "$REPO_ROOT/skills/pulsar-delegation/SKILL.md" "$payload/skills/pulsar-delegation/SKILL.md"
-  cmp "$REPO_ROOT/skills/pulsar-delegation/policy.json" "$payload/skills/pulsar-delegation/policy.json"
-  test -x "$payload/skills/pulsar-team/scripts/drone-liveness.sh"
+  cmp "$REPO_ROOT/orbit-team/SKILL.md" "$payload/skills/orbit-team/SKILL.md"
+  cmp "$REPO_ROOT/skills/orbit-delegation/SKILL.md" "$payload/skills/orbit-delegation/SKILL.md"
+  cmp "$REPO_ROOT/skills/orbit-delegation/policy.json" "$payload/skills/orbit-delegation/policy.json"
+  test -x "$payload/skills/orbit-team/scripts/drone-liveness.sh"
 done
 test -s "$CLAUDE_PAYLOAD/SKILL.md"
 test -s "$CODEX_PAYLOAD/skills/pulsar/SKILL.md"
@@ -37,7 +37,7 @@ events="$(/usr/bin/jq -r '.hooks | keys[]' "$CODEX_PAYLOAD/hooks/hooks.json" | s
 test "$events" = "PreToolUse SessionEnd SessionStart Stop SubagentStart SubagentStop UserPromptSubmit "
 
 installer="$REPO_ROOT/macos/Pulsar/Sources/Engine/ClaudeIntegrationInstaller.swift"
-for required in runtime-python.sh pulsar-team stop-hook.sh chime.sh \
+for required in runtime-python.sh orbit-team stop-hook.sh chime.sh \
                 session-start-voice.sh turn-start.sh subagent-start.sh subagent-stop.sh; do
   grep -q "$required" "$installer"
 done
@@ -56,7 +56,7 @@ for name in pulsar-events pulsar-events.py pulsar-needs pulsar-spawn spawn-guard
   test -x "$CLAUDE_PAYLOAD/scripts/$name"
   grep -q "\"$name\"" "$installer"
 done
-cmp "$REPO_ROOT/pulsar-spawn/SKILL.md" "$CLAUDE_PAYLOAD/skills/pulsar-spawn/SKILL.md"
+cmp "$REPO_ROOT/orbit-spawn/SKILL.md" "$CLAUDE_PAYLOAD/skills/orbit-spawn/SKILL.md"
 grep -q '^Version: 5 ' "$REPO_ROOT/ORCHESTRATOR.md"
 grep -q 'lsregister -f' "$REPO_ROOT/scripts/install-pulsar-app.sh"
 

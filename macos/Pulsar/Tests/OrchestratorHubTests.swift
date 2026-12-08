@@ -24,7 +24,7 @@ final class OrchestratorHubTests: XCTestCase {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("fresh-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         let seat = "local_" + UUID().uuidString.lowercased(), other = "local_" + UUID().uuidString.lowercased()
-        // What the bundled pulsar-workspace skill merges into command-centre.json at setup.
+        // What the bundled orbit-workspace skill merges into command-centre.json at setup.
         try write(["chiefOfStaffSessionId": seat], to: home.appendingPathComponent(".claude/command-centre.json"))
         let sessions = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/account/org")
         for (id, title) in [(seat, "My first chat"), (other, "Fix the tests")] {

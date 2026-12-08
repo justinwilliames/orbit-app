@@ -40,8 +40,8 @@ final class ModelWatchTests: XCTestCase {
         let review = RoutingReview(home: try home())
         let policy = try seed(review)
         let rules = try XCTUnwrap(policy.delegation)
-        let skill = "---\nname: pulsar-delegation\n---\n\nSub-agent-first: use the Agent tool with worktree isolation.\n"
-        let installed = review.home.appendingPathComponent(".claude/skills/pulsar-delegation")
+        let skill = "---\nname: orbit-delegation\n---\n\nSub-agent-first: use the Agent tool with worktree isolation.\n"
+        let installed = review.home.appendingPathComponent(".claude/skills/orbit-delegation")
         try write(skill, installed.appendingPathComponent("SKILL.md"))
         let proposal = try XCTUnwrap(review.makeProposal(policy: policy, skill: skill,
             catalogs: [.init(provider: .claude, models: ["claude-sonnet-99-1"], source: "generic model catalog")],
@@ -122,7 +122,7 @@ final class ModelWatchTests: XCTestCase {
         let review = RoutingReview(home: try home())
         let policy = try seed(review)
         let user = review.home.appendingPathComponent(".claude/skills/intelligent-delegation/SKILL.md")
-        let foreign = review.home.appendingPathComponent(".claude/skills/pulsar-delegation/SKILL.md")
+        let foreign = review.home.appendingPathComponent(".claude/skills/orbit-delegation/SKILL.md")
         try write("User delegation\n", user)
         try write("Foreign instructions\n", foreign)
         let proposal = try XCTUnwrap(review.makeProposal(policy: policy, skill: "# Pulsar delegation\n",

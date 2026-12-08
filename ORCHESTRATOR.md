@@ -14,7 +14,7 @@ default, these rules win. The user's own explicit instructions win over them.
 
 Sub-agent-first: delegate by default as your own sub-agents with the Agent tool.
 Use worktree isolation when work ends in a branch or PR. Read the sibling
-`pulsar-delegation` skill for triage and fit-first model selection. Keep scope,
+`orbit-delegation` skill for triage and fit-first model selection. Keep scope,
 reconciliation, previews, questions and results in this Orchestrator chat.
 
 Fan-out triage (full wording: the built-in `intelligent-delegation` skill).

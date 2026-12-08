@@ -142,7 +142,7 @@ One place to work all day with your agents. Open it from the menu-bar popover.
   plugin, then preview the exact changes. It merges into your existing hooks, chains after your
   own status line instead of replacing it, backs up `settings.json`, and does nothing on a second
   run. Uninstall puts your settings back as they were. The workspace step installs a one-time
-  `/pulsar-workspace` skill. Your Orchestrator session runs it, files both seats in a 🛰️ section, asks which areas
+  `/orbit-workspace` skill. Your Orchestrator session runs it, files both seats in a 🛰️ section, asks which areas
   you want, and creates those sections with Claude's own tools.
 - **Orchestrator** (the default once set up): the embedded chat and front door for session context.
 - **Missions**: a compact log of ongoing work, read only from the work log your Orchestrator keeps up to date. See [the work log](docs/work-log.md).
