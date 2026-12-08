@@ -171,10 +171,10 @@ struct WorkloadActionRow: View {
                 Spacer(minLength: 0)
             } else if sender.phases[item.id] == .sent {
                 Text("Sent ✓").pulsarText(.label).foregroundStyle(DesignTokens.success)
-                    .accessibilityLabel("Sent to Orchestrator")
+                    .accessibilityLabel("Sent to Pulsar")
                 Spacer(minLength: 0)
             } else {
-                EventButton(id: "WorkloadBoard.ask_orchestrator", surface: "missions", "Ask Orchestrator") { SessionLink.chat(item.context) }
+                EventButton(id: "WorkloadBoard.ask_orchestrator", surface: "missions", "Ask Pulsar") { SessionLink.chat(item.context) }
                     .accessibilityLabel("Reply in chat about " + item.node.title)
                 if let action = item.action {
                     EventButton(id: "WorkloadBoard.accept", surface: "missions", "Accept") { confirmation.request(.accept(action)) }

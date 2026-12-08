@@ -91,7 +91,7 @@ final class SetupModel: ObservableObject {
                 if report.backupPath != nil { lines.append("Your previous Claude Code settings are backed up.") }
                 if includePlugin && pluginSourceReachable && !pluginInstalled {
                     let r = await ClaudeAddOns.installPlugin()
-                    lines.append("Orchestrator plugin: \(r.message)")
+                    lines.append("Pulsar plugin: \(r.message)")
                     if !r.ok { self.error = r.message }
                 }
                 lines += await Task.detached(priority: .userInitiated) { ToolkitRegistrar.live()?.register() ?? [] }.value
@@ -152,10 +152,10 @@ final class SetupModel: ObservableObject {
             if case .reuse(let id) = decision {
                 if id == ids[SetupStatus.Seat.orchestrator.rawValue] {
                     openOrchestrator()
-                    message = "Paste into the Orchestrator and send"
+                    message = "Paste into Pulsar and send"
                 } else {
                     SessionLink.chat(SessionContext(id: id, title: "Command Centre", ask: prompt))
-                    message = "Copied — paste into the Orchestrator"
+                    message = "Copied — paste into Pulsar"
                 }
             } else if let url = ClaudeAddOns.workspaceURL(prompt: prompt) {
                 AppLedger.noteHandoff(app: "claude")
@@ -297,7 +297,7 @@ struct SetupView: View {
                     .disabled(!model.pluginSourceReachable)
                     .onChange(of: model.includePlugin) { model.preview = nil }
                 if !model.pluginSourceReachable {
-                    Text("Orchestrator plugin unavailable. Setup can continue without it. Use a build with a bundled plugin or configure an accessible commandCentrePluginSource to add it later.")
+                    Text("Pulsar plugin unavailable. Setup can continue without it. Use a build with a bundled plugin or configure an accessible commandCentrePluginSource to add it later.")
                         .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     EventButton(id: "SetupView.check_again", surface: "setup", "Check again") { model.checkPluginSource() }

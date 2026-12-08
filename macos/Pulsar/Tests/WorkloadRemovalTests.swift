@@ -390,7 +390,7 @@ extension WorkloadRemovalTests {
                 removalDelay: { _ in }, removalDeliver: { _ in sends += 1; return outcome }, activity: activity)
             store.apply(snapshot([node()]))
             store.remove("local_work")
-            try await waitUntil { activity.entries.last?.outcome == "Removed locally · queued for Orchestrator" }
+            try await waitUntil { activity.entries.last?.outcome == "Removed locally · queued for Pulsar" }
             XCTAssertEqual(sends, 1)
             XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: url)).map(\.sessionId), ["local_work"])
             XCTAssertTrue(store.isRemoved("local_work"))
@@ -486,7 +486,7 @@ extension WorkloadRemovalTests {
         XCTAssertNotNil(restored.retry["remove"])
         try FileManager.default.removeItem(at: queue)
         restored.retry["remove"]?()
-        try await waitUntil { restored.entries.last?.outcome == "Removed locally · queued for Orchestrator" }
+        try await waitUntil { restored.entries.last?.outcome == "Removed locally · queued for Pulsar" }
         XCTAssertNil(restored.retry["remove"])
         XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: queue)), requests)
     }

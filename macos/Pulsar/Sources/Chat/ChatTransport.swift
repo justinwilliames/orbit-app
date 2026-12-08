@@ -181,7 +181,7 @@ enum ChatWire {
     static func permissionArguments(session: String, cwd: URL, home: URL,
                                     environment: [String: String] = ProcessInfo.processInfo.environment,
                                     bundled: URL? = Bundle.main.resourceURL) -> [String] {
-        PermissionBridge.arguments(session: session, name: "Orchestrator", cwd: cwd, home: home, environment: environment, bundled: bundled)
+        PermissionBridge.arguments(session: session, name: "Pulsar", cwd: cwd, home: home, environment: environment, bundled: bundled)
     }
     static func line(_ object: [String: Any]) throws -> Data {
         var data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])

@@ -339,7 +339,7 @@ final class ModuleSystemTests: XCTestCase {
         for id in ModuleID.allCases { store.hide(id) }
         XCTAssertFalse(workspace.emptyState.isHidden)
         XCTAssertTrue(workspace.emptyState.subviews.compactMap { $0 as? NSButton }.contains { $0.title == "Restore Default layout" })
-        let restore = try XCTUnwrap(workspace.emptyState.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Restore Orchestrator" })
+        let restore = try XCTUnwrap(workspace.emptyState.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Restore Pulsar" })
         restore.performClick(nil)
         XCTAssertTrue(workspace.emptyState.isHidden)
         XCTAssertFalse(chat.isHidden); XCTAssertTrue(workspace.modules[.chat] === chat)

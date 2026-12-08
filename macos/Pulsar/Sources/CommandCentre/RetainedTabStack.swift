@@ -34,7 +34,7 @@ final class CommandCentreSelection: ObservableObject {
         }
     }
 
-    init(tab: CommandCentreView.Tab = CommandCentreView.Tab(rawValue: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") ?? .chief) {
+    init(tab: CommandCentreView.Tab = CommandCentreView.Tab(route: ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? "") ?? .chief) {
         self.tab = tab
     }
 }
@@ -77,7 +77,7 @@ enum PulsarPerformance {
 
     static func preloadStarted(slackEnabled: Bool) {
         guard enabled else { return }
-        preloading = ["Orchestrator", "Command Centre", "Missions"]
+        preloading = ["Pulsar", "Command Centre", "Missions"]
         if slackEnabled { preloading.insert("Slack") }
     }
 

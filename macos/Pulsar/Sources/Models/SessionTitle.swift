@@ -3,7 +3,14 @@ import Foundation
 /// Remove whole emoji graphemes, including joined families, flags and variation selectors.
 /// Interior punctuation and words are preserved; identities never depend on this display rule.
 enum SessionTitle {
+    /// The seat's old session title. Seats made before 8 Dec 2026 keep it in Claude; Pulsar shows them as "Pulsar".
+    static let legacySeatTitle = "Orchestrator"
+    static let seatTitle = "Pulsar"
     static func plain(_ title: String) -> String {
+        let value = stripped(title)
+        return value == legacySeatTitle ? seatTitle : value
+    }
+    private static func stripped(_ title: String) -> String {
         // ASCII has no emoji graphemes. Most transcript and desktop titles take this path.
         if title.utf8.allSatisfy({ $0 < 128 }) { return title.trimmingCharacters(in: .whitespacesAndNewlines) }
         var value = title.filter { character in

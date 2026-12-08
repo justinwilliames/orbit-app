@@ -26,8 +26,8 @@ struct SessionSourceChip: View {
         }
         .buttonStyle(GhostButtonStyle())
         .disabled(!SessionLink.canOpen(source.openRef))
-        .help("Ask Orchestrator about " + UserFacingText.line(source.label))
-        .accessibilityLabel("Ask Orchestrator about " + UserFacingText.line(source.label))
+        .help("Ask Pulsar about " + UserFacingText.line(source.label))
+        .accessibilityLabel("Ask Pulsar about " + UserFacingText.line(source.label))
     }
 }
 

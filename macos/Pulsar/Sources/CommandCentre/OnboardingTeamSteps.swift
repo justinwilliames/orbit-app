@@ -72,7 +72,7 @@ enum TeamSetup {
     static let keysWhere = "Keys go in Settings, under Models, in the Connectors list. They stay in your Mac's Keychain."
     static let openSettings = "Open Settings"
     static let briefCaption = "You wrote these answers, so they go straight into each drone's brain when you save. Drones you do not brief here ask on first use."
-    static let firstTaskCaption = "Each button writes a message to the Orchestrator for you to check and send. Nothing is sent for you."
+    static let firstTaskCaption = "Each button writes a message to Pulsar for you to check and send. Nothing is sent for you."
     static let aboutYouSaved = "Saved. Every drone reads this before it works."
     static let fieldLabels: [String] = ["Your role", "Your business", "Your audience", "Tools you use", "Tone", "Things never to do"]
 

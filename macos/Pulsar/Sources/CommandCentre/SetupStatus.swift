@@ -8,7 +8,7 @@ struct SetupStatus {
         case commandCentre = "commandCentreSessionId"
 
         var id: String { rawValue }
-        var title: String { self == .orchestrator ? "Orchestrator" : "Command Centre" }
+        var title: String { self == .orchestrator ? "Pulsar" : "Command Centre" }
     }
 
     enum WorkspaceSetup: Equatable {

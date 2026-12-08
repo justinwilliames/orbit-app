@@ -9,7 +9,7 @@ enum UserFacingText {
         let cache = NSCache<NSString, NSString>(); cache.countLimit = 512
         return cache
     }()
-    static func line(_ evidence: String, fallback: String = "Ask Orchestrator for an update") -> String {
+    static func line(_ evidence: String, fallback: String = "Ask Pulsar for an update") -> String {
         guard evidence.count <= 140 else { return fallback }
         let key = evidence as NSString
         if let cached = cache.object(forKey: key) { return cached.length == 0 ? fallback : cached as String }
@@ -54,6 +54,6 @@ enum UserFacingText {
         text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " #:"))
         return text.contains(where: \.isLetter) && text != "a file" ? text : ""
     }
-    static func recovery(_ evidence: String) -> String { "Orchestrator is checking this session" }
+    static func recovery(_ evidence: String) -> String { "Pulsar is checking this session" }
     static func health(_ evidence: String) -> String { "The Mac is working harder than usual" }
 }

@@ -27,7 +27,7 @@ struct HomeView: View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
                 if store.openRows.isEmpty && store.errors.isEmpty {
-                    Text("Nothing curated yet. The Orchestrator fills this in.")
+                    Text("Nothing curated yet. Pulsar fills this in.")
                         .font(.system(size: DesignTokens.TypeSize.body)).foregroundStyle(DesignTokens.textSecondary).padding(.vertical, DesignTokens.Space.xl)
                 }
                 LazyVStack(alignment: .leading, spacing: DesignTokens.Space.md) {

@@ -46,7 +46,7 @@ struct WorkLogView: View {
                         }
                     }
                     if let problem = store.problem {
-                        Label(problem + (store.log == nil ? " Orbit will show it once the Orchestrator rewrites it." : " Showing the last readable list."),
+                        Label(problem + (store.log == nil ? " Orbit will show it once Pulsar rewrites it." : " Showing the last readable list."),
                               systemImage: "exclamationmark.triangle").foregroundStyle(DesignTokens.warning)
                     }
                 }
@@ -57,10 +57,10 @@ struct WorkLogView: View {
             }
             if let log = shown {
                 let groups = WorkLogRow.shownStates.map { ($0, log.rows($0, now: now)) }.filter { !$0.1.isEmpty }
-                if groups.isEmpty { message("Nothing in progress", "The Orchestrator adds work here as it starts.") }
+                if groups.isEmpty { message("Nothing in progress", "Pulsar adds work here as it starts.") }
                 else { list(groups, now: now) }
             } else if store.problem == nil {
-                message("No work log yet", "This is a short log of ongoing work. The Orchestrator fills it in and updates it about every 30 minutes.")
+                message("No work log yet", "This is a short log of ongoing work. Pulsar fills it in and updates it about every 30 minutes.")
             } else { Spacer(minLength: 0) }
         }
         .foregroundStyle(DesignTokens.text)
@@ -87,7 +87,7 @@ struct WorkLogView: View {
                                 .buttonStyle(WorkLogRowStyle())
                                 .eventTarget(row.id)
                                 .accessibilityLabel(spoken(row, now: now))
-                                .accessibilityHint("Starts a message to the Orchestrator")
+                                .accessibilityHint("Starts a message to Pulsar")
                                 .accessibilityIdentifier("work-log-" + row.id)
                                 .id(row.id).tag(row.id)
                                 .listRowBackground(selected == row.id ? DesignTokens.accentTint : nil)

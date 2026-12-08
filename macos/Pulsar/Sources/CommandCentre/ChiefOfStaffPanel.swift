@@ -107,7 +107,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     private func reportNavigationNotice(_ message: String) {
         pasteNotice = message
-        ActionActivity.shared.record(kind: "Chat", title: "Orchestrator", outcome: message)
+        ActionActivity.shared.record(kind: "Chat", title: "Pulsar", outcome: message)
     }
 
     private func hasDraft() async -> Bool {
@@ -186,7 +186,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         else if let pendingVoiceDraft, pendingVoiceDraft.hasPrefix(payload + "\n") {
             self.pendingVoiceDraft = String(pendingVoiceDraft.dropFirst(payload.count + 1))
         }
-        let notice = "Voice draft inserted — review and press Enter in Orchestrator chat."
+        let notice = "Voice draft inserted — review and press Enter in Pulsar chat."
         VoiceInputLog.event("composer staged and focused for review")
         // Replacing an unsent draft's watch prevents two spoken summaries for one turn.
         voiceReplyTask?.cancel()
@@ -225,13 +225,13 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         }
         chatActivityID = UUID().uuidString
         chatTitle = title
-        ActionActivity.shared.record(id: chatActivityID, kind: "Chat", title: title, outcome: "Copied · opening Orchestrator")
+        ActionActivity.shared.record(id: chatActivityID, kind: "Chat", title: title, outcome: "Copied · opening Pulsar")
         contextSessionId = sessionId
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(context, forType: .string)
         pendingContext = context
         pasteHint = hint
-        pasteNotice = "Copied — paste into the Orchestrator"
+        pasteNotice = "Copied — paste into Pulsar"
         goHome()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             self?.pasteContextIfReady()
@@ -266,19 +266,19 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     }
 
     private func recordChatInserted(id: String, title: String) {
-        ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Added to Orchestrator")
+        ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Added to Pulsar")
     }
 
     private func copiedFallback(context: String, id: String, title: String, hint: String?) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(context, forType: .string)
-        ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Copied · paste into Orchestrator",
+        ActionActivity.shared.record(id: id, kind: "Chat", title: title, outcome: "Copied · paste into Pulsar",
                                      retry: { [weak self] in
                                          guard let self else { return }
                                          self.chatActivityID = id; self.chatTitle = title; self.pasteHint = hint
                                          self.pendingContext = context; self.pasteContextIfReady()
                                      })
-        pasteNotice = "Copied — paste into the Orchestrator"
+        pasteNotice = "Copied — paste into Pulsar"
         NSLog("Pulsar Chat: composer insertion unavailable; copied context for manual paste")
     }
 
@@ -479,7 +479,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     /// document has none, so recovery loads directly. It only holds back for real typed text.
     private func reloadAfterFailure(_ trigger: OrchestratorLoadRecovery.Trigger) {
         guard !signingOut, !NativeChatSettings.enabled() else { return }
-        NSLog("[Pulsar] Orchestrator recovery load (%@)", String(describing: trigger))
+        NSLog("[Pulsar] Pulsar chat recovery load (%@)", String(describing: trigger))
         viewingSession = false
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -514,7 +514,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     private func loadFailed(_ webView: WKWebView) {
         guard webView === self.webView else { return }
         loading = false; needsReconnect = true
-        PulsarPerformance.preloadFinished("Orchestrator")
+        PulsarPerformance.preloadFinished("Pulsar")
         loadRecovery.didFail()
     }
 
@@ -726,7 +726,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
             ? Self.subframeAllowed(url, pagePolicy: frameSources[childID])
             : Self.isAllowedDestination(url)
         guard allowed else {
-            NSLog("[Pulsar] Orchestrator panel cancelled %@ %@%@", isSubframe ? "subframe" : "page",
+            NSLog("[Pulsar] Pulsar chat panel cancelled %@ %@%@", isSubframe ? "subframe" : "page",
                   url.host ?? url.scheme ?? "?", "/" + url.pathComponents.dropFirst().prefix(2).joined(separator: "/"))
             if url.scheme == "https", action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
             return decisionHandler(.cancel)
@@ -842,7 +842,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard (webView as? PanelWebView)?.memoryPressureBlank != true else { return }
         navigationStartCount += 1
-        NSLog("[Pulsar] Orchestrator navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
+        NSLog("[Pulsar] Pulsar chat navigation %@", navigationReasons.removeValue(forKey: ObjectIdentifier(webView)) ?? "request")
         guard webView === self.webView else { return }
         documentGeneration += 1
         loading = true
@@ -881,7 +881,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         contentShown = true
         lastSuccessfulLoad = Date(); offline = false
         loadRecovery.didSucceed()
-        PulsarPerformance.preloadFinished("Orchestrator")
+        PulsarPerformance.preloadFinished("Pulsar")
         Task { await refreshSignIn() }
     }
 }
@@ -977,7 +977,7 @@ struct ChiefOfStaffPanel: View {
                     // The pane has no toolbar; this is the only way back from a session opened here.
                     .overlay(alignment: .topLeading) {
                         if model.viewingSession {
-                            EventButton(id: "ChiefOfStaffPanel.back_to_orchestrator", surface: "chat", "Back to Orchestrator") { model.goHome() }
+                            EventButton(id: "ChiefOfStaffPanel.back_to_orchestrator", surface: "chat", "Back to Pulsar") { model.goHome() }
                                 .buttonStyle(SecondaryButtonStyle())
                                 .padding(DesignTokens.Space.sm)
                         }
@@ -986,7 +986,7 @@ struct ChiefOfStaffPanel: View {
                     // loads in place. Only a failed load puts something over it.
                     .overlay {
                         if WebModuleOverlay.claudeState(failed: model.needsReconnect) == .failed {
-                            ErrorState(text: "Orchestrator couldn’t load. Check your connection and try again.") { model.retryLoad() }
+                            ErrorState(text: "Pulsar couldn’t load. Check your connection and try again.") { model.retryLoad() }
                         }
                     }
             } else {

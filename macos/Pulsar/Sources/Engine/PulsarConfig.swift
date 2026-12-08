@@ -11,7 +11,7 @@ enum VoiceScope: String, CaseIterable, Sendable {
     var label: String {
         switch self {
         case .all: return "All sessions (default)"
-        case .orchestrator: return "Orchestrator only"
+        case .orchestrator: return "Pulsar only"
         case .mute: return "Mute"
         }
     }

@@ -49,7 +49,7 @@ final class LaunchRequestCardTests: XCTestCase {
         let data = Data(#"{"account":"default","brief":"Verify the build output.\nReturn the checks here.","cwd":"/tmp/project","id":"request-build","mission":"mission-build","outward":false,"parent":"parent-session","permissionMode":"acceptEdits","requested_by":"parent-session","taskKind":"build","title":"Build verification","triage":{"independentUnits":1,"expectedContextFraction":0.1,"needsFreshWindow":false,"parallelUnits":1,"requiredReadTokens":0,"needsOpusReasoning":true,"irreducibleReadSurface":true},"worktree":false}"#.utf8)
         let request = try JSONDecoder().decode(SessionLaunchRequest.self, from: data)
         for scheme in [ColorScheme.light, .dark] {
-            let state = State(entries: [.init(request: request, result: .init(status: .queued, reason: "Waiting for approval in Needs you."), parentTitle: "Orchestrator")],
+            let state = State(entries: [.init(request: request, result: .init(status: .queued, reason: "Waiting for approval in Needs you."), parentTitle: "Pulsar")],
                 notices: [.init(requestId: "started-one", sessionId: "session-one", title: "Review output", startedAt: Date())])
             let host = NSHostingView(rootView: Harness(state: state).preferredColorScheme(scheme))
             let window = OffscreenTestWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -59,7 +59,7 @@ final class LaunchRequestCardTests: XCTestCase {
             try await SafeSleep.sleep(.milliseconds(40))
             let objects = descendants(host)
             let labels = visibleText(objects)
-            XCTAssertTrue(labels.contains("From Orchestrator"), labels)
+            XCTAssertTrue(labels.contains("From Pulsar"), labels)
             XCTAssertTrue(labels.contains("“Verify the build output.”"), labels)
             XCTAssertTrue(labels.contains("Started: Review output"), labels)
             XCTAssertFalse(window.isOnAnyScreen)

@@ -268,7 +268,7 @@ struct AnswerInboxView: View {
                 }
                 HStack {
                     replyAndEdit(ask, locked: locked)
-                    EventButton(id: "AnswerInboxView.ask_orchestrator", surface: "missions", "Ask Orchestrator") { inbox.open(ask) }
+                    EventButton(id: "AnswerInboxView.ask_orchestrator", surface: "missions", "Ask Pulsar") { inbox.open(ask) }
                     if snapshot.requiresReview(ask) {
                         EventButton(id: "AnswerInboxView.snooze", surface: "missions", "Snooze") { select(ask); snooze() }.disabled(!connection.connected)
                     }
@@ -338,10 +338,10 @@ struct AnswerInboxView: View {
     @ViewBuilder private func optionButtons(_ ask: InboxAsk, locked: Bool) -> some View {
         ForEach(Array(ask.options.enumerated()), id: \.offset) { _, option in
             EventButton(id: "AnswerInboxView.select_3", surface: "missions") { select(ask); draft = option } label: {
-                Label(UserFacingText.line(option, fallback: "Ask Orchestrator about this choice"), systemImage: selected == ask.id && draft == option ? "largecircle.fill.circle" : "circle")
+                Label(UserFacingText.line(option, fallback: "Ask Pulsar about this choice"), systemImage: selected == ask.id && draft == option ? "largecircle.fill.circle" : "circle")
             }
             .buttonStyle(SecondaryButtonStyle(selected: selected == ask.id && draft == option))
-            .accessibilityLabel(UserFacingText.line(option, fallback: "Ask Orchestrator about this choice"))
+            .accessibilityLabel(UserFacingText.line(option, fallback: "Ask Pulsar about this choice"))
             .accessibilityValue(selected == ask.id && draft == option ? "Selected" : "Not selected")
             .accessibilityAddTraits(selected == ask.id && draft == option ? .isSelected : [])
             .disabled(locked)

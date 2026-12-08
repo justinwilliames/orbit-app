@@ -543,11 +543,11 @@ final class OrchestratorPageInputTests: XCTestCase {
         store.apply(AgentMapSnapshot(workloadNodes: [node], tuckSessions: [.init(id: node.id, state: .idle, activity: 100)]))
         store.remove(node.id)
         let deadline = Date().addingTimeInterval(8)
-        while activity.entries.last?.outcome != "Removed locally · queued for Orchestrator" && Date() < deadline {
+        while activity.entries.last?.outcome != "Removed locally · queued for Pulsar" && Date() < deadline {
             try await SafeSleep.sleep( .milliseconds(20))
         }
         XCTAssertEqual(deliveries, 1)
-        XCTAssertEqual(activity.entries.last?.outcome, "Removed locally · queued for Orchestrator")
+        XCTAssertEqual(activity.entries.last?.outcome, "Removed locally · queued for Pulsar")
         let empty = try await webView.evaluateJavaScript("!(e.value ?? e.innerText).trim()") as? Bool
         XCTAssertEqual(empty, true)
         XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: queue)).map(\.sessionId), [node.id])

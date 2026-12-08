@@ -298,7 +298,7 @@ struct OnboardingView: View {
         case .microphone:
             return "Enable voice input features to request the microphone. Voice output does not need microphone access."
         case .team:
-            return "Open the Orchestrator tab and sign in to claude.ai. The connection is detected automatically."
+            return "Open the Pulsar tab and sign in to claude.ai. The connection is detected automatically."
         case .slack:
             return "Slack is optional. Connect your workspace now or open live work and add it later in Settings."
         }
@@ -334,7 +334,7 @@ struct OnboardingView: View {
                 Text("\(n) installed Pulsar skill file\(n == 1 ? " is" : "s are") older than this version of Orbit. Install updates \(n == 1 ? "it" : "them").").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             if model.hasRead && model.status.plugin == .unavailable {
-                Text("Orchestrator plugin unavailable — setup can continue without it.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                Text("Pulsar plugin unavailable — setup can continue without it.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             HStack {
                 EventButton(id: "OnboardingView.connect", surface: "setup", "Connect") {
@@ -378,7 +378,7 @@ struct OnboardingView: View {
             }
         case .team:
             HStack {
-                EventButton(id: "OnboardingView.open_orchestrator_tab", surface: "setup", "Open Orchestrator tab") { model.runAgain(step); openPulsarTeam() }
+                EventButton(id: "OnboardingView.open_orchestrator_tab", surface: "setup", "Open Pulsar tab") { model.runAgain(step); openPulsarTeam() }
 
             }
         case .slack:

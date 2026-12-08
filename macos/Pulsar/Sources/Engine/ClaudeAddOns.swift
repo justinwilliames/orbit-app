@@ -196,7 +196,7 @@ enum ClaudeAddOns {
     # Set up the Orbit workspace
 
     Open stays in Pulsar; the arrow icon is the only way out to the Claude app.
-    Chat and Accept fill the Orchestrator composer for review, never send.
+    Chat and Accept fill the Pulsar composer for review, never send.
     First-run seat creation opens Claude once.
 
     Discover the available desktop session and sidebar tools, loading deferred tools
@@ -211,7 +211,7 @@ enum ClaudeAddOns {
        replace it. When context fills, compact in place (auto-summary or `/compact`)
        and keep durable state in handover files under `~/.claude/handovers/`.
        Never create a replacement seat for context limits or a missing session
-       file. Only the user's confirmed Replace Orchestrator… or Replace Command
+       file. Only the user's confirmed Replace Pulsar… or Replace Command
        Centre… action in Pulsar Settings may retire a configured seat and clear
        its key for replacement. Never reuse `retiredSessionIds` as seats.
        Reuse existing seats; if multiple candidates exist, ask.
@@ -220,22 +220,23 @@ enum ClaudeAddOns {
     2. Create or reuse a section named "🛰️". Reuse configured seats; create
        sessions only for unconfigured seats. Keep two DISTINCT Code sessions
        in it, both UNPINNED (use the desktop sidebar/session tools):
-       - "Orchestrator": the user's voice and front door. It talks with the user
-         and delegates routing to Command Centre.
+       - "Pulsar": the user's voice and front door. It talks with the user
+         and delegates routing to Command Centre. An existing seat titled
+         "Orchestrator" is the same seat: reuse it, never create a second one.
        - "Command Centre": the router for work and agents.
        If the request limits setup to one seat, create only that seat. This setup
-       session may become Orchestrator only if its key is absent, the request
+       session may become the Pulsar seat only if its key is absent, the request
        allows creating it, and this session is not already the router.
        Move both seats into the section and explicitly unpin them.
-    3. In the Orchestrator seat, use the desktop session tool `set_remote_control`
+    3. In the Pulsar seat, use the desktop session tool `set_remote_control`
        on ITSELF to turn Remote Control on. If running in another seat, ask the
-       Orchestrator seat to do this and confirm the result. Do not claim success
+       Pulsar seat to do this and confirm the result. Do not claim success
        if the tool is unavailable or fails; explain the fix and allow a retry.
     4. Discover both actual desktop host session ids, preserving any `local_`
        prefix. Confirm their session records exist under
        `~/Library/Application Support/Claude/claude-code-sessions/` (discover the
        account and organization directories). Re-read the latest
-       `~/.claude/command-centre.json`, merge `chiefOfStaffSessionId` (Orchestrator)
+       `~/.claude/command-centre.json`, merge `chiefOfStaffSessionId` (Pulsar)
        and `commandCentreSessionId` (Command Centre), preserve ALL other keys,
        and write atomically. Never change a configured seat id. If it changed
        during setup, reuse the latest configured seat instead. Create a new
@@ -264,9 +265,9 @@ enum ClaudeAddOns {
 
     8. Sub-agent-first: delegate as your own sub-agents with the Agent tool, using
        worktree isolation when work ends in a branch or PR. Keep previews,
-       questions and results in the Orchestrator chat. Never tell the user to go
+       questions and results in the Pulsar chat. Never tell the user to go
        to another session to type, approve or check anything. Live outward steps
-       (sends, CRM writes) happen in the Orchestrator own session on the user
+       (sends, CRM writes) happen in the Pulsar seat's own session on the user
        direct ask there. Only use pulsar-spawn for a long-lived owner the user
        approves once, such as a build or all-day campaign. To start a session,
        always use ~/.claude/skills/pulsar/scripts/pulsar-spawn with --name,
@@ -288,8 +289,8 @@ enum ClaudeAddOns {
        A long work session hands off to a fresh session instead of bloating.
        The permanent-seat rule above still applies.
 
-    9. Give the Orchestrator seat its work log: Pulsar's Missions shows only
-       `~/.claude/pulsar/work-log.json`, and the Orchestrator writes it. Tell the
+    9. Give the Pulsar seat its work log: Pulsar's Missions shows only
+       `~/.claude/pulsar/work-log.json`, and the Pulsar seat writes it. Tell the
        seat to read `~/.claude/skills/pulsar/ORCHESTRATOR.md` now, write the first
        log with the §5 rules (an empty `rows` list is fine), and start the one
        recurring check-in in §7, about every 30 minutes, in its own session. Confirm

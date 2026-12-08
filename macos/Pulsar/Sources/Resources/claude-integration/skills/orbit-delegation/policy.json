@@ -325,7 +325,7 @@
     }
   },
   "delegation": {
-    "default": "Agent tool sub-agents owned by the Orchestrator",
+    "default": "Agent tool sub-agents owned by the Pulsar seat",
     "worktreeIsolation": "when work ends in a branch or PR",
     "sessionException": "pulsar-spawn only for a long-lived owner approved once by the user",
     "launcher": "~/.claude/skills/pulsar/scripts/pulsar-spawn",
@@ -333,7 +333,7 @@
       "start_session over Remote Control",
       "raw claude -p"
     ],
-    "userChat": "Bring previews, questions and results back to the Orchestrator; never ask the user to go to another session to type, approve or check.",
-    "liveOutward": "Sends and CRM writes run in the Orchestrator own session on the user direct ask there."
+    "userChat": "Bring previews, questions and results back to the Pulsar chat; never ask the user to go to another session to type, approve or check.",
+    "liveOutward": "Sends and CRM writes run in the Pulsar seat's own session on the user direct ask there."
   }
 }

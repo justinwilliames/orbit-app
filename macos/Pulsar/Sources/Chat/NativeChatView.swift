@@ -695,7 +695,7 @@ struct ChatArtifactPane: NSViewRepresentable {
 struct NativeChatSettingsView: View {
     @AppStorage(NativeChatSettings.fallbackKey) private var fallback = true
     var body: some View {
-        Toggle("Use the CLI chat instead of claude.ai (beta: starts a separate chat, not your Orchestrator)", isOn: Binding(get: { !fallback }, set: { fallback = !$0 }))
+        Toggle("Use the CLI chat instead of claude.ai (beta: starts a separate chat, not your Pulsar chat)", isOn: Binding(get: { !fallback }, set: { fallback = !$0 }))
     }
 }
 

@@ -20,7 +20,7 @@ struct MissionSettingsView: View {
                 panel.allowsMultipleSelection = false
                 if panel.runModal() == .OK, let url = panel.url { asksLog = url.path }
             }
-            Text("Missions shows the work log the Orchestrator writes. Requests that need your answer are in the menu bar under Needs you.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            Text("Missions shows the work log Pulsar writes. Requests that need your answer are in the menu bar under Needs you.").font(.caption).foregroundStyle(DesignTokens.textSecondary)
             Text("Outward approvals always require a preview and explicit confirmation.").font(.caption)
         }
     }

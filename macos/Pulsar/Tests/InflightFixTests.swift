@@ -66,7 +66,7 @@ final class InflightFixTests: XCTestCase {
         XCTAssertEqual(snapshot.targets.map(\.id), ["local_build"])
         XCTAssertEqual(snapshot.targets.map(\.label), ["Command Centre build"])
         XCTAssertEqual(RoutingFlowSnapshot.fixedNodes + snapshot.targets.map(\.label),
-                       ["Orchestrator", "Command Centre", "Command Centre build"])
+                       ["Pulsar", "Command Centre", "Command Centre build"])
         XCTAssertEqual(snapshot.status, "1 active")
         XCTAssertTrue(snapshot.hops.isEmpty)
         XCTAssertNil(snapshot.reason)

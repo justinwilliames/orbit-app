@@ -3,13 +3,13 @@ name: orbit-spawn
 description: Exception path for a user-approved long-lived owner, using Orbit's managed queue and Mission/parent links.
 ---
 
-Sub-agent-first: the Orchestrator delegates by default as its own sub-agents with
+Sub-agent-first: the Pulsar seat delegates by default as its own sub-agents with
 the Agent tool. Use worktree isolation when work ends in a branch or PR.
 Use pulsar-spawn only for a long-lived owner the user approves once, such as a
-build session or an all-day campaign. The Orchestrator remains the user's only
+build session or an all-day campaign. The Pulsar chat remains the user's only
 chat: bring previews, questions and results back here. Never tell the user to go
 to another session to type, approve or check anything. Live outward steps
-(sends, CRM writes) happen in the Orchestrator's own session on the user's direct
+(sends, CRM writes) happen in the Pulsar seat's own session on the user's direct
 ask there.
 Triage first with the built-in intelligent-delegation skill; fan-out is the default.
 Prepare every brief with the subagent-brief skill. Open it with
@@ -51,7 +51,7 @@ The file must be a regular file owned by the current user, at most 64 KB, mode
 no extra rules. Never invent broad allow rules or create/change this file to
 avoid a prompt. `acceptEdits` can still require approval for Bash. A permission
 wait appears as Waiting on you in Pulsar with the tool and command; keep the
-question and result in the Orchestrator chat. Pulsar never approves a tool call
+question and result in the Pulsar chat. Pulsar never approves a tool call
 for the user.
 
 `--model` is optional. Use a plain title of at most 80 characters, a UTF-8 brief
@@ -100,7 +100,7 @@ To start a session, always use pulsar-spawn
 (`~/.claude/skills/pulsar/scripts/pulsar-spawn`). Never start_session over Remote
 Control, never a raw claude -p. A start_session refusal is a direction to this
 managed command, never to another raw CLI launch. If a guard blocks, report its
-queue reason in the Orchestrator chat.
+queue reason in the Pulsar chat.
 
 Setup installs that canonical path and the convenience symlink
 `~/.local/bin/pulsar-spawn`. The Bash PreToolUse hook denies unmanaged named print,

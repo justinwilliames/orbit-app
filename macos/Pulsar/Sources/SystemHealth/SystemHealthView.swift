@@ -201,7 +201,7 @@ struct SystemHealthView: View {
                 .font(.caption).foregroundStyle(process.runaway ? DesignTokens.warning : DesignTokens.textSecondary)
             HStack {
                 if let session = process.session {
-                    EventButton(id: "SystemHealthView.ask_orchestrator", surface: "systemHealth", "Ask Orchestrator") {
+                    EventButton(id: "SystemHealthView.ask_orchestrator", surface: "systemHealth", "Ask Pulsar") {
                         SessionLink.ask(title: LiveSessionStore.shared.snapshot.sessions.first { $0.id == session || $0.cliSessionId == session }?.displayTitle ?? process.reading.name,
                             status: process.runaway ? "Using a lot of CPU or memory" : "Normal CPU and memory use")
                     }

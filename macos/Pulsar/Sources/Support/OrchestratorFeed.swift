@@ -17,6 +17,6 @@ enum OrchestratorFeed {
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG else { return }
             try handle.write(contentsOf: data)
-        } catch { NSLog("[Pulsar] Could not append Orchestrator evidence") }
+        } catch { NSLog("[Pulsar] Could not append seat evidence") }
     }
 }

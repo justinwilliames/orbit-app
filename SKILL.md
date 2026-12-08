@@ -52,7 +52,7 @@ If it returns non-zero, the Pulsar app isn't running. The skill is **dormant for
 
 ### Fresh agent-written speech
 
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register.
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Pulsar only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register.
 
 Match the detail to the current finding, blocker, decision or completion. Routine turns still use freshly written context. Humour must come from the work; never reuse a joke from earlier in the session. Pulsar alone may make a reference when the work earns it; drones follow their cast personality.
 
@@ -218,7 +218,7 @@ Sync home: ~/code/pulsar (repo root, canonical — installed skill copies must b
 
 ## User actions and workspace layouts
 
-Missions shows only the work log the Orchestrator writes to
+Missions shows only the work log the Pulsar seat writes to
 `~/.claude/pulsar/work-log.json` about every 30 minutes, and redraws when the
 file changes. Its "Updated" time is the newest `updatedAt` in the file.
 `asks.json` is read for Missions only when the work log is missing. The schema,
@@ -243,9 +243,9 @@ permission-feed.jsonl, health-alerts.jsonl and pulsar-events.jsonl to decide
 whether a real user action is needed. Keep raw evidence in those feeds, never
 in UI copy (including details). Use one plain-English line under 140 characters.
 
-The three owner layouts are ⌘1 Default (Agents then Missions left; Orchestrator
+The three owner layouts are ⌘1 Default (Agents then Missions left; Pulsar
 widest centre; Live map then System Health right; Slack hidden), ⌘2 Comms
-(Agents, Orchestrator, Slack only), and ⌘3 Map focus. Nothing in Default or Comms
+(Agents, Pulsar, Slack only), and ⌘3 Map focus. Nothing in Default or Comms
 is collapsed. Reset layout restores Default. Custom saved layouts are retained;
 each built-in preset remembers its own column widths. Usage will go below
 System Health, collapsed, when shipped.

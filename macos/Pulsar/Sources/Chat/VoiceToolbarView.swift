@@ -156,7 +156,7 @@ struct VoiceInputHelp: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(talk.permissionDenied ? "Enable voice access" : talk.permissionNeeded ? "Allow voice input" : "Voice input", systemImage: "mic")
                 .font(.headline)
-            Text(talk.notice ?? "Hold the push-to-talk hotkey, then release to insert a draft in Orchestrator chat. Review it and press Enter to send.")
+            Text(talk.notice ?? "Hold the push-to-talk hotkey, then release to insert a draft in Pulsar chat. Review it and press Enter to send.")
                 .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             VoiceRetainedDraftHelp(talk: talk)
             if talk.permissionNeeded {

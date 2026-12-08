@@ -126,7 +126,7 @@ final class NativeChatRemoteTests: XCTestCase {
         (home/'args.json').write_text(json.dumps(sys.argv[1:]))
         (home/'pid.txt').write_text(str(os.getpid()))
         assert '--remote-control' in sys.argv and '--permission-mode' in sys.argv
-        assert sys.argv[sys.argv.index('--remote-control')+1]=='Pulsar Orchestrator'
+        assert sys.argv[sys.argv.index('--remote-control')+1]=='Pulsar'
         sid=sys.argv[sys.argv.index('--session-id')+1]
         def output(text): os.write(1,text.encode())
         output('\x1b[36mChoose the text style that looks best with your terminal\x1b[0m')
@@ -574,7 +574,7 @@ final class NativeChatRemoteTests: XCTestCase {
         try Data("#!/bin/sh\n".utf8).write(to: installed)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: installed.path)
         XCTAssertEqual(ChatWire.permissionArguments(session: "s", cwd: cwd, home: root, environment: [:], bundled: bundle),
-                       PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: root, environment: [:], bundled: bundle))
+                       PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: root, environment: [:], bundled: bundle))
         let diagnostics = ChatDiagnostics()
         diagnostics.append(Data(("Error: MCP tool mcp__pulsar_permissions__approve (passed via --permission-prompt-tool) not found. Available MCP tools: " + String(repeating: "mcp__x__tool, ", count: 600) + "\n").utf8))
         XCTAssertTrue(try XCTUnwrap(diagnostics.reason).hasPrefix("Error: MCP tool mcp__pulsar_permissions__approve"))
@@ -614,7 +614,7 @@ final class PermissionBridgeTests: XCTestCase {
         XCTAssertEqual(Array(servers.keys), ["pulsar_permissions"], file: file, line: line)
         let server = try XCTUnwrap(servers["pulsar_permissions"] as? [String: Any])
         XCTAssertEqual(Set(server.keys), ["command", "args"], file: file, line: line)
-        XCTAssertEqual(server["args"] as? [String], ["--session", "s", "--name", "Orchestrator", "--cwd", "/fixture/cwd"], file: file, line: line)
+        XCTAssertEqual(server["args"] as? [String], ["--session", "s", "--name", "Pulsar", "--cwd", "/fixture/cwd"], file: file, line: line)
         let command = try XCTUnwrap(server["command"] as? String)
         XCTAssertNotEqual(command, "stdio", file: file, line: line)
         XCTAssertTrue(command.hasPrefix("/"), file: file, line: line)
@@ -629,7 +629,7 @@ final class PermissionBridgeTests: XCTestCase {
         let args = ChatWire.permissionArguments(session: "s", cwd: cwd, home: home, environment: [:], bundled: resources)
         XCTAssertEqual(try command(args), setup.path)
         XCTAssertNotEqual(setup.path, app.path)
-        XCTAssertEqual(args, PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: [:], bundled: resources),
+        XCTAssertEqual(args, PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: home, environment: [:], bundled: resources),
                        "the chat and the sessions Orbit starts share one resolver")
     }
 
@@ -638,14 +638,14 @@ final class PermissionBridgeTests: XCTestCase {
         let app = try helper(at: bundled(resources))
         // A non-executable installed file is not a helper.
         try helper(at: installed(home.appendingPathComponent(".claude")), mode: 0o600)
-        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: [:], bundled: resources)), app.path)
+        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: home, environment: [:], bundled: resources)), app.path)
     }
 
     func testNoHelperMeansNoPermissionFlagsAtAll() throws {
         let home = try root(), resources = home.appendingPathComponent("Resources")
         XCTAssertNil(PermissionBridge.helper(home: home, environment: [:], bundled: resources))
-        XCTAssertEqual(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: [:], bundled: resources), [])
-        XCTAssertEqual(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: [:], bundled: nil), [])
+        XCTAssertEqual(PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: home, environment: [:], bundled: resources), [])
+        XCTAssertEqual(PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: home, environment: [:], bundled: nil), [])
         XCTAssertEqual(ChatWire.permissionArguments(session: "s", cwd: cwd, home: home, environment: [:], bundled: resources), [])
     }
 
@@ -655,7 +655,7 @@ final class PermissionBridgeTests: XCTestCase {
         let custom = try helper(at: installed(main))
         let env = ["CLAUDE_CONFIG_DIR": main.path]
         XCTAssertEqual(PermissionBridge.configDirectory(home: home, environment: env).path, main.path)
-        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home, environment: env, bundled: nil)), custom.path)
+        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: home, environment: env, bundled: nil)), custom.path)
 
         let account = home.appendingPathComponent("Library/Application Support/Pulsar/accounts/work")
         try helper(at: installed(account))
@@ -664,7 +664,7 @@ final class PermissionBridgeTests: XCTestCase {
             XCTAssertEqual(PermissionBridge.configDirectory(home: home, environment: ["CLAUDE_CONFIG_DIR": path]).path,
                            home.appendingPathComponent(".claude").path, path)
         }
-        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Orchestrator", cwd: cwd, home: home,
+        XCTAssertEqual(try command(PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: home,
                                                               environment: ["CLAUDE_CONFIG_DIR": account.path], bundled: nil)), fallback.path)
         XCTAssertEqual(PermissionBridge.configDirectory(home: home, environment: ["CLAUDE_CONFIG_DIR": ""]).path, home.appendingPathComponent(".claude").path)
     }

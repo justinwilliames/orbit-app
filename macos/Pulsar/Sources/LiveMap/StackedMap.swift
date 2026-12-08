@@ -329,7 +329,7 @@ struct StackedMapView: View, Equatable {
                     }
                 }
             }
-            EventButton(id: "StackedMap.ask_orchestrator", surface: "map", "Ask Orchestrator") { selected = nil; ask(row) }.buttonStyle(SecondaryButtonStyle())
+            EventButton(id: "StackedMap.ask_orchestrator", surface: "map", "Ask Pulsar") { selected = nil; ask(row) }.buttonStyle(SecondaryButtonStyle())
         }.padding(16).frame(width: 320)
     }
 }

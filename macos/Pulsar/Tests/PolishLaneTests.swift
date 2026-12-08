@@ -70,13 +70,13 @@ import XCTest
         defer { AgentPresentation.shared.personasEnabled = saved }
         AgentPresentation.shared.personasEnabled = false
         let scene = LiveMapScene(rows: [row()])
-        XCTAssertEqual(scene.nodes.first { $0.id == LiveMapGraph.centreID }?.title, "Orchestrator")
+        XCTAssertEqual(scene.nodes.first { $0.id == LiveMapGraph.centreID }?.title, "Pulsar")
         XCTAssertEqual(scene.nodes.first { $0.id == row().id }?.title, "Software Engineer · Fixture mission")
         let rolesSignature = scene.signature
         AgentPresentation.shared.personasEnabled = true
         XCTAssertNotEqual(LiveMapScene.signature([row()], missions: .init()), rolesSignature)
         AgentPresentation.shared.personasEnabled = false
-        let expected = Set(["Orchestrator", "Product Manager", "Data & Analytics", "QA & Security", "Software Engineer", "Product Designer", "Product Marketing & Docs", "Growth & Lifecycle", "General Counsel", "Platform & SRE"])
+        let expected = Set(["Pulsar", "Product Manager", "Data & Analytics", "QA & Security", "Software Engineer", "Product Designer", "Product Marketing & Docs", "Growth & Lifecycle", "General Counsel", "Platform & SRE"])
         XCTAssertEqual(Set(DroneRegistry.drones.map(\.name)), expected)
         for drone in DroneRegistry.drones {
             if drone.category == "pulsar" { XCTAssertFalse(LiveMapGraph.title(row(drone.category)).hasPrefix(drone.role), "No worker is the Orchestrator") }

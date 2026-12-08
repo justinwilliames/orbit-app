@@ -61,7 +61,7 @@ Make these explicit at the top of your first response (including whether Meridia
 
 Nine drones, plus one optional specialist (Meridian, §1.9, summoned only by `--with-legal`). Each is a Pulsar character carrying a distinct review lens, scar, set of instruments, and taste. Each has a `model_preference` — a hint for the pre-spawn triage (§3), not a hard rule.
 
-Every spoken line is freshly written by the agent about its current work, with no canned pools. The only fixed lines are tap-to-talk fallbacks, used when a fresh line fails or arrives late. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register.
+Every spoken line is freshly written by the agent about its current work, with no canned pools. The only fixed lines are tap-to-talk fallbacks, used when a fresh line fails or arrives late. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Pulsar only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register.
 
 Before composing a drone line or writing its seat/spawn prompt, run
 `python3 ~/.claude/skills/pulsar/scripts/cast-data.py <category>` (in a source
@@ -194,7 +194,7 @@ its tripwire (first paid surface) until then, watched by the CoS.
 - **Voice:** Before prompting this seat, insert the verbatim preamble, bio, talk, humour and examples from `cast-data.py iris`.
 - **Model preference:** sonnet (bounded, strategy-led) — opus only when the target's attribution or incrementality reasoning is genuinely deep.
 
-### 1.8 Pulsar — Orchestrator (blue · the conductor)
+### 1.8 Pulsar (blue · the conductor)
 
 - **Formed by:** keeping a room of capable people pointed at the same week — sequencing, dependency chains, and asking the awkward question in a meeting that has already agreed.
 - **Owns:** sequencing and the ship-bucket rule — every ship-now item names hours, reversibility and an owner, or it drops to queue; triage of the public issue queue, tagged install-failure / bug / request and counted into the run ledger; the tripwire watch — the first paid surface reopens the deferred finance-seat question, and no tripwire is allowed to fire by audit months late; and the question-ledger switchboard (§1c) — every routed question tracked to an answer or named as dropped.
@@ -467,7 +467,7 @@ The line must be specific to the actual work — never generic. Keep it sparse: 
 
 **NEVER INTRODUCE YOURSELF.** Open with the current work, never your name, role or seat. The subtitle bubble already shows the speaker's name and role. Addressing a colleague by name in a fresh cross-pollination question or answer is allowed; naming yourself is unnecessary.
 
-**Orchestrator round-boundary beats:** the running session (Pulsar, no `--agent`) composes ONE fresh `say.sh "<line>" --priority` at each round boundary — R1 launch, R1→R2, R2→R3, R3→R4, R4→R5, and the final tally — describing what just resolved; the drones own the mid-round chatter. This keeps the conductor audible (~30% of lines in a full review) instead of silent until the wrap.
+**Pulsar round-boundary beats:** the running session (Pulsar, no `--agent`) composes ONE fresh `say.sh "<line>" --priority` at each round boundary — R1 launch, R1→R2, R2→R3, R3→R4, R4→R5, and the final tally — describing what just resolved; the drones own the mid-round chatter. This keeps the conductor audible (~30% of lines in a full review) instead of silent until the wrap.
 
 ## 2b. The evidence gate and the bounded re-run (added 2026-08-01)
 
@@ -586,7 +586,7 @@ Length: 600-900 words. Sign off as <drone name>.
 
 **Routing:** 9 parallel agents.
 
-### Round 4 — Orchestrator action plan (Pulsar / you, the running session)
+### Round 4 — Pulsar action plan (you, the running session)
 
 NOT delegated. The orchestrator reads ALL prior outputs (23 files) **plus
 `R1-evidence-audit.md` (§2b)** and writes the synthesised plan. The audit decides how

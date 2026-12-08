@@ -75,7 +75,7 @@ struct RoutingFlowSnapshot: Equatable, Sendable {
     var hops: [RoutingHop] = []
     var reason: String?
 
-    static let fixedNodes = ["Orchestrator", "Command Centre"]
+    static let fixedNodes = ["Pulsar", "Command Centre"]
 
     var targets: [SessionSource] {
         return sources.values.filter {

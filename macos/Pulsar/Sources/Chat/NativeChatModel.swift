@@ -243,7 +243,7 @@ final class NativeChatModel: ObservableObject {
     private func connect(_ executable: URL) throws {
         decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines(); generation = UUID(); exitReason = nil
         phoneURL = nil
-        remoteControlStatus = transport is ChatRemoteTransport ? "Connecting phone access…" : workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access unavailable"
+        remoteControlStatus = transport is ChatRemoteTransport ? "Connecting phone access…" : workspace != nil ? "CLI chat · separate from Pulsar" : "Phone access unavailable"
         let token = generation
         let directory = workdir ?? cwd
         // A session the CLI already created must be resumed: reusing --session-id exits 1.
@@ -272,7 +272,7 @@ final class NativeChatModel: ObservableObject {
 
     func receive(_ data: Data) {
         do { for object in try decoder.append(data) { consume(object) } }
-        catch { fail("Claude sent an invalid or oversized stream. Try again in Orchestrator.") }
+        catch { fail("Claude sent an invalid or oversized stream. Try again in Pulsar.") }
     }
     func receiveTranscript(_ data: Data) {
         do {
@@ -479,7 +479,7 @@ final class NativeChatModel: ObservableObject {
             return
         }
         guard permissionIDs[id] == nil else { return }
-        let body: [String: Any] = ["session": sessionID ?? processSessionID, "name": "Orchestrator", "cwd": cwd.path, "account": account.name,
+        let body: [String: Any] = ["session": sessionID ?? processSessionID, "name": "Pulsar", "cwd": cwd.path, "account": account.name,
                                    "tool_name": tool, "input": input, "can_allow_once": request["can_allow_once"] as? Bool ?? true]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return }
         let token = generation
@@ -512,7 +512,7 @@ final class NativeChatModel: ObservableObject {
     func disconnect() {
         withdrawPending(); transport.stop(); reader?.cancel(); reader = nil
         generation = UUID(); connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; status = "Paused · send to resume"
-        phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access paused"
+        phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from Pulsar" : "Phone access paused"
     }
     /// Explicit Settings selection is the sole account-change path.
     func changeAccount(_ account: ClaudeAccount) {
@@ -595,6 +595,6 @@ final class NativeChatModel: ObservableObject {
         for id in Array(permissionIDs.keys) { cancelPermission(id) }
         transport.stop(); reader?.cancel(); reader = nil; generation = UUID()
         connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; status = message
-        phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access stopped"
+        phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from Pulsar" : "Phone access stopped"
     }
 }

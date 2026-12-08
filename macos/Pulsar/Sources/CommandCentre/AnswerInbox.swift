@@ -245,7 +245,7 @@ struct InboxSnapshot: Equatable, Sendable {
                     return "A text preview or valid preview URL is required"
                 }
             }
-            if let text = preview.text, InboxOutbox.hash(text) != preview.sha256.lowercased() { return "Preview hash mismatch; ask Orchestrator for a fresh draft" }
+            if let text = preview.text, InboxOutbox.hash(text) != preview.sha256.lowercased() { return "Preview hash mismatch; ask Pulsar for a fresh draft" }
         }
         return nil
     }

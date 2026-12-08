@@ -71,5 +71,5 @@ def unmanaged(command):
 
 if unmanaged(command):
     replacement = "~/.claude/skills/pulsar/scripts/pulsar-spawn --name \"<name>\" --mission new --cwd \"$PWD\" --worktree yes --brief-file \"<brief-file>\" --parent \"<your-session-id>\" --task-kind coding"
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Use the Orchestrator Agent tool by default. For a user-approved long-lived owner, use exactly: " + replacement + ". Never start_session over Remote Control or a raw claude -p. This is a mistake guardrail, not a security boundary."}}))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Use Agent tool sub-agents from the Pulsar seat by default. For a user-approved long-lived owner, use exactly: " + replacement + ". Never start_session over Remote Control or a raw claude -p. This is a mistake guardrail, not a security boundary."}}))
 '

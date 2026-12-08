@@ -293,7 +293,7 @@ actor StallRecovery {
         if !manual, !(await enabled()) { return }
         guard let directoryPath = row.recoveryEvidence?.cwd ?? row.cwd, directoryPath.hasPrefix("/"),
               FileManager.default.fileExists(atPath: directoryPath) else {
-            throw InboxOutbox.Failure("Ask Orchestrator to confirm its working directory")
+            throw InboxOutbox.Failure("Ask Pulsar to confirm its working directory")
         }
         guard let executable = cli.resolver.resolveBundled() ?? cli.resolver.resolve() else {
             throw InboxOutbox.Failure("Connect Claude Code to resume this session")
@@ -518,7 +518,7 @@ final class StallRecoveryService: ObservableObject {
             let stopped = try await engine.stopSpinning(id, sessions: LiveSessions.shared.publishedSnapshot().sessions,
                 launched: Set(records.filter { $0.confirmed && !$0.ended }.map(\.sessionId)))
             if stopped { await LiveSessions.shared.markStopped(id) }
-            else { error = "Session changed or is owned by Desktop; ask Orchestrator to review it."; return }
+            else { error = "Session changed or is owned by Desktop; ask Pulsar to review it."; return }
             await refresh()
         } catch { self.error = error.localizedDescription }
     }

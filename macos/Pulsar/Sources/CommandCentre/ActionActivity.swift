@@ -63,7 +63,7 @@ final class ActionActivity: ObservableObject {
 
     func recordFallback(id: String, title: String, requests: [MarkDoneQueue.Request], queue: URL, saved: Bool) {
         record(id: id, kind: "Remove", title: title,
-               outcome: saved ? "Removed locally · queued for Orchestrator" : "Removed locally · couldn't save fallback",
+               outcome: saved ? "Removed locally · queued for Pulsar" : "Removed locally · couldn't save fallback",
                retry: saved ? nil : fallbackRetry(id: id, title: title, requests: requests, queue: queue),
                fallbackRequests: saved ? nil : requests, fallbackURL: saved ? nil : queue)
     }

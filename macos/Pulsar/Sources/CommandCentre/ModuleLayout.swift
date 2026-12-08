@@ -8,7 +8,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable {
     var title: String {
         switch self {
         case .missions: return "Missions"
-        case .chat: return "Orchestrator"
+        case .chat: return "Pulsar"
         case .map: return "Live map"
         case .cast: return "Agents"
         case .slack: return "Slack"

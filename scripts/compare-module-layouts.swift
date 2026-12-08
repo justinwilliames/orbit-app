@@ -10,18 +10,18 @@ try FileManager.default.createDirectory(at: output, withIntermediateDirectories:
 let index = try String(contentsOf: root.appendingPathComponent("after/INDEX.md"), encoding: .utf8)
 let themes = [("dusk-dark", "Dusk dark"), ("ember-light", "Ember light"), ("glacier-light", "Glacier light")]
 let moves: [String: [(String, String)]] = [
-    "default": [("Agents", "Agents sit above Missions in the left 24% column."), ("Orchestrator", "Chat keeps full height in the widest column at 48%."),
+    "default": [("Agents", "Agents sit above Missions in the left 24% column."), ("Pulsar", "Chat keeps full height in the widest column at 48%."),
                 ("Missions", "Missions remain open below Agents."), ("Live map", "Map sits above open System Health in the right 28%; Slack is hidden.")],
-    "comms": [("Agents", "Agents fill the left column."), ("Orchestrator", "Chat remains central and widest."),
+    "comms": [("Agents", "Agents fill the left column."), ("Pulsar", "Chat remains central and widest."),
               ("Slack", "Slack fills the right column; Missions, map and Health are hidden.")],
     "map-focus": [("Missions", "Needs you gets full height in the first 28% column."), ("Live map", "Map remains central and largest at 44%."),
-                  ("Orchestrator", "Chat fills the right 28% column above support headers."), ("Agents", "Agents move right; Agents, Slack and Health start as headers.")],
-    "single-column": [("Missions", "Needs you keeps at least 420 px."), ("Orchestrator", "Chat keeps at least 440 px, with history and composer."),
+                  ("Pulsar", "Chat fills the right 28% column above support headers."), ("Agents", "Agents move right; Agents, Slack and Health start as headers.")],
+    "single-column": [("Missions", "Needs you keeps at least 420 px."), ("Pulsar", "Chat keeps at least 440 px, with history and composer."),
                       ("Live map", "Map, Agents and Health start as headers below chat; Slack stays hidden."), ("System Health", "The native page scrolls vertically; nothing is squeezed to fit.")]
 ]
 func frames(for name: String) -> [String: CGRect] {
     guard let row = index.components(separatedBy: "\n").first(where: { $0.hasPrefix("| [\(name)]") }) else { return [:] }
-    let pattern = #"(Missions|Orchestrator|Live map|Agents|Slack|System Health) \(([-0-9.]+),([-0-9.]+),([-0-9.]+),([-0-9.]+)\)"#
+    let pattern = #"(Missions|Pulsar|Live map|Agents|Slack|System Health) \(([-0-9.]+),([-0-9.]+),([-0-9.]+),([-0-9.]+)\)"#
     let regex = try! NSRegularExpression(pattern: pattern)
     let ns = row as NSString
     return Dictionary(uniqueKeysWithValues: regex.matches(in: row, range: NSRange(location: 0, length: ns.length)).map {

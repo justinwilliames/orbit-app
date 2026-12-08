@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "First tasks offered at the end of setup, one per drone. Each button drafts a message to the Orchestrator and never sends it. Every first task only reads. Generic on purpose: nothing here names a person, employer or customer.",
+  "about": "First tasks offered at the end of setup, one per drone. Each button drafts a message to Pulsar and never sends it. Every first task only reads. Generic on purpose: nothing here names a person, employer or customer.",
   "readOnlyLine": "Read only: do not change files, send or publish anything.",
   "tasks": {
     "pulsar": "Read my context and tell me which drones to brief first. Read only: do not change files, send or publish anything.",

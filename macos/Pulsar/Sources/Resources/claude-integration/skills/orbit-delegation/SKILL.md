@@ -5,14 +5,14 @@ description: Triage task scope and select available models through Orbit's fit-f
 
 # Pulsar delegation
 
-Sub-agent-first: the Orchestrator delegates by default as its own sub-agents
+Sub-agent-first: the Pulsar seat delegates by default as its own sub-agents
 with the Agent tool; use worktree isolation when work ends in a branch or PR.
 Pulsar-spawn (`~/.claude/skills/pulsar/scripts/pulsar-spawn`) is the exception,
 only for a long-lived owner the user approves once (a build or all-day campaign).
 Never start_session over Remote Control, never a raw claude -p. Never tell the
 user to go to another session to type, approve or check anything. Bring previews,
-questions and results back into the Orchestrator chat. Live outward steps (sends,
-CRM writes) happen in the Orchestrator's own session on the user's direct ask there.
+questions and results back into the Pulsar chat. Live outward steps (sends,
+CRM writes) happen in the Pulsar seat's own session on the user's direct ask there.
 
 
 This is the public policy port of intelligent-delegation: its seven triage questions,

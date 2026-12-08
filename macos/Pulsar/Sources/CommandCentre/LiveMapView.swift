@@ -279,7 +279,7 @@ struct LiveMapView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            EventButton(id: "LiveMapView.ask_orchestrator", surface: "map", "Ask Orchestrator") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
+            EventButton(id: "LiveMapView.ask_orchestrator", surface: "map", "Ask Pulsar") { openSession(row) }.buttonStyle(SecondaryButtonStyle()).disabled(row == nil && flow.team == nil)
         }.eventTarget(node.id).padding(16).frame(width: frame.width, height: frame.height, alignment: .topLeading)
             .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DesignTokens.border))

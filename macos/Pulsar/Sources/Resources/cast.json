@@ -4,7 +4,7 @@
   "drones": {
     "pulsar": {
       "name": "Pulsar",
-      "role": "Orchestrator",
+      "role": "Pulsar",
       "kokoroVoice": "bm_daniel",
       "nativeVoice": "Daniel",
       "portraitAsset": "pulsar-mouth-0",

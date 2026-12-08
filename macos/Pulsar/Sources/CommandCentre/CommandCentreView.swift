@@ -3,7 +3,11 @@ import SwiftUI
 
 /// The window has one workspace; Tab remains a route identifier for existing links.
 struct CommandCentreView: View {
-    enum Tab: String, CaseIterable { case chief = "Orchestrator", programs = "Missions", commandCentre = "Command Centre" }
+    enum Tab: String, CaseIterable {
+        case chief = "Pulsar", programs = "Missions", commandCentre = "Command Centre"
+        /// Routes still accept the seat's old name, so `PULSAR_CC_TAB=Orchestrator` keeps working.
+        init?(route: String) { self.init(rawValue: route == "Orchestrator" ? "Pulsar" : route) }
+    }
     static let showWaiting = Notification.Name("Pulsar.showWaiting")
     static let windowOpened = Notification.Name("Pulsar.commandCentreWindowOpened")
     static let navigate = Notification.Name("Pulsar.commandCentreNavigate")
@@ -100,7 +104,7 @@ struct CommandCentreView: View {
             switch route {
             case "Settings": showSettings()
             case "Reload": reloadFocused()
-            case "Orchestrator": modules.reveal(.chat)
+            case "Pulsar", "Orchestrator": modules.reveal(.chat)
             case "Missions", "Needs you": revealWaiting()
             case "Voice": Task { await viewModel.toggleMute() }
             case "Command Centre", "Live map": modules.reveal(.map)
@@ -161,7 +165,7 @@ struct CommandCentreView: View {
     private func revealEnvironmentRoute() {
         let route = ProcessInfo.processInfo.environment["PULSAR_CC_TAB"] ?? ""
         if route == "Needs you" { revealWaiting() }
-        else if let tab = Tab(rawValue: route) { modules.reveal(tab == .chief ? .chat : tab == .programs ? .missions : .map) }
+        else if let tab = Tab(route: route) { modules.reveal(tab == .chief ? .chat : tab == .programs ? .missions : .map) }
     }
     private func finishOnboarding() {
         onboardingComplete = true; onboardingSkipped = false; onboardingPanel = nil
@@ -351,7 +355,7 @@ struct AgentMapList: View {
                 Legend()
                 if let error = snap.error { Text(UserFacingText.line(error)).foregroundStyle(DesignTokens.textSecondary) }
                 if let cos = snap.chiefOfStaff {
-                    group("Orchestrator") { AgentRow(node: cos) }
+                    group("Pulsar") { AgentRow(node: cos) }
                 }
                 ForEach(snap.sections) { section in
                     group(section.name) {
@@ -535,7 +539,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
             contentRect: NSRect(x: 0, y: 0, width: DesignTokens.Layout.windowWidth, height: DesignTokens.Layout.windowHeight),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
-        w.title = "Orchestrator"
+        w.title = "Pulsar"
         w.tabbingMode = .disallowed
         w.toolbarStyle = .unified
         w.titlebarAppearsTransparent = true

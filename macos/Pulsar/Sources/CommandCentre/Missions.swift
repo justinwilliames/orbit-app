@@ -273,7 +273,7 @@ enum MissionEngine {
     static func excludedText(_ text: String) -> Bool {
         let value = MissionParser.clean(text).lowercased()
         return value.range(of: #"\b(scheduled[ -]task|scheduled[ -]run|fixture|test[ -]row|test[ -]session|retired[ -]seat)\b"#, options: .regularExpression) != nil
-            || ["orchestrator", "command centre", "command center"].contains(significant(value).joined(separator: " "))
+            || ["pulsar", "orchestrator", "command centre", "command center"].contains(significant(value).joined(separator: " "))
     }
     static func group(_ asks: [MissionAsk]) -> [Mission] {
         var groups: [[MissionAsk]] = []

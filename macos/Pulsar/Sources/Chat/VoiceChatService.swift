@@ -12,11 +12,11 @@ final class VoiceChatService: ObservableObject {
         route: { text, reply in
             ModuleLayoutStore.shared.reveal(.chat)
             if NativeChatSettings.enabled() {
-                VoiceInputLog.event("route chosen: native Orchestrator")
+                VoiceInputLog.event("route chosen: native Pulsar")
                 NativeChatModel.shared.stageVoiceText(text, reply: reply)
                 return nil
             }
-            VoiceInputLog.event("route chosen: web Orchestrator")
+            VoiceInputLog.event("route chosen: web Pulsar")
             return await ChiefOfStaffWebModel.shared.stageVoiceText(text, reply: reply)
         }, enqueue: { [weak self] text in self?.speak(text) })
     private lazy var hud = VoiceInputHUDController(talk: talk)
@@ -143,7 +143,7 @@ struct PushToTalkHotkeySettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Push-to-talk hotkey", isOn: $enabled)
                 .accessibilityIdentifier("push-to-talk-hotkey")
-            Text("Hold the hotkey to dictate; release to insert a draft in the Orchestrator composer. Review it and press Enter to send. Status and permission help appear in a floating window. Microphone audio stays on this Mac and is never saved.")
+            Text("Hold the hotkey to dictate; release to insert a draft in the Pulsar composer. Review it and press Enter to send. Status and permission help appear in a floating window. Microphone audio stays on this Mac and is never saved.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
             Picker("Shortcut key", selection: $key) {
                 Text("Space").tag(kVK_Space); Text("V").tag(kVK_ANSI_V); Text("B").tag(kVK_ANSI_B)

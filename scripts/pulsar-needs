@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Orchestrator user action inbox, shipped verbatim by Pulsar Setup.
+# Pulsar seat user action inbox, shipped verbatim by Pulsar Setup.
 set -euo pipefail
 # Resolve the ~/.local/bin convenience symlink before loading sibling helpers.
 SCRIPT_PATH="$0"
@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 . "$SCRIPT_DIR/runtime-python.sh"
 export PULSAR_SCRIPT_DIR="$SCRIPT_DIR"
 python3 - "$@" <<'PY'
-"""The Orchestrator's sole writer for Pulsar's user action inbox."""
+"""The Pulsar seat's sole writer for Pulsar's user action inbox."""
 import argparse
 import datetime
 import fcntl

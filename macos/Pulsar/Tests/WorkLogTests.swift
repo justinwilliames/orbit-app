@@ -121,7 +121,7 @@ final class WorkLogTests: XCTestCase {
 
     func testStaleHeader() throws {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
-        XCTAssertEqual(try WorkLog.decode(document([], curatedAgo: 3)).header(now: now, calendar: calendar), "Updated 09:27 by Orchestrator")
+        XCTAssertEqual(try WorkLog.decode(document([], curatedAgo: 3)).header(now: now, calendar: calendar), "Updated 09:27 by Pulsar")
         XCTAssertFalse(try WorkLog.decode(document([], curatedAgo: 45)).isStale(now: now))
         let stale = try WorkLog.decode(document([], curatedAgo: 46))
         XCTAssertEqual(stale.header(now: now, calendar: calendar), "Not updated since 08:44")
@@ -194,7 +194,7 @@ final class WorkLogTests: XCTestCase {
         let (_, host) = try mount(WorkLogView(store: store, fixedNow: now), width: 360)
         let text = labels(host)
         XCTAssertTrue(text.contains("No work log yet"), text)
-        XCTAssertTrue(text.contains("Orchestrator"), text)
+        XCTAssertTrue(text.contains("Pulsar"), text)
         for leaked in ["Sample ask", "Sample log ask", "Sample session"] { XCTAssertFalse(text.contains(leaked), leaked) }
         // The module shows only this view, and its files name no other source.
         let sources = repo.appendingPathComponent("macos/Pulsar/Sources/CommandCentre")
@@ -310,7 +310,7 @@ final class WorkLogTests: XCTestCase {
         XCTAssertTrue(text.contains("Working, Notebook export"), text)
         // The first header floats while the list is at the top, outside its row views; the images cover it.
         for heading in ["Working · 2", "Waiting on others · 1"] { XCTAssertTrue(text.contains(heading), heading + "\n" + text) }
-        XCTAssertTrue(text.contains("by Orchestrator"), text)
+        XCTAssertTrue(text.contains("by Pulsar"), text)
         XCTAssertFalse(text.contains("Reading notes") || text.contains("Done today"), "Finished work leaves the list: " + text)
         for removed in ["Copy answer", "Save answer", "Send answer", "Reply", "Edit", "Snooze", "Remote Control", "Open full answer panel"] {
             XCTAssertFalse(text.contains(removed), removed)
@@ -491,7 +491,7 @@ final class WorkLogTests: XCTestCase {
         XCTAssertEqual(MissionReader.board(log, settings: MissionSettings(), source: nil, now: now).updatedAt, newest)
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
         XCTAssertFalse(log.isStale(now: now))
-        XCTAssertEqual(log.header(now: now, calendar: calendar), "Updated 09:28 by Orchestrator")
+        XCTAssertEqual(log.header(now: now, calendar: calendar), "Updated 09:28 by Pulsar")
         // A top-level updatedAt newer than every row also counts.
         let root = try JSONSerialization.data(withJSONObject: ["version": 1, "curatedAt": stamp(240), "updatedAt": stamp(1), "rows": [row("a", "working", ago: 90)]])
         XCTAssertEqual(try WorkLog.decode(root).latestUpdate, now.addingTimeInterval(-60))

@@ -47,7 +47,7 @@ final class ChatRemoteTransport: ChatTransport {
         usesTranscript = true; active = false; screen = Data(); setupAnswered = []
         let (stream, continuation) = AsyncStream<ChatTransportEvent>.makeStream()
         events = continuation
-        let args = ["--remote-control", "Pulsar Orchestrator", "--permission-mode", "default"] +
+        let args = ["--remote-control", "Pulsar", "--permission-mode", "default"] +
             (resume == nil ? ["--session-id", session] : ["--resume", session])
         do {
             let output = try terminal.start(executable: executable, arguments: args, cwd: self.cwd!)

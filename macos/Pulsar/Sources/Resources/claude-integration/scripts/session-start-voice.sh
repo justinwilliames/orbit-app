@@ -44,13 +44,13 @@ SAY="$SCRIPT_DIR/say.sh"
 . "$SCRIPT_DIR/runtime-python.sh"
 . "$SCRIPT_DIR/session-ref.sh"
 
-# --- Orchestrator rules ------------------------------------------------------
-# The Orchestrator seat loads ORCHESTRATOR.md (installed beside this skill) on
+# --- Pulsar seat rules -------------------------------------------------------
+# The Pulsar seat loads ORCHESTRATOR.md (installed beside this skill) on
 # every start, whether or not the app is running or muted. The seat is the
 # session named in ~/.claude/command-centre.json (chiefOfStaffSessionId), or any
 # session started with PULSAR_SEAT=orchestrator (for example a headless CLI seat).
 ORCH_FILE="$(cd "$SCRIPT_DIR/.." && pwd)/ORCHESTRATOR.md"
-ORCH_NOTE="Sub-agent-first: the Orchestrator delegates by default as its own sub-agents with the Agent tool; use worktree isolation when work ends in a branch or PR. Pulsar-spawn is only for a long-lived owner the user approves once (a build or all-day campaign). To start a session, always use pulsar-spawn (~/.claude/skills/pulsar/scripts/pulsar-spawn). Never start_session over Remote Control, never a raw claude -p. Never tell the user to go to another session to type, approve or check anything; bring previews, questions and results back into the Orchestrator chat. Live outward steps (sends, CRM writes) happen in the Orchestrator own session on the user direct ask there."
+ORCH_NOTE="Sub-agent-first: the Pulsar seat delegates by default as its own sub-agents with the Agent tool; use worktree isolation when work ends in a branch or PR. Pulsar-spawn is only for a long-lived owner the user approves once (a build or all-day campaign). To start a session, always use pulsar-spawn (~/.claude/skills/pulsar/scripts/pulsar-spawn). Never start_session over Remote Control, never a raw claude -p. Never tell the user to go to another session to type, approve or check anything; bring previews, questions and results back into the Pulsar chat. Live outward steps (sends, CRM writes) happen in the Pulsar seat's own session on the user direct ask there."
 if [ -r "$ORCH_FILE" ]; then
   _seat="$(/usr/bin/jq -r '.chiefOfStaffSessionId // ""' "$HOME/.claude/command-centre.json" 2>/dev/null || true)"
   _seat="${_seat#local_}"
@@ -58,10 +58,10 @@ if [ -r "$ORCH_FILE" ]; then
   _ref="${_ref#local_}"
   if [ "${PULSAR_SEAT:-}" = "orchestrator" ] || { [ -n "$_seat" ] && [ "$_seat" = "$_ref" ]; }; then
     _version="$(grep -m1 '^Version:' "$ORCH_FILE" 2>/dev/null | sed 's/^Version: *//' || true)"
-    ORCH_NOTE="$ORCH_NOTE You are the Pulsar Orchestrator seat. Read ${ORCH_FILE} (version ${_version:-unknown}) now, and again after every compaction, and follow it. Its rules override your defaults; the user's explicit instructions override it."
+    ORCH_NOTE="$ORCH_NOTE You are the Pulsar seat. Read ${ORCH_FILE} (version ${_version:-unknown}) now, and again after every compaction, and follow it. Its rules override your defaults; the user's explicit instructions override it."
   fi
 fi
-# Emit the collected context (Orchestrator note, then any voice directive) and stop.
+# Emit the collected context (seat note, then any voice directive) and stop.
 emit() {
   local text="$ORCH_NOTE"
   if [ -n "${1:-}" ]; then text="${text:+$text
@@ -117,7 +117,7 @@ ${CAST_PERSONALITIES}"
 else
 DIRECTIVE="Voice is ACTIVE this session — the Pulsar app is running. At the end of each eligible assistant turn, compose a line about what actually happened and call:
   ${SAY} \"<fresh line about current work>\"
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny. Each drone uses the cast personality below: preamble, bio, talk, humour and examples. Include the matching block verbatim in every drone seat/spawn prompt.
+Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Pulsar only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny. Each drone uses the cast personality below: preamble, bio, talk, humour and examples. Include the matching block verbatim in every drone seat/spawn prompt.
 ${CAST_PERSONALITIES} No drone borrows another's register. Make a reference only when this work earns it; most lines make none. Never reuse a joke from earlier in the session. ${REGISTER_NOTE} Do not talk over a playing line. Respect mute, and stay silent if say.sh fails."
 
 fi

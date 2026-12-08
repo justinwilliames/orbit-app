@@ -106,7 +106,7 @@ final class OrchestratorActionTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         func press(_ object: AnyObject, depth: Int = 0) -> Bool {
             guard depth < 40 else { return false }
-            if object.accessibilityLabel?() == "Ask Orchestrator about Sample read", object.accessibilityPerformPress?() == true { return true }
+            if object.accessibilityLabel?() == "Ask Pulsar about Sample read", object.accessibilityPerformPress?() == true { return true }
             return (object.accessibilityChildren?() ?? []).contains { press($0 as AnyObject, depth: depth + 1) }
         }
         let count = NativeChatModel.shared.entries.count

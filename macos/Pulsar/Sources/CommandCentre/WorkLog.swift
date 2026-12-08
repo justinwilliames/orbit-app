@@ -69,7 +69,7 @@ struct WorkLog: Equatable, Sendable {
         let latest = latestUpdate
         guard isStale(now: now) else {
             formatter.dateFormat = "HH:mm"
-            return "Updated \(formatter.string(from: latest)) by Orchestrator"
+            return "Updated \(formatter.string(from: latest)) by Pulsar"
         }
         formatter.dateFormat = calendar.isDate(latest, inSameDayAs: now) ? "HH:mm" : "d MMM, HH:mm"
         return "Not updated since \(formatter.string(from: latest))"

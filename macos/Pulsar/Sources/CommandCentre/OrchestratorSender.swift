@@ -323,10 +323,10 @@ final class OrchestratorSender: ObservableObject {
         case sending, sent, unconfirmed, persistenceFailed, notAttempted
         var notice: String {
             switch self {
-            case .sending: return "Sending to Orchestrator…"
-            case .sent: return "Shown in Orchestrator conversation"
-            case .unconfirmed: return "Couldn't confirm — check the Orchestrator"
-            case .persistenceFailed: return "Orchestrator journal unavailable — sending locked"
+            case .sending: return "Sending to Pulsar…"
+            case .sent: return "Shown in Pulsar conversation"
+            case .unconfirmed: return "Couldn't confirm — check Pulsar"
+            case .persistenceFailed: return "Pulsar journal unavailable — sending locked"
             case .notAttempted: return "Couldn't confirm — retry available"
             }
         }
@@ -387,15 +387,15 @@ final class OrchestratorSender: ObservableObject {
             dismissedRequests = accepted
             journalError = nil
         } catch {
-            activity.record(id: "journal-error", kind: "Accept", title: "Orchestrator journal", outcome: "Journal unavailable", retry: { [weak self] in self?.restore() })
-            journalError = "Couldn't read or save the Orchestrator journal. Repair the journal and choose Retry journal; uncertain sends remain locked." }
+            activity.record(id: "journal-error", kind: "Accept", title: "Pulsar journal", outcome: "Journal unavailable", retry: { [weak self] in self?.restore() })
+            journalError = "Couldn't read or save the Pulsar journal. Repair the journal and choose Retry journal; uncertain sends remain locked." }
     }
     func canAccept(_ id: String) -> Bool {
         journalError == nil && !accepted.contains(id) && (phases[id] == nil || phases[id] == .notAttempted)
     }
     private func persist(_ entry: AcceptJournal.Entry) throws {
         do { try journal.append(entry); entries[entry.id] = entry }
-        catch { journalError = "Couldn't save Orchestrator journal. No further sends are allowed until it is repaired."; throw error }
+        catch { journalError = "Couldn't save the Pulsar journal. No further sends are allowed until it is repaired."; throw error }
     }
 
     /// Only explicit Accept activations can queue an Accept submission.

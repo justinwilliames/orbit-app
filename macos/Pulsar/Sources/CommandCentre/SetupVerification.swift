@@ -15,7 +15,7 @@ struct SetupVerification: Equatable, Identifiable {
             case .voice: return "Voice model (Kokoro)"
             case .daemon: return "Local service"
             case .codex: return "Codex integration"
-            case .seats: return "Orchestrator workspace"
+            case .seats: return "Pulsar workspace"
             case .notifications: return "Notifications permission"
             case .microphone: return "Microphone permission"
             case .team: return "Claude app sign-in"

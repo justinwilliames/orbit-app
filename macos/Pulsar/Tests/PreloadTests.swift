@@ -48,7 +48,7 @@ final class PreloadTests: XCTestCase {
         var body: some View {
             HStack {
                 RetainedTabStack(selection: selection.tab,
-                    orchestrator: CountedWebPane(counts: counts, name: "Orchestrator", tab: selection.tab),
+                    orchestrator: CountedWebPane(counts: counts, name: "Pulsar", tab: selection.tab),
                     missions: nativePane("Missions"), centre: nativePane("Command Centre"))
                 CountedWebPane(counts: counts, name: "Slack")
                     .opacity(slack.slack ? 1 : 0).allowsHitTesting(slack.slack)

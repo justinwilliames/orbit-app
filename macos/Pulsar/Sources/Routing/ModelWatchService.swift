@@ -82,7 +82,7 @@ struct RoutingProposalCard: View {
         if let proposal = watch.proposal {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Review model routing update").font(.headline)
-                Text(UserFacingText.line(proposal.reason, fallback: "Orchestrator has a routing suggestion")).font(.caption)
+                Text(UserFacingText.line(proposal.reason, fallback: "Pulsar has a routing suggestion")).font(.caption)
                 Text("Routing checks passed. Apply saves backups and updates the delegation skills.").font(.caption2).foregroundStyle(DesignTokens.textSecondary)
                 HStack {
                     EventButton(id: "ModelWatchService.apply", surface: "ModelWatchService", "Apply") { watch.apply() }

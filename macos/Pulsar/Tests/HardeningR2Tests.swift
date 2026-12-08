@@ -50,7 +50,7 @@ final class HardeningR2Tests: XCTestCase {
                 XCTAssertEqual(sends, 0)
             }
             if expected == .unknown {
-                XCTAssertEqual(restored.phases["request"]?.notice, "Couldn't confirm — check the Orchestrator")
+                XCTAssertEqual(restored.phases["request"]?.notice, "Couldn't confirm — check Pulsar")
             }
         }
     }
@@ -561,7 +561,7 @@ extension HardeningR2Tests {
             state: .idle, detail: "", openPRs: 0, lastActivityAt: 100, children: [])
         store.apply(AgentMapSnapshot(workloadNodes: [node], tuckSessions: [.init(id: node.id, state: .idle, activity: 100)]))
         store.remove(node.id)
-        try await waitUntil { activity.entries.last?.outcome == "Removed locally · queued for Orchestrator" }
+        try await waitUntil { activity.entries.last?.outcome == "Removed locally · queued for Pulsar" }
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(page.evaluateScript("editor.value")?.toString(), "")
         XCTAssertEqual(try JSONDecoder().decode([MarkDoneQueue.Request].self, from: Data(contentsOf: queue)).map(\.sessionId), [node.id])
