@@ -45,6 +45,17 @@ final class FullScreenTests: XCTestCase {
         XCTAssertEqual(view.items.filter { $0.action == #selector(NSWindow.toggleFullScreen(_:)) }.count, 1)
     }
 
+    /// AppKit inserted its own item after the rebuild on the installed build; one must remain.
+    func testViewMenuKeepsOneFullScreenItemWhenAppKitAddsAnother() {
+        let menu = NSMenu(title: "View")
+        for _ in 0..<2 { menu.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f") }
+        menu.addItem(withTitle: "Other", action: nil, keyEquivalent: "")
+        ModuleMenu.keepOneFullScreenItem(in: menu)
+        XCTAssertEqual(menu.items.filter { $0.action == #selector(NSWindow.toggleFullScreen(_:)) }.count, 1)
+        XCTAssertEqual(menu.items.count, 2)
+        XCTAssertEqual(FullScreenChrome.appKitMenuItemKey, "NSFullScreenMenuItemEverywhere")
+    }
+
     /// The window growing to the screen must grow the workspace with it, and shrink it back.
     func testWorkspaceFollowsWindowToScreenSizeAndBack() {
         _ = NSApplication.shared

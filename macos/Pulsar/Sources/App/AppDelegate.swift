@@ -53,6 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// clash on the HTTP port. See SingleInstanceGuard.
     func applicationWillFinishLaunching(_ notification: Notification) {
         _ = LaunchHealth.began
+        // The View menu carries its own Enter Full Screen item (ModuleMenu); stop AppKit adding a second.
+        UserDefaults.standard.register(defaults: [FullScreenChrome.appKitMenuItemKey: false])
         guard SingleInstanceGuard.acquire() else {
             NSLog("[Pulsar] duplicate launch — deferring to the instance that already holds the lock; exiting so only one menu item + one server remain")
             // exit(0), not NSApp.terminate: terminate runs the full AppKit
