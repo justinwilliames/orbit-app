@@ -26,6 +26,7 @@ struct SettingsView: View {
             Text("Accounts").tag(SettingsSection.accounts)
             Text("Models").tag(SettingsSection.providers)
             Text("Voice").tag(SettingsSection.voice)
+            Text("Dictation").tag(SettingsSection.dictation)
             Text("Panels").tag(SettingsSection.panels)
             Text("Setup").tag(SettingsSection.setup)
             Text("Advanced").tag(SettingsSection.advanced)
@@ -82,6 +83,8 @@ struct SettingsView: View {
                     statusBanner
                 }.padding(16)
             }
+        case .dictation:
+            DictationSettingsView()
         case .panels:
             Form {
                 Section("Workspace") {

@@ -152,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         httpServer = PulsarHTTPServer()
         if let httpServer {
             VoiceChatService.shared.start(queue: httpServer.audioQueue, broadcaster: httpServer.sseBroadcaster)
+            DictationService.shared.start()
             Task {
                 await httpServer.startup()
             }

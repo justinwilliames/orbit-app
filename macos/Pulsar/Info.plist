@@ -34,9 +34,9 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Orbit opens Terminal to let you sign in to Claude Code when you choose Open in Terminal.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Orbit uses your microphone when you choose push-to-talk or a Slack huddle. Push-to-talk turns speech into text on this Mac and never saves microphone audio.</string>
+	<string>Orbit uses your microphone when you choose push-to-talk, Orbit Dictation, hands-free prompting or a Slack huddle. Speech becomes text on this Mac and microphone audio is never saved.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Orbit recognises push-to-talk speech on this Mac to write your Orchestrator message. It never uses server recognition or saves microphone audio.</string>
+	<string>Orbit recognises speech on this Mac for push-to-talk, Orbit Dictation and hands-free prompting. It never uses server recognition or saves microphone audio.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>When you enable calendar meeting detection, Orbit checks current events with attendees to mute its voice during meetings.</string>
 	<key>NSCameraUsageDescription</key>

@@ -17,6 +17,8 @@ final class OnDeviceSpeechRecognizer: PushToTalkRecognizing {
     }
     var failureOccurred: ((Error) -> Void)?
     var inputLevelChanged: ((Float) -> Void)?
+    /// The running transcript and whether the recognition task has ended. Hands-free prompting streams it.
+    var transcriptChanged: ((String, Bool) -> Void)?
     private var input: SpeechCaptureInput?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
@@ -46,6 +48,7 @@ final class OnDeviceSpeechRecognizer: PushToTalkRecognizing {
             Task { @MainActor in
                 guard let self, self.token == capture else { return }
                 if let value { self.text = value }
+                if value != nil || done { self.transcriptChanged?(self.text, done) }
                 if done { self.final = true; self.resolve() }
                 if let error { self.failureOccurred?(error) }
             }
