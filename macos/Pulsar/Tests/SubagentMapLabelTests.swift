@@ -275,7 +275,7 @@ final class MapPresenceTests: XCTestCase {
         XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__a751c228-74e3-4417-9fb9-f0a5add1a43c__get_canvas_details", input: ["canvas_id": "698b41ad-1111-2222-3333-444455556666"]), "Reading a Braze canvas")
         XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__ad334af7-ddb9-47d2-b842-436ea547d4f4__search_crm_objects", input: [:]), "Searching HubSpot")
         XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__0b7c1d2e-aaaa-bbbb-cccc-1234567890ab__frobnicate", input: [:]), "Using a connector")
-        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__notion__notion-fetch", input: ["title": "Everlab & Braze | Proposal Review"]), "Reading Notion: Everlab & Braze | Proposal Review")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__notion__notion-fetch", input: ["title": "Acme & Braze | Proposal Review"]), "Reading Notion: Acme & Braze | Proposal Review")
         let channel = SessionStatusSentence.make(tool: "mcp__x__slack_read_channel", input: ["channel_name": "C09FAD9FJS1"])
         XCTAssertEqual(channel, "Reading Slack")
         // A description carrying an id loses the id, keeps the words.
