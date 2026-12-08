@@ -46,7 +46,7 @@
 	<key>PulsarPrivateDistribution</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://github.com/justinwilliames/orbit-app/releases/latest/download/appcast.xml</string>
+	<string>https://github.com/justinwilliames/orbit-releases/releases/latest/download/appcast.xml</string>
 	<key>SUBundleName</key>
 	<string>Orbit</string>
 	<key>SUPublicEDKey</key>

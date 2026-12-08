@@ -16,7 +16,7 @@ is sent to a speech service, and there is no account or API key to configure.
 ### Option A — release build (recommended)
 
 1. Download the latest `Orbit-*.dmg` from
-   [GitHub releases](https://github.com/justinwilliames/orbit-app/releases).
+   [GitHub releases](https://github.com/justinwilliames/orbit-releases/releases).
 2. Mount it and drag `Orbit.app` into `/Applications`.
 3. Open Pulsar. The release is unsigned (no Apple Developer ID). If macOS blocks it,
    review the Gatekeeper prompt and **Privacy & Security** settings.
