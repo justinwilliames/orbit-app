@@ -94,6 +94,7 @@ final class SetupModel: ObservableObject {
                     lines.append("Orchestrator plugin: \(r.message)")
                     if !r.ok { self.error = r.message }
                 }
+                lines += await Task.detached(priority: .userInitiated) { ToolkitRegistrar.live()?.register() ?? [] }.value
                 message = lines.joined(separator: " ")
             } catch { self.error = error.localizedDescription }
             preview = nil
@@ -107,6 +108,7 @@ final class SetupModel: ObservableObject {
         Task {
             do {
                 _ = try installer.uninstall()
+                await Task.detached(priority: .userInitiated) { ToolkitRegistrar.live()?.unregister() }.value
                 var lines = ["Orbit's hooks are removed and your own settings are back as they were."]
                 if pluginInstalled {
                     let r = await ClaudeAddOns.uninstallPlugin()

@@ -58,6 +58,7 @@ struct SettingsView: View {
         case .providers:
             Form {
                 ProviderSettingsView()
+                ConnectorsSettingsView()
             }.formStyle(.grouped)
         case .voice:
             ScrollView {
@@ -479,7 +480,8 @@ struct SettingsView: View {
             do {
                 let installer = ClaudeIntegrationInstaller()
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try installer.uninstall()
+                    ToolkitRegistrar.live()?.unregister()
+                    return try installer.uninstall()
                 }.value
                 await MainActor.run {
                     statusKind = .ok
@@ -507,7 +509,9 @@ struct SettingsView: View {
             do {
                 let installer = ClaudeIntegrationInstaller()
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try installer.install()
+                    let result = try installer.install()
+                    ToolkitRegistrar.live()?.register()
+                    return result
                 }.value
                 await MainActor.run {
                     statusKind = .ok
