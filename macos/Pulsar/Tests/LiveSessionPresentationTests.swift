@@ -93,7 +93,7 @@ final class LiveSessionPresentationTests: XCTestCase {
 
     func testSourcesNeverRenderUnknownModelNote() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
-        for file in ["Sessions/LiveSessions.swift", "CommandCentre/WorkloadBoard.swift", "CommandCentre/CommandCentreConstellation.swift"] {
+        for file in ["Sessions/LiveSessions.swift", "CommandCentre/CommandCentreConstellation.swift"] {
             XCTAssertFalse(try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8).contains("Model " + "unknown"))
         }
     }

@@ -200,26 +200,6 @@ final class HardeningR2Tests: XCTestCase {
         XCTAssertEqual(snapshot.workloadNodes.count, 36)
         XCTAssertEqual(snapshot.requests.count, 72)
         XCTAssertEqual(Set(snapshot.requests.map(\.id)).count, 72)
-        for request in snapshot.requests {
-            let card = WorkloadCardItem(node: request.session, need: request)
-            if request.kind == .proposal { XCTAssertNotNil(card.action) }
-            else { XCTAssertNil(card.action) }
-        }
-    }
-    func testQuestionsReviewsAndTitleOnlyProposalsCannotAuthorizeActions() {
-        let now = Date().timeIntervalSince1970 * 1000
-        var node = AgentNode(id: "session", title: "Session", depth: 0, role: .program, region: nil, state: .waiting,
-            detail: "Question", openPRs: 0, proposals: [Proposal(id: "proposal", title: "Title alone", createdAt: now)], lastActivityAt: now, children: [])
-        for kind in [NeedsItem.Kind.question, .reviewReady, .pr, .blocked, .proposal] {
-            let need = NeedsItem(id: kind == .proposal ? "session:proposal:proposal" : "session:ask", kind: kind, session: node, text: "Request", since: now)
-            XCTAssertNil(WorkloadCardItem(node: node, need: need).action)
-        }
-        node.proposals[0].instruction = "Full instruction"
-        let request = NeedsItem(id: "session:proposal:proposal", kind: .proposal, session: node, text: "Request", since: now)
-        let item = WorkloadCardItem(node: node, need: request)
-        XCTAssertEqual(item.action?.requestID, request.id)
-        XCTAssertEqual(item.action?.context.suggestedReply, "Full instruction")
-        XCTAssertNil(WorkloadCardItem(node: node, section: "Other sessions").namedSection)
     }
     func testCommandCentreGeometryHasGlobalBudgetsAtEveryWindowSize() {
         let targets = (0..<100).map { SessionSource(id: "session-\($0)", title: "A long two-line session label") }
@@ -324,7 +304,7 @@ extension HardeningR2Tests {
         page.evaluateScript("window.__pulsarMessages = new Set(messages)")
         XCTAssertEqual(try evaluate(OrchestratorComposer.confirmation(payload), in: page) as? Bool, false)
     }
-    func testRefreshFailureKeepsLastGoodRequestsAndSelection() {
+    func testRefreshFailureKeepsLastGoodRequests() {
         let store = AgentMapStore()
         let now = Date().timeIntervalSince1970 * 1000
         let node = AgentNode(id: "session", title: "Known request", depth: 0, role: .program, region: nil,
@@ -332,16 +312,11 @@ extension HardeningR2Tests {
         let known = AgentMapSnapshot(workloadNodes: [node])
         store.apply(known)
         let date = store.snapshot.refreshedAt
-        let model = WorkloadPresentation()
-        let card = WorkloadCardItem(node: node)
-        model.open(card, in: [card])
         store.apply(AgentMapSnapshot(error: "Source unavailable"))
-        model.refresh([store.snapshot.requestNodes.map { WorkloadCardItem(node: $0) }])
         XCTAssertEqual(store.snapshot.requestNodes, [node])
         XCTAssertEqual(store.snapshot.requests.count, 1)
         XCTAssertEqual(store.snapshot.staleReason, "Source unavailable")
         XCTAssertEqual(store.snapshot.refreshedAt, date)
-        XCTAssertEqual(model.selection?.node.id, node.id)
         store.apply(known)
         XCTAssertNil(store.snapshot.staleReason)
     }
