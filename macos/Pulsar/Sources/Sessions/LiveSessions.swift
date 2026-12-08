@@ -204,7 +204,18 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     static let liveWindow: TimeInterval = 600
 
     func isLive(at now: Date) -> Bool {
-        !isExcluded && !isArchived && (state != .ended || isRunning) && (hasOpenQuestion || ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now))
+        if isUnnamedOneShot && now.timeIntervalSince(lastActivityAt) >= Self.oneShotLinger { return false }
+        return !isExcluded && !isArchived && (state != .ended || isRunning) && (hasOpenQuestion || ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now))
+    }
+    /// How long an exited one-shot process stays on the map before it leaves.
+    static let oneShotLinger: TimeInterval = 120
+    /// Titles a process row gets when nothing names its work.
+    static let unnamedProcessTitles: Set<String> = ["Claude CLI", "Codex exec"]
+    /// A headless process (`claude -p`, a test harness, a helper call) that has exited,
+    /// had no parent, no transcript title and no question. It did no work worth keeping on the map.
+    var isUnnamedOneShot: Bool {
+        processGone == true && !isRunning && isHeadless && parentId == nil && !isAgent
+            && externalWorker != true && !hasOpenQuestion && Self.unnamedProcessTitles.contains(title)
     }
 }
 
@@ -2433,7 +2444,7 @@ actor LiveSessions {
             if wireChanged { await scheduleBroadcast() }
         }
         let workingDeadlines = next.live.filter { $0.activity(now: now) == .working }.map { $0.lastActivityAt.addingTimeInterval(90) }
-        let liveDeadlines = next.live.filter { !$0.isRunning && !$0.hasOpenQuestion }.map { $0.lastActivityAt.addingTimeInterval(ActiveSessionRule.lifetime) }
+        let liveDeadlines = next.live.filter { !$0.isRunning && !$0.hasOpenQuestion }.map { $0.lastActivityAt.addingTimeInterval($0.isUnnamedOneShot ? LiveSession.oneShotLinger : ActiveSessionRule.lifetime) }
         let tailDeadlines = tails.values.filter { sessions[$0.sessionID]?.isLive(at: now) != true && sessions[$0.sessionID]?.recoveryEvidence?.needsMonitoring != true }
             .map { $0.lastLiveAt.addingTimeInterval(tailRetention) }
         let castDeadlines = castWork.map { $0.timestamp.addingTimeInterval(7200) }
