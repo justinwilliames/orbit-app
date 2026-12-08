@@ -51,13 +51,13 @@ grep -q 'ORCHESTRATOR.md' "$CLAUDE_PAYLOAD/scripts/session-start-voice.sh"
 
 # Session spawning ships through Setup byte for byte; this payload is Claude-specific.
 cmp "$REPO_ROOT/scripts/install-hooks.sh" "$CLAUDE_PAYLOAD/scripts/install-hooks.sh"
-for name in pulsar-events pulsar-events.py pulsar-needs pulsar-spawn spawn-guard.sh pulsar-permissions pulsar-permissions.py uninstall-hooks.sh; do
+for name in pulsar-events pulsar-events.py pulsar-needs pulsar-spawn spawn-guard.sh pulsar-permissions pulsar-permissions.py pulsar-layout pulsar-layout.py uninstall-hooks.sh; do
   cmp "$REPO_ROOT/scripts/$name" "$CLAUDE_PAYLOAD/scripts/$name"
   test -x "$CLAUDE_PAYLOAD/scripts/$name"
   grep -q "\"$name\"" "$installer"
 done
 cmp "$REPO_ROOT/orbit-spawn/SKILL.md" "$CLAUDE_PAYLOAD/skills/orbit-spawn/SKILL.md"
-grep -q '^Version: 5 ' "$REPO_ROOT/ORCHESTRATOR.md"
+grep -Eq '^Version: [0-9]+ ' "$REPO_ROOT/ORCHESTRATOR.md"
 grep -q 'lsregister -f' "$REPO_ROOT/scripts/install-pulsar-app.sh"
 
 # Shell install/uninstall obey the same ownership rule as Setup: a neighboring

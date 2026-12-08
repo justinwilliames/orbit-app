@@ -37,7 +37,8 @@ else:
                            text=True, capture_output=True, check=True).stdout
     for category, drone in cast["drones"].items():
         assert drone["role"] in block
-        assert f"{drone['name']} (--agent" not in block
+        # The seat's role title is its name ("Pulsar"), so only drones with a separate name are checked.
+        assert drone["name"] == drone["role"] or f"{drone['name']} (--agent" not in block
         personality = drone.get("personality", {})
         assert not personality.get("bio") or personality["bio"] not in directive
     assert "personas_enabled" in (repo / "macos/Pulsar/Sources/HTTPServer/PulsarHTTPServer.swift").read_text()

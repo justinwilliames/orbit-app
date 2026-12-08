@@ -257,6 +257,27 @@ final class PulsarHTTPServer: @unchecked Sendable {
             }
         }
 
+        // GET /layout — the window's modules, columns, sizes, visibility and view.
+        // POST /layout — {"actions": [...]}: move, resize, show, hide, collapse, expand,
+        // preset, reset, save_view. All or nothing; 422 names the action that was refused.
+        // Both sit behind the token like every route but /health.
+        router.get("/layout") { _, _ -> Response in
+            let data = await MainActor.run { Self.jsonData(ModuleLayoutStore.shared.remoteSnapshot()) }
+            return Self.rawJSON(data, status: .ok)
+        }
+        router.post("/layout") { request, _ -> Response in
+            let buffer = try await request.body.collect(upTo: 64 * 1024)
+            let input = Data(buffer: buffer)
+            let result: (Int, Data) = await MainActor.run {
+                guard let body = try? JSONSerialization.jsonObject(with: input) else {
+                    return (400, Self.jsonData(["ok": false, "error": "Invalid JSON"]))
+                }
+                let answer = ModuleLayoutStore.shared.applyRemote(body)
+                return (answer.status, Self.jsonData(answer.body))
+            }
+            return Self.rawJSON(result.1, status: HTTPResponse.Status(code: result.0))
+        }
+
         // POST /speak — agent-written TTS enqueue
         router.post("/speak") { request, _ -> Response in
             return try await Self.handleSpeak(
@@ -1143,6 +1164,15 @@ final class PulsarHTTPServer: @unchecked Sendable {
             headers: [.contentType: "application/json"],
             body: ResponseBody(byteBuffer: ByteBuffer(bytes: data))
         )
+    }
+
+    /// A JSONSerialization object as bytes, keys sorted so clients can diff it.
+    nonisolated static func jsonData(_ object: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data(#"{"error":"Unencodable"}"#.utf8)
+    }
+    nonisolated private static func rawJSON(_ data: Data, status: HTTPResponse.Status) -> Response {
+        Response(status: status, headers: [.contentType: "application/json"],
+                 body: ResponseBody(byteBuffer: ByteBuffer(bytes: data)))
     }
 
     nonisolated private static func jsonString<T: Encodable>(_ value: T) throws -> String {

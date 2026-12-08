@@ -93,7 +93,7 @@ final class ClaudeIntegrationInstaller {
     // Files that make up the payload. Kept in lockstep with
     // build-pulsar-app.sh's sync list.
     private static let scriptNames = [
-        "pulsar-spawn", "pulsar-events", "pulsar-events.py", "pulsar-needs", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py",
+        "pulsar-spawn", "pulsar-events", "pulsar-events.py", "pulsar-needs", "spawn-guard.sh", "pulsar-permissions", "pulsar-permissions.py", "pulsar-layout", "pulsar-layout.py",
         "pulsar-routing.py", "pulsar-worker.py", "codex_bridge.sh",
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
         "chime.sh", "turn-start.sh", "statusline.sh", "usage-record.sh", "statusline-usage.sh",

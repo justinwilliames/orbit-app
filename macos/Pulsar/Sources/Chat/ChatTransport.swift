@@ -166,8 +166,13 @@ enum ChatWire {
                           options: ChatLaunchOptions = ChatLaunchOptions()) -> [String] {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--include-partial-messages", "--permission-mode", "default"]
+        var options = options
         switch options.permissionRoute {
-        case .helper: args += permissionArguments(session: resume ?? session, cwd: cwd, home: home)
+        case .helper:
+            let bridge = permissionArguments(session: resume ?? session, cwd: cwd, home: home)
+            args += bridge
+            // The seat changes the window layout when asked; those calls need no permission card.
+            if !bridge.isEmpty { options.allowedTools += PermissionBridge.layoutTools.filter { !options.allowedTools.contains($0) } }
         case .stdio: args += ["--permission-prompt-tool", "stdio"]
         }
         args += options.arguments
@@ -181,7 +186,7 @@ enum ChatWire {
     static func permissionArguments(session: String, cwd: URL, home: URL,
                                     environment: [String: String] = ProcessInfo.processInfo.environment,
                                     bundled: URL? = Bundle.main.resourceURL) -> [String] {
-        PermissionBridge.arguments(session: session, name: "Pulsar", cwd: cwd, home: home, environment: environment, bundled: bundled)
+        PermissionBridge.arguments(session: session, name: "Pulsar", cwd: cwd, home: home, environment: environment, bundled: bundled, layoutTools: true)
     }
     static func line(_ object: [String: Any]) throws -> Data {
         var data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])

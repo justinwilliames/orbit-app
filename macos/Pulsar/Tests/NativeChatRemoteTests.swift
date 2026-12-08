@@ -574,7 +574,7 @@ final class NativeChatRemoteTests: XCTestCase {
         try Data("#!/bin/sh\n".utf8).write(to: installed)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: installed.path)
         XCTAssertEqual(ChatWire.permissionArguments(session: "s", cwd: cwd, home: root, environment: [:], bundled: bundle),
-                       PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: root, environment: [:], bundled: bundle))
+                       PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: root, environment: [:], bundled: bundle, layoutTools: true))
         let diagnostics = ChatDiagnostics()
         diagnostics.append(Data(("Error: MCP tool mcp__pulsar_permissions__approve (passed via --permission-prompt-tool) not found. Available MCP tools: " + String(repeating: "mcp__x__tool, ", count: 600) + "\n").utf8))
         XCTAssertTrue(try XCTUnwrap(diagnostics.reason).hasPrefix("Error: MCP tool mcp__pulsar_permissions__approve"))
@@ -629,7 +629,7 @@ final class PermissionBridgeTests: XCTestCase {
         let args = ChatWire.permissionArguments(session: "s", cwd: cwd, home: home, environment: [:], bundled: resources)
         XCTAssertEqual(try command(args), setup.path)
         XCTAssertNotEqual(setup.path, app.path)
-        XCTAssertEqual(args, PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: home, environment: [:], bundled: resources),
+        XCTAssertEqual(args, PermissionBridge.arguments(session: "s", name: "Pulsar", cwd: cwd, home: home, environment: [:], bundled: resources, layoutTools: true),
                        "the chat and the sessions Orbit starts share one resolver")
     }
 

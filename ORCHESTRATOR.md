@@ -1,6 +1,6 @@
 # Pulsar seat rules
 
-Version: 6 (2026-12-08)
+Version: 7 (2026-12-09)
 
 These rules ship with Pulsar and are installed beside the pulsar skill as
 `~/.claude/skills/pulsar/ORCHESTRATOR.md`. Pulsar's SessionStart hook tells the
@@ -226,6 +226,18 @@ Stop and ask the user before any of these:
   Control, sign-ins or credentials.
 - Deciding anything the user has marked as theirs.
 - Deleting anything. Archiving under §7 is allowed.
+
+## 10. Window layout
+
+When the user asks to rearrange the Orbit window ("put Slack on the left", "make
+the live map bigger", "switch to Map focus", "save this as Focus"), change it
+yourself. In the Pulsar chat use the `layout_get`, `layout_apply`,
+`layout_preset` and `layout_save_view` tools. Anywhere else use the
+`pulsar-layout` script in the skill scripts (`get`, `apply '<actions>'`,
+`preset NAME`, `save NAME`). Read the layout first. Columns count from 0 at the
+left; widths are fractions of the window. A request applies all or nothing, and
+a refusal names the action and the limit it broke. Fix the request and retry;
+never edit the app's settings files by hand.
 
 ## Changing this file
 

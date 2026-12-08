@@ -1,5 +1,6 @@
 """Pulsar permission MCP server, newline-delimited JSON-RPC over stdio."""
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -37,7 +38,24 @@ def approve(arguments, context):
         return deny("Permission service unavailable or request timed out")
 
 
+def layout_module():
+    """The layout tools, only for the Pulsar seat: its MCP config sets PULSAR_LAYOUT_TOOLS=1.
+    Spawned sessions share this server without them. A missing pulsar-layout.py drops the tools."""
+    if os.environ.get("PULSAR_LAYOUT_TOOLS") != "1":
+        return None
+    path = Path(__file__).resolve().with_name("pulsar-layout.py")
+    try:
+        spec = importlib.util.spec_from_file_location("pulsar_layout", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except (OSError, ImportError, AttributeError, SyntaxError):
+        return None
+
+
 def serve(context):
+    layout = layout_module()
+    layout_names = {tool["name"] for tool in layout.TOOLS} if layout else set()
     lock = threading.Lock()
     def send(value):
         with lock:
@@ -45,6 +63,14 @@ def serve(context):
     def call(message):
         try:
             params = message.get("params", {})
+            if params.get("name") in layout_names:
+                try:
+                    failed, answer = layout.call_tool(params["name"], params.get("arguments") or {})
+                except (OSError, ValueError) as error:
+                    failed, answer = True, {"ok": False, "error": f"Orbit is not reachable: {error}"}
+                send(dict(jsonrpc="2.0", id=message["id"], result={"isError": failed, "content": [
+                    {"type": "text", "text": json.dumps(answer, sort_keys=True)}]}))
+                return
             if params.get("name") != "approve":
                 raise ValueError("Unknown tool")
             answer = approve(params["arguments"], context)
@@ -67,7 +93,7 @@ def serve(context):
             elif method == "tools/list":
                 result = {"tools": [{"name": "approve", "description": "Ask the user in Pulsar for this exact permission.",
                     "inputSchema": {"type": "object", "properties": {"tool_name": {"type": "string"}, "input": {"type": "object"}},
-                                    "required": ["tool_name", "input"]}}]}
+                                    "required": ["tool_name", "input"]}}] + (layout.TOOLS if layout else [])}
             elif method == "ping":
                 result = {}
             elif method == "tools/call":
