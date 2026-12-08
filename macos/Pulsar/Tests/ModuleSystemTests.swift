@@ -394,10 +394,11 @@ final class ModuleSystemTests: XCTestCase {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
         let (window, workspace) = workspace(store); defer { window.contentView = nil }
         workspace.layoutSubtreeIfNeeded()
-        for module in workspace.modules.values {
+        for (id, module) in workspace.modules {
             module.layoutSubtreeIfNeeded()
-            let buttons = module.header.subviews.compactMap { $0 as? NSButton }
-            XCTAssertEqual(buttons.count, 3)
+            let buttons = module.header.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
+            // Expand, shrink and hide; web modules add Reload.
+            XCTAssertEqual(buttons.count, WebModuleReload.isWebModule(id) ? 4 : 3, "\(id)")
             for button in buttons { XCTAssertGreaterThanOrEqual(button.frame.width, 28); XCTAssertGreaterThanOrEqual(button.frame.height, 28) }
         }
     }

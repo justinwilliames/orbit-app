@@ -126,7 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel.connect()
         // A floating card shows who is speaking while Orbit is in the background.
         speakingCard = SpeakingCardController(playback: viewModel.playback, lipSync: viewModel.lipSync,
-                                              portraitManager: viewModel.portraitManager)
+                                              portraitManager: viewModel.portraitManager,
+                                              stopSpeech: { [weak viewModel] in Task { await viewModel?.skip() } })
         speakingCard?.start()
 
         // Start the in-process HTTP server. Phase 5 is complete: the Swift
@@ -202,7 +203,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // exits). Then stop the HTTP server so no new line can enqueue.
         LiveAudioPlayers.shared.terminateAll()
         httpServer?.stop()
+        // Let a line mid-synthesis finish before exit() runs MLX's static destructors,
+        // which free the Metal libraries the synth thread is still using. If it cannot
+        // finish in time, leave without running those destructors at all.
+        if !KokoroVoiceClient.quiesceForTermination(timeout: 3) {
+            NSLog("[Pulsar] Kokoro still synthesising at quit; exiting without C++ teardown")
+            _exit(0)
+        }
     }
+
+    /// The Command Centre window is on screen. The speaking card hides only then.
+    var commandCentreOnScreen: Bool { commandCentre.isOnScreen }
 
     /// Open the Command Centre window.
     func openCommandCentre(waiting: Bool = false) {

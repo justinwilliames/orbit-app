@@ -36,6 +36,7 @@ final class SpeakingCardController {
     private let now: @MainActor () -> Date
     private let reduceMotion: @MainActor () -> Bool
     private let open: @MainActor () -> Void
+    private let stopSpeech: @MainActor () -> Void
     private(set) var window: NSWindow?
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
@@ -48,8 +49,18 @@ final class SpeakingCardController {
     static func liveConditions() -> SpeakingCardModel.Conditions {
         SpeakingCardModel.Conditions(
             enabled: UserDefaults.standard.object(forKey: SpeakingCardModel.enabledKey) as? Bool ?? true,
-            appFrontmost: NSApp.isActive,
+            appFrontmost: SpeakingCardModel.orbitShowsLine(appActive: NSApp.isActive,
+                mainWindowOnScreen: AppDelegate.shared?.commandCentreOnScreen ?? false,
+                popoverOpen: popoverOpen()),
             muted: PulsarConfig.shared.isMuted)
+    }
+
+    /// The menu-bar window is open. It shows the playing line itself.
+    private static func popoverOpen() -> Bool {
+        NSApp.windows.contains { window in
+            let kind = String(describing: type(of: window))
+            return window.isVisible && (kind.contains("Popover") || kind.contains("MenuBarExtra"))
+        }
     }
 
     init(playback: PlaybackState, lipSync: LipSyncEngine, portraitManager: PortraitManager,
@@ -57,7 +68,9 @@ final class SpeakingCardController {
          conditions: (@MainActor () -> SpeakingCardModel.Conditions)? = nil,
          now: (@MainActor () -> Date)? = nil,
          reduceMotion: (@MainActor () -> Bool)? = nil,
-         open: (@MainActor () -> Void)? = nil) {
+         open: (@MainActor () -> Void)? = nil,
+         stopSpeech: (@MainActor () -> Void)? = nil) {
+        self.stopSpeech = stopSpeech ?? {}
         self.playback = playback; self.lipSync = lipSync; self.portraitManager = portraitManager
         self.makeWindow = makeWindow ?? { SpeakingCardPanel.make() }
         self.conditions = conditions ?? { SpeakingCardController.liveConditions() }
@@ -75,9 +88,23 @@ final class SpeakingCardController {
         started = true
         let center = NotificationCenter.default
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                     NSApplication.didHideNotification, NSApplication.didUnhideNotification,
                      UserDefaults.didChangeNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
+            })
+        }
+        // Minimising, closing or covering Orbit's window leaves Orbit the active app, so
+        // the active-app notifications alone never bring the card back.
+        for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                     NSWindow.willCloseNotification, NSWindow.didChangeOcclusionStateNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    // The card's own window changing must not feed back into a refresh.
+                    guard let self, (note.object as? NSWindow) !== self.window else { return }
+                    // willClose fires before the window is gone; read it once it is.
+                    DispatchQueue.main.async { [weak self] in self?.refresh() }
+                }
             })
         }
         observePlayback()
@@ -112,9 +139,16 @@ final class SpeakingCardController {
         }
     }
 
+    /// The x: stop the line that is speaking and close the card. The next line shows again.
     func dismiss() {
+        let speaking = playback.isPlaying && playback.currentId != nil && playback.currentId == model.line?.id
+        let wasShown = model.isVisible
         model.dismiss()
         refresh()
+        // refresh() hides the panel only on a visible-to-hidden change of the model, and
+        // dismiss() already made that change, so the panel stayed on screen (8 Dec 2026).
+        if wasShown { hide() }
+        if speaking { stopSpeech() }
     }
 
     private func currentLine() -> SpeakingCardModel.Line? {
@@ -207,7 +241,10 @@ final class SpeakingCardController {
 
     private func cardView() -> SpeakingCardView {
         SpeakingCardView(model: model, playback: playback, lipSync: lipSync, portraitManager: portraitManager,
-            open: { [weak self] in self?.openOrbit() }, dismiss: { [weak self] in self?.dismiss() })
+            open: { [weak self] in self?.openOrbit() },
+            // Next turn of the run loop: the card's view is torn down by the hide, and the
+            // button whose action is running lives in it.
+            dismiss: { [weak self] in DispatchQueue.main.async { self?.dismiss() } })
     }
 
     private func hide() {
@@ -231,8 +268,10 @@ final class SpeakingCardController {
     }
 
     private func openOrbit() {
+        let wasShown = model.isVisible
         model.dismiss()
         refresh()
+        if wasShown { hide() }
         open()
     }
 }
@@ -264,8 +303,8 @@ struct SpeakingCardView: View {
                             .foregroundStyle(DesignTokens.textSecondary)
                     }
                     .buttonStyle(IconButtonStyle())
-                    .help("Dismiss")
-                    .accessibilityLabel("Dismiss")
+                    .help("Stop and dismiss")
+                    .accessibilityLabel("Stop and dismiss")
                     .padding(.top, DesignTokens.Space.md - 2)
                     .padding(.trailing, DesignTokens.Space.md - 2)
                 }
@@ -315,7 +354,7 @@ struct SpeakingCardView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), \(role)\(speaking ? ", speaking" : ""): \(line.text)")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction(named: "Dismiss", dismiss)
+        .accessibilityAction(named: "Stop and dismiss", dismiss)
     }
 }
 

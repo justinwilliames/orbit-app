@@ -126,6 +126,43 @@ enum KokoroVoiceClient {
     nonisolated(unsafe) private static var pendingSyntheses: [() -> Void] = []
     nonisolated(unsafe) private static var synthesisScheduled = false
 
+    /// Set on `synthQueue` once the app is quitting. From then on no line loads or
+    /// uses the model, and the model is never released, so nothing touches MLX
+    /// while the process runs its exit-time C++ destructors.
+    nonisolated(unsafe) private static var terminating = false
+
+    struct TerminatingError: Error {}
+
+    /// Wait for the line being synthesised now to finish, then refuse every later one.
+    ///
+    /// Quitting mid-line crashed Orbit (8 Dec 2026, EXC_BAD_ACCESS in
+    /// `setComputePipelineState`): `exit()` ran MLX's static `metal::Device` destructor
+    /// on the main thread, freeing the Metal libraries while this queue was still inside
+    /// `MLXArray.eval()`. The barrier below runs only after the in-flight work item,
+    /// because `synthQueue` is serial. Returns false if the line did not finish in time.
+    @discardableResult
+    static func quiesceForTermination(timeout: TimeInterval = 5) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        synthQueue.async {
+            terminating = true
+            idleUnloadWork?.cancel(); idleUnloadWork = nil
+            done.signal()
+        }
+        return done.wait(timeout: .now() + timeout) == .success
+    }
+
+    /// True once `quiesceForTermination` has run. Read on the queue, for tests.
+    static var isTerminating: Bool { synthQueue.sync { terminating } }
+
+    /// Tests only: undo `quiesceForTermination` so later tests can synthesise.
+    static func resetTerminationForTesting() { synthQueue.sync { terminating = false } }
+
+    /// Run `work` on `synthQueue` in the same serial slot as a real line. Tests only:
+    /// it stands in for a long `KPipeline.synthesize` without loading the model.
+    static func enqueueSynthesisForTesting(_ work: @escaping () -> Void) {
+        synthQueue.async { enqueueSynthesisOnQueue(work) }
+    }
+
     /// Serialize cooldowns without blocking a thread or allowing concurrent callers
     /// to wake at the same deadline and bypass pacing.
     private static func enqueueSynthesisOnQueue(_ work: @escaping () -> Void) {
@@ -152,6 +189,7 @@ enum KokoroVoiceClient {
     /// control of a 310MB transfer. A lazy download firing mid-sentence would stall
     /// the queue behind a silent network call.
     private static func pipelineOnQueue() throws -> KPipeline {
+        guard !terminating else { throw TerminatingError() }
         if let p = pipeline { return p }
         let started = ProcessInfo.processInfo.systemUptime
         configureMemoryLimits()
@@ -202,7 +240,8 @@ enum KokoroVoiceClient {
     /// In mlx-swift 0.31 this is Memory.clearCache (the old GPU API is renamed).
     private static func releasePipelineOnQueue(reason: String) {
         idleUnloadWork?.cancel(); idleUnloadWork = nil; unloadGeneration &+= 1
-        guard mlxConfigured else { return }
+        // Quitting: leave the model to the process exit rather than free it mid-teardown.
+        guard mlxConfigured, !terminating else { return }
         let before = MLX.Memory.activeMemory
         MLX.Stream.gpu.synchronize()
         autoreleasepool { pipeline = nil }

@@ -753,12 +753,16 @@ final class ModuleHeaderView: NSView {
     private let titleLabel: NSTextField
     private let handle = NSTextField(labelWithString: "⠿")
     private var controls: [NSButton] = []
+    /// Reload, shown only while this module embeds a web page.
+    let reloadButton: NSButton
     private var downPoint: CGPoint?
     private var holdTimer: Timer?
     private var workspace: ModuleWorkspaceView? { superview?.superview as? ModuleWorkspaceView }
     override var isFlipped: Bool { true }
     init(id: ModuleID, store: ModuleLayoutStore) {
         self.id = id; self.store = store; titleLabel = NSTextField(labelWithString: id.title)
+        reloadButton = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Reload")!,
+                                target: nil, action: nil)
         super.init(frame: .zero)
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -778,6 +782,19 @@ final class ModuleHeaderView: NSView {
             button.setAccessibilityLabel(label + " " + id.title)
             controls.append(button); addSubview(button)
         }
+        reloadButton.target = self; reloadButton.action = #selector(reloadModule)
+        reloadButton.identifier = NSUserInterfaceItemIdentifier(id.rawValue + ".reload")
+        reloadButton.bezelStyle = .accessoryBarAction; reloadButton.showsBorderOnlyWhileMouseInside = true
+        reloadButton.imagePosition = .imageOnly; reloadButton.toolTip = "Reload"
+        reloadButton.setAccessibilityLabel("Reload " + id.title)
+        addSubview(reloadButton)
+        refreshReloadVisibility()
+    }
+    /// The buttons on the right, left to right: Reload when shown, then the three fixed ones.
+    private var shownButtons: [NSButton] { (reloadButton.isHidden ? [] : [reloadButton]) + controls }
+    func refreshReloadVisibility() {
+        let hidden = !WebModuleReload.isWebModule(id)
+        if reloadButton.isHidden != hidden { reloadButton.isHidden = hidden; needsLayout = true; window?.invalidateCursorRects(for: self) }
     }
     required init?(coder: NSCoder) { nil }
     private var renderedTheme: ColourTheme?
@@ -786,7 +803,7 @@ final class ModuleHeaderView: NSView {
         renderedTheme = ThemeStore.shared.selected
         titleLabel.textColor = DesignTokens.nativeColour(.text)
         handle.textColor = DesignTokens.nativeColour(.textSecondary)
-        controls.forEach { $0.contentTintColor = DesignTokens.nativeColour(.textSecondary); $0.needsDisplay = true }
+        (controls + [reloadButton]).forEach { $0.contentTintColor = DesignTokens.nativeColour(.textSecondary); $0.needsDisplay = true }
         needsDisplay = true
     }
     override func viewDidChangeEffectiveAppearance() {
@@ -798,9 +815,11 @@ final class ModuleHeaderView: NSView {
     override func layout() {
         super.layout()
         refreshColours()
+        refreshReloadVisibility()
+        let buttons = shownButtons
         handle.frame = CGRect(x: 0, y: 8, width: 28, height: 18)
-        titleLabel.frame = CGRect(x: 28, y: 8, width: max(0, bounds.width - 116), height: 18)
-        for (index, button) in controls.enumerated() { button.frame = CGRect(x: bounds.width - CGFloat(3 - index) * 28 - 2, y: 2, width: 28, height: 28) }
+        titleLabel.frame = CGRect(x: 28, y: 8, width: max(0, bounds.width - 32 - CGFloat(buttons.count) * 28), height: 18)
+        for (index, button) in buttons.enumerated() { button.frame = CGRect(x: bounds.width - CGFloat(buttons.count - index) * 28 - 2, y: 2, width: 28, height: 28) }
     }
     private var lastState: (collapsed: Bool, expanded: Bool)?
     func update(collapsed: Bool, expanded: Bool) {
@@ -818,6 +837,7 @@ final class ModuleHeaderView: NSView {
     @objc private func expand() { store.expand(id) }
     @objc private func collapse() { store.toggleCollapse(id, narrow: workspace?.isNarrow == true) }
     @objc private func hideModule() { store.hide(id) }
+    @objc func reloadModule() { store.focused = id; WebModuleReload.reload(id) }
     @objc @discardableResult func moveModule() -> Bool {
         workspace?.beginKeyboardMove(id); return store.moving == id
     }
@@ -827,7 +847,7 @@ final class ModuleHeaderView: NSView {
         item.target = self; return menu
     }
     override func resetCursorRects() {
-        addCursorRect(CGRect(x: 0, y: 0, width: max(0, bounds.width - 88), height: bounds.height), cursor: .openHand)
+        addCursorRect(CGRect(x: 0, y: 0, width: max(0, bounds.width - 4 - CGFloat(shownButtons.count) * 28), height: bounds.height), cursor: .openHand)
     }
     func cancelTracking() { holdTimer?.invalidate(); holdTimer = nil; downPoint = nil }
     override func mouseDown(with event: NSEvent) {

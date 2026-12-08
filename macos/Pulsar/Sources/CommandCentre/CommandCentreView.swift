@@ -177,6 +177,10 @@ struct CommandCentreView: View {
         let chief = ChiefOfStaffWebModel.shared.webView
         if let chief, let responder, responder === chief || responder.isDescendant(of: chief) { ChiefOfStaffWebModel.shared.reloadPreservingDraft() }
         else if let responder, responder === slack.webView || responder.isDescendant(of: slack.webView) { slack.webView.reload() }
+        // Typing focus elsewhere: Command-R reloads the module last clicked, when it is a web module.
+        else if !ModuleLayoutStore.shared.layout.hidden.contains(ModuleLayoutStore.shared.focused) {
+            WebModuleReload.reload(ModuleLayoutStore.shared.focused)
+        }
     }
 }
 
@@ -464,6 +468,13 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         window?.contentView?.layoutSubtreeIfNeeded()
         window?.contentView?.displayIfNeeded()
         PulsarPerformance.logPreloadMemory()
+    }
+
+    /// The Command Centre is on screen: shown, not minimised, not covered, Orbit not hidden.
+    var isOnScreen: Bool {
+        guard let window else { return false }
+        return SpeakingCardModel.windowOnScreen(isVisible: window.isVisible, isMiniaturized: window.isMiniaturized,
+            occlusionVisible: window.occlusionState.contains(.visible), appHidden: NSApp.isHidden)
     }
 
     func show(activate: Bool = true) {

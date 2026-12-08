@@ -23,10 +23,22 @@ final class SpeakingCardModel {
     struct Conditions: Equatable {
         /// The user's setting. On by default.
         var enabled = true
-        /// Orbit is the active app: its own window already shows the line.
+        /// Orbit's own window shows the line: see `orbitShowsLine`.
         var appFrontmost = false
         /// Voice muted, set to Mute, or muted for a meeting.
         var muted = false
+    }
+
+    /// Orbit itself shows the playing line: its main window is on screen while Orbit is
+    /// the active app, or the menu-bar window is open. Orbit stays the active app when its
+    /// window is minimised or closed, so being active alone is not enough (8 Dec 2026).
+    static func orbitShowsLine(appActive: Bool, mainWindowOnScreen: Bool, popoverOpen: Bool) -> Bool {
+        popoverOpen || (appActive && mainWindowOnScreen)
+    }
+
+    /// A window counts as on screen only when it is shown, not in the Dock, and not covered.
+    static func windowOnScreen(isVisible: Bool, isMiniaturized: Bool, occlusionVisible: Bool, appHidden: Bool) -> Bool {
+        isVisible && !isMiniaturized && occlusionVisible && !appHidden
     }
 
     enum Phase: Equatable { case hidden, speaking, lingering }

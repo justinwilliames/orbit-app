@@ -48,6 +48,8 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published var offline = false
     @Published var signingOut = false
     @Published var hasFinishedInitialLoad = false
+    /// Slack has committed its first page, so the web view draws it. The loader goes then.
+    @Published var contentShown = false
     @Published var loading = true
     @Published var showSignInHint = false
 
@@ -55,6 +57,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         super.init()
         if UISnapshotMode.enabled {
             hasFinishedInitialLoad = true
+            contentShown = true
             loading = false
             return
         }
@@ -136,6 +139,15 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
         return wv
     }()
+
+    /// The module bar's Reload: the same page again in the same web view and store, so
+    /// Slack stays signed in. With no page yet it goes home instead.
+    func reloadInPlace() {
+        guard !signingOut else { return }
+        guard webView.url != nil, !needsReconnect else { goHome(); return }
+        navigationReasons[ObjectIdentifier(webView)] = "reload"
+        webView.reload()
+    }
 
     func goHome() {
         started = true
@@ -415,6 +427,12 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if webView === self.webView { loading = false; needsReconnect = true; PulsarPerformance.preloadFinished("Slack") }
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard (webView as? PanelWebView)?.memoryPressureBlank != true, webView === self.webView,
+              webView.url?.absoluteString != "about:blank" else { return }
+        contentShown = true
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard (webView as? PanelWebView)?.memoryPressureBlank != true else { return }
         guard webView === self.webView else { return }
@@ -423,6 +441,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         updateTitle(webView)
         Task { await refreshSignIn() }
         hasFinishedInitialLoad = true
+        contentShown = true
         lastSuccessfulLoad = Date(); offline = false
         PulsarPerformance.preloadFinished("Slack")
         // Remember the client, and also a workspace's own sign-in page (e.g. an Enterprise
@@ -558,12 +577,15 @@ struct SlackPanel: View {
             }
             SlackWebView(webView: model.webView)
                 .overlay {
-                    if model.needsReconnect {
+                    switch WebModuleOverlay.state(contentShown: model.contentShown, failed: model.needsReconnect) {
+                    case .failed:
                         ErrorState(text: "Slack couldn’t load. Check your connection and try again.") { model.goHome() }
-                    } else {
-                        ModuleLoadingGate(ready: model.hasFinishedInitialLoad, fetching: "Loading Slack…",
+                    case .loading:
+                        ModuleLoadingGate(ready: false, fetching: "Loading Slack…",
                                           timedOut: "Slack is taking too long to load. Check your connection and try again.",
-                                          timeout: 30, retry: { model.goHome() }) { Color.clear.allowsHitTesting(false) }
+                                          timeout: 30, retry: { model.goHome() }) { EmptyView() }
+                    case .none:
+                        EmptyView()
                     }
                 }
         }

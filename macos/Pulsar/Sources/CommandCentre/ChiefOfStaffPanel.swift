@@ -326,6 +326,10 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     @Published var signingOut = false
     @Published var needsReconnect = false
     @Published var hasFinishedInitialLoad = false
+    /// claude.ai has committed its first page, so the web view draws it. The loader goes
+    /// away here, not at `didFinish`: claude.ai's window load waits on every subresource
+    /// and took 17 s after the commit on 8 Dec 2026.
+    @Published var contentShown = false
     @Published var loading = true
 
     override init() {
@@ -333,6 +337,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         if UISnapshotMode.enabled {
             webView = UISnapshotWebPage.make(label: "claude.ai content")
             hasFinishedInitialLoad = true
+            contentShown = true
             loading = false
             return
         }
@@ -460,6 +465,14 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         guard !signingOut else { return }
         guard needsReconnect || webView == nil else { goHome(); return }
         loadRecovery.retry()
+    }
+
+    /// The module bar's Reload: the same page again in the same web view and store, so
+    /// the claude.ai session stays signed in. A failed or missing page loads afresh.
+    func reloadInPlace() {
+        guard !signingOut else { return }
+        guard webView?.url != nil, !needsReconnect else { retryLoad(); return }
+        reloadPreservingDraft()
     }
 
     /// The draft-preserving navigation refuses when it cannot find a composer, and a failed
@@ -591,6 +604,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         signInGeneration += 1
         signedIn = false
         hasFinishedInitialLoad = false
+        contentShown = false
         needsReconnect = false
         for child in Array(signInSheets.values) {
             stopAndDetach(child.webView)
@@ -851,6 +865,12 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         loadFailed(webView)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard (webView as? PanelWebView)?.memoryPressureBlank != true, webView === self.webView,
+              webView.url?.absoluteString != "about:blank" else { return }
+        contentShown = true
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard (webView as? PanelWebView)?.memoryPressureBlank != true else { return }
         guard webView === self.webView else { return }
@@ -858,6 +878,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         loading = false
         pasteContextIfReady()
         hasFinishedInitialLoad = true
+        contentShown = true
         lastSuccessfulLoad = Date(); offline = false
         loadRecovery.didSucceed()
         PulsarPerformance.preloadFinished("Orchestrator")
@@ -961,19 +982,16 @@ struct ChiefOfStaffPanel: View {
                                 .padding(DesignTokens.Space.sm)
                         }
                     }
+                    // No loading state over claude.ai (Justin, 8 Dec 2026): the page shows and
+                    // loads in place. Only a failed load puts something over it.
                     .overlay {
-                        if model.needsReconnect {
+                        if WebModuleOverlay.claudeState(failed: model.needsReconnect) == .failed {
                             ErrorState(text: "Orchestrator couldn’t load. Check your connection and try again.") { model.retryLoad() }
-                        } else {
-                            ModuleLoadingGate(ready: model.hasFinishedInitialLoad, fetching: "Loading the Orchestrator from claude.ai…",
-                                              timedOut: "The Orchestrator is taking too long to load. Check your connection and try again.",
-                                              timeout: 30, retry: { model.retryLoad() }) { Color.clear.allowsHitTesting(false) }
                         }
                     }
             } else {
-                ModuleLoadingGate(ready: false, fetching: "Loading the Orchestrator from claude.ai…",
-                                  timedOut: "The Orchestrator is taking too long to load. Check your connection and try again.",
-                                  timeout: 30, retry: { model.retryLoad() }) { EmptyView() }
+                // The web view is created on the next turn; nothing to cover until then.
+                DesignTokens.surface
             }
         }
         .background(DesignTokens.surface)
