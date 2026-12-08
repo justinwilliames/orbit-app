@@ -195,14 +195,14 @@ final class MapAllAgentsTests: XCTestCase {
         for real in [question, prompt, desktop] { for agents in [0, 2] { XCTAssertEqual(shown(real, agents).0, "Waiting on you"); XCTAssertEqual(shown(real, agents).1, .waiting) } }
         // A question left by a session whose process has gone is no wait, on any surface.
         for dead in [session { $0.tool = "AskUserQuestion" }, session { $0.desktopQuestion = true }, session(), session { $0.permissionRequested = true; $0.processGone = true }] {
-            XCTAssertEqual(shown(dead, 0).1, .idle); XCTAssertEqual(shown(dead, 0).0, "Idle")
+            XCTAssertEqual(shown(dead, 0).1, .idle); XCTAssertEqual(shown(dead, 0).0, MapPresence.noReason, "Justin, 8 Dec 2026: no bare Idle")
             XCTAssertEqual(SessionWireRow(dead).desktopNeedsUser, false)
         }
         XCTAssertEqual(shown(session(), 2).0, "Waiting on 2 agents"); XCTAssertEqual(shown(session(), 1).0, "Waiting on 1 agent"); XCTAssertEqual(shown(session(), 2).1, .working)
         XCTAssertEqual(shown(session { $0.runsCommand = true }, 0).0, "s")
         XCTAssertEqual(shown(session { $0.runsCommand = true }, 1).0, "Waiting on 1 agent")
         XCTAssertEqual(shown(session { $0.state = .ended; $0.desktopNeedsUser = nil }, 0).0, "Finished")
-        XCTAssertEqual(shown(session { $0.state = .idle; $0.desktopNeedsUser = nil }, 0).0, "Idle")
+        XCTAssertEqual(shown(session { $0.state = .idle; $0.desktopNeedsUser = nil }, 0).0, MapPresence.noReason)
         XCTAssertEqual(shown(session { $0.state = .ended; $0.desktopNeedsUser = nil }, 3).0, "Waiting on 3 agents")
         XCTAssertEqual(shown(session { $0.state = .thinking; $0.processBusy = true }, 2).0, "s", "Mid-turn it is working, not waiting")
     }

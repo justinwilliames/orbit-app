@@ -16,7 +16,7 @@ final class LiveSessionPresentationTests: XCTestCase {
             ("WebSearch", ["query": "Swift maps"], "Searching the web for Swift maps"),
             ("Agent", ["description": "Review map layout"], "Review map layout"),
             ("Task", ["description": "Review map layout"], "Review map layout"),
-            ("mcp__service__search", [:], "Using service: search"),
+            ("mcp__service__search", [:], "Searching Service"),
             ("Bash", ["command": "swift test --filter MapZoomTests"], "Running tests: MapZoomTests"),
             ("Bash", ["command": "swift test --filter=MapZoomTests"], "Running tests: MapZoomTests"),
             ("Bash", ["command": "pytest tests/test_map.py"], "Running tests: test_map.py"),
@@ -64,7 +64,7 @@ final class LiveSessionPresentationTests: XCTestCase {
         XCTAssertEqual(row.activityLine(row.activity(now: now), now: now), row.lastAction)
         row.runsCommand = false; row.waitingOn = nil; row.state = .idle
         XCTAssertEqual(row.activity(now: now), .idle)
-        XCTAssertEqual(row.activityLine(row.activity(now: now), now: now), "Idle")
+        XCTAssertEqual(row.activityLine(row.activity(now: now), now: now), MapPresence.noReason, "Justin, 8 Dec 2026: no bare Idle")
         XCTAssertNil(LiveSession.workingWords(row, now: now))
     }
 

@@ -223,6 +223,35 @@ final class MapPresenceTests: XCTestCase {
         XCTAssertEqual(states["s"], .waitingOnAgents(2))
         XCTAssertEqual(states["s/agent-child"], .working)
     }
+    /// Justin, 8 Dec 2026: every waiting node says what it waits for, by name.
+    func testAWaitingNodeNamesTheAgentsItWaitsOn() throws {
+        let session = row("s"), lead = row("s/agent-lead", parent: "s", state: .ended, ago: 300)
+        var child = row("s/agent-child", parent: "s/agent-lead", state: .tool, ago: 5); child.droneCategory = "sentinel"
+        let rows = [session, lead, child], states = MapPresence.states(rows, now: now)
+        let reasons = MapPresence.reasons(rows, states: states)
+        let name = DroneRegistry.speaker(for: child.castCategory).name
+        XCTAssertEqual(reasons["s/agent-lead"], "Waiting on " + name)
+        XCTAssertTrue(reasons["s"]?.hasPrefix("Waiting on 2 helpers: ") == true, reasons["s"] ?? "nil")
+        XCTAssertTrue(reasons["s"]?.contains(name) == true)
+        XCTAssertNil(reasons["s/agent-child"], "a working node shows its step instead")
+        // The snapshot carries the reason onto the row the map draws.
+        let clock = Date()
+        var liveSession = LiveSession(id: "s", title: "Session", startedAt: clock, lastActivityAt: clock); liveSession.isRunning = true; liveSession.live = true
+        var liveLead = LiveSession(id: "s/agent-lead", parentId: "s", title: "Lead", startedAt: clock, lastActivityAt: clock.addingTimeInterval(-30)); liveLead.state = .tool; liveLead.live = true
+        var liveChild = LiveSession(id: "s/agent-child", parentId: "s/agent-lead", title: "Child", startedAt: clock, lastActivityAt: clock); liveChild.state = .tool; liveChild.droneCategory = "sentinel"; liveChild.live = true
+        let snapshot = LiveSessionsSnapshot(sessions: [liveSession, liveLead, liveChild])
+        let drawn = try XCTUnwrap(snapshot.rows.first { $0.id == "s/agent-lead" })
+        XCTAssertEqual(drawn.activityLine(drawn.activity(now: clock), now: clock), "Waiting on " + DroneRegistry.speaker(for: liveChild.castCategory).name)
+    }
+    func testWaitingOnYouNamesTheAskAndNothingIsBareIdle() {
+        var asking = row("ask", state: .waiting_on_user, ago: 30, running: true); asking.permissionRequested = true
+        asking.pendingToolCall = LiveSession.ToolCall(tool: "Bash", input: ["command": "git push"])
+        let states = MapPresence.states([asking], now: now)
+        XCTAssertTrue(MapPresence.reasons([asking], states: states)["ask"]?.hasPrefix("Waiting on you: Bash") == true)
+        var quiet = row("q", state: .idle, ago: 30); quiet.waitingOn = nil
+        XCTAssertEqual(quiet.mapLabel(.idle), MapPresence.noReason)
+        XCTAssertNotEqual(quiet.mapLabel(.idle).lowercased(), "idle")
+    }
     func testWaitingOnYou() {
         var asking = row("ask", state: .waiting_on_user, ago: 30, running: true); asking.permissionRequested = true
         XCTAssertEqual(MapPresence.states([asking], now: now)["ask"], .waitingOnYou)
@@ -254,7 +283,7 @@ final class MapPresenceTests: XCTestCase {
         let child = row("s/agent-child", parent: "s/agent-lead", state: .tool, ago: 5)
         let snapshot = LiveSessionsSnapshot(sessions: [row("s", running: true), lead, child, row("dead")])
         XCTAssertEqual(Set(snapshot.rows.map(\.id)), ["s", "s/agent-lead", "s/agent-child"])
-        XCTAssertEqual(snapshot.rows.first { $0.id == "s/agent-lead" }?.waitingOn, "Waiting on 1 agent")
+        XCTAssertEqual(snapshot.rows.first { $0.id == "s/agent-lead" }?.waitingOn, "Waiting on " + DroneRegistry.speaker(for: child.castCategory).name, "the wait names the agent")
         XCTAssertFalse(snapshot.countLabel.contains("session"))
     }
     func testOnlyABriefsNameOpenerIsStripped() {

@@ -92,6 +92,60 @@ final class MapTruthTests: XCTestCase {
         XCTAssertFalse(parent("zed")?.hasPrefix("agent-") ?? true); XCTAssertFalse(parent("lost")?.hasPrefix("agent-") ?? true)
         await engine.stop()
     }
+    /// Justin, 8 Dec 2026: the tasks panel showed Nova's background agents running while the map
+    /// showed none. An agent inside one long command writes nothing for many minutes; until the
+    /// harness marks its `.meta.json` finished it stays on the map, with its children under it.
+    func testUnfinishedBackgroundAgentsStayThroughLongQuietCommands() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString, folder = root.appendingPathComponent(".claude/projects/fixture/\(id)/subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let quiet = Date().addingTimeInterval(-25 * 60), stamp = ISO8601DateFormatter().string(from: quiet)
+        let call: [String: Any] = ["type": "assistant", "timestamp": stamp, "message": ["role": "assistant", "stop_reason": "tool_use", "content": [["type": "tool_use", "id": "t", "name": "Bash", "input": ["command": "swift test", "description": "Run the full suite"]]]]]
+        let line = try JSONSerialization.data(withJSONObject: call) + Data([10])
+        let session = root.appendingPathComponent(".claude/projects/fixture/\(id).jsonl")
+        try line.write(to: session)
+        func write(_ agent: String, starter: String?, finished: Bool?, background: Bool) throws {
+            let file = folder.appendingPathComponent("agent-\(agent).jsonl")
+            try line.write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: quiet], ofItemAtPath: file.path)
+            var meta: [String: Any] = ["agentType": "general-purpose", "description": "Nova: fixture \(agent)", "requestShape": background ? "background" : "foreground"]
+            meta["parentAgentId"] = starter; meta["finished"] = finished
+            try JSONSerialization.data(withJSONObject: meta).write(to: folder.appendingPathComponent("agent-\(agent).meta.json"))
+        }
+        try write("lead", starter: nil, finished: nil, background: true)
+        for n in 1...5 { try write("kid\(n)", starter: "lead", finished: nil, background: false) }
+        try write("ci", starter: nil, finished: false, background: true)
+        try write("done", starter: nil, finished: true, background: true)
+        var process = try XCTUnwrap(SessionProcess.parse(pid: 42, arguments: ["claude", "--desktop", "--resume", id]))
+        process.busy = true
+        let engine = LiveSessions(home: root, processProvider: { [process] })
+        await engine.refresh(); await engine.refresh()
+        let snapshot = await engine.snapshot()
+        let rows = LiveMapGraph.rows(flow: .init(), live: .init(presentationOf: snapshot), missions: .init())
+        let agents = rows.filter(\.isAgent).map { $0.id.components(separatedBy: "/").last! }
+        XCTAssertEqual(Set(agents), Set(["agent-lead", "agent-ci"] + (1...5).map { "agent-kid\($0)" }), "Every unfinished agent, none finished")
+        for n in 1...5 { XCTAssertEqual(rows.first { $0.id.hasSuffix("/agent-kid\(n)") }?.parentId?.components(separatedBy: "/").last, "agent-lead") }
+        let states = MapPresence.states(rows, now: Date())
+        let lead = try XCTUnwrap(rows.first { $0.id.hasSuffix("/agent-lead") })
+        XCTAssertEqual(states[lead.id], .waitingOnAgents(5))
+        XCTAssertNil(lead.quietLabel(now: Date()), "Never \"Quiet 25 min\" while the harness says it runs")
+        XCTAssertEqual(rows.filter { $0.isAgent && states[$0.id] == .working }.count, 6, "Five children and the CI agent")
+        await engine.stop()
+    }
+    func testOpenAgentWindow() {
+        let now = Date()
+        var row = LiveSession(id: "s/agent-a", title: "Nova: CI", startedAt: now, lastActivityAt: now.addingTimeInterval(-25 * 60))
+        row.parentId = "s"; row.state = .tool
+        XCTAssertFalse(row.isLive(at: now), "Without the harness's word, 25 quiet minutes is gone")
+        row.agentOpen = true
+        XCTAssertTrue(row.isLive(at: now))
+        XCTAssertEqual(MapPresence.ownState(row, now: now), .working)
+        row.lastActivityAt = now.addingTimeInterval(-LiveSession.openAgentLimit - 1)
+        XCTAssertFalse(row.isLive(at: now), "A process that died unmarked still leaves in the end")
+        row.lastActivityAt = now; row.state = .ended
+        XCTAssertFalse(row.isOpenAgent(at: now))
+    }
     /// Transcript records as the CLI writes them.
     func testAgentTranscriptEndings() async throws {
         let endings: [(String, [String: Any], Bool)] = [

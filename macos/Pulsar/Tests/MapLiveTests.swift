@@ -196,6 +196,54 @@ final class MapLiveTests: XCTestCase {
         await engine.stop()
     }
 
+    /// A message reaches an agent as a meta record in its own transcript, whoever sent it; the
+    /// sender's record of the same message seconds later is not a second message. A child writing
+    /// to its lead by id reports up.
+    func testEveryMessageBetweenAgentsMarksOneMomentInTheRightDirection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let owner = UUID().uuidString.lowercased(), lead = "a1eadbeef00000001", kid = "a0kidbeef00000002"
+        let project = root.appendingPathComponent(".claude/projects/fixture"), file = project.appendingPathComponent(owner + ".jsonl")
+        let agents = project.appendingPathComponent(owner + "/subagents")
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        let leadFile = agents.appendingPathComponent("agent-\(lead).jsonl"), kidFile = agents.appendingPathComponent("agent-\(kid).jsonl")
+        try JSONSerialization.data(withJSONObject: ["description": "Nova: lead"]).write(to: agents.appendingPathComponent("agent-\(lead).meta.json"))
+        try JSONSerialization.data(withJSONObject: ["description": "Sentinel: kid", "parentAgentId": lead]).write(to: agents.appendingPathComponent("agent-\(kid).meta.json"))
+        var clock = Date().addingTimeInterval(-20)
+        func append(_ url: URL, _ object: [String: Any], step: TimeInterval = 1) throws {
+            clock.addTimeInterval(step)
+            var line = try JSONSerialization.data(withJSONObject: object.merging(["timestamp": ISO8601DateFormatter().string(from: clock), "uuid": UUID().uuidString]) { old, _ in old }); line.append(10)
+            if let handle = try? FileHandle(forWritingTo: url) { try handle.seekToEnd(); try handle.write(contentsOf: line); try handle.close() } else { try line.write(to: url) }
+        }
+        try append(file, ["type": "user", "message": ["role": "user", "content": "Start"]])
+        for (url, id) in [(leadFile, lead), (kidFile, kid)] {
+            try append(url, ["type": "user", "isSidechain": true, "agentId": id, "message": ["role": "user", "content": "Work"]])
+            try append(url, ["type": "assistant", "isSidechain": true, "agentId": id, "message": ["role": "assistant", "content": [["type": "tool_use", "id": "b-" + id, "name": "Bash", "input": ["command": "true"]]]]])
+        }
+        let engine = LiveSessions(home: root, processProvider: { [] })
+        func row(_ id: String) async throws -> LiveSession { await engine.refresh(); let all = await engine.snapshot().sessions; return try XCTUnwrap(all.first { $0.id.hasSuffix("/agent-" + id) }) }
+        // The coordinator writes to the lead: the lead's own transcript records it arriving...
+        try append(leadFile, ["type": "user", "isMeta": true, "agentId": lead, "message": ["role": "user", "content": [["type": "text", "text": "The coordinator sent a message while you were working:\nSECRET"]]]])
+        let leadFirst = try await row(lead)
+        let briefed = try XCTUnwrap(leadFirst.briefedAt)
+        // ...and the owner's record of sending it, two seconds later, is the same message.
+        try append(file, ["type": "assistant", "message": ["role": "assistant", "content": [["type": "tool_use", "id": "s1", "name": "SendMessage", "input": ["to": lead, "message": "SECRET"]]]]], step: 1)
+        try append(file, ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "s1", "content": #"{"success":true,"message":"Message queued for delivery"}"#]]]], step: 1)
+        let leadSecond = try await row(lead)
+        XCTAssertEqual(leadSecond.briefedAt, briefed, "one message, one moment")
+        // The kid writes to its lead by id: up the kid's line, never down the lead's.
+        try append(kidFile, ["type": "assistant", "isSidechain": true, "agentId": kid, "message": ["role": "assistant", "content": [["type": "tool_use", "id": "k1", "name": "SendMessage", "input": ["to": lead, "message": "SECRET"]]]]], step: 15)
+        try append(kidFile, ["type": "user", "isSidechain": true, "agentId": kid, "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "k1", "content": #"{"success":true,"message":"Message queued for delivery"}"#]]]])
+        let kidRow = try await row(kid)
+        XCTAssertNotNil(kidRow.handedBackAt)
+        XCTAssertNil(kidRow.briefedAt)
+        let leadThird = try await row(lead)
+        XCTAssertEqual(leadThird.briefedAt, briefed, "the lead got no message down its own line")
+        let stored = String(decoding: try JSONEncoder().encode(kidRow), as: UTF8.self)
+        XCTAssertFalse(stored.contains("SECRET"))
+        await engine.stop()
+    }
+
     // MARK: Drawn
 
     @MainActor private final class Stage: ObservableObject {

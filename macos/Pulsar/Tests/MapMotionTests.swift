@@ -205,6 +205,21 @@ final class MapMotionTests: XCTestCase {
         XCTAssertNil(view.hitTest(NSPoint(x: 300, y: 40)))
     }
 
+    /// Justin, 8 Dec 2026: every message between agents animates. One message, one pulse, landing
+    /// on the receiver: down to a child, up to its lead.
+    func testOneMessageIsOnePulseTowardsItsReceiver() {
+        for (kind, receiver) in [(MapEvent.Kind.brief, agent), (.result, "job")] {
+            let (view, window) = surface(); defer { window.orderOut(nil) }
+            let map = small, edge = "job>" + agent
+            draw(view, map)
+            draw(view, map, [event("m", edge, kind)])
+            XCTAssertEqual(view.pulsesStarted, 1, "\(kind)")
+            XCTAssertEqual(view.travellingTargets, [receiver], "\(kind)")
+            draw(view, map, [event("m", edge, kind)])
+            XCTAssertEqual(view.pulsesStarted, 1, "the same message never plays twice")
+        }
+    }
+
     func testOnePulsePerEdgeAndBaselineWithinThreeSeconds() {
         let (view, window) = surface(); defer { window.orderOut(nil) }
         let map = small

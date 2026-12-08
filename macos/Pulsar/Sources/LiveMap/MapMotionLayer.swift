@@ -83,6 +83,8 @@ final class MapMotionSurface: NSView {
         return layer.map(count) ?? 0
     }
     var travellingEdges: [String] { pulses.filter { busy[$0.value.edge.id] == $0.key }.map(\.value.edge.id) }
+    /// Where each travelling pulse lands: the receiver of the message.
+    var travellingTargets: [String] { pulses.filter { busy[$0.value.edge.id] == $0.key }.map(\.value.target) }
     var hasTravel: Bool { pulses.values.contains { !$0.parts.isEmpty } }
     var hasSpeakerRing: Bool { speakerRing != nil }
     func tint(onEdge edge: String) -> CGColor? { busy[edge].flatMap { pulses[$0]?.lit.strokeColor } }

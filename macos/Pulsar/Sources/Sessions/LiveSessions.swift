@@ -86,7 +86,8 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     }
     var actionSentence: String { lastAction ?? (isAgent ? agentTaskTitle : SessionStatusSentence.shortened(displayTitle, limit: 80)) }
     func activityLine(_ activity: Activity, now: Date) -> String {
-        activity == .working ? (Self.workingWords(self, now: now) ?? actionSentence) : mapLabel(activity)
+        if presenceWorking == true, activity != .stale { return Self.workingWords(self, now: now) ?? actionSentence }
+        return activity == .working ? (Self.workingWords(self, now: now) ?? actionSentence) : mapLabel(activity)
     }
 
     var permissionClearedAt: Date? = nil
@@ -103,6 +104,14 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var runsCommand: Bool? = nil
     var taskBrief: String? = nil
     var externalWorker: Bool? = nil
+    /// A Claude Code agent whose `.meta.json` exists and is not yet marked finished. A background
+    /// agent inside one long command (a full test run, a CI wait) writes nothing for many minutes;
+    /// this keeps it on the map until the harness marks it finished.
+    var agentOpen: Bool? = nil
+    /// Set by the snapshot from `MapPresence`: true while the map counts the row as working, else
+    /// the words for what it waits on. Neither set: the row's own activity decides, as before.
+    var presenceWorking: Bool? = nil
+    var presenceReason: String? = nil
     var isArchived = false
     var isExcluded = false
     var isRetired = false
@@ -192,21 +201,34 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     static let quietAfter: TimeInterval = 600, quietLimit: TimeInterval = 1800
     func quietLabel(now: Date) -> String? {
         let age = now.timeIntervalSince(lastActivityAt)
-        guard isAgent, externalWorker != true, state == .thinking, age >= Self.quietAfter else { return nil }
+        guard isAgent, externalWorker != true, agentOpen != true, state == .thinking, age >= Self.quietAfter else { return nil }
         return "Quiet \(Int(age / 60)) min"
     }
     /// The map's word for this row. A command left running is not the agent working.
     func mapLabel(_ activity: Activity) -> String {
+        if activity != .stale {
+            if presenceWorking == true { return actionSentence }
+            if let presenceReason { return presenceReason }
+        }
         if let quiet = quietLabel(now: Date()) { return quiet }
         if let waitingOn, activity != .stale, activity != .waiting { return waitingOn }
         if activity == .done { return "Finished" }
-        return activity == .working ? actionSentence : activity.rawValue
+        if activity == .working { return actionSentence }
+        // Justin, 8 Dec 2026: never a bare "idle"; say plainly that nothing explains the wait.
+        return activity == .idle ? MapPresence.noReason : activity.rawValue
     }
     static let liveWindow: TimeInterval = 600
 
     func isLive(at now: Date) -> Bool {
         if isUnnamedOneShot && now.timeIntervalSince(lastActivityAt) >= Self.oneShotLinger { return false }
-        return !isExcluded && !isArchived && (state != .ended || isRunning) && (hasOpenQuestion || ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning, now: now))
+        return !isExcluded && !isArchived && (state != .ended || isRunning) && (hasOpenQuestion || ActiveSessionRule.isActive(lastActivity: lastActivityAt, running: isRunning || isOpenAgent(at: now), now: now))
+    }
+    /// The longest an unfinished agent stays without writing, in case its process died without
+    /// the harness marking it finished.
+    static let openAgentLimit: TimeInterval = 3 * 3600
+    /// An agent the harness has not marked finished, quiet for less than `openAgentLimit`.
+    func isOpenAgent(at now: Date) -> Bool {
+        agentOpen == true && state != .ended && now.timeIntervalSince(lastActivityAt) < Self.openAgentLimit
     }
     /// How long an exited one-shot process stays on the map before it leaves.
     static let oneShotLinger: TimeInterval = 120
@@ -407,13 +429,16 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
 
     private mutating func rebuildLiveRows(_ candidates: [LiveSession], now: Date) {
         presence = MapPresence.states(candidates, now: now)
+        let reasons = MapPresence.reasons(candidates, states: presence)
         let live: [LiveSession] = candidates.compactMap { value in
             guard let state = presence[value.id] else { return nil }
             var row = value
+            row.presenceWorking = state == .working ? true : nil
+            row.presenceReason = reasons[row.id]
             switch state {
             case .working, .waitingOnYou: break
             case .finished: row.state = .ended; row.waitingOn = nil
-            default: row.waitingOn = state.words; row.status = state.words
+            default: row.waitingOn = reasons[row.id] ?? state.words; row.status = row.waitingOn ?? state.words
             }
             return row
         }
@@ -1368,7 +1393,7 @@ actor LiveSessions {
     private func countAgents(now: Date) {
         agentCounts.removeAll(keepingCapacity: true)
         for row in sessions.values where row.isAgent && (row.state == .thinking || row.state == .tool) {
-            guard row.externalWorker == true || row.state == .tool || now.timeIntervalSince(row.lastActivityAt) < LiveSession.quietLimit else { continue }
+            guard row.externalWorker == true || row.state == .tool || row.isOpenAgent(at: now) || now.timeIntervalSince(row.lastActivityAt) < LiveSession.quietLimit else { continue }
             var owner = row.parentId, seen = Set<String>()
             while let id = owner, seen.insert(id).inserted, let step = sessions[id], step.isAgent { owner = step.parentId }
             if let owner { agentCounts[owner, default: 0] += 1 }
@@ -1988,6 +2013,8 @@ actor LiveSessions {
                     let meta = ((try? Data(contentsOf: metaURL)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }) ?? [:]
                     var evidence = castEvidence[id] ?? CastEvidence()
                     agentStarters[id] = (meta["parentAgentId"] as? String).flatMap { $0.isEmpty ? nil : ($0.hasPrefix("agent-") ? $0 : "agent-" + $0) }
+                    // Unfinished while the harness says so: the map keeps it through long quiet commands.
+                    row.agentOpen = meta.isEmpty ? nil : (meta["finished"] as? Bool) != true
                     evidence.type = meta["agentType"] as? String ?? evidence.type
                     evidence.description = (meta["description"] as? String).map { String($0.prefix(4000)) } ?? evidence.description
                     // The brief opens the transcript. One small read per agent.
@@ -2118,8 +2145,12 @@ actor LiveSessions {
         return fractionalDates.date(from: string) ?? dates.date(from: string)
     }
 
+    /// Two records of one message (sent, then received) fall within this.
+    static let sameMessage: TimeInterval = 10
     private var pendingBriefs: [String: (agent: String, down: Bool)] = [:]
     private var seenMail: [Int] = []
+    private var sentMarks: [String: Date] = [:]
+    private var receivedMarks: [String: Date] = [:]
     private var lastMail: [String: (kind: String, at: Date)] = [:]
     private static let notification = try! NSRegularExpression(pattern: "<task-notification>(.*?)</task-notification>", options: .dotMatchesLineSeparators)
     /// Messages between an owner and its agents, as the owner's transcript records them. Only the
@@ -2132,8 +2163,15 @@ actor LiveSessions {
             let rows = sessions.keys.filter { $0.hasSuffix("/" + key) }
             return rows.count == 1 ? rows.first : nil
         }
-        func mark(_ id: String, _ moment: WritableKeyPath<LiveSession, Date?>) {
+        func mark(_ id: String, _ moment: WritableKeyPath<LiveSession, Date?>, received: Bool = false) {
             guard var row = sessions[id] else { return }
+            // The sender's record and the receiver's record of one message land seconds apart: one
+            // pulse. Two sends from the same side are two messages, however close.
+            let other = received ? sentMarks[id] : receivedMarks[id]
+            if moment == \LiveSession.briefedAt, let other, abs(at.timeIntervalSince(other)) < Self.sameMessage { return }
+            if moment == \LiveSession.briefedAt { if received { receivedMarks[id] = at } else { sentMarks[id] = at } }
+            if receivedMarks.count > 512 { receivedMarks.removeAll() }
+            if sentMarks.count > 512 { sentMarks.removeAll() }
             row[keyPath: moment] = max(row[keyPath: moment] ?? .distantPast, at)
             sessions[id] = row
         }
@@ -2143,6 +2181,9 @@ actor LiveSessions {
             if block["type"] as? String == "tool_use", block["name"] as? String == "SendMessage", let tool = block["id"] as? String,
                let to = (block["input"] as? [String: Any])?["to"] as? String {
                 if to == "main", id.contains("/agent-") { pendingBriefs[tool] = (id, false) }
+                // A child writing to its own lead by id reports up its line, not down the lead's.
+                else if id.contains("/agent-"), let target = agentRow(to),
+                        target == sessions[id]?.parentId || agentStarters[id].map({ target.hasSuffix("/" + $0) }) == true { pendingBriefs[tool] = (id, false) }
                 else if to.range(of: "^(agent-)?a[0-9a-f]{8,}$", options: .regularExpression) != nil { pendingBriefs[tool] = (to, true) }
                 if pendingBriefs.count > 256 { pendingBriefs.removeAll() }
             } else if block["type"] as? String == "tool_result", let tool = block["tool_use_id"] as? String,
@@ -2156,6 +2197,12 @@ actor LiveSessions {
         case "queue-operation": guard raw["operation"] as? String == "enqueue" else { return }; text = raw["content"] as? String ?? ""
         case "user": text = message["content"] as? String ?? blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
         default: return
+        }
+        // Justin, 8 Dec 2026: every message between agents animates, not only starts and ends. A
+        // message reaches a running agent as a meta record in its own transcript, however the
+        // sender addressed it; that is a message down its line.
+        if id.contains("/agent-"), raw["isMeta"] as? Bool == true, text.contains("coordinator sent a message while you were working") {
+            mark(id, \.briefedAt, received: true)
         }
         guard text.contains("<task-notification>") else { return }
         for match in Self.notification.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
@@ -2545,6 +2592,7 @@ actor LiveSessions {
         // A finished row fades, then leaves; a dead row is not drawn at all (MapPresence).
         let fadeDeadlines = next.live.filter { next.presence[$0.id] == .finished || next.presence[$0.id] == nil }.map { $0.lastActivityAt.addingTimeInterval(MapPresence.fade) }
             + next.live.filter { $0.isAgent && ($0.state == .thinking || $0.state == .tool) }.map { $0.lastActivityAt.addingTimeInterval(LiveSession.quietLimit) }
+            + next.live.filter { $0.agentOpen == true }.map { $0.lastActivityAt.addingTimeInterval(LiveSession.openAgentLimit) }
         let castDeadlines = castWork.map { $0.timestamp.addingTimeInterval(7200) }
         // Just past the boundary: exactly seven days is still inside the window.
         let windowDeadlines = ageOut.map { [$0.addingTimeInterval(0.05)] } ?? []
