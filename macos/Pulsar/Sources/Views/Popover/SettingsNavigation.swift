@@ -69,13 +69,19 @@ struct SettingsSidebar: View {
         List(SettingsSection.allCases, selection: Binding<SettingsSection?>(
             get: { selection }, set: { if let value = $0 { selection = value } })) { section in
             Label(section.title, systemImage: section.systemImage)
+                .font(DesignTokens.Typography.system(13))
                 .badge(section == .drones ? dronesBadge.count : 0)
                 .tag(section)
                 .accessibilityIdentifier("settings.sidebar." + section.rawValue)
         }
         .listStyle(.sidebar)
-        .frame(width: 180)
+        .environment(\.sidebarRowSize, Self.rowSize(DesignTokens.scale))
+        .frame(width: DesignTokens.scaled(180))
         .accessibilityLabel("Settings sections")
         .onAppear { dronesBadge.refresh() }
+    }
+    /// Sidebar rows come in three sizes; pick the one nearest the interface size.
+    static func rowSize(_ scale: Double) -> SidebarRowSize {
+        scale < 0.9 ? .small : scale > 1.05 ? .large : .medium
     }
 }

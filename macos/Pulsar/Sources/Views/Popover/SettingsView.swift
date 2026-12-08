@@ -18,12 +18,17 @@ struct SettingsView: View {
 
     enum StatusKind { case ok, error, info }
 
+    /// AppKit controls come in fixed sizes; pick the one nearest the interface size.
+    static func controlSize(_ scale: Double) -> ControlSize {
+        scale < 0.9 ? .small : scale > 1.05 ? .large : .regular
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             SettingsSidebar(selection: $windowAction.section)
             Divider()
             VStack(alignment: .leading, spacing: 12) {
-                Text(windowAction.section.title).font(.title2.bold())
+                Text(windowAction.section.title).font(DesignTokens.Typography.system(17, weight: .bold))
                 sectionContent
             }
             .padding(16)
@@ -32,7 +37,8 @@ struct SettingsView: View {
         .foregroundStyle(DesignTokens.text)
         .tint(DesignTokens.accentText)
         .background(DesignTokens.surface)
-        .font(.system(size: 13))
+        .font(DesignTokens.Typography.system(13))
+        .controlSize(Self.controlSize(DesignTokens.scale))
         .buttonStyle(SecondaryButtonStyle())
         .task { await viewModel.loadSettings() }
     }
@@ -50,6 +56,7 @@ struct SettingsView: View {
         case .appearance:
             Form {
                 AppearanceModeSection()
+                InterfaceSizeSection()
                 ThemePicker()
             }.formStyle(.grouped)
         case .accounts:
@@ -66,11 +73,11 @@ struct SettingsView: View {
         case .voice:
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Voice health").font(.headline)
+                    Text("Voice health").font(DesignTokens.Typography.system(13, weight: .bold))
                     DaemonRecoveryBanner()
                     if viewModel.connectionStatus != .connected {
                         HStack {
-                            Text("Voice service disconnected. Restart the local listener.").font(.caption)
+                            Text("Voice service disconnected. Restart the local listener.").font(DesignTokens.Typography.system(10))
                             EventButton(id: "SettingsView.retry_voice_service", surface: "settings", "Retry voice service") { DaemonHealth.shared.recover() }
                         }
                     }
@@ -112,8 +119,8 @@ struct SettingsView: View {
                     Spacer()
                     EventButton(id: "SettingsView.open_crash_logs", surface: "settings", "Open crash logs") { NSWorkspace.shared.open(crashCapture.folder) }
                 }.padding(12)
-                Text(LiveFreshness.label(crashCapture.updatedAt)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
-                if let latest = crashCapture.crashes.first { Text(latest.signature).font(.caption).textSelection(.enabled) }
+                Text(LiveFreshness.label(crashCapture.updatedAt)).font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary)
+                if let latest = crashCapture.crashes.first { Text(latest.signature).font(DesignTokens.Typography.system(10)).textSelection(.enabled) }
             }
         case .advanced:
             Form {
@@ -135,7 +142,7 @@ struct SettingsView: View {
                     }
                 } }))
             Text("When off, agents use role titles, SF Symbols and a shared neutral voice.")
-                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                .font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary)
             Toggle("Generate lines with your Claude CLI", isOn: Binding(
                 get: { AgentPresentation.shared.generateLines },
                 set: { enabled in Task {
@@ -145,7 +152,7 @@ struct SettingsView: View {
                     }
                 } }))
             Text("Sends recent status sentences to your own Claude account when you tap an agent. Off by default. Falls back to a local status template after four seconds.")
-                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                .font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary)
             statusBanner
         }
     }
@@ -164,13 +171,13 @@ struct SettingsView: View {
     private var kokoroSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Voice model")
-                .font(.caption.weight(.semibold))
+                .font(DesignTokens.Typography.system(10, weight: .semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("On-device voice")
-                    .font(.caption.weight(.medium))
+                    .font(DesignTokens.Typography.system(10, weight: .medium))
                 // "macOS voices keep working either way" was true when Kokoro was
                 // opt-in alongside the `say` engine. It is now the ONLY engine, so
                 // that sentence promised a fallback that no longer exists — and it
@@ -178,7 +185,7 @@ struct SettingsView: View {
                 // skip because of it.
                 Text("A neural voice that runs entirely on this Mac. Nothing is sent anywhere. "
                      + "One 315 MB download — required, as it is the only voice Orbit uses.")
-                    .font(.caption2)
+                    .font(DesignTokens.Typography.system(10))
                     .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -191,7 +198,7 @@ struct SettingsView: View {
                         .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled())
                 }
             }
-            if let result = kokoro.updateStatus { Text(result).font(.caption2).foregroundStyle(DesignTokens.textSecondary) }
+            if let result = kokoro.updateStatus { Text(result).font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary) }
 
             switch kokoro.phase {
             case .notInstalled:
@@ -208,7 +215,7 @@ struct SettingsView: View {
                         .controlSize(.small)
                     HStack(spacing: 8) {
                         Text("Downloading… \(Int(fraction * 100))%")
-                            .font(.caption2)
+                            .font(DesignTokens.Typography.system(10))
                             .foregroundStyle(DesignTokens.textSecondary)
                             .monospacedDigit()
                         Spacer(minLength: 0)
@@ -226,13 +233,13 @@ struct SettingsView: View {
                     // behaviour this build removes.
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(DesignTokens.done)
-                        .font(.system(size: 13))
+                        .font(DesignTokens.Typography.system(13))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Voice ready")
-                            .font(.caption.weight(.medium))
+                            .font(DesignTokens.Typography.system(10, weight: .medium))
                         Text(kokoro.installedSize().map { "Installed — \(mb($0)) on disk." }
                              ?? "Installed.")
-                            .font(.caption2)
+                            .font(DesignTokens.Typography.system(10))
                             .foregroundStyle(DesignTokens.textSecondary)
                     }
                     Spacer(minLength: 0)
@@ -247,7 +254,7 @@ struct SettingsView: View {
             case .failed(let message):
                 VStack(alignment: .leading, spacing: 6) {
                     Text(message)
-                        .font(.caption2)
+                        .font(DesignTokens.Typography.system(10))
                         .foregroundStyle(DesignTokens.danger)
                         .fixedSize(horizontal: false, vertical: true)
                     EventButton(id: "SettingsView.kokoro_download_2", surface: "settings") { kokoro.download() } label: {
@@ -273,7 +280,7 @@ struct SettingsView: View {
 
     private var voicesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Voices").font(.headline)
+            Text("Voices").font(DesignTokens.Typography.system(13, weight: .bold))
             ForEach(DroneRegistry.drones, id: \.category) { speaker in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -306,9 +313,9 @@ struct SettingsView: View {
                     .disabled(kokoro.isBusy || !KokoroVoiceClient.isInstalled())
                 }
             }
-            if !KokoroVoiceClient.isInstalled() { Text("Download the voice model before choosing or previewing voices.").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
-            if kokoro.isBusy { Text("Wait for the voice download to finish before previewing.").font(.caption).foregroundStyle(DesignTokens.textSecondary) }
-            if let voiceError { Text(voiceError).font(.caption).foregroundStyle(DesignTokens.danger) }
+            if !KokoroVoiceClient.isInstalled() { Text("Download the voice model before choosing or previewing voices.").font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary) }
+            if kokoro.isBusy { Text("Wait for the voice download to finish before previewing.").font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary) }
+            if let voiceError { Text(voiceError).font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.danger) }
         }
         .confirmationDialog("Download this voice?", isPresented: $confirmVoiceDownload, titleVisibility: .visible) {
             EventButton(id: "SettingsView.download_voice_about_510_kb", surface: "settings", "Download voice (about 510 KB)") {
@@ -355,15 +362,15 @@ struct SettingsView: View {
     private var agentIntegrationsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Agent integrations")
-                .font(.caption.weight(.semibold))
+                .font(DesignTokens.Typography.system(10, weight: .semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Claude Code")
-                    .font(.caption.weight(.medium))
+                    .font(DesignTokens.Typography.system(10, weight: .medium))
                 Text("Installs the Pulsar and Pulsar Team skills plus lifecycle hooks into Claude Code.")
-                    .font(.caption2)
+                    .font(DesignTokens.Typography.system(10))
                     .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -405,9 +412,9 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Codex")
-                    .font(.caption.weight(.medium))
+                    .font(DesignTokens.Typography.system(10, weight: .medium))
                 Text("Installs Pulsar as a Codex plugin with both skills and lifecycle hooks.")
-                    .font(.caption2)
+                    .font(DesignTokens.Typography.system(10))
                     .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -641,15 +648,15 @@ struct SettingsView: View {
     private var personaSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Persona")
-                .font(.caption.weight(.semibold))
+                .font(DesignTokens.Typography.system(10, weight: .semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Give your Claude the Pulsar personality")
-                    .font(.caption.weight(.medium))
+                    .font(DesignTokens.Typography.system(10, weight: .medium))
                 Text("Copies instructions for the Pulsar personality to use in your Claude Code project.")
-                    .font(.caption2)
+                    .font(DesignTokens.Typography.system(10))
                     .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -663,7 +670,7 @@ struct SettingsView: View {
             .buttonStyle(SecondaryButtonStyle())
             .controlSize(.small)
             .disabled(!AgentPresentation.shared.personasEnabled)
-            if !AgentPresentation.shared.personasEnabled { Text("Turn on Agent names and personas to copy a persona.").font(.caption) }
+            if !AgentPresentation.shared.personasEnabled { Text("Turn on Agent names and personas to copy a persona.").font(DesignTokens.Typography.system(10)) }
         }
     }
 
@@ -726,7 +733,7 @@ struct SettingsView: View {
     private func doneBadge(_ label: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.done)
-            Text(label).font(.caption2).foregroundStyle(DesignTokens.textSecondary)
+            Text(label).font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary)
         }
     }
 
@@ -744,7 +751,7 @@ struct SettingsView: View {
     private var voiceSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Voice")
-                .font(.caption.weight(.semibold))
+                .font(DesignTokens.Typography.system(10, weight: .semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
@@ -759,12 +766,12 @@ struct SettingsView: View {
 
             Toggle("Show a speaking card when Orbit is in the background", isOn: $speakingCard)
             Text("The card shows who is speaking and the words as they play. It stays hidden while Orbit is in front or the voice is muted.")
-                .font(.caption2)
+                .font(DesignTokens.Typography.system(10))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             Text("Register")
-                .font(.caption.weight(.semibold))
+                .font(DesignTokens.Typography.system(10, weight: .semibold))
                 .foregroundStyle(DesignTokens.textSecondary)
                 .tracking(0.5)
 
@@ -772,9 +779,9 @@ struct SettingsView: View {
             // personality decision a new user makes; the frame must precede it.
             VStack(alignment: .leading, spacing: 2) {
                 Text("Voice register")
-                    .font(.caption.weight(.medium))
+                    .font(DesignTokens.Typography.system(10, weight: .medium))
                 Text(expletivesHint)
-                    .font(.caption2)
+                    .font(DesignTokens.Typography.system(10))
                     .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -837,7 +844,7 @@ struct SettingsView: View {
                                 tint: Color, action: @escaping () -> Void) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: icon).foregroundStyle(tint)
-            Text(text).font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+            Text(text).font(DesignTokens.Typography.system(10)).frame(maxWidth: .infinity, alignment: .leading)
             EventButton(id: "SettingsView.action", surface: "settings", actionLabel, action: action)
                 .buttonStyle(SecondaryButtonStyle())
                 .controlSize(.small)
@@ -857,7 +864,7 @@ struct SettingsView: View {
                                 : statusKind == .error ? "exclamationmark.triangle.fill"
                                 : "info.circle.fill")
                 Text(msg)
-                    .font(.caption)
+                    .font(DesignTokens.Typography.system(10))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(8)

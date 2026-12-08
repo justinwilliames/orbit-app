@@ -15,13 +15,13 @@ struct SegmentedNav<Selection: Hashable>: View {
                 EventButton(id: "Components.selection", surface: "Components") { selection = item.0 } label: {
                     HStack(spacing: DesignTokens.Space.xs) {
                         Text(item.1)
-                        Chip(text: item.2 < 0 ? "Unavailable" : "\(item.2)").frame(minWidth: 36).opacity(item.2 != 0 ? 1 : 0)
+                        Chip(text: item.2 < 0 ? "Unavailable" : "\(item.2)").frame(minWidth: DesignTokens.scaled(36)).opacity(item.2 != 0 ? 1 : 0)
                     }
-                    .font(.system(size: 12, weight: .medium))
+                    .font(DesignTokens.Typography.system(12, weight: .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, DesignTokens.Space.sm)
-                    .frame(width: 148, height: DesignTokens.Layout.controlHeight)
+                    .frame(width: DesignTokens.scaled(148), height: DesignTokens.Layout.controlHeight)
                     .background(selected ? DesignTokens.raised : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
@@ -70,9 +70,9 @@ private struct ControlButton: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(DesignTokens.Typography.system(12, weight: .medium))
             .padding(.horizontal, DesignTokens.Space.sm)
-            .frame(minWidth: 28, minHeight: 28)
+            .frame(minWidth: DesignTokens.Layout.controlHeight, minHeight: DesignTokens.Layout.controlHeight)
             .foregroundStyle(kind == .primary ? DesignTokens.onPrimary : selected ? DesignTokens.accentText : DesignTokens.text)
             .background(kind == .primary ? DesignTokens.primaryButtonFill : selected ? DesignTokens.accentTint : kind == .secondary || hovered ? DesignTokens.fill : .clear,
                         in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
@@ -111,7 +111,7 @@ typealias GhostButtonStyle = IconButtonStyle
 
 struct StatusDot: View {
     let color: Color
-    var body: some View { Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true) }
+    var body: some View { Circle().fill(color).frame(width: DesignTokens.Layout.statusDot, height: DesignTokens.Layout.statusDot).accessibilityHidden(true) }
 }
 struct Chip: View {
     let text: String

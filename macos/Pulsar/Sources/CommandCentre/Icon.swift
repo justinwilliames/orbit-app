@@ -55,7 +55,7 @@ struct Icon: View {
                 Image(nsImage: image).renderingMode(.template).resizable().scaledToFit()
             }
         }
-        .frame(width: size.rawValue, height: size.rawValue)
+        .frame(width: DesignTokens.scaled(size.rawValue), height: DesignTokens.scaled(size.rawValue))
         .accessibilityHidden(true)
     }
 }

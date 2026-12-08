@@ -109,7 +109,32 @@ struct StackedMapLayout: Equatable {
 
     // MARK: Make
 
-    static func make(jobs: [Job], size: CGSize, seats: Seats = Seats()) -> Self {
+    /// `scale` is the interface size: the layout is worked out at the design size for a panel
+    /// `1 / scale` as large, then every position and size is multiplied by `scale`, so cards,
+    /// faces, gaps and lines all shrink together and nothing new can touch.
+    static func make(jobs: [Job], size: CGSize, seats: Seats = Seats(), scale: Double = 1) -> Self {
+        let s = CGFloat(InterfaceScale.clamp(scale))
+        guard s != 1 else { return make(jobs: jobs, designSize: size) }
+        var result = make(jobs: jobs, designSize: CGSize(width: size.width / s, height: size.height / s)).scaled(by: s, panel: size)
+        result.seats = Seats(panel: size)
+        return result
+    }
+
+    /// Every point, size and line multiplied by `s`; the canvas never smaller than the panel.
+    func scaled(by s: CGFloat, panel: CGSize) -> Self {
+        var t = CGAffineTransform(scaleX: s, y: s), out = self
+        func node(_ n: MapGeometry.Node) -> MapGeometry.Node {
+            var n = n; n.centre = n.centre.applying(t); n.radius *= s; n.frame = n.frame.applying(t); return n
+        }
+        out.items = items.map { item in var item = item; item.node = node(item.node); item.words = item.words.applying(t); return item }
+        out.geometry.nodes = geometry.nodes.map(node)
+        out.geometry.edges = geometry.edges.map { edge in var edge = edge; edge.path = edge.path.copy(using: &t) ?? edge.path; return edge }
+        out.geometry.size = CGSize(width: max(panel.width, (geometry.size.width * s).rounded(.up)),
+                                   height: max(panel.height, (geometry.size.height * s).rounded(.up)))
+        return out
+    }
+
+    private static func make(jobs: [Job], designSize size: CGSize) -> Self {
         let top = tree(jobs)
         // Widen until nothing touches and no line crosses another; the canvas grows to suit.
         // Families move apart first; a family's own fan opens wider only now and then.
