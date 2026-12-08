@@ -364,7 +364,7 @@ final class UISnapshotHarness: XCTestCase {
                 seedSpeech(vm)
                 for tab in CommandCentreView.Tab.allCases {
                     let store = try makeStore(fixture: "3", missions: true)
-                    defaults.set(false, forKey: "commandCentre.showSlack")
+                    ModuleLayoutStore.shared.hide(.slack)
                     let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup,
                         viewModel: vm, initialTab: tab), size: size, titled: true)
                     try await capture(window, surface: slug(tab.rawValue), size: size,
@@ -373,7 +373,7 @@ final class UISnapshotHarness: XCTestCase {
                 }
                 for fixture in ["1", "8x3"] {
                     let store = try makeStore(fixture: fixture)
-                    defaults.set(false, forKey: "commandCentre.showSlack")
+                    ModuleLayoutStore.shared.hide(.slack)
                     let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup,
                         viewModel: vm, initialTab: .commandCentre), size: size, titled: true)
                     try await capture(window, surface: "command-centre-\(fixture)", size: size, fixture: "PULSAR_CC_FIXTURE=\(fixture) via CommandCentreFixture")
@@ -390,7 +390,7 @@ final class UISnapshotHarness: XCTestCase {
                     let empty = try makeStore(fixture: "0")
                     vm.playback.recentLines = []
                     vm.playback.isPlaying = false
-                    defaults.set(false, forKey: "commandCentre.showSlack")
+                    ModuleLayoutStore.shared.hide(.slack)
                     let window = try await mount(CommandCentreView(store: empty, slack: slack, setup: setup,
                         viewModel: vm, initialTab: tab), size: size, titled: true)
                     try await capture(window, surface: "\(slug(tab.rawValue))-empty", size: size,

@@ -461,13 +461,14 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         self.viewModel = viewModel
     }
 
+    /// Whether the layout shows Slack. Used for logging only; the pane's own visibility loads it.
+    private var slackShown: Bool { !ModuleLayoutStore.shared.layout.hidden.contains(.slack) }
+
     /// Realise the hosting tree while ordered out. No activation or first-open dependency.
     func preload() {
         guard window == nil else { return }
-        let slackEnabled = UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true
-        PulsarPerformance.preloadStarted(slackEnabled: slackEnabled)
+        PulsarPerformance.preloadStarted(slackEnabled: slackShown)
         if !NativeChatSettings.enabled() { _ = ChiefOfStaffWebModel.shared }
-        if slackEnabled { slack.preload() }
         window = makeWindow()
         window?.contentView?.layoutSubtreeIfNeeded()
         window?.contentView?.displayIfNeeded()
@@ -483,7 +484,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
 
     func show(activate: Bool = true) {
         guard activate else { restoreInBackground(); return }
-        if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
+        if slackShown {
             AppLedger.panel(surface: "slack", visible: true)
         }
         preload()
@@ -580,7 +581,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         }
         window?.orderOut(nil)
         store.windowClosed()
-        if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
+        if slackShown {
             AppLedger.panel(surface: "slack", visible: false)
         }
         // Back to a menu-bar-only app once the window is gone. The store keeps

@@ -284,6 +284,7 @@ final class ModuleLayoutStore: ObservableObject {
     let presetApplied = PassthroughSubject<Void, Never>()
 
     init(defaults: UserDefaults = UISnapshotMode.defaults) {
+        SlackVisibilityMigration.run(defaults)
         self.defaults = defaults
         selectedPreset = defaults.string(forKey: Self.storageKey + ".selected").flatMap(ModulePreset.init(rawValue:))
         presetWidths = (defaults.dictionary(forKey: Self.storageKey + ".widths") as? [String: [Double]] ?? [:])

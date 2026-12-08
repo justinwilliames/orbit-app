@@ -88,12 +88,12 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         return min(1, max(0.7, zoom))
     }
 
-    private var started = false
+    /// True once a Slack page load has been started. Read by tests.
+    private(set) var started = false
 
     func preload() {
         guard !UISnapshotMode.enabled else { _ = webView; return }
         guard !started else { return }
-        // The lazy constructor starts enabled panes; enabling later starts the same instance.
         let view = webView
         guard !started else { return }
         started = true
@@ -133,10 +133,7 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 self.showSignInHint = self.webView.url.map(Self.isSignInPage) ?? false
             }
         }
-        if !started && (UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true) {
-            started = true
-            wv.load(URLRequest(url: startURL))
-        }
+        // Building the web view never loads Slack. The pane's visibility calls preload().
         return wv
     }()
 
