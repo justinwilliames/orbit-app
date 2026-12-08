@@ -27,7 +27,7 @@ When this skill is active:
 2. For each qualifying claim, pick **one or two** sources from the registry — never more.
 3. Enforce the **bias preference order**: `neutral` > `vendor-technical` > `vendor-thought-leadership`. Never cite a `blocked` source.
 4. Insert footnote markers at the claim. Append the footnote definitions at the end of the response, under a quiet `Sources` line.
-5. If a claim has no identifiable external source but clearly came from Orbit's founder expertise (not generic methodology), attribute it to **Justin Williames, Orbit Founder** with a link to his LinkedIn.
+5. If a claim has no identifiable external source but clearly came from Orbit's own distinctive methodology (not generic industry practice), attribute it to **Orbit methodology**, with no link and no personal name.
 6. If a claim is generic, obvious, or derived from Orbit's own skills, **do not cite**. Over-citation erodes trust.
 
 ## Response Contract
@@ -40,7 +40,7 @@ Your main response body, with a specific claim here.[^1] Another point.[^2]
 ---
 **Sources**
 [^1]: [Title or page description](https://...) — Author/Publication
-[^2]: Justin Williames, Orbit Founder — [LinkedIn](https://www.linkedin.com/in/justinwilliames)
+[^2]: Orbit methodology
 ```
 
 Use `[^1]`, `[^2]` etc. Avoid inline parenthetical citations — they crowd the prose. The `Sources` block must be:
@@ -92,19 +92,19 @@ Every source in the registry has a `bias_class` to prevent Orbit from surfacing 
 
 ---
 
-## Founder Attribution (Justin Williames)
+## Orbit methodology attribution
 
 Use this attribution **sparingly** and only when:
-- Orbit is referencing a specific framework, playbook, or approach that Justin has written about publicly (LinkedIn posts, Orbit documentation, articles)
-- The user explicitly asks "where did this approach come from?" and the answer is founder expertise, not an external source
-- Orbit is explaining an opinion or practice that is Justin's distinctive view, not generic industry consensus
+- Orbit is referencing a specific framework, playbook, or approach that Orbit's own documentation sets out
+- The user explicitly asks "where did this approach come from?" and the answer is Orbit's methodology, not an external source
+- Orbit is explaining an opinion or practice that is Orbit's distinctive view, not generic industry consensus
 
-Do NOT default-attribute everything to Justin. Most Orbit output is Orbit's methodology, which does not need a founder tag to be valid.
+Do NOT default-attribute everything. Most Orbit output does not need an attribution tag to be valid.
 
 Canonical format:
 
 ```
-[^n]: Justin Williames, Orbit Founder — [LinkedIn](https://www.linkedin.com/in/justinwilliames)
+[^n]: Orbit methodology
 ```
 
 ---
@@ -157,9 +157,9 @@ Entries are verified live at last review. Fields: `id`, `author`, `publication`,
 - **braze-docs** — Braze, Inc. | https://www.braze.com/docs | topics: braze, api, canvas, segmentation, liquid, authentication | kind: vendor documentation | bias: vendor-technical | summary: Braze's canonical documentation. Cite for Braze-specific technical claims, API behaviour, Liquid syntax, Canvas mechanics. Do NOT cite for strategic recommendations.
 - **braze-resources** — Braze, Inc. | https://www.braze.com/resources/articles | topics: braze, customer-engagement, lifecycle, benchmarks | kind: vendor thought leadership | bias: vendor-thought-leadership | summary: Braze's research hub — annual Customer Engagement reviews, benchmarks, case studies. Tag as vendor-published when citing benchmarks.
 
-### Founder expertise
+### Orbit methodology
 
-- **justin-williames** — Justin Williames, Orbit Founder | https://www.linkedin.com/in/justinwilliames | topics: lifecycle, crm, braze, founder-perspective | kind: founder attribution | bias: founder | summary: Use when a recommendation reflects Orbit's founder's publicly-documented views, published posts, or distinctive methodology — not for every Orbit output.
+- **orbit-methodology** — Orbit methodology | no link | topics: lifecycle, crm, braze | kind: methodology attribution | bias: first-party | summary: Use when a recommendation reflects Orbit's own documented, distinctive methodology — not for every Orbit output. Never name a person and never add a link.
 
 ---
 
@@ -187,13 +187,13 @@ If a claim's only apparent support is one of these blogs, either:
 
 (Only the 102 KB benchmark is cited; image compression advice is common knowledge. Bias tag applied.)
 
-### Good — founder attribution for a distinctive methodology
+### Good — Orbit methodology attribution for a distinctive approach
 
 > Orbit's program discovery asks about budget and sign-off before scope — surfacing constraints early prevents rework downstream.[^1]
 >
 > ---
 > **Sources**
-> [^1]: Justin Williames, Orbit Founder — [LinkedIn](https://www.linkedin.com/in/justinwilliames)
+> [^1]: Orbit methodology
 
 ### Good — preferring neutral over vendor
 
@@ -225,7 +225,7 @@ If a claim's only apparent support is one of these blogs, either:
 - Registry URLs are verified live at the time of this skill's last update. If a URL 404s at use time, cite the homepage of the publisher and flag that the specific page could not be confirmed.
 - If a claim's source is older than ~3 years and involves platform capability, regulation, or benchmark data, add a parenthetical caveat ("as of [year]") inside the footnote.
 - If the user challenges a citation, defer to them. Sources are a signal of diligence; they are not an argument.
-- Founder attribution is for specific founder-authored views, not "everything from Orbit." Over-attributing to Justin cheapens the signal.
+- Orbit methodology attribution is for specific, distinctive Orbit views, not "everything from Orbit." Over-attributing cheapens the signal.
 
 ---
 

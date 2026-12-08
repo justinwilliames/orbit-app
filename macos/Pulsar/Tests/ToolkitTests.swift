@@ -34,8 +34,9 @@ enum ToolkitTestMain {
         let catalog = try! ToolkitCatalog.load(from: shipped)
         let service = catalog.keychainService
 
-        // The shipped declarations: one Iris toolkit, every connector renders a row.
-        check(catalog.toolkits.map(\.drone) == ["iris"], "Iris has the first toolkit")
+        // The shipped declarations: Iris, Echo, Vector and Pulsar toolkits; every connector renders a row.
+        check(catalog.toolkits.map(\.drone) == ["iris", "echo", "vector", "pulsar"], "Iris, Echo, Vector and Pulsar have toolkits")
+        check(catalog.toolkits.filter(\.hasServer).map(\.id) == ["lifecycle", "copy"], "only the lifecycle and copy toolkits have tools")
         let store = StubKeychain()
         let model = ConnectorsModel(catalog: catalog, store: store)
         let rows = model.rows()
@@ -75,15 +76,20 @@ enum ToolkitTestMain {
                                          claude: URL(fileURLWithPath: "/bin/claude"), codex: URL(fileURLWithPath: "/bin/codex"))
         registrar.runner = runner
         let lines = registrar.register()
-        check(runner.calls.count == 4, "remove and add for Claude and for Codex")
+        check(runner.calls.count == 8, "remove and add for Claude and for Codex, for each toolkit with tools")
         check(runner.calls[0] == ("claude", ["mcp", "remove", "--scope", "user", "orbit-lifecycle"]), "Claude: stale entry removed first")
         check(runner.calls[1].0 == "claude" && runner.calls[1].1 == ["mcp", "add", "--scope", "user", "orbit-lifecycle", "--", "/App/engine/bin/node", shipped.appendingPathComponent("toolkit-proxy.mjs").path, "--toolkit", "lifecycle"], "Claude: the proxy is registered for the toolkit")
         check(runner.calls[3].0 == "codex" && runner.calls[3].1.prefix(3) == ["mcp", "add", "orbit-lifecycle"], "Codex: registered too")
         check(!runner.calls.flatMap(\.1).joined(separator: " ").contains("sk-never-in-args"), "no key in any registration argument")
-        check(lines == ["Lifecycle tools are ready in Claude Code.", "Lifecycle tools are ready in Codex."], "plain result lines")
+        check(runner.calls[5].1 == ["mcp", "add", "--scope", "user", "orbit-copy", "--", "/App/engine/bin/node", shipped.appendingPathComponent("toolkit-proxy.mjs").path, "--toolkit", "copy"], "Claude: the copy toolkit is registered")
+        let registered = runner.calls.flatMap(\.1).joined(separator: " ")
+        check(!registered.contains("orbit-product") && !registered.contains("orbit-orchestration"), "the shipped packs-only toolkits are never registered")
+        check(lines == ["Lifecycle tools are ready in Claude Code.", "Lifecycle tools are ready in Codex.",
+                        "Copy tools are ready in Claude Code.", "Copy tools are ready in Codex."], "plain result lines")
         runner.calls = []
         registrar.unregister()
-        check(runner.calls.map(\.1) == [["mcp", "remove", "--scope", "user", "orbit-lifecycle"], ["mcp", "remove", "orbit-lifecycle"]], "unregister removes from both")
+        check(runner.calls.map(\.1) == [["mcp", "remove", "--scope", "user", "orbit-lifecycle"], ["mcp", "remove", "orbit-lifecycle"],
+                                         ["mcp", "remove", "--scope", "user", "orbit-copy"], ["mcp", "remove", "orbit-copy"]], "unregister removes from both")
         var noCodex = registrar
         noCodex = ToolkitRegistrar(catalog: catalog, node: registrar.node, proxy: registrar.proxy, home: home, claude: registrar.claude, codex: nil, runner: runner)
         runner.calls = []
@@ -120,6 +126,33 @@ enum ToolkitTestMain {
         fakeRegistrar.register()
         check(fakeRunner.calls.last!.1.suffix(2) == ["--toolkit", "warehouse"] && fakeRunner.calls.last!.1.contains("orbit-warehouse"), "the second toolkit registers its own server")
         try? FileManager.default.removeItem(at: fake)
+
+        // A toolkit with no tools is a skill pack only: it is never registered
+        // with Claude Code or Codex, and unregister leaves it alone too.
+        let packOnly = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("toolkit-packonly-\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: packOnly, withIntermediateDirectories: true)
+        try! """
+        {"toolkits":[{"id":"notes","title":"Notes","drone":"vector","pack":"vector","server":"orbit-notes",
+         "connectors":[],"tools":[],"briefLine":"Notes toolkit."},
+         {"id":"scores","title":"Scores","drone":"echo","pack":"echo","server":"orbit-scores",
+         "connectors":[],"tools":["fake_score"],"briefLine":"Scores toolkit."}]}
+        """.write(to: packOnly.appendingPathComponent("toolkits.json"), atomically: true, encoding: .utf8)
+        try! """
+        {"keychainService":"Orbit Connectors","connectors":[]}
+        """.write(to: packOnly.appendingPathComponent("connectors.json"), atomically: true, encoding: .utf8)
+        let packCatalog = try! ToolkitCatalog.load(from: packOnly)
+        check(!packCatalog.toolkits[0].hasServer && packCatalog.toolkits[1].hasServer, "hasServer follows the tools list")
+        let packRunner = RecordingRunner()
+        let packRegistrar = ToolkitRegistrar(catalog: packCatalog, node: registrar.node, proxy: registrar.proxy, home: home,
+                                             claude: registrar.claude, codex: registrar.codex, runner: packRunner)
+        let packLines = packRegistrar.register()
+        check(!packRunner.calls.contains { $0.1.contains("orbit-notes") }, "an empty-tool toolkit is not registered with Claude Code or Codex")
+        check(packRunner.calls.filter { $0.0 == "claude" }.count == 2 && packRunner.calls.filter { $0.0 == "codex" }.count == 2, "the toolkit with tools still registers with both")
+        check(packLines == ["Scores tools are ready in Claude Code.", "Scores tools are ready in Codex."], "no result line for the empty-tool toolkit")
+        packRunner.calls = []
+        packRegistrar.unregister()
+        check(packRunner.calls.map(\.1) == [["mcp", "remove", "--scope", "user", "orbit-scores"], ["mcp", "remove", "orbit-scores"]], "unregister skips the empty-tool toolkit")
+        try? FileManager.default.removeItem(at: packOnly)
 
         print("Toolkit Swift checks passed: \(passed).")
     }

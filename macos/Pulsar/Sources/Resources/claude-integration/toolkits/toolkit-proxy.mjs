@@ -44,6 +44,9 @@ const connectorDoc = JSON.parse(readFileSync(connectorsFile, "utf8"));
 const kitId = arg("--toolkit");
 const kit = toolkits.toolkits.find((k) => k.id === kitId);
 if (!kit) fail(`unknown toolkit: ${kitId}`);
+// A toolkit with no tools is a skill pack only. The app never registers it as
+// a server, and the proxy refuses to start an engine for it.
+if (!Array.isArray(kit.tools) || kit.tools.length === 0) fail(`the ${kit.title} toolkit has no tools, so it has no server`);
 const allowed = new Set(kit.tools);
 const connectors = connectorDoc.connectors.filter((c) => kit.connectors.includes(c.id));
 

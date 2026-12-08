@@ -1,0 +1,16 @@
+# Product pack (vector)
+
+These are the skills for this drone's work. Pick the one that matches the task,
+read it in full and follow it. Skills for other drones are not in this pack.
+
+Sources, shown after each skill: `engine` is the Orbit engine skills in `mcp/skills`
+(MIT licence). `public` is the public skills repository, vendored in `skills-public`
+(MIT licence; `skills-public/SOURCE.md` names the commit). Built by
+`scripts/build-toolkit-packs.py`; do not edit these copies by hand.
+
+- `advanced-prd-writer.md` (public): Use this skill whenever the user wants to write, draft, scope, improve, OR critique a Product Requirements Document (PRD), product spec, one-pager, opportunity assessment, PR-FAQ, technical RFC, launch plan, or experi... Support files are in `advanced-prd-writer/`.
+- `discovery-sprint.md` (engine): Use this skill whenever Orbit is asked to run product discovery, understand a user problem, validate a feature idea, or determine what to build before committing to build it. Trigger on "we think users want X", "shoul...
+- `okr-structuring.md` (public): Use this skill whenever the user wants to write, draft, review, audit, critique, distill, cascade, or set OKRs (Objectives and Key Results). Trigger on phrases like "write OKRs", "draft OKRs", "review my OKRs", "audit...
+- `project-kickoff.md` (engine): Use this skill whenever Orbit is starting a new project, engagement, or significant workstream from scratch. Trigger on "kick off this project", "we're starting X", "help me plan this", or when a new initiative is bro...
+- `sources.md` (engine): Use this skill to attribute specific, non-generic claims, benchmarks, frameworks, or recommendations Orbit makes to their original source. Trigger whenever Orbit cites a number, a named framework, a platform-specific...
+- `strategic-stress-test.md` (engine): Use this skill whenever Orbit is asked to evaluate a strategy, business case, investment decision, or significant plan. Trigger when the operator presents an idea they want input on, asks whether something will work,...

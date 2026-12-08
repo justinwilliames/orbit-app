@@ -1,5 +1,5 @@
 {
-  "_comment": "Drone toolkits. Each entry gives one drone its skill pack, its engine tools (an allow-list the proxy enforces), the connectors whose keys reach the engine, and the brief line cast-data.py adds to that drone's brief. Drones without an entry get no line and no pack. See docs/toolkits.md.",
+  "_comment": "Drone toolkits. Each entry gives one drone its skill pack, its engine tools (an allow-list the proxy enforces), the connectors whose keys reach the engine, and the brief line cast-data.py adds to that drone's brief. Drones without an entry get no line and no pack. A toolkit with an empty tools list is a pack only: it is never registered as a server. See docs/toolkits.md.",
   "engine": {
     "entry": "mcp/server/index.js",
     "proxy": "toolkit-proxy.mjs"
@@ -84,6 +84,41 @@
         "orbit_validate_liquid"
       ],
       "briefLine": "Lifecycle toolkit: for lifecycle, Braze, segmentation or deliverability work, first read {pack}/INDEX.md, open the skill that matches the task and follow it. Do the work with the {server} tools (mcp__{server}__*). If a tool reports a missing credential, tell the user to connect that service in Orbit Settings, Connectors; never ask for a key in chat."
+    },
+    {
+      "id": "copy",
+      "title": "Copy",
+      "drone": "echo",
+      "pack": "echo",
+      "server": "orbit-copy",
+      "connectors": [],
+      "tools": [
+        "orbit_check_copy_readiness",
+        "orbit_check_push_copy",
+        "orbit_score_preheader",
+        "orbit_score_subject_line"
+      ],
+      "briefLine": "Copy toolkit: for writing, editing or copy work, first read {pack}/INDEX.md, open the skill that matches the task and follow it. Score subject lines, preheaders and push copy with the {server} tools (mcp__{server}__*). They need no keys."
+    },
+    {
+      "id": "product",
+      "title": "Product",
+      "drone": "vector",
+      "pack": "vector",
+      "server": "orbit-product",
+      "connectors": [],
+      "tools": [],
+      "briefLine": "Product toolkit: for specs, briefs, goals or planning work, first read {pack}/INDEX.md, open the skill that matches the task and follow it. This toolkit has no tools of its own."
+    },
+    {
+      "id": "orchestration",
+      "title": "Orchestration",
+      "drone": "pulsar",
+      "pack": "pulsar",
+      "server": "orbit-orchestration",
+      "connectors": [],
+      "tools": [],
+      "briefLine": "Orchestration toolkit: before you plan, delegate or report, first read {pack}/INDEX.md, open the skill that matches the task and follow it. This toolkit has no tools of its own."
     }
   ]
 }

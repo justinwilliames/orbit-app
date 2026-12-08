@@ -43,6 +43,9 @@ struct DroneToolkit: Decodable, Equatable, Identifiable {
     let connectors: [String]
     let tools: [String]
     let briefLine: String
+
+    /// A toolkit with no tools is a skill pack only: it has no server to register.
+    var hasServer: Bool { !tools.isEmpty }
 }
 
 struct ToolkitCatalog: Equatable {
@@ -282,10 +285,11 @@ struct ToolkitRegistrar {
 
     /// Remove then add, so a moved app or a changed toolkit always ends with
     /// exactly one current entry. Returns one plain line per toolkit and client.
+    /// Toolkits with no tools are skipped: they are skill packs only.
     @discardableResult
     func register() -> [String] {
         var lines: [String] = []
-        for kit in catalog.toolkits {
+        for kit in catalog.toolkits where kit.hasServer {
             if let claude {
                 _ = runner.run(claude, ["mcp", "remove", "--scope", "user", kit.server], home: home)
                 let r = runner.run(claude, ["mcp", "add", "--scope", "user", kit.server, "--"] + launchArguments(for: kit), home: home)
@@ -301,7 +305,7 @@ struct ToolkitRegistrar {
     }
 
     func unregister() {
-        for kit in catalog.toolkits {
+        for kit in catalog.toolkits where kit.hasServer {
             if let claude { _ = runner.run(claude, ["mcp", "remove", "--scope", "user", kit.server], home: home) }
             if let codex { _ = runner.run(codex, ["mcp", "remove", kit.server], home: home) }
         }

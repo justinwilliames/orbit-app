@@ -18,7 +18,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TOOLKITS = ROOT / "macos/Pulsar/Sources/Resources/claude-integration/toolkits"
 CAST = json.loads((ROOT / "macos/Pulsar/Sources/Resources/cast.json").read_text())
-SKILL_MAP = json.loads((TOOLKITS / "skill-map.json").read_text())["skills"]
+SKILL_DOC = json.loads((TOOLKITS / "skill-map.json").read_text())
+SKILL_MAP = SKILL_DOC["skills"]
+PUBLIC_MAP = SKILL_DOC.get("publicSkills", {})
+ALL_MAP = {**SKILL_MAP, **PUBLIC_MAP}
 KITS = json.loads((TOOLKITS / "toolkits.json").read_text())
 CONNECTORS = json.loads((TOOLKITS / "connectors.json").read_text())
 NODE = shutil.which("node")
@@ -50,15 +53,28 @@ for name, row in SKILL_MAP.items():
     if drone == "shared":
         check(len(row.get("reason", "")) > 20, f"shared skill {name} states a reason")
 
+# 1b. Every vendored public skill maps to exactly one real drone, and comes from skills-public.
+public = sorted(p.parent.name for p in (ROOT / "skills-public").glob("*/SKILL.md"))
+check(public, "skills-public has skills")
+check(set(public) == set(PUBLIC_MAP), f"publicSkills covers skills-public exactly: missing {set(public) - set(PUBLIC_MAP)}, extra {set(PUBLIC_MAP) - set(public)}")
+check(not set(public) & set(skills), "no skill is both an engine skill and a public skill")
+check((ROOT / "skills-public/SOURCE.md").is_file() and (ROOT / "skills-public/LICENSE").is_file(), "skills-public names its source and keeps its licence")
+for name, row in PUBLIC_MAP.items():
+    check(row.get("drone") in CAST["drones"], f"public skill {name} has one real home drone, not {row.get('drone')}")
+
 # 2. Packs are current and carry only their drone's skills.
 check(subprocess.run([sys.executable, str(ROOT / "scripts/build-toolkit-packs.py"), "--check"],
                      capture_output=True).returncode == 0, "packs match mcp/skills and skill-map.json")
 for kit in KITS["toolkits"]:
     pack = TOOLKITS / "packs" / kit["pack"]
     names = sorted(p.stem for p in pack.glob("*.md") if p.name != "INDEX.md")
-    expected = sorted(n for n, r in SKILL_MAP.items() if r["drone"] in (kit["pack"], "shared"))
+    expected = sorted(n for n, r in ALL_MAP.items() if r["drone"] in (kit["pack"], "shared"))
     check(names == expected, f"{kit['id']} pack holds exactly its drone's and the shared skills")
-    check(len(names) < len(skills), f"{kit['id']} pack is not every skill")
+    check(len(names) < len(ALL_MAP), f"{kit['id']} pack is not every skill")
+    index = (pack / "INDEX.md").read_text()
+    for n in names:
+        source = "public" if n in PUBLIC_MAP else "engine"
+        check(f"- `{n}.md` ({source}):" in index, f"{kit['id']} INDEX.md names {n}'s source as {source}")
 
 # 3. Toolkit declarations point at real things.
 server_source = "".join(p.read_text() for p in (ROOT / "mcp/server").rglob("*.js"))
@@ -66,6 +82,7 @@ connector_ids = {c["id"] for c in CONNECTORS["connectors"]}
 for kit in KITS["toolkits"]:
     check(kit["drone"] in CAST["drones"], f"{kit['id']} belongs to a real drone")
     check(re.fullmatch(r"[a-z0-9-]+", kit["server"]) is not None, f"{kit['id']} server name is CLI-safe")
+    check(len(kit["tools"]) <= 60, f"{kit['id']} allow-list stays short")
     for tool in kit["tools"]:
         check(f'"{tool}"' in server_source, f"{kit['id']} allows {tool}, which the engine defines")
     for cid in kit["connectors"]:
@@ -73,6 +90,17 @@ for kit in KITS["toolkits"]:
         test = next(c for c in CONNECTORS["connectors"] if c["id"] == cid)["test"]
         if test:
             check(test["tool"] in kit["tools"], f"{kit['id']} allows {cid}'s check tool {test['tool']}")
+
+kit_by_id = {k["id"]: k for k in KITS["toolkits"]}
+check({"lifecycle", "copy", "product", "orchestration"} <= set(kit_by_id), "the four version-one toolkits are declared")
+for kid in ("product", "orchestration"):
+    check(kit_by_id[kid]["tools"] == [] and kit_by_id[kid]["connectors"] == [], f"{kid} lists no tools and no connectors")
+    check("mcp__" not in kit_by_id[kid]["briefLine"], f"{kid}'s brief line names no tools")
+copy_kit = kit_by_id["copy"]
+check(copy_kit["connectors"] == [] and 0 < len(copy_kit["tools"]) <= 25, "copy needs no connectors and allows at most 25 tools")
+check({"orbit_score_subject_line", "orbit_score_preheader", "orbit_check_push_copy", "orbit_check_copy_readiness"} <= set(copy_kit["tools"]), "copy allows the copy scoring tools")
+for kit in KITS["toolkits"]:
+    check("Orbit MCP" not in json.dumps(kit), f"{kit['id']} never says Orbit MCP")
 
 # 4. Connectors stay in step with the engine's own integration registry.
 if NODE:
@@ -89,17 +117,47 @@ if NODE:
         check(all(f["env"] == "ORBIT_" + f["key"].upper() for f in c["fields"]), f"{row['id']} env names match the engine")
         check((c["test"] or {}).get("tool") == row["test"], f"{row['id']} test tool matches the engine")
 
-# 5. Iris's brief always carries the toolkit line; drones without a toolkit do not.
+# 5. Iris, Echo, Vector and Pulsar always carry their toolkit line; the other drones do not.
 iris = brief("iris")
 check("Lifecycle toolkit:" in iris and "packs/iris/INDEX.md" in iris and "mcp__orbit-lifecycle__" in iris, "Iris's brief has the toolkit line")
 check("{pack}" not in iris and "{server}" not in iris, "placeholders are filled")
+echo = brief("echo")
+check("Copy toolkit:" in echo and "packs/echo/INDEX.md" in echo and "mcp__orbit-copy__" in echo, "Echo's brief has the toolkit line")
+vector = brief("vector")
+check("Product toolkit:" in vector and "packs/vector/INDEX.md" in vector and "mcp__" not in vector, "Vector's brief has the toolkit line and no tools")
+pulsar = brief("pulsar")
+check("Orchestration toolkit:" in pulsar and "packs/pulsar/INDEX.md" in pulsar and "mcp__" not in pulsar, "Pulsar's brief has the toolkit line and no tools")
+for line_brief in (echo, vector, pulsar):
+    check("{pack}" not in line_brief and "{server}" not in line_brief, "placeholders are filled")
 iris_neutral = subprocess.run([sys.executable, str(ROOT / "scripts/cast-data.py"), "iris"],
                               env={**os.environ, "PULSAR_SETTINGS_JSON": '{"personas_enabled": false}'},
                               capture_output=True, text=True, check=True).stdout
 check("Lifecycle toolkit:" in iris_neutral, "the line survives with personas off")
+with_kits = {"iris", "echo", "vector", "pulsar"}
+check({k["drone"] for k in KITS["toolkits"]} == with_kits, "exactly iris, echo, vector and pulsar have toolkits")
 for drone in CAST["drones"]:
-    if drone != "iris":
+    if drone not in with_kits:
         check("toolkit:" not in brief(drone), f"{drone} has no toolkit line")
+
+# 5b. Release hygiene: a clean copy of the packs passes, and a planted owner name,
+#     home path or employer-style workspace id in any pack file fails the check.
+build = [sys.executable, str(ROOT / "scripts/build-toolkit-packs.py"), "--check", "--packs"]
+denied = json.loads((ROOT / "scripts/pack-denylist.json").read_text())["patterns"]
+check(len(denied) >= 10 and all(re.compile(r["pattern"]) for r in denied), "the denylist loads")
+for planted in ["Ask Williames first.", "Saved in /Users/someone/notes.", "Workspace braze-698b-prod."]:
+    scratch = Path(tempfile.mkdtemp())
+    try:
+        copy = scratch / "packs"
+        shutil.copytree(TOOLKITS / "packs", copy)
+        clean = subprocess.run(build + [str(copy)], capture_output=True, text=True)
+        check(clean.returncode == 0, "a clean copy of the packs passes the check")
+        target = copy / "echo" / "writing-craft.md"
+        target.write_text(target.read_text() + "\n" + planted + "\n")
+        dirty = subprocess.run(build + [str(copy)], capture_output=True, text=True)
+        check(dirty.returncode == 1 and "Hygiene check failed" in dirty.stdout and "echo/writing-craft.md" in dirty.stdout,
+              f"the hygiene scan fails on a planted fixture: {planted}")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 # 6. A second toolkit for another drone is data only: its brief line appears.
 work = Path(tempfile.mkdtemp())
@@ -177,6 +235,11 @@ readline.createInterface({ input: process.stdin }).on('line', (l) => {
         missing = subprocess.run([NODE, proxy, "--toolkit", "warehouse", "--probe", "fakewarehouse"],
                                  env={**penv, "PULSAR_SECURITY_BIN": "/usr/bin/false"}, capture_output=True, text=True, timeout=30)
         check(json.loads(missing.stdout.strip().splitlines()[-1])["status"] == "needs_setup", "no Keychain item means needs_setup")
+        # A toolkit with no tools has no server: the proxy refuses to start it.
+        for kid in ("product", "orchestration"):
+            empty = subprocess.run([NODE, proxy, "--toolkit", kid], input="", env={**os.environ, "ORBIT_ENGINE_ENTRY": str(engine)},
+                                   capture_output=True, text=True, timeout=30)
+            check(empty.returncode == 2 and "has no tools" in empty.stderr and empty.stdout == "", f"the proxy refuses the empty {kid} toolkit")
     else:
         print("SKIP: node not found, proxy tests not run")
 finally:

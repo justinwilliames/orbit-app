@@ -1,0 +1,17 @@
+{
+  "_comment": "Release hygiene for drone skill packs. scripts/build-toolkit-packs.py refuses to write packs, and --check fails, when any pack file matches one of these patterns. Patterns are Python regular expressions. Add a row to block a new name or path. This file is not bundled with the app.",
+  "patterns": [
+    {"pattern": "\\bJustin\\b", "ignoreCase": false, "why": "owner's first name"},
+    {"pattern": "Williames", "ignoreCase": true, "why": "owner's surname"},
+    {"pattern": "justinwilliames", "ignoreCase": true, "why": "owner's handle"},
+    {"pattern": "/Users/", "ignoreCase": false, "why": "a home path"},
+    {"pattern": "~/code", "ignoreCase": false, "why": "a home path"},
+    {"pattern": "~/\\.claude", "ignoreCase": false, "why": "a home path"},
+    {"pattern": "\\beverlab", "ignoreCase": true, "why": "employer name"},
+    {"pattern": "\\blinktree", "ignoreCase": true, "why": "former employer name"},
+    {"pattern": "\\bdepop", "ignoreCase": true, "why": "former employer name"},
+    {"pattern": "\\btrainline", "ignoreCase": true, "why": "former employer name"},
+    {"pattern": "\\bdeliveroo", "ignoreCase": true, "why": "former employer name"},
+    {"pattern": "braze.*698b", "ignoreCase": true, "why": "an employer's Braze workspace id"}
+  ]
+}

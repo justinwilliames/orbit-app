@@ -1,5 +1,5 @@
 {
-  "_comment": "Maps every skill in mcp/skills to the one drone whose pack carries it, or to the shared pack with a reason. scripts/test-toolkits.py fails when a skill is added to mcp/skills without a row here. Edit this file to move a skill between packs, then run scripts/build-toolkit-packs.py.",
+  "_comment": "Maps every skill to the one drone whose pack carries it, or to the shared pack with a reason. \"skills\" covers mcp/skills (the engine skills). \"publicSkills\" covers skills-public (skills vendored from the public skills repository, see skills-public/SOURCE.md). scripts/test-toolkits.py fails when a skill is added to either folder without a row here. Edit this file to move a skill between packs, then run scripts/build-toolkit-packs.py.",
   "source": "mcp/skills",
   "skills": {
     "ai-personalization": {
@@ -111,7 +111,7 @@
       "drone": "nebula"
     },
     "discovery-sprint": {
-      "drone": "iris"
+      "drone": "vector"
     },
     "email-design-ingestion": {
       "drone": "nebula"
@@ -204,13 +204,15 @@
       "drone": "sentinel"
     },
     "program-brief": {
-      "drone": "iris"
+      "drone": "iris",
+      "note": "Stays with iris: it is the Lifecycle Program Brief template, written for CRM sequences only."
     },
     "project-kickoff": {
-      "drone": "iris"
+      "drone": "vector"
     },
     "quarterly-planning": {
-      "drone": "iris"
+      "drone": "iris",
+      "note": "Stays with iris: it is quarterly planning for lifecycle programs, with a CRM roadmap and engine report tools."
     },
     "reputation-recovery": {
       "drone": "iris"
@@ -238,7 +240,7 @@
       "reason": "Citation list that the other skills point to for their claims; every pack needs it, so it ships once in the shared pack."
     },
     "strategic-stress-test": {
-      "drone": "iris"
+      "drone": "vector"
     },
     "stripo-email-builder": {
       "drone": "nebula"
@@ -260,6 +262,33 @@
     },
     "winback-playbook": {
       "drone": "iris"
+    }
+  },
+  "publicSource": "skills-public",
+  "publicSkills": {
+    "writing-craft": {
+      "drone": "echo"
+    },
+    "slack-writer": {
+      "drone": "echo"
+    },
+    "advanced-prd-writer": {
+      "drone": "vector"
+    },
+    "okr-structuring": {
+      "drone": "vector"
+    },
+    "operator-standard": {
+      "drone": "pulsar"
+    },
+    "verification-gates": {
+      "drone": "pulsar"
+    },
+    "challenge-before-build": {
+      "drone": "pulsar"
+    },
+    "context-discipline": {
+      "drone": "pulsar"
     }
   }
 }
