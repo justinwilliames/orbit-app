@@ -164,7 +164,7 @@ inventing each other's answers.
 
 ## UI
 
-User-facing UX is the macOS app (`Pulsar.app`) with its menu-bar item and permanent left agent bar. The bar shows the current speaker, a spoken transcript and live local sessions, with sub-agents nested under their parent. Toggle the rail with ⌘⇧A; drag its edge to resize from 260–420 pt.
+User-facing UX is the macOS app (`Orbit.app`) with its menu-bar item and permanent left agent bar. The bar shows the current speaker, a spoken transcript and live local sessions, with sub-agents nested under their parent. Toggle the rail with ⌘⇧A; drag its edge to resize from 260–420 pt.
 
 ## Sub-agents and orchestration
 

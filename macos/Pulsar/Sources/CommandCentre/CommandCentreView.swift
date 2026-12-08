@@ -431,7 +431,7 @@ struct AgentRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(GhostButtonStyle())
-        .help("Open “\(node.title)” in Pulsar")
+        .help("Open “\(node.title)” in Orbit")
     }
 }
 

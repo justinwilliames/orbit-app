@@ -121,7 +121,7 @@ struct SetupVerificationView: View {
             EventButton(id: "SetupVerification.open_microphone_settings", surface: "setup", "Open microphone settings") { openSystem("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") }.buttonStyle(SecondaryButtonStyle())
         case .team: EventButton(id: "SetupVerification.open_sign_in", surface: "setup", "Open sign-in", action: openTeam).buttonStyle(SecondaryButtonStyle())
         case .slack: EventButton(id: "SetupVerification.open_workspace", surface: "setup", "Open workspace", action: openSlack).buttonStyle(SecondaryButtonStyle())
-        case .daemon: Text("Keep Pulsar running and use Re-check to test the local service again.").font(.caption)
+        case .daemon: Text("Keep Orbit running and use Re-check to test the local service again.").font(.caption)
         }
     }
     private func openSystem(_ value: String) { if let url = URL(string: value) { NSWorkspace.shared.open(url) } }

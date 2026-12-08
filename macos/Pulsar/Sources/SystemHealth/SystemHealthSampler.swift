@@ -72,10 +72,10 @@ struct HealthMath: Sendable {
         snapshot.macCPU = Self.hostCPU(previous: previous?.hostTicks, current: reading.hostTicks)
         snapshot.alerts = []
         if sustained("cpu", exceeded: (snapshot.pulsarCPU ?? 0) > 2, now: reading.time, duration: 60) {
-            snapshot.alerts.append(String(format: "Pulsar is using %.1f%% CPU", snapshot.pulsarCPU ?? 0))
+            snapshot.alerts.append(String(format: "Orbit is using %.1f%% CPU", snapshot.pulsarCPU ?? 0))
         }
         if sustained("memory", exceeded: (own?.footprint ?? 0) > 400_000_000, now: reading.time, duration: 60) {
-            snapshot.alerts.append("Pulsar is using \(SystemHealthFormat.bytes(own?.footprint)) footprint")
+            snapshot.alerts.append("Orbit is using \(SystemHealthFormat.bytes(own?.footprint)) footprint")
         }
         snapshot.processes = reading.processes.filter(\.isAgent).map { process in
             let value = cpu(process), key = "runaway:\(process.pid):\(process.identity)"

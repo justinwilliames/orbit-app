@@ -90,6 +90,6 @@ struct AboutView: View {
 
     private var copyrightLabel: String {
         PulsarAppInfo.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String
-            ?? "© 2026 Pulsar contributors. Forked from speak (MIT)."
+            ?? "© 2026 Orbit contributors. Forked from speak (MIT)."
     }
 }

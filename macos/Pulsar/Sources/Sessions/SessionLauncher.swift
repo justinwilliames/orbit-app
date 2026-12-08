@@ -381,7 +381,7 @@ actor SessionLauncher {
                     let result: SessionLaunchResult
                     let atCap = launches.filter { now.timeIntervalSince($0.startedAt) < 3600 }.count >= max(1, hourlyCap)
                     if atCap {
-                        result = SessionLaunchResult(status: .queued_cap, reason: "Rolling-hour cap reached. Pulsar will retry automatically.")
+                        result = SessionLaunchResult(status: .queued_cap, reason: "Rolling-hour cap reached. Orbit will retry automatically.")
                     } else {
                         let auth = await cli.status(account: account, now: now)
                         if account == (try ClaudeAccounts(home: home).orchestrator()) { await connectionChanged(auth) }
@@ -410,7 +410,7 @@ actor SessionLauncher {
                             let allowedTools = try projectAllowedTools(cwd: workingDirectory)
                             if selected.provider != .claude {
                                 let worker = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-worker.py")
-                                guard FileManager.default.isExecutableFile(atPath: worker.path) else { throw Invalid("Run Pulsar Setup to install the model worker.") }
+                                guard FileManager.default.isExecutableFile(atPath: worker.path) else { throw Invalid("Run Orbit Setup to install the model worker.") }
                             }
                             let stillAutomatic = await standingApproval?() ?? enabled
                             guard approvals.contains(id) || stillAutomatic else {
@@ -433,7 +433,7 @@ actor SessionLauncher {
                             attemptedLaunch = true
                             if selected.provider != .claude {
                                 let worker = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-worker.py")
-                                guard FileManager.default.isExecutableFile(atPath: worker.path) else { throw Invalid("Run Pulsar Setup to install the model worker.") }
+                                guard FileManager.default.isExecutableFile(atPath: worker.path) else { throw Invalid("Run Orbit Setup to install the model worker.") }
                                 let briefURL = directory.appendingPathComponent(id + ".brief.txt")
                                 try Data(brief.utf8).write(to: briefURL, options: .atomic)
                                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: briefURL.path)

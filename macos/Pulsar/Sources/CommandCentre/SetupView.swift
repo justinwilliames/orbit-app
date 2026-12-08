@@ -87,7 +87,7 @@ final class SetupModel: ObservableObject {
         Task {
             do {
                 let report = try installer.apply(options: effectiveOptions, dryRun: false)
-                var lines = [report.anyChange ? "Pulsar is wired into Claude." : "Already set up — nothing changed."]
+                var lines = [report.anyChange ? "Orbit is wired into Claude." : "Already set up — nothing changed."]
                 if report.backupPath != nil { lines.append("Your previous Claude Code settings are backed up.") }
                 if includePlugin && pluginSourceReachable && !pluginInstalled {
                     let r = await ClaudeAddOns.installPlugin()
@@ -107,7 +107,7 @@ final class SetupModel: ObservableObject {
         Task {
             do {
                 _ = try installer.uninstall()
-                var lines = ["Pulsar's hooks are removed and your own settings are back as they were."]
+                var lines = ["Orbit's hooks are removed and your own settings are back as they were."]
                 if pluginInstalled {
                     let r = await ClaudeAddOns.uninstallPlugin()
                     lines.append("Chief of Staff plugin: \(r.message)")
@@ -217,7 +217,7 @@ struct SetupView: View {
                 if let e = model.error { note(e, icon: .triangleAlert, tint: DesignTokens.danger) }
             }
             Section("About") {
-                LabeledContent("Pulsar", value: PulsarAppInfo.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")
+                LabeledContent("Orbit", value: PulsarAppInfo.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")
                 Text(AgentPresentation.tagline)
                     .font(.system(size: 13)).foregroundStyle(DesignTokens.textSecondary)
             }
@@ -237,7 +237,7 @@ struct SetupView: View {
             }
             EventButton(id: "SetupView.cancel", surface: "setup", "Cancel", role: .cancel) { seatToReplace = nil }
         } message: { _ in
-            Text("The old session is kept, not deleted. Pulsar will retire its seat ID and offer to open Claude once to create only this seat.")
+            Text("The old session is kept, not deleted. Orbit will retire its seat ID and offer to open Claude once to create only this seat.")
         }
         .sheet(item: $panel) { selected in
             SetupWebPanelSheet(selected: selected, slack: slack, back: { panel = nil })
@@ -275,7 +275,7 @@ struct SetupView: View {
     private var integrationStep: some View {
         let done = model.installed.contains(.voice)
         let groups = model.installed.map(\.title).sorted()
-        return StepCard(number: 3, title: "Connect Pulsar to Claude Code", done: done,
+        return StepCard(number: 3, title: "Connect Orbit to Claude Code", done: done,
                         status: done ? "Wired in: \(groups.joined(separator: ", "))\(model.pluginInstalled ? ", Pulsar: Chief of Staff" : "")."
                                      : "Choose what to add. You'll see every change before anything is written, and your settings are backed up first.") {
             if done {

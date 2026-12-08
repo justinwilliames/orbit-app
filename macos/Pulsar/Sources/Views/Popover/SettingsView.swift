@@ -171,7 +171,7 @@ struct SettingsView: View {
                 // sat directly above a Download button the user might reasonably
                 // skip because of it.
                 Text("A neural voice that runs entirely on this Mac. Nothing is sent anywhere. "
-                     + "One 315 MB download — required, as it is the only voice Pulsar uses.")
+                     + "One 315 MB download — required, as it is the only voice Orbit uses.")
                     .font(.caption2)
                     .foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -474,7 +474,7 @@ struct SettingsView: View {
     private func uninstallClaudeIntegration() {
         isUninstallingClaude = true
         statusKind = .info
-        statusMessage = "Removing Pulsar from Claude Code…"
+        statusMessage = "Removing Orbit from Claude Code…"
         Task {
             do {
                 let installer = ClaudeIntegrationInstaller()
@@ -483,7 +483,7 @@ struct SettingsView: View {
                 }.value
                 await MainActor.run {
                     statusKind = .ok
-                    statusMessage = "Removed Pulsar from Claude Code. Restart Claude Code to finish."
+                    statusMessage = "Removed Orbit from Claude Code. Restart Claude Code to finish."
                     didInstallClaude = false
                     isUninstallingClaude = false
                     _ = result
@@ -492,7 +492,7 @@ struct SettingsView: View {
                 await MainActor.run {
                     statusKind = .error
                     statusMessage = (error as? LocalizedError)?.errorDescription
-                        ?? "Couldn't remove Pulsar from Claude Code: \(error.localizedDescription)"
+                        ?? "Couldn't remove Orbit from Claude Code: \(error.localizedDescription)"
                     isUninstallingClaude = false
                 }
             }
@@ -502,7 +502,7 @@ struct SettingsView: View {
     private func installClaudeIntegration() {
         isInstallingClaude = true
         statusKind = .info
-        statusMessage = "Installing Pulsar into Claude Code…"
+        statusMessage = "Installing Orbit into Claude Code…"
         Task {
             do {
                 let installer = ClaudeIntegrationInstaller()
@@ -511,7 +511,7 @@ struct SettingsView: View {
                 }.value
                 await MainActor.run {
                     statusKind = .ok
-                    statusMessage = "Pulsar is wired into Claude Code. Restart Claude Code to go live."
+                    statusMessage = "Orbit is wired into Claude Code. Restart Claude Code to go live."
                     didInstallClaude = true
                     isInstallingClaude = false
                     _ = result
@@ -520,7 +520,7 @@ struct SettingsView: View {
                 await MainActor.run {
                     statusKind = .error
                     statusMessage = (error as? LocalizedError)?.errorDescription
-                        ?? "Couldn't set up Pulsar in Claude Code: \(error.localizedDescription)"
+                        ?? "Couldn't set up Orbit in Claude Code: \(error.localizedDescription)"
                     isInstallingClaude = false
                 }
             }
@@ -530,7 +530,7 @@ struct SettingsView: View {
     private func installCodexIntegration() {
         isInstallingCodex = true
         statusKind = .info
-        statusMessage = "Installing Pulsar into Codex…"
+        statusMessage = "Installing Orbit into Codex…"
         Task {
             do {
                 let installer = CodexIntegrationInstaller()
@@ -539,7 +539,7 @@ struct SettingsView: View {
                 }.value
                 await MainActor.run {
                     statusKind = .ok
-                    statusMessage = "Pulsar is installed in Codex. Review the hook trust prompt, then start a new task."
+                    statusMessage = "Orbit is installed in Codex. Review the hook trust prompt, then start a new task."
                     isInstallingCodex = false
                     _ = result
                 }
@@ -547,7 +547,7 @@ struct SettingsView: View {
                 await MainActor.run {
                     statusKind = .error
                     statusMessage = (error as? LocalizedError)?.errorDescription
-                        ?? "Couldn't set up Pulsar in Codex: \(error.localizedDescription)"
+                        ?? "Couldn't set up Orbit in Codex: \(error.localizedDescription)"
                     isInstallingCodex = false
                 }
             }
@@ -557,7 +557,7 @@ struct SettingsView: View {
     private func uninstallCodexIntegration() {
         isUninstallingCodex = true
         statusKind = .info
-        statusMessage = "Removing Pulsar from Codex…"
+        statusMessage = "Removing Orbit from Codex…"
         Task {
             do {
                 let installer = CodexIntegrationInstaller()
@@ -566,7 +566,7 @@ struct SettingsView: View {
                 }.value
                 await MainActor.run {
                     statusKind = .ok
-                    statusMessage = "Removed Pulsar from Codex. Start a new task to finish."
+                    statusMessage = "Removed Orbit from Codex. Start a new task to finish."
                     isUninstallingCodex = false
                     _ = result
                 }
@@ -574,7 +574,7 @@ struct SettingsView: View {
                 await MainActor.run {
                     statusKind = .error
                     statusMessage = (error as? LocalizedError)?.errorDescription
-                        ?? "Couldn't remove Pulsar from Codex: \(error.localizedDescription)"
+                        ?? "Couldn't remove Orbit from Codex: \(error.localizedDescription)"
                     isUninstallingCodex = false
                 }
             }
@@ -584,7 +584,7 @@ struct SettingsView: View {
     private func installBothIntegrations() {
         isInstallingBoth = true
         statusKind = .info
-        statusMessage = "Installing Pulsar into Claude Code and Codex…"
+        statusMessage = "Installing Orbit into Claude Code and Codex…"
         Task {
             let outcome = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool, [String]) in
                 var claudeOK = false
@@ -609,7 +609,7 @@ struct SettingsView: View {
             await MainActor.run {
                 if outcome.2.isEmpty {
                     statusKind = .ok
-                    statusMessage = "Pulsar is installed in Claude Code and Codex. Restart Claude Code and start a new Codex task."
+                    statusMessage = "Orbit is installed in Claude Code and Codex. Restart Claude Code and start a new Codex task."
                     didInstallClaude = true
                 } else {
                     statusKind = .error
@@ -799,7 +799,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.settings?.muted == true {
                 recoveryBanner(icon: "speaker.slash.fill",
-                               text: "Pulsar is muted — no voice will play.",
+                               text: "Orbit is muted — no voice will play.",
                                actionLabel: "Unmute", tint: DesignTokens.textSecondary) {
                     Task { await viewModel.toggleMute() }
                 }
@@ -815,7 +815,7 @@ struct SettingsView: View {
             // this; it needs to shout.
             if !VoiceEngine.isReady {
                 recoveryBanner(icon: "exclamationmark.triangle.fill",
-                               text: "No voice model installed — Pulsar cannot speak. "
+                               text: "No voice model installed — Orbit cannot speak. "
                                    + "Download the voice model below.",
                                actionLabel: "Download", tint: DesignTokens.danger) {
                     kokoro.download()

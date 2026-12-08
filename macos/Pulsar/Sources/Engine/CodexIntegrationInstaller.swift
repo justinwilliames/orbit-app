@@ -67,8 +67,8 @@ struct CodexIntegrationInstaller {
         guard let payloadDirectory,
               FileManager.default.fileExists(atPath: payloadDirectory.path) else {
             throw InstallError.bundlePayloadMissing(
-                "Pulsar's Codex integration files are missing from the app bundle. "
-                + "Reinstall Pulsar and try again.")
+                "Orbit's Codex integration files are missing from the app bundle. "
+                + "Reinstall Orbit and try again.")
         }
 
         let codex = try findCodexExecutable()
@@ -131,7 +131,7 @@ struct CodexIntegrationInstaller {
         if fm.fileExists(atPath: installedPayloadDirectory.path) {
             guard isPulsarPayload(installedPayloadDirectory) else {
                 throw InstallError.foreignInstall(
-                    "Pulsar won't remove \(installedPayloadDirectory.path) because it "
+                    "Orbit won't remove \(installedPayloadDirectory.path) because it "
                     + "doesn't contain Pulsar's plugin manifest.")
             }
             do {
@@ -139,7 +139,7 @@ struct CodexIntegrationInstaller {
                 payloadRemoved = true
             } catch {
                 throw InstallError.fileCopyFailed(
-                    "Couldn't remove Pulsar's Codex files: \(error.localizedDescription)")
+                    "Couldn't remove Orbit's Codex files: \(error.localizedDescription)")
             }
         }
 
@@ -196,14 +196,14 @@ struct CodexIntegrationInstaller {
 
             guard isPulsarPayload(temporary) else {
                 throw InstallError.bundlePayloadMissing(
-                    "Pulsar's bundled Codex plugin is incomplete. Reinstall Pulsar and try again.")
+                    "Orbit's bundled Codex plugin is incomplete. Reinstall Orbit and try again.")
             }
 
             if fm.fileExists(atPath: destination.path) {
                 guard isPulsarPayload(destination) else {
                     throw InstallError.foreignInstall(
-                        "Pulsar won't overwrite \(destination.path) because it isn't a "
-                        + "Pulsar-managed plugin directory.")
+                        "Orbit won't overwrite \(destination.path) because it isn't a "
+                        + "Orbit-managed plugin directory.")
                 }
                 try fm.removeItem(at: destination)
             }
@@ -222,7 +222,7 @@ struct CodexIntegrationInstaller {
         } catch {
             try? fm.removeItem(at: temporary)
             throw InstallError.fileCopyFailed(
-                "Couldn't install Pulsar's Codex files: \(error.localizedDescription)")
+                "Couldn't install Orbit's Codex files: \(error.localizedDescription)")
         }
     }
 

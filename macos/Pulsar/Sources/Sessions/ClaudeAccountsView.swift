@@ -312,7 +312,7 @@ struct ClaudeAccountsView: View {
                     EventButton(id: "ClaudeAccountsView.saveoverflow", surface: "settings", source.label) { saveOverflow(model.state.overflow + [source]) }
                 }
             }
-            Text("When the mapped account hits its limit, Wait for reset pauses work. Use overflow tries the ordered available sources: an API key configured in the CLI itself (billed per use; Pulsar only detects it), Codex, or local models. An empty or unavailable overflow list waits for reset. Pulsar never automatically moves work to another subscription account to get around a usage limit. Switching a workspace to another account is a manual choice in Settings only.")
+            Text("When the mapped account hits its limit, Wait for reset pauses work. Use overflow tries the ordered available sources: an API key configured in the CLI itself (billed per use; Orbit only detects it), Codex, or local models. An empty or unavailable overflow list waits for reset. Orbit never automatically moves work to another subscription account to get around a usage limit. Switching a workspace to another account is a manual choice in Settings only.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
     }
     private func accountPicker(_ title: String, value: String, set: @escaping (String) -> Void) -> some View {

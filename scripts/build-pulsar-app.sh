@@ -1,6 +1,9 @@
 #!/bin/sh
 # build-pulsar-app.sh — compile the SwiftUI menu-bar app and assemble
-# a proper Pulsar.app bundle.
+# a proper Orbit.app bundle. The bundle file and the names people see are
+# Orbit; the bundle id, executable (Contents/MacOS/Pulsar), Swift target and
+# data folders keep the Pulsar name so permissions, Keychain grants and scripts
+# keep working.
 #
 # Requires macOS 26 (Tahoe) — the app uses Liquid Glass APIs that don't
 # exist on earlier macOS versions.
@@ -12,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_DIR="$REPO_ROOT/macos/Pulsar"
 BUILD_DIR="$APP_DIR/build"
-APP_BUNDLE="$BUILD_DIR/Pulsar.app"
+APP_BUNDLE="$BUILD_DIR/Orbit.app"
 
 # macOS version sanity check
 MACOS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
@@ -90,7 +93,7 @@ if [ ! -f "$BINARY" ]; then
   exit 1
 fi
 
-echo "Assembling Pulsar.app..."
+echo "Assembling Orbit.app..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 cp "$BINARY" "$APP_BUNDLE/Contents/MacOS/Pulsar"
@@ -206,7 +209,7 @@ fi
 
 # Misaki's G2P lexicon (us/gb gold+silver JSON) ships as its own SPM resource
 # bundle. SwiftPM's generated Bundle.module only looks beside the main bundle
-# (Pulsar.app/Misaki_Misaki.bundle — outside Contents/, which codesign rejects)
+# (Orbit.app/Misaki_Misaki.bundle — outside Contents/, which codesign rejects)
 # or at the absolute .build path of the machine that compiled it. The installed
 # app therefore phonemised through this checkout's .build tree for a week and
 # fell silent the day a disk clean-up deleted it (2026-09-02): every line failed

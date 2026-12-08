@@ -135,8 +135,8 @@ final class ClaudeIntegrationInstaller {
         // The bundled payload must exist or there is nothing to install.
         guard let payloadDir, fm.fileExists(atPath: payloadDir.path) else {
             throw InstallError.bundlePayloadMissing(
-                "Pulsar's Claude integration files are missing from the app bundle. "
-                + "Reinstall Pulsar and try again.")
+                "Orbit's Claude integration files are missing from the app bundle. "
+                + "Reinstall Orbit and try again.")
         }
 
         let skillDir = claudeDir
@@ -328,7 +328,7 @@ final class ClaudeIntegrationInstaller {
             throw e
         } catch {
             throw InstallError.fileCopyFailed(
-                "Couldn't copy Pulsar's integration files into \(skillDir.path): "
+                "Couldn't copy Orbit's integration files into \(skillDir.path): "
                 + error.localizedDescription)
         }
     }
@@ -460,11 +460,11 @@ final class ClaudeIntegrationInstaller {
             if existing == spawnExecutable.path { return }
             // Older Pulsar links may be repaired; foreign links are never touched.
             guard existing.hasSuffix("/skills/pulsar/scripts/pulsar-spawn") else {
-                throw InstallError.fileCopyFailed("Leave your existing \(spawnLink.path) in place; it is not Pulsar-owned. The canonical launcher is \(spawnExecutable.path).")
+                throw InstallError.fileCopyFailed("Leave your existing \(spawnLink.path) in place; it is not Orbit-owned. The canonical launcher is \(spawnExecutable.path).")
             }
             try fm.removeItem(at: spawnLink)
         } else if fm.fileExists(atPath: spawnLink.path) {
-            throw InstallError.fileCopyFailed("Cannot install Pulsar's convenience link: \(spawnLink.path) belongs to another tool. The canonical launcher is \(spawnExecutable.path).")
+            throw InstallError.fileCopyFailed("Cannot install Orbit's convenience link: \(spawnLink.path) belongs to another tool. The canonical launcher is \(spawnExecutable.path).")
         }
         try fm.createSymbolicLink(atPath: spawnLink.path, withDestinationPath: spawnExecutable.path)
         copiedFiles.append(spawnLink.path)
@@ -523,11 +523,11 @@ final class ClaudeIntegrationInstaller {
         let parsed: Any
         do { parsed = try JSONSerialization.jsonObject(with: data) } catch {
             throw InstallError.settingsInvalidJSON(
-                "\(settingsPath.lastPathComponent) is not valid JSON, so Pulsar won't touch it. "
+                "\(settingsPath.lastPathComponent) is not valid JSON, so Orbit won't touch it. "
                 + "Fix or remove it, then retry. (\(error.localizedDescription))")
         }
         guard let obj = parsed as? [String: Any] else {
-            throw InstallError.settingsInvalidJSON("\(settingsPath.lastPathComponent) isn't a JSON object — Pulsar won't touch it.")
+            throw InstallError.settingsInvalidJSON("\(settingsPath.lastPathComponent) isn't a JSON object — Orbit won't touch it.")
         }
         return obj
     }
@@ -690,7 +690,7 @@ final class ClaudeIntegrationInstaller {
             root.removeValue(forKey: "statusLine")
             return "statusLine: removed"
         } else if root["statusLine"] != nil {
-            return "statusLine: left as-is (not Pulsar's)"
+            return "statusLine: left as-is (not Orbit's)"
         } else {
             return "statusLine: not present"
         }
@@ -752,12 +752,12 @@ final class ClaudeIntegrationInstaller {
             parsed = try JSONSerialization.jsonObject(with: data)
         } catch {
             throw InstallError.settingsInvalidJSON(
-                "\(settingsPath.lastPathComponent) is not valid JSON, so Pulsar won't touch it. "
+                "\(settingsPath.lastPathComponent) is not valid JSON, so Orbit won't touch it. "
                 + "Fix or remove it, then retry. (\(error.localizedDescription))")
         }
         guard var root = parsed as? [String: Any] else {
             throw InstallError.settingsInvalidJSON(
-                "\(settingsPath.lastPathComponent) isn't a JSON object — Pulsar won't touch it.")
+                "\(settingsPath.lastPathComponent) isn't a JSON object — Orbit won't touch it.")
         }
 
         // Back up before any write (timestamped), same as install.
@@ -947,7 +947,7 @@ final class ClaudeIntegrationInstaller {
 /// `uninstall()` unwires `~/.claude` and stops there, which left 318MB of Kokoro
 /// weights, a live 256-bit daemon token, a 502KB transcript of everything the
 /// machine has ever said, and — worst — a registered LaunchAgent with
-/// `RunAtLoad=true` still pointing at `/Applications/Pulsar.app`. Trash the app and
+/// `RunAtLoad=true` still pointing at `/Applications/Orbit.app` (`Pulsar.app` before the rename). Trash the app and
 /// launchd keeps trying to start a binary that is not there, at every login,
 /// forever. Leftover files are untidy; leftover state that keeps ACTING is a bug.
 enum PulsarStateRemover {
@@ -1032,7 +1032,7 @@ extension ClaudeIntegrationInstaller {
             throw InstallError.claudeNotFound("Claude Code hasn't been set up on this Mac yet. Open the Claude app, sign in and start one Code session, then come back.")
         }
         guard let payloadDir, fm.fileExists(atPath: payloadDir.path) else {
-            throw InstallError.bundlePayloadMissing("Pulsar's Claude integration files are missing from the app bundle. Reinstall Pulsar and try again.")
+            throw InstallError.bundlePayloadMissing("Orbit's Claude integration files are missing from the app bundle. Reinstall Orbit and try again.")
         }
         let settingsPath = claudeDir.appendingPathComponent("settings.json")
         // Validate settings.json FIRST, so a broken file stops setup before any

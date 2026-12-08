@@ -70,7 +70,7 @@ final class SystemHealthTests: XCTestCase {
         XCTAssertEqual(result.alerts.count, 1) // Memory known at t=0; CPU starts at t=2.
         result = math.ingest(reading(time: 62, processes: [process(cpu: 6_200_000_000, footprint: 500_000_000)]), pulsarPID: 42)
         XCTAssertEqual(result.alerts.count, 2)
-        XCTAssertTrue(result.alerts.contains("Pulsar is using 10.0% CPU"))
+        XCTAssertTrue(result.alerts.contains("Orbit is using 10.0% CPU"))
         result = math.ingest(reading(time: 64, processes: [process(cpu: 6_200_000_000)]), pulsarPID: 42)
         XCTAssertTrue(result.alerts.isEmpty)
         result = math.ingest(reading(time: 1000, processes: [process(cpu: 100_000_000_000, footprint: 500_000_000)]), pulsarPID: 42)

@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Pulsar can be launched two ways *at once*: by its LaunchAgent
 /// (`team.yourorbit.Pulsar`, `RunAtLoad` at login) AND by a GUI/LaunchServices
-/// launch (`open -a Pulsar`, or a double-click). Without a guard BOTH processes
+/// launch (`open /Applications/Orbit.app`, or a double-click). Without a guard BOTH processes
 /// create the menu-bar item and BOTH try to bind
 /// 127.0.0.1:7865 — the user sees a DUPLICATED head. The port clash can't
 /// arbitrate this: the loser's Hummingbird bind just throws and is swallowed

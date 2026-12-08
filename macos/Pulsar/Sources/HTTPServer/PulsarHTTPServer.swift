@@ -1,7 +1,7 @@
 import Foundation
 import Hummingbird
 
-/// Local HTTP server hosted inside Pulsar.app. Exposes the same REST surface
+/// Local HTTP server hosted inside Orbit.app. Exposes the same REST surface
 /// as the Python daemon so `say.sh`, the Stop hook, and external scripts keep
 /// working unchanged now that the daemon is retired.
 ///

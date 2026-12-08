@@ -64,7 +64,7 @@ struct ProviderSettingsView: View {
                     }
                 }
             }
-            Text("API overflow uses each tool’s existing configuration. Pulsar never reads or stores credentials.")
+            Text("API overflow uses each tool’s existing configuration. Orbit never reads or stores credentials.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             if let error = store.error { Text(UserFacingText.line(error)).font(.caption) }
             EventButton(id: "ProviderSettingsView.press", surface: "settings", store.checking ? "Checking providers…" : "Check providers") {

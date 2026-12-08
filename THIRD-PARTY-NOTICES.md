@@ -13,10 +13,10 @@ versions is [`macos/Pulsar/Package.resolved`](macos/Pulsar/Package.resolved); th
 versions recorded below were read from it.
 
 - **Sparkle** ships as a separate embedded framework at
-  `Pulsar.app/Contents/Frameworks/Sparkle.framework` (embedded and ad-hoc signed by
+  `Orbit.app/Contents/Frameworks/Sparkle.framework` (embedded and ad-hoc signed by
   `scripts/build-pulsar-app.sh`).
 - **The Swift packages** are statically linked into the `Pulsar` executable at
-  `Pulsar.app/Contents/MacOS/Pulsar`. Two are direct dependencies (Sparkle and
+  `Orbit.app/Contents/MacOS/Pulsar`. Two are direct dependencies (Sparkle and
   Hummingbird, declared in `macos/Pulsar/Package.swift`); the rest arrive
   transitively through Hummingbird.
 - Where a resolved package also builds targets Pulsar does not link (test kits,
@@ -34,7 +34,7 @@ Pulsar ships **two** speech engines, and they carry different obligations:
   fetched by URL) together with MLX Swift (MIT). Its Metal shader library,
   `mlx.metallib` (MIT), is fetched at build time by
   `scripts/fetch-mlx-metallib.sh` and **redistributed inside the app bundle** at
-  `Pulsar.app/Contents/MacOS/mlx.metallib`, so it is a distributed binary and is
+  `Orbit.app/Contents/MacOS/mlx.metallib`, so it is a distributed binary and is
   noticed accordingly in §6.
 
 Kokoro's G2P is MisakiSwift, vendored inside kokoro-swift and covered by that
@@ -49,7 +49,7 @@ No analytics SDK is linked, and neither engine sends audio or text off the machi
 
 **Keep this current:** when `Package.resolved` changes — a version bump, an added
 or dropped dependency — re-check this file. `scripts/build-pulsar-app.sh` copies it
-into `Pulsar.app/Contents/Resources/THIRD-PARTY-NOTICES.md` so the shipped app
+into `Orbit.app/Contents/Resources/THIRD-PARTY-NOTICES.md` so the shipped app
 carries its own notices.
 
 ## Components
@@ -1450,11 +1450,11 @@ licence agreement rather than by any notice reproduced here.
 Kokoro, Pulsar's opt-in on-device neural voice, runs on Apple's MLX. Two MLX
 artefacts are distributed with the app:
 
-- **MLX Swift 0.31.3** — statically linked into `Pulsar.app/Contents/MacOS/Pulsar`,
+- **MLX Swift 0.31.3** — statically linked into `Orbit.app/Contents/MacOS/Pulsar`,
   reaching the build graph transitively through the vendored `kokoro-swift` package.
   It bundles MLX C++ 0.31.1 as a git submodule under the same MIT grant.
 - **`mlx.metallib` (MLX 0.31.1)** — the precompiled Metal shader library, copied
-  into `Pulsar.app/Contents/MacOS/mlx.metallib` by `scripts/build-pulsar-app.sh`.
+  into `Orbit.app/Contents/MacOS/mlx.metallib` by `scripts/build-pulsar-app.sh`.
   It is fetched from the `mlx-metal` distribution on PyPI, which repackages the
   shaders built from the same MIT-licensed MLX sources. This is a **redistributed
   binary**, which is why it is noticed here rather than treated as a build tool.

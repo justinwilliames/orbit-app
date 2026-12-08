@@ -100,7 +100,7 @@ struct SystemHealthView: View {
                 Text("Last 10 minutes · one CPU core = 100% for processes")
                     .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 ForEach(snapshot.processes.filter(\.runaway)) { process in processRow(process) }
-                section("Pulsar", subtitle: "Idle budgets · CPU 2% · footprint 400 MB") {
+                section("Orbit", subtitle: "Idle budgets · CPU 2% · footprint 400 MB") {
                     tiles([
                         metric("CPU", key: "pulsarCPU", value: snapshot.pulsarCPU, limit: 2),
                         metric("Footprint", key: "footprint", value: snapshot.pulsarFootprint.map { Double($0) }, limit: 400_000_000, bytes: true),

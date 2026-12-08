@@ -4,9 +4,9 @@
 # path that can't exist, calls a protected route without a token, then restores the app.
 # PASS = 401. FAIL = anything else (200 means the gate is open).
 set -u
-APP="${PULSAR_APP:-/Applications/Pulsar.app}"
+APP="${PULSAR_APP:-/Applications/Orbit.app}"
 PORT="${SPEAK_PORT:-7865}"
-osascript -e 'tell application "Pulsar" to quit' >/dev/null 2>&1; sleep 2
+osascript -e 'tell application id "team.yourorbit.Pulsar" to quit' >/dev/null 2>&1; sleep 2
 pkill -f "$APP/Contents/MacOS/Pulsar" 2>/dev/null; sleep 1
 PULSAR_AUTH_DIR=/dev/null/pulsar-auth-probe "$APP/Contents/MacOS/Pulsar" >/dev/null 2>&1 &
 PID=$!

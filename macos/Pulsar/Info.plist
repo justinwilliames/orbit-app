@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Pulsar</string>
+	<string>Orbit</string>
 	<key>CFBundleExecutable</key>
 	<string>Pulsar</string>
 	<key>CFBundleIconFile</key>
@@ -11,7 +11,7 @@
 	<key>CFBundleIdentifier</key>
 	<string>team.yourorbit.Pulsar</string>
 	<key>CFBundleName</key>
-	<string>Pulsar</string>
+	<string>Orbit</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -47,6 +47,8 @@
 	<true/>
 	<key>SUFeedURL</key>
 	<string>https://github.com/justinwilliames/pulsar-by-orbit/releases/latest/download/appcast.xml</string>
+	<key>SUBundleName</key>
+	<string>Orbit</string>
 	<key>SUPublicEDKey</key>
 	<string>4HZt8Wm9W7FCkufc4a8CneXFmCd9v3UM3dIa6ob2xXE=</string>
 </dict>

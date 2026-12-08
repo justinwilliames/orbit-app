@@ -82,7 +82,7 @@ struct WorkLog: Equatable, Sendable {
         guard let root = raw as? [String: Any] else { throw Unreadable("The work log isn’t in the expected format.") }
         // `version` is the documented key; `schema` is accepted as a synonym.
         guard (root["version"] ?? root["schema"]) as? Int == 1 else {
-            throw Unreadable("This version of Pulsar can’t read the work log’s format.")
+            throw Unreadable("This version of Orbit can’t read the work log’s format.")
         }
         guard let curatedAt = MissionParser.date(root["curatedAt"]) else {
             throw Unreadable("The work log doesn’t say when it was last updated.")

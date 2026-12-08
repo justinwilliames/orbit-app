@@ -15,9 +15,9 @@ is sent to a speech service, and there is no account or API key to configure.
 
 ### Option A — release build (recommended)
 
-1. Download the latest `Pulsar-*.dmg` from
+1. Download the latest `Orbit-*.dmg` from
    [GitHub releases](https://github.com/justinwilliames/pulsar-by-orbit/releases).
-2. Mount it and drag `Pulsar.app` into `/Applications`.
+2. Mount it and drag `Orbit.app` into `/Applications`.
 3. Open Pulsar. The release is unsigned (no Apple Developer ID). If macOS blocks it,
    review the Gatekeeper prompt and **Privacy & Security** settings.
    On macOS 27.2 the first open shows **"Pulsar" Not Opened — Apple could not verify "Pulsar" is
@@ -26,7 +26,7 @@ is sent to a speech service, and there is no account or API key to configure.
    button for Pulsar (the pane's name varies by macOS version; not yet confirmed on 27.2).
    If that route fails, use this fallback only for a download you trust:
    ```bash
-   xattr -dr com.apple.quarantine "/Applications/Pulsar.app"
+   xattr -dr com.apple.quarantine "/Applications/Orbit.app"
    ```
 
 4. Follow the setup walkthrough (each step reports **Done**, **Skipped**, or **Failed** with a fix):
@@ -61,7 +61,7 @@ release packaging must supply that marketplace for a complete download-only inst
 ### Option B — build from source
 
 ```bash
-# Builds the Swift binary, assembles Pulsar.app, copies it to /Applications
+# Builds the Swift binary, assembles Orbit.app, copies it to /Applications
 scripts/install-pulsar-app.sh
 ```
 
@@ -122,7 +122,7 @@ scripts/say.sh --unmute
 ### Not reachable on 7865
 The Pulsar app isn't running. Launch it and check the LaunchAgent:
 ```bash
-open -a Pulsar
+open /Applications/Orbit.app
 launchctl list | grep Pulsar
 ```
 
@@ -142,7 +142,7 @@ hostname that merely resolves to loopback is rejected on purpose.
 ### App won't launch / Gatekeeper blocks it
 The build is unsigned. Strip the quarantine flag:
 ```bash
-xattr -dr com.apple.quarantine /Applications/Pulsar.app
+xattr -dr com.apple.quarantine /Applications/Orbit.app
 ```
 
 ### No sound
@@ -205,7 +205,7 @@ termination still requires the existing explicit reconnect action.
 Launch the built app executable with the opt-in environment variable:
 
 ```sh
-PULSAR_PERF_LOG=1 /Applications/Pulsar.app/Contents/MacOS/Pulsar 2>&1 | tee /tmp/pulsar-perf.log
+PULSAR_PERF_LOG=1 /Applications/Orbit.app/Contents/MacOS/Pulsar 2>&1 | tee /tmp/pulsar-perf.log
 ```
 
 Quit any running instance first. Select each tab with ⌘1, ⌘2 and ⌘3, then toggle

@@ -1,12 +1,12 @@
 name: Package DMG
 
-# Builds an unsigned Pulsar.app, wraps it in a .dmg, and (when
+# Builds an unsigned Orbit.app, wraps it in a .dmg, and (when
 # triggered by a v*.*.* tag) attaches the .dmg + appcast.xml to a GitHub
 # Release. Modelled on the orion-by-orbit build workflow.
 #
 # No Apple Developer ID required for now. Output is unsigned — users see a
 # Gatekeeper prompt on first launch and bypass it once with
-# `xattr -dr com.apple.quarantine /Applications/Pulsar.app`
+# `xattr -dr com.apple.quarantine /Applications/Orbit.app`
 # (documented in the README and in each release's body).
 
 on:
@@ -157,11 +157,11 @@ jobs:
           echo "Release dir contents:"
           ls "$RELEASE_DIR" | head -20
 
-      - name: Assemble Pulsar.app bundle
+      - name: Assemble Orbit.app bundle
         id: bundle
         run: |
           set -e
-          APP_PATH="$RUNNER_TEMP/Pulsar.app"
+          APP_PATH="$RUNNER_TEMP/Orbit.app"
           mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 
           cp "${{ steps.locate.outputs.binary_path }}" "$APP_PATH/Contents/MacOS/Pulsar"
@@ -359,14 +359,14 @@ jobs:
           set -e
           APP_PATH="${{ steps.bundle.outputs.app_path }}"
           VERSION="${{ steps.version.outputs.marketing_version }}"
-          DMG_NAME="Pulsar-${VERSION}.dmg"
+          DMG_NAME="Orbit-${VERSION}.dmg"
 
           mkdir -p dist dmg-staging
           cp -R "$APP_PATH" dmg-staging/
           ln -s /Applications dmg-staging/Applications
 
           hdiutil create \
-            -volname "Pulsar" \
+            -volname "Orbit" \
             -srcfolder dmg-staging \
             -ov \
             -format UDZO \
@@ -441,12 +441,12 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
             <channel>
-              <title>Pulsar</title>
+              <title>Orbit</title>
               <link>https://github.com/${GITHUB_REPOSITORY}/releases/latest</link>
-              <description>Pulsar gives Claude Code and Codex a local voice. Speech stays on your Mac; model downloads and update links use the network.</description>
+              <description>Orbit gives Claude Code and Codex a local voice. Speech stays on your Mac; model downloads and update links use the network.</description>
               <language>en</language>
               <item>
-                <title>Pulsar ${SHORT_VERSION}</title>
+                <title>Orbit ${SHORT_VERSION}</title>
                 <link>https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}</link>
                 <sparkle:version>${VERSION}</sparkle:version>
                 <sparkle:shortVersionString>${SHORT_VERSION}</sparkle:shortVersionString>
@@ -467,36 +467,36 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: latest
-          name: "Pulsar — latest dev build"
+          name: "Orbit — latest dev build"
           files: |
             ${{ steps.dmg.outputs.dmg_path }}
             dist/appcast.xml
           prerelease: true
           make_latest: "false"
           body: |
-            **Pulsar gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and authenticated update page use the network. This rolling owner-beta build is refreshed on every push to `main`.
+            **Orbit gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and authenticated update page use the network. This rolling owner-beta build is refreshed on every push to `main`.
 
             Built from commit [`${{ env.SOURCE_SHA }}`](https://github.com/justinwilliames/pulsar-by-orbit/commit/${{ env.SOURCE_SHA }}).
 
             > [!IMPORTANT]
             > **You MUST run a Terminal command before this app will open.**
-            > Pulsar is unsigned (no Apple Developer ID yet), so macOS Gatekeeper will refuse to launch it.
+            > Orbit is unsigned (no Apple Developer ID yet), so macOS Gatekeeper will refuse to launch it.
 
             ## Install
 
             ### 1. Download the .dmg below
-            ### 2. Drag Pulsar into Applications
+            ### 2. Drag Orbit into Applications
             ### 3. ⚠️ REQUIRED — run this in Terminal
 
             ```bash
-            xattr -dr com.apple.quarantine "/Applications/Pulsar.app"
+            xattr -dr com.apple.quarantine "/Applications/Orbit.app"
             ```
 
             One-time per install. Right-click → **Open** also works.
 
             ### 4. Launch from Applications
 
-            Pulsar runs from Applications. Its private-build Settings link opens this authenticated Releases page for updates.
+            Orbit runs from Applications. Its private-build Settings link opens this authenticated Releases page for updates.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -507,16 +507,16 @@ jobs:
           files: |
             ${{ steps.dmg.outputs.dmg_path }}
             dist/appcast.xml
-          name: Pulsar ${{ github.ref_name }}
+          name: Orbit ${{ github.ref_name }}
           generate_release_notes: true
           prerelease: false
           make_latest: "true"
           body: |
-            **Pulsar gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and update page use the network.
+            **Orbit gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and update page use the network.
 
             > [!IMPORTANT]
             > **You MUST run a Terminal command before this app will open.**
-            > Pulsar is unsigned (no Apple Developer ID yet), so macOS Gatekeeper will refuse to launch it.
+            > Orbit is unsigned (no Apple Developer ID yet), so macOS Gatekeeper will refuse to launch it.
 
             ## Install — three steps, do all of them
 
@@ -524,26 +524,26 @@ jobs:
 
             Click `${{ steps.dmg.outputs.dmg_name }}` below.
 
-            ### 2. Drag Pulsar into Applications
+            ### 2. Drag Orbit into Applications
 
-            Open the `.dmg`, drag the **Pulsar** icon into the **Applications** shortcut.
+            Open the `.dmg`, drag the **Orbit** icon into the **Applications** shortcut.
 
             ### 3. ⚠️ REQUIRED — run this in Terminal
 
             ```bash
-            xattr -dr com.apple.quarantine "/Applications/Pulsar.app"
+            xattr -dr com.apple.quarantine "/Applications/Orbit.app"
             ```
 
             One-time per install. Right-click → **Open** also works, as does System Settings → Privacy & Security → "Open Anyway".
 
             ### 4. Launch from Applications
 
-            Pulsar runs from Applications. Private-repository builds open authenticated GitHub Releases for updates.
+            Orbit runs from Applications. Private-repository builds open authenticated GitHub Releases for updates.
 
             ## What this is
 
-            Pulsar gives Claude Code and Codex a local voice with no speech account or API key. Speech stays on your Mac; model downloads and update links use the network. It lives in your menu bar and speaks when your coding agent is done.
+            Orbit gives Claude Code and Codex a local voice with no speech account or API key. Speech stays on your Mac; model downloads and update links use the network. It lives in your menu bar and speaks when your coding agent is done.
 
-            The `xattr` step above is required because Pulsar is open-source and unsigned — no Apple Developer ID, no $99/yr tax. Run it once. You're done.
+            The `xattr` step above is required because Orbit is open-source and unsigned — no Apple Developer ID, no $99/yr tax. Run it once. You're done.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

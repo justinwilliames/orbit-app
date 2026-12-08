@@ -48,7 +48,7 @@ The characters are fictional lenses for agent work, not real people or employees
 
 ## Install the app
 
-1. Download `Pulsar-*.dmg` from [Releases](https://github.com/justinwilliames/pulsar-by-orbit/releases/latest).
+1. Download `Orbit-*.dmg` from [Releases](https://github.com/justinwilliames/pulsar-by-orbit/releases/latest).
 2. Drag **Pulsar** to **Applications** and open it. Releases are unsigned (no Apple Developer ID).
    If macOS blocks it, review the Gatekeeper prompt and **Privacy & Security** settings.
    On macOS 27.2 the first open shows **"Pulsar" Not Opened — Apple could not verify "Pulsar" is
@@ -58,7 +58,7 @@ The characters are fictional lenses for agent work, not real people or employees
    If the normal first-open route fails, this is a fallback for a download you trust:
 
    ```bash
-   xattr -dr com.apple.quarantine "/Applications/Pulsar.app"
+   xattr -dr com.apple.quarantine "/Applications/Orbit.app"
    ```
 
 3. Follow the numbered setup walkthrough. Checks run automatically and every blocked action explains what remains:

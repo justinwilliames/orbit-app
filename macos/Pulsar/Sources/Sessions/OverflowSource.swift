@@ -100,7 +100,7 @@ struct RoutedOverflowSource: OverflowSource {
             let (route, health) = try await selection(work)
             let worker = home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-worker.py")
             guard FileManager.default.isExecutableFile(atPath: worker.path) else {
-                return .init(source: kind, output: "Run Pulsar Setup to install the model worker.", succeeded: false)
+                return .init(source: kind, output: "Run Orbit Setup to install the model worker.", succeeded: false)
             }
             let directory = home.appendingPathComponent(".claude/pulsar/session-requests")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

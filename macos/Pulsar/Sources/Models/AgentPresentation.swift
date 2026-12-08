@@ -6,7 +6,7 @@ import Observation
     static let shared = AgentPresentation()
     var personasEnabled = PulsarConfig.shared.personasEnabled
     var generateLines = PulsarConfig.shared.generateLines
-    static let tagline = "Pulsar tells you when your AI is done, so you can stop watching the screen."
+    static let tagline = "Orbit tells you when your AI is done, so you can stop watching the screen."
 
     static func name(_ drone: DroneRegistry.Drone, personas: Bool) -> String { personas ? drone.personaName : drone.role }
     static func symbol(for category: String?) -> String { DroneRegistry.speaker(for: category).symbol }

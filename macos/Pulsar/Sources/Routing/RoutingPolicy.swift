@@ -96,7 +96,7 @@ struct RoutingPolicy: Codable, Sendable {
             let url = root.appendingPathComponent("claude-integration/skills/pulsar-delegation/policy.json")
             if let data = try? Data(contentsOf: url) { return try JSONDecoder().decode(Self.self, from: data) }
         }
-        throw Failure.message("Pulsar routing policy is missing. Reinstall Pulsar.")
+        throw Failure.message("Orbit routing policy is missing. Reinstall Orbit.")
     }
     enum Failure: LocalizedError {
         case message(String)

@@ -1,13 +1,14 @@
 #!/bin/sh
-# install-pulsar-app-launchd.sh — register Pulsar.app with launchd so
-# it auto-starts at every login.
+# install-pulsar-app-launchd.sh — register Orbit.app with launchd so
+# it auto-starts at every login. The label keeps the Pulsar name on purpose:
+# install-pulsar-app.sh and PulsarStateRemover find the agent by it.
 
 set -e
 
 LABEL="team.yourorbit.Pulsar"
 PLIST_PATH="$HOME/Library/LaunchAgents/$LABEL.plist"
 GUI_DOMAIN="gui/$(id -u)"
-APP_PATH="/Applications/Pulsar.app"
+APP_PATH="/Applications/Orbit.app"
 EXECUTABLE="$APP_PATH/Contents/MacOS/Pulsar"
 
 if [ ! -x "$EXECUTABLE" ]; then
@@ -52,7 +53,7 @@ cat > "$PLIST_PATH" <<EOF
 EOF
 
 if pgrep -f "$EXECUTABLE" >/dev/null 2>&1; then
-  echo "Stopping existing Pulsar.app instance(s) so launchd can manage a single process..."
+  echo "Stopping existing Orbit.app instance(s) so launchd can manage a single process..."
   pkill -f "$EXECUTABLE" 2>/dev/null || true
   sleep 1
 fi
@@ -63,7 +64,7 @@ launchctl unload "$PLIST_PATH" 2>/dev/null || true
 launchctl load "$PLIST_PATH"
 
 echo "Loaded $LABEL"
-echo "Pulsar.app will auto-launch at every login."
+echo "Orbit.app will auto-launch at every login."
 echo ""
 echo "To stop and remove:"
 echo "  launchctl unload $PLIST_PATH"

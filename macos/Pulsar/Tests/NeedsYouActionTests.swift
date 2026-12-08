@@ -79,7 +79,7 @@ final class NeedsYouActionTests: XCTestCase {
                 permissionID = center.enqueue(data, completion: { _ in })
                 view = AnyView(PermissionCard(prompt: try XCTUnwrap(center.pending.first), center: center))
             } else {
-                if action == .healthReview { health.snapshot.alerts = ["Pulsar is using CPU"] }
+                if action == .healthReview { health.snapshot.alerts = ["Orbit is using CPU"] }
                 if [.continueRecovery, .stopRecovery, .resumeRecovery].contains(action) {
                     recovery.installUISnapshot([.init(id: "sample-recovery", title: "Sample recovery", cause: .spinning,
                         detail: "Repeated work needs review", stuck: false, canResume: true, canStop: true)])
@@ -211,7 +211,7 @@ final class NeedsYouActionTests: XCTestCase {
         inbox.installUISnapshot(.init(asks: [ask]))
         let prompt = PermissionPrompt(id: "sample-permission", session: "sample-session", name: "Sample build check", tool: "Bash",
             command: "scripts/check.sh", project: "/sample/project", input: Data("{}".utf8), hosted: true)
-        health.snapshot.alerts = ["Pulsar is using 10.0% CPU"]
+        health.snapshot.alerts = ["Orbit is using 10.0% CPU"]
         recovery.installUISnapshot([.init(id: "sample-recovery", title: "Sample review", cause: .spinning,
             detail: "Repeated work needs review", stuck: false, canResume: false, canStop: false)])
         for scheme in [ColorScheme.light, .dark] {

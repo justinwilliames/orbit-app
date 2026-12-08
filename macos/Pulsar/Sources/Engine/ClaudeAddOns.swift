@@ -160,7 +160,7 @@ enum ClaudeAddOns {
         let f = dir.appendingPathComponent("SKILL.md")
         if FileManager.default.fileExists(atPath: f.path) && !isWorkspaceSkillInstalled(claudeDir: claudeDir) {
             throw NSError(domain: "Pulsar", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "You already have a skill called \(workspaceSkillName); Pulsar left it alone."])
+                "You already have a skill called \(workspaceSkillName); Orbit left it alone."])
         }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         if (try? String(contentsOf: f, encoding: .utf8)) != workspaceSkill {

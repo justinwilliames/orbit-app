@@ -70,7 +70,7 @@ struct ClaudeProcessRunner: ClaudeCLIRunning {
         if let separator = measured.firstIndex(of: "--") { measured.insert(contentsOf: ["--output-format", "json"], at: separator) }
         guard FileManager.default.isExecutableFile(atPath: worker.path),
               let encoded = try? JSONEncoder().encode(measured) else {
-            return ClaudeCLIOutput(status: 126, output: "Run Pulsar Setup to install the outcome observer.")
+            return ClaudeCLIOutput(status: 126, output: "Run Orbit Setup to install the outcome observer.")
         }
         return await start(executable: worker, arguments: ["--provider", "claude", "--model", route.model,
             "--effort", route.effort, "--cwd", cwd.path, "--id", session, "--kind", kind.rawValue, "--home", home.path,

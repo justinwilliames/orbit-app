@@ -267,7 +267,7 @@ struct OnboardingView: View {
         case .welcome:
             return AgentPresentation.tagline + " First, connect Claude Code and download the voice."
         case .claude:
-            return "Required to activate Pulsar. Sign in through Claude Code in Terminal. Pulsar never reads, stores or types credentials."
+            return "Required to activate Orbit. Sign in through Claude Code in Terminal. Orbit never reads, stores or types credentials."
         case .seats:
             switch SetupStatus.workspaceSetup(home: FileManager.default.homeDirectoryForCurrentUser) {
             case .reuse: return "Create or repair your workspace in your existing session."
@@ -275,7 +275,7 @@ struct OnboardingView: View {
             case .missingSession: return "Restore your configured sessions or use Replace in Settings."
             }
         case .integration:
-            return "Connect Pulsar’s hooks, skills and Chief of Staff plugin to Claude Code. Claude settings are merged and backed up. Reload plugins or start a new Claude Code session afterward."
+            return "Connect Orbit’s hooks, skills and Chief of Staff plugin to Claude Code. Claude settings are merged and backed up. Reload plugins or start a new Claude Code session afterward."
         case .voice:
             return "Required for spoken updates. Download 315 MB once; speech then runs on this Mac."
         case .notifications:
@@ -292,8 +292,8 @@ struct OnboardingView: View {
     @ViewBuilder private func actions(_ step: OnboardingStep) -> some View {
         switch step {
         case .welcome:
-            DisclosureGroup("Having trouble opening Pulsar?") {
-                Text("Move Pulsar to Applications and open it. Pulsar is unsigned. If macOS blocks it, choose Done, then open System Settings → Privacy & Security and use Open Anyway for Pulsar.")
+            DisclosureGroup("Having trouble opening Orbit?") {
+                Text("Move Orbit to Applications and open it. Orbit is unsigned. If macOS blocks it, choose Done, then open System Settings → Privacy & Security and use Open Anyway for Orbit.")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
             }
             EventButton(id: "OnboardingView.continue_2", surface: "setup", "Continue") { model.acceptWelcome(); model.current = .claude }.buttonStyle(InkCapsuleButton())
@@ -316,7 +316,7 @@ struct OnboardingView: View {
         case .integration:
             if model.hasRead && model.status.staleSkillFiles > 0 {
                 let n = model.status.staleSkillFiles
-                Text("\(n) installed Pulsar skill file\(n == 1 ? " is" : "s are") older than this version of Pulsar. Install updates \(n == 1 ? "it" : "them").").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                Text("\(n) installed Pulsar skill file\(n == 1 ? " is" : "s are") older than this version of Orbit. Install updates \(n == 1 ? "it" : "them").").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
             if model.hasRead && model.status.plugin == .unavailable {
                 Text("Orchestrator plugin unavailable — setup can continue without it.").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
@@ -376,13 +376,13 @@ struct OnboardingView: View {
 
     private func blockedReason(_ step: OnboardingStep) -> String {
         if step == .seats || step == .integration, !done(.claude) { return "Connect Claude Code to continue." }
-        if setup.busy { return "Connecting Pulsar. Wait for this operation to finish." }
+        if setup.busy { return "Connecting Orbit. Wait for this operation to finish." }
         if model.requesting.contains(step) { return "Respond to the macOS permission prompt to continue." }
         switch step {
         case .welcome: return "Continue to connect your first session."
         case .claude: return "Connect Claude Code to continue. Connection checks run automatically."
-        case .seats: return "Create both workspace sessions to continue. Pulsar checks automatically."
-        case .integration: return "Connect the Pulsar integration to continue."
+        case .seats: return "Create both workspace sessions to continue. Orbit checks automatically."
+        case .integration: return "Connect the Orbit integration to continue."
         case .voice: return "Finish the voice download to continue."
         case .notifications, .microphone: return "Allow access or choose Skip. Permissions are checked automatically."
         case .team: return "Sign in to the Claude app panel to continue."
@@ -397,12 +397,12 @@ struct OnboardingView: View {
             await model.refresh()
             if !done(step) {
                 switch step {
-                case .claude: model.failures[step] = "Connect Claude Code in Terminal. Pulsar checks the connection automatically."
-                case .seats: model.failures[step] = "Create both workspace sessions. Pulsar detects them automatically."
+                case .claude: model.failures[step] = "Connect Claude Code in Terminal. Orbit checks the connection automatically."
+                case .seats: model.failures[step] = "Create both workspace sessions. Orbit detects them automatically."
                 case .integration: model.failures[step] = "Connect again to repair missing hooks, skills or the Chief of Staff plugin."
                 case .notifications: model.failures[step] = "Allow \(AppName.full) in System Settings → Notifications, or Skip."
                 case .microphone: model.failures[step] = "Allow \(AppName.full) in System Settings → Privacy & Security → Microphone, or Skip."
-                case .team: model.failures[step] = "Open the Claude app panel and finish signing in. Pulsar checks automatically."
+                case .team: model.failures[step] = "Open the Claude app panel and finish signing in. Orbit checks automatically."
                 case .slack: model.failures[step] = "Connect Slack now or add it later in Settings."
                 case .voice: model.failures[step] = "Download voice to continue."
                 case .welcome: break

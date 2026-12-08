@@ -1,5 +1,5 @@
 #!/bin/sh
-# verify-app-selfsufficiency.sh — prove an assembled Pulsar.app carries everything
+# verify-app-selfsufficiency.sh — prove an assembled Orbit.app carries everything
 # it needs to run on a machine with no source checkout.
 #
 # WHY THIS EXISTS
@@ -18,10 +18,10 @@
 # The pattern is the problem: an app that quietly reads the machine that built it looks
 # perfect on that machine, and only that machine. So assert it, every build.
 #
-# Usage: verify-app-selfsufficiency.sh [/path/to/Pulsar.app]   (default: /Applications)
+# Usage: verify-app-selfsufficiency.sh [/path/to/Orbit.app]   (default: /Applications)
 set -eu
 
-APP="${1:-/Applications/Pulsar.app}"
+APP="${1:-/Applications/Orbit.app}"
 RES="$APP/Contents/Resources"
 MACOS="$APP/Contents/MacOS"
 fail=0

@@ -41,7 +41,7 @@ struct WorkLogView: View {
                         }
                     }
                     if let problem = store.problem {
-                        Label(problem + (store.log == nil ? " Pulsar will show it once the Orchestrator rewrites it." : " Showing the last readable list."),
+                        Label(problem + (store.log == nil ? " Orbit will show it once the Orchestrator rewrites it." : " Showing the last readable list."),
                               systemImage: "exclamationmark.triangle").foregroundStyle(DesignTokens.warning)
                     }
                 }

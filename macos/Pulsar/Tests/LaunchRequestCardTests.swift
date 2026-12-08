@@ -76,7 +76,7 @@ final class LaunchRequestCardTests: XCTestCase {
             let dismiss = try XCTUnwrap(objects.first { $0.accessibilityLabel?() == "Dismiss" })
             XCTAssertTrue(dismiss.accessibilityPerformPress?() ?? false)
             XCTAssertTrue(state.notices.isEmpty, "Dismiss must visibly remove the FYI")
-            state.entries = [.init(request: request, result: .init(status: .queued_cap, reason: "Rolling-hour cap reached. Pulsar will retry automatically."))]
+            state.entries = [.init(request: request, result: .init(status: .queued_cap, reason: "Rolling-hour cap reached. Orbit will retry automatically."))]
             host.layoutSubtreeIfNeeded()
             try await SafeSleep.sleep(.milliseconds(30))
             let cappedLabels = visibleText(descendants(host))
