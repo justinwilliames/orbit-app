@@ -70,16 +70,19 @@ final class ModuleSystemTests: XCTestCase {
         defaults.set(try JSONEncoder().encode(["My arrangement": old]), forKey: ModuleLayoutStore.storageKey + ".presets")
         let store = ModuleLayoutStore(defaults: defaults)
         XCTAssertNotEqual(old, ModuleLayout.preset(.default))
-        XCTAssertEqual(store.layout, old)
-        XCTAssertEqual(store.savedPresets["My arrangement"], old)
+        // The columns come back as saved; a grid is made from them for this version.
+        XCTAssertEqual(store.layout.withoutGrid, old)
+        XCTAssertEqual(store.savedPresets["My arrangement"]?.withoutGrid, old)
+        XCTAssertTrue(store.layout.grid?.isValid(hidden: old.hidden) == true)
+        XCTAssertEqual(store.layout.grid, ModuleGrid.migrating(old))
         XCTAssertEqual(defaults.data(forKey: ModuleLayoutStore.storageKey), data)
         XCTAssertNil(store.layout.narrow)
         ModuleMenu(store: store).perform("reset")
         XCTAssertEqual(store.layout, .preset(.default))
         XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, .preset(.default))
         store.applySaved("My arrangement")
-        XCTAssertEqual(store.layout, old)
-        XCTAssertEqual(ModuleLayoutStore(defaults: defaults).savedPresets["My arrangement"], old)
+        XCTAssertEqual(store.layout, old.resolvingGrid)
+        XCTAssertEqual(ModuleLayoutStore(defaults: defaults).savedPresets["My arrangement"], old.resolvingGrid)
     }
     func testNarrowOrderMinimumHeightsAndScrollPreserveDesktopAndRetainedHosts() throws {
         _ = NSApplication.shared

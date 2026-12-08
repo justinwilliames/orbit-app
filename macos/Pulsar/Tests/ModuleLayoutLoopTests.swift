@@ -82,7 +82,9 @@ final class ModuleLayoutLoopTests: XCTestCase {
 
     func testCompleteLayoutsReadBackUnchanged() throws {
         for (name, original) in Self.layouts {
-            XCTAssertEqual(ModuleLayoutReader.layout(try JSONEncoder().encode(original)), original, name)
+            // Built-in views carry their grid; a layout from before the grid gets one made from its columns.
+            XCTAssertEqual(ModuleLayoutReader.layout(try JSONEncoder().encode(original)), original.resolvingGrid, name)
+            XCTAssertEqual(ModuleLayoutReader.layout(try JSONEncoder().encode(original))?.withoutGrid, original.withoutGrid, name)
         }
     }
 }

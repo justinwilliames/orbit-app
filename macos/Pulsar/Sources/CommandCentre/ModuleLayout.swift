@@ -73,6 +73,9 @@ struct ModuleLayout: Codable, Equatable {
     /// Widths dragged while some columns were empty, keyed by the open columns ("02").
     /// `widths` stays untouched so a restored module returns at its saved size.
     var filled: [String: [Double]]?
+    /// Where each module and the nav sit on the 6 x 6 grid. Older versions ignore it and keep
+    /// reading the columns above, which stay valid.
+    var grid: ModuleGrid?
 
     /// A workspace keeps three columns; drops between columns add more, one per module at most.
     static let baseColumns = 3
@@ -82,11 +85,12 @@ struct ModuleLayout: Codable, Equatable {
         switch preset {
         case .default:
             // When Usage ships, append it below System Health on the right, collapsed.
-            return Self(columns: [[.cast, .missions], [.chat], [.map, .systemHealth, .slack]], widths: [0.24, 0.48, 0.28], hidden: [.slack], narrow: .standard)
+            return Self(columns: [[.cast, .missions], [.chat], [.map, .systemHealth, .slack]], widths: [0.24, 0.48, 0.28], hidden: [.slack], narrow: .standard, grid: .preset(.default))
         case .comms:
-            return Self(columns: [[.cast, .missions], [.chat], [.slack, .map, .systemHealth]], widths: [0.24, 0.48, 0.28], hidden: [.missions, .map, .systemHealth], narrow: .standard)
+            return Self(columns: [[.cast, .missions], [.chat], [.slack, .map, .systemHealth]], widths: [0.24, 0.48, 0.28], hidden: [.missions, .map, .systemHealth], narrow: .standard, grid: .preset(.comms))
         case .mapFocus:
-            return Self(columns: [[.missions], [.map], [.chat, .cast, .slack, .systemHealth]], widths: [0.28, 0.44, 0.28], collapsed: [.cast, .slack, .systemHealth], narrow: .standard)
+            // Slack starts hidden here: the grid gives the map most of the window.
+            return Self(columns: [[.missions], [.map], [.chat, .cast, .slack, .systemHealth]], widths: [0.28, 0.44, 0.28], collapsed: [.cast, .slack, .systemHealth], hidden: [.slack], narrow: .standard, grid: .preset(.mapFocus))
         }
     }
     /// Reject a corrupt/unknown schema rather than producing missing or duplicate panes.
@@ -100,6 +104,15 @@ struct ModuleLayout: Codable, Equatable {
         (narrow.map { Set($0.order) == Set(ModuleID.allCases) && $0.order.count == ModuleID.allCases.count &&
             $0.minimumHeights.values.allSatisfy { $0.isFinite && $0 >= 32 && $0 <= 10000 } } ?? true)
     }
+    /// With a grid that fits its hidden set: kept, repaired, or made from the columns.
+    var resolvingGrid: ModuleLayout {
+        if let grid, grid.isValid(hidden: hidden) { return self }
+        var value = self
+        value.grid = grid.map { $0.normalized(hidden: hidden) } ?? ModuleGrid.migrating(self)
+        return value
+    }
+    /// The column model alone, for comparisons that predate the grid.
+    var withoutGrid: ModuleLayout { var value = self; value.grid = nil; return value }
     func location(_ id: ModuleID) -> (column: Int, index: Int)? {
         for (column, modules) in columns.enumerated() {
             if let index = modules.firstIndex(of: id) { return (column, index) }
@@ -116,7 +129,7 @@ extension ModuleLayout {
         var widths: [Double]
         var filled: [String: [Double]]?
     }
-    private enum CodingKeys: String, CodingKey { case version, columns, widths, weights, collapsed, hidden, narrow, filled, wide }
+    private enum CodingKeys: String, CodingKey { case version, columns, widths, weights, collapsed, hidden, narrow, filled, wide, grid }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         version = try values.decode(Int.self, forKey: .version)
@@ -127,6 +140,8 @@ extension ModuleLayout {
         hidden = try values.decode(Set<ModuleID>.self, forKey: .hidden)
         narrow = try values.decodeIfPresent(ModuleNarrowLayout.self, forKey: .narrow)
         filled = try values.decodeIfPresent([String: [Double]].self, forKey: .filled)
+        // An unreadable grid is rebuilt from the columns.
+        grid = (try? values.decodeIfPresent(ModuleGrid.self, forKey: .grid)) ?? nil
         // An unreadable wider form leaves the folded one standing.
         if let wide = try? values.decodeIfPresent(Wide.self, forKey: .wide) {
             var candidate = self
@@ -141,6 +156,7 @@ extension ModuleLayout {
         try values.encode(collapsed, forKey: .collapsed)
         try values.encode(hidden, forKey: .hidden)
         try values.encodeIfPresent(narrow, forKey: .narrow)
+        try values.encodeIfPresent(grid, forKey: .grid)
         let last = Self.baseColumns - 1
         if columns.count > Self.baseColumns, widths.count == columns.count {
             try values.encode(Array(columns[..<last]) + [columns[last...].flatMap { $0 }], forKey: .columns)
@@ -164,7 +180,7 @@ struct SavedView: Equatable {
 /// ignored, and modules the saved layout doesn't have appear at their default place, hidden.
 enum ModuleLayoutReader {
     static func layout(_ data: Data) -> ModuleLayout? {
-        if let strict = try? JSONDecoder().decode(ModuleLayout.self, from: data), strict.isValid { return strict }
+        if let strict = try? JSONDecoder().decode(ModuleLayout.self, from: data), strict.isValid { return strict.resolvingGrid }
         guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         if let wide = object.removeValue(forKey: "wide") as? [String: Any] {
             for key in ["columns", "widths", "filled"] { object[key] = wide[key] }
@@ -199,7 +215,7 @@ enum ModuleLayoutReader {
         }
         guard let repaired = try? JSONSerialization.data(withJSONObject: object),
               let value = try? JSONDecoder().decode(ModuleLayout.self, from: repaired), value.isValid else { return nil }
-        return value
+        return value.resolvingGrid
     }
     /// Swift writes dictionaries keyed by an enum as [key, value, key, value].
     private static func pairs(_ raw: Any?, _ known: Set<String>) -> [Any] {
@@ -289,6 +305,8 @@ final class ModuleLayoutStore: ObservableObject {
     private var dailyTick: Timer?
     private(set) var selectedPreset: ModulePreset?
     private var presetWidths: [String: [Double]] = [:]
+    /// Each built-in view's own grid, so moves and resizes made there come back with it.
+    private var presetGrids: [String: ModuleGrid] = [:]
     var changed: (() -> Void)?
     /// The retained native workspace acknowledges that the revealed module has usable pixels.
     var revealPresentation: ((ModuleID) -> Bool)?
@@ -300,12 +318,14 @@ final class ModuleLayoutStore: ObservableObject {
         selectedPreset = defaults.string(forKey: Self.storageKey + ".selected").flatMap(ModulePreset.init(rawValue:))
         presetWidths = (defaults.dictionary(forKey: Self.storageKey + ".widths") as? [String: [Double]] ?? [:])
             .filter { ModulePreset(rawValue: $0.key) != nil }
+        presetGrids = (defaults.data(forKey: Self.storageKey + ".grids").flatMap { try? JSONDecoder().decode([String: ModuleGrid].self, from: $0) } ?? [:])
+            .filter { ModulePreset(rawValue: $0.key) != nil }
         let restored = defaults.data(forKey: Self.storageKey).flatMap(ModuleLayoutReader.layout)
         let presets = defaults.data(forKey: Self.storageKey + ".presets").flatMap { try? JSONDecoder().decode([String: ModuleLayout].self, from: $0) } ?? [:]
         let selection = defaults.string(forKey: Self.storageKey + ".selected")
         let retired = ModuleLayout(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24], collapsed: [.cast], hidden: [.systemHealth])
-        let removed = (selection != nil && selectedPreset == nil) || (selection == nil && restored == retired && !presets.values.contains(where: { value in
-            (try? JSONEncoder().encode(value)).flatMap(ModuleLayoutReader.layout) == retired }))
+        let removed = (selection != nil && selectedPreset == nil) || (selection == nil && restored?.withoutGrid == retired && !presets.values.contains(where: { value in
+            (try? JSONEncoder().encode(value)).flatMap(ModuleLayoutReader.layout)?.withoutGrid == retired }))
         layout = !removed && restored?.isValid == true ? restored! : .preset(.default)
         if removed { selectedPreset = .default }
         if restored == nil { selectedPreset = .default }
@@ -347,12 +367,29 @@ final class ModuleLayoutStore: ObservableObject {
             defaults.set(selectedPreset.rawValue, forKey: Self.storageKey + ".selected")
         } else { defaults.removeObject(forKey: Self.storageKey + ".selected") }
         defaults.set(presetWidths, forKey: Self.storageKey + ".widths")
+        if let selectedPreset, let grid = layout.grid { presetGrids[selectedPreset.rawValue] = grid }
+        if let data = try? JSONEncoder().encode(presetGrids) { defaults.set(data, forKey: Self.storageKey + ".grids") }
         if let data = try? JSONEncoder().encode(layout) { defaults.set(data, forKey: Self.storageKey) }
     }
     private func update(_ body: (inout ModuleLayout) -> Void, persist: Bool = true) {
         let before = layout
         body(&layout)
         if !switching, ModuleID.allCases.contains(where: { before.location($0)?.column != layout.location($0)?.column }) { layout.filled = nil }
+        // A module shown again gets room on the grid; nothing shown ever overlaps.
+        if !switching, var grid = layout.grid {
+            for id in ModuleID.allCases where before.hidden.contains(id) && !layout.hidden.contains(id) {
+                grid = grid.revealing(.module(id), hidden: layout.hidden)
+            }
+            layout.grid = grid.isValid(hidden: layout.hidden) ? grid : grid.normalized(hidden: layout.hidden)
+        }
+        if !switching, let old = before.grid, let new = layout.grid {
+            for key in GridKey.all where old[key] != new[key] {
+                if let rect = new[key] {
+                    events.record("module.place", surface: key.rawValue, target: key.rawValue,
+                                  props: ["column": rect.column, "row": rect.row, "columnSpan": rect.columnSpan, "rowSpan": rect.rowSpan])
+                }
+            }
+        }
         for id in ModuleID.allCases {
             let wasOpen = !before.hidden.contains(id) && !before.collapsed.contains(id)
             let isOpen = !layout.hidden.contains(id) && !layout.collapsed.contains(id)
@@ -383,6 +420,8 @@ final class ModuleLayoutStore: ObservableObject {
         guard let selectedPreset else { return false }
         var base = ModuleLayout.preset(selectedPreset), now = layout
         base.widths = []; now.widths = []; base.filled = nil; now.filled = nil
+        // Like widths, a built-in view keeps its own grid: placement there is not an edit.
+        base.grid = nil; now.grid = nil
         return base != now
     }
     private func switchTo(preset: ModulePreset?, saved: SavedView?, remember: Bool = true, cause: String) {
@@ -399,6 +438,7 @@ final class ModuleLayoutStore: ObservableObject {
                 var candidate = value; candidate.widths = widths
                 if candidate.isValid { value = candidate }
             }
+            if remember, let grid = presetGrids[preset.rawValue] { value.grid = grid.normalized(hidden: value.hidden) }
         }
         presetApplied.send()
         // The stored key, never the shown title, so history survives a rename.
@@ -409,6 +449,7 @@ final class ModuleLayoutStore: ObservableObject {
     func apply(_ preset: ModulePreset, cause: String = "app") { switchTo(preset: preset, saved: nil, cause: cause) }
     func reset(cause: String = "reset") {
         presetWidths[ModulePreset.default.rawValue] = ModuleLayout.preset(.default).widths
+        presetGrids[ModulePreset.default.rawValue] = nil
         switchTo(preset: .default, saved: nil, remember: false, cause: cause)
     }
     func applySaved(_ name: String, cause: String = "app") {
@@ -558,6 +599,43 @@ final class ModuleLayoutStore: ObservableObject {
             target.registerRestore(previous, widths: widths, undoManager: undoManager)
         }
         undoManager?.setActionName("Move module")
+    }
+    // MARK: Grid
+
+    /// Sets the whole grid, as a drag or resize preview (`persist: false`) or on drop.
+    func setGrid(_ grid: ModuleGrid, persist: Bool = true) {
+        guard grid != layout.grid, grid.isValid(hidden: layout.hidden) else { return }
+        update({ $0.grid = grid }, persist: persist)
+    }
+    /// Puts back a grid saved at the start of a drag, without an undo step.
+    func restoreGrid(_ grid: ModuleGrid?) {
+        guard let grid, grid != layout.grid else { return }
+        update({ $0.grid = grid }, persist: false)
+    }
+    /// One undo step for a finished grid drag or resize.
+    func commitGrid(from origin: ModuleGrid?, undoManager: UndoManager?, name: String) {
+        guard let origin, origin != layout.grid else { persist(); return }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] target in
+            MainActor.assumeIsolated {
+                let previous = target.layout.grid
+                target.restoreGrid(origin); target.persist()
+                target.commitGrid(from: previous, undoManager: undoManager, name: name)
+            }
+        }
+        undoManager?.setActionName(name)
+        persist()
+    }
+    var navShown: Bool { layout.grid.map { !$0.navHidden } ?? true }
+    func toggleNav() {
+        cancelMove()
+        update { value in
+            guard var grid = value.grid else { return }
+            if grid.navHidden {
+                grid.navHidden = false
+                grid = grid.revealing(.nav, hidden: value.hidden)
+            } else { grid.navHidden = true }
+            value.grid = grid.isValid(hidden: value.hidden) ? grid : grid.normalized(hidden: value.hidden)
+        }
     }
     func hide(_ id: ModuleID) {
         cancelMove()
