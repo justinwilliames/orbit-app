@@ -7,13 +7,15 @@ struct WorkLogView: View {
     var about: (@MainActor (String) -> Void)?
     /// Fixed in tests; live views follow the clock once a minute.
     var fixedNow: Date?
+    /// Replaced in tests; otherwise the link opens inside the app (`MissionLinks`), never in the system.
+    var openLink: @MainActor (URL, String) -> Void
     @WindowObservedObject private var live: LiveSessionStore
-    init(store: WorkLogStore = .shared, about: (@MainActor (String) -> Void)? = nil, fixedNow: Date? = nil, sessions: LiveSessionStore = .shared) {
-        self.store = store; self.about = about; self.fixedNow = fixedNow
+    init(store: WorkLogStore = .shared, about: (@MainActor (String) -> Void)? = nil, fixedNow: Date? = nil, sessions: LiveSessionStore = .shared,
+         openLink: @escaping @MainActor (URL, String) -> Void = { MissionLinks.open($0, title: $1) }) {
+        self.store = store; self.about = about; self.fixedNow = fixedNow; self.openLink = openLink
         _live = WindowObservedObject(wrappedValue: sessions)
     }
     private var shown: WorkLog? { UserWaits(log: store.log, sessions: live.snapshot.sessions).merged(into: store.log) }
-    @Environment(\.openURL) private var openURL
     @State private var selected: String?
 
     var body: some View {
@@ -22,6 +24,7 @@ struct WorkLogView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
+        .environment(\.openURL, OpenURLAction { url in openLink(url, "Link"); return .handled })
         .onAppear { store.start() }
     }
 
@@ -82,7 +85,7 @@ struct WorkLogView: View {
                                 .buttonStyle(WorkLogRowStyle())
                                 .eventTarget(row.id)
                                 .accessibilityLabel(spoken(row, now: now))
-                                .accessibilityHint(row.link == nil ? "Starts a message to the Orchestrator" : "Opens the link")
+                                .accessibilityHint(row.link == nil ? "Starts a message to the Orchestrator" : "Opens the link in Orbit")
                                 .accessibilityIdentifier("work-log-" + row.id)
                                 .id(row.id).tag(row.id)
                                 .listRowBackground(selected == row.id ? DesignTokens.accentTint : nil)
@@ -136,7 +139,7 @@ struct WorkLogView: View {
 
     private func open(_ row: WorkLogRow) {
         selected = row.id
-        if let link = row.link { openURL(link) }
+        if let link = row.link { openLink(link, row.title) }
         else if let about { about(row.title) }
         else { SessionLink.about(row.title, hint: row.needs) }
     }

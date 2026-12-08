@@ -541,7 +541,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     /// The desktop app records a Remote Control session's claude.ai id under
     /// `bridgeSessionIds` in its per-session file. Use the newest one, if any.
-    private nonisolated static func remoteSessionURL(forLocalId id: String) -> URL? {
+    nonisolated static func remoteSessionURL(forLocalId id: String) -> URL? {
         let fm = FileManager.default
         let root = fm.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")

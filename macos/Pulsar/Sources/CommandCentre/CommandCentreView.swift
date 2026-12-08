@@ -113,6 +113,7 @@ struct CommandCentreView: View {
         .onReceive(NotificationCenter.default.publisher(for: Self.windowOpened)) { _ in
             revealEnvironmentRoute()
         }
+        .onReceive(NotificationCenter.default.publisher(for: MissionLinks.showSlack)) { _ in modules.reveal(.slack) }
         .onReceive(NotificationCenter.default.publisher(for: SessionLink.showOrchestrator)) { _ in
             modules.reveal(.chat)
             if !onboardingComplete && !onboardingSkipped { onboardingPanel = .team }

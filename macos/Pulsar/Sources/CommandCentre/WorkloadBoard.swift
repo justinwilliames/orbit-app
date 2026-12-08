@@ -181,7 +181,7 @@ struct WorkloadActionRow: View {
                         .disabled(!sender.canAccept(item.id))
                         .help("Confirm the suggested action on this card")
                 }
-                if let link = item.need?.link { EventLink(id: "WorkloadBoard.link1", surface: "WorkloadBoard", "Open pull request", destination: link) }
+                if let link = item.need?.link { EventButton(id: "WorkloadBoard.link1", surface: "WorkloadBoard", "Open pull request") { MissionLinks.open(link, title: item.node.title) } }
                 Spacer(minLength: 0)
                 if showsRemove, store.canRemove(item.node.id) {
                     EventButton(id: "WorkloadBoard.remove", surface: "missions", "Remove") { confirmation.request(.remove(item.node.id)) }

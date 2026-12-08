@@ -133,6 +133,7 @@ struct AnswerInboxView: View {
         }
         .padding(compact ? 10 : 16)
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
+        .environment(\.openURL, MissionLinks.urlAction)
         .onAppear {
             if let initialAskID, let ask = snapshot.asks.first(where: { $0.id == initialAskID }) { select(ask) }
             else if compact { selected = rows(.needs).first?.id }
@@ -271,9 +272,10 @@ struct AnswerInboxView: View {
                     if snapshot.requiresReview(ask) {
                         EventButton(id: "AnswerInboxView.snooze", surface: "missions", "Snooze") { select(ask); snooze() }.disabled(!connection.connected)
                     }
-                    if developerActions, let id = ask.target.session_local_id {
+                    if developerActions, let id = ask.target.session_local_id, SessionLink.canOpen(id),
+                       let remote = ChiefOfStaffWebModel.remoteSessionURL(forLocalId: id) {
                         Menu {
-                            EventButton(id: "AnswerInboxView.open_session_developer", surface: "missions", "Open session (developer)") { SessionLink.openInClaudeApp(id) }
+                            EventButton(id: "AnswerInboxView.open_session_developer", surface: "missions", "Open session (developer)") { MissionLinks.open(remote, title: UserFacingText.line(ask.mission, fallback: "Session")) }
                         } label: { Text("Developer").font(.caption) }
                             .menuStyle(.borderlessButton).fixedSize()
                     }
@@ -287,7 +289,9 @@ struct AnswerInboxView: View {
                             Text(UserFacingText.line(text)).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
                         }
-                        if let link = preview.url, let url = MissionPreview.url(link) { EventLink(id: "AnswerInboxView.link1", surface: "AnswerInboxView", "Open preview", destination: url) }
+                        if let link = preview.url, let url = MissionPreview.url(link), MissionLinks.destination(url) != nil {
+                            EventButton(id: "AnswerInboxView.link1", surface: "AnswerInboxView", "Open preview") { MissionLinks.open(url, title: UserFacingText.line(ask.mission, fallback: "Preview")) }
+                        }
                     }
                 }
                 if mode == .reply || mode == .edit {

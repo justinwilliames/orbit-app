@@ -142,6 +142,13 @@ final class SlackWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKU
         webView.load(URLRequest(url: Self.home))
     }
 
+    /// Opens a Slack message or thread link in this pane (Missions links never leave the app).
+    func show(_ url: URL) {
+        guard Self.isSlack(url) else { return }
+        started = true
+        webView.load(URLRequest(url: url))
+    }
+
     func refreshSignIn() async {
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }

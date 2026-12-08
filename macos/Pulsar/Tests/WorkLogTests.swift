@@ -321,8 +321,8 @@ final class WorkLogTests: XCTestCase {
     func testPressOpensTheLinkOrStartsAMessage() async throws {
         let store = try store(full())
         var about = [String](), opened = [URL]()
-        let (_, host) = try mount(WorkLogView(store: store, about: { about.append($0) }, fixedNow: now)
-            .environment(\.openURL, OpenURLAction { opened.append($0); return .handled }), width: 520, height: 900)
+        let (_, host) = try mount(WorkLogView(store: store, about: { about.append($0) }, fixedNow: now, openLink: { url, _ in opened.append(url) }),
+                                  width: 520, height: 900)
         try await settle(host)
         try press("Needs you, Sample palette", in: host)
         XCTAssertEqual(about, ["Sample palette"]); XCTAssertTrue(opened.isEmpty)
