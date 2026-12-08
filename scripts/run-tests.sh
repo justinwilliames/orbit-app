@@ -61,3 +61,5 @@ PULSAR_STORAGE="$STORAGE" "$BIN"
 python3 "$SCRIPT_DIR/test-needs.py"
 
 python3 "$SCRIPT_DIR/test-events.py"
+
+python3 "$SCRIPT_DIR/test-drone-context.py"

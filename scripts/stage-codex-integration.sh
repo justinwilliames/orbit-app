@@ -43,6 +43,9 @@ cp "$REPO_ROOT/CANON.md" "$DEST/CANON.md"
 cp "$REPO_ROOT/voices.json" "$DEST/voices.json"
 cp "$REPO_ROOT/macos/Pulsar/Sources/Resources/cast.json" "$DEST/cast.json"
 cp "$REPO_ROOT/scripts/cast-data.py" "$DEST/scripts/cast-data.py"
+cp "$REPO_ROOT/scripts/propose-brain-edit.py" "$DEST/scripts/propose-brain-edit.py"
+mkdir -p "$DEST/context"
+cp "$REPO_ROOT/macos/Pulsar/Sources/Resources/claude-integration/context/questions.json" "$DEST/context/questions.json"
 
 for name in pulsar-routing.py pulsar-worker.py codex_bridge.sh say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh \
             statusline.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh; do

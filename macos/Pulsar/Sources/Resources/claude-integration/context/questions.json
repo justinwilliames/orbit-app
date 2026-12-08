@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "about": "First-use questions. A drone whose brain is empty asks its three questions before its first task, then proposes the answers as a brain edit. Generic on purpose: nothing here names a person, employer or customer.",
+  "drones": {
+    "iris": [
+      "Which tools do you use to send email, texts and push messages, and which one is the main send platform?",
+      "Who is your audience: who are they, how many are there, and how do they first come to you?",
+      "Which lifecycle program matters most to you right now, and what result should it move?"
+    ],
+    "echo": [
+      "How should your writing sound: what voice and tone do you want?",
+      "Which words or phrases should never appear in your writing?",
+      "Can you share a piece of writing you like, or a link to one, and say what you like about it?"
+    ],
+    "vector": [
+      "What are this quarter's goals, and how will you know each one is met?",
+      "How are specs written here, and where do they live?",
+      "Who signs off scope, and who needs to see a spec before work starts?"
+    ],
+    "pulsar": [
+      "Which drones should I brief first, and for what work?",
+      "What are your working hours and time zone, so I know when to expect replies?",
+      "What should I never do without asking you first?"
+    ]
+  }
+}

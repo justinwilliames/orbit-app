@@ -53,6 +53,7 @@ cp "$REPO_ROOT/orbit-team/SKILL.md" "$CLAUDE_STAGE/skills/orbit-team/SKILL.md"
 cp "$REPO_ROOT/orbit-team/scripts/"*.sh "$CLAUDE_STAGE/skills/orbit-team/scripts/" 2>/dev/null || true
 chmod +x "$CLAUDE_STAGE/skills/orbit-team/scripts/"*.sh 2>/dev/null || true
 cp "$REPO_ROOT/scripts/cast-data.py" "$CLAUDE_STAGE/scripts/cast-data.py"
+cp "$REPO_ROOT/scripts/propose-brain-edit.py" "$CLAUDE_STAGE/scripts/propose-brain-edit.py"
 mkdir -p "$CLAUDE_STAGE/skills/orbit-spawn"
 cp "$REPO_ROOT/orbit-spawn/SKILL.md" "$CLAUDE_STAGE/skills/orbit-spawn/SKILL.md"
 mkdir -p "$CLAUDE_STAGE/skills/orbit-delegation"

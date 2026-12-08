@@ -109,6 +109,15 @@ PY_STATUSLINE
 PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/test-routing.py"
 
 cmp "$REPO_ROOT/scripts/cast-data.py" "$CLAUDE_PAYLOAD/scripts/cast-data.py"
+# Drone context: the proposal script ships byte for byte in both payloads, with
+# the first-use questions, and the installer copies both.
+for payload in "$CLAUDE_PAYLOAD" "$CODEX_PAYLOAD"; do
+  cmp "$REPO_ROOT/scripts/propose-brain-edit.py" "$payload/scripts/propose-brain-edit.py"
+  cmp "$REPO_ROOT/scripts/cast-data.py" "$payload/scripts/cast-data.py"
+done
+cmp "$CLAUDE_PAYLOAD/context/questions.json" "$CODEX_PAYLOAD/context/questions.json"
+grep -q '"propose-brain-edit.py"' "$installer"
+grep -q 'context/questions.json' "$installer"
 # One cast: the installer copies Resources/cast.json itself, so the Claude payload
 # carries no second copy. The Codex stage still gets one.
 test ! -e "$CLAUDE_PAYLOAD/cast.json"

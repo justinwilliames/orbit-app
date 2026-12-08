@@ -98,7 +98,7 @@ final class ClaudeIntegrationInstaller {
         "say.sh", "session-start-voice.sh", "stop-hook.sh", "live-hook.sh", "codex.sh",
         "chime.sh", "turn-start.sh", "statusline.sh", "usage-record.sh", "statusline-usage.sh",
         "subagent-start.sh", "subagent-stop.sh",
-        "runtime-python.sh", "session-ref.sh", "cast-data.py",
+        "runtime-python.sh", "session-ref.sh", "cast-data.py", "propose-brain-edit.py",
         "intelligent-delegation-primer.sh", "subagent-delegation-primer.sh",
         // Shipped so a user who wants to reverse the wiring by hand has the
         // script locally (the in-app "Remove Pulsar" button is the primary path).
@@ -339,6 +339,15 @@ final class ClaudeIntegrationInstaller {
             }
 
             migrateLegacySkills()
+
+            // Drone context: the first-use questions cast-data.py adds to an empty
+            // brain's brief. The user's own context lives in Application Support.
+            let questions = payloadDir.appendingPathComponent("context/questions.json")
+            if fm.fileExists(atPath: questions.path) {
+                let dest = skillDir.appendingPathComponent("context", isDirectory: true)
+                try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+                try copyReplacing(questions, to: dest.appendingPathComponent("questions.json"))
+            }
 
             // Drone toolkits: the declarations and each drone's skill pack, so
             // cast-data.py can add a toolkit's line to that drone's brief and the
