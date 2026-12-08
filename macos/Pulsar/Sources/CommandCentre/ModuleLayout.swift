@@ -32,8 +32,21 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+/// The raw value is the stored key (defaults, routes, event history) and never changes.
+/// `title` is what people see, so a built-in view can be renamed without losing its history.
 enum ModulePreset: String, CaseIterable, Codable {
     case `default` = "Default", comms = "Comms", mapFocus = "Map focus"
+    var title: String {
+        switch self {
+        case .default: return "Default"
+        case .comms: return "Comms"
+        case .mapFocus: return "Map focus"
+        }
+    }
+    /// A built-in view by its stored key or its shown title.
+    static func named(_ name: String) -> ModulePreset? {
+        allCases.first { $0.rawValue.caseInsensitiveCompare(name) == .orderedSame || $0.title.caseInsensitiveCompare(name) == .orderedSame }
+    }
 }
 
 /// Stored with a preset, so future built-in changes cannot rewrite saved layouts.
@@ -347,9 +360,14 @@ final class ModuleLayoutStore: ObservableObject {
     }
     // MARK: Views
 
+    /// Stored keys: a built-in view's raw value, or a saved view's name. Routes use these.
     static let builtInViews = ModulePreset.allCases.map(\.rawValue)
     var viewNames: [String] { Self.builtInViews + savedViews.map(\.name) }
-    var currentViewName: String { selectedView ?? selectedPreset?.rawValue ?? "Custom" }
+    /// The shown name for a view key.
+    func viewTitle(_ key: String) -> String { ModulePreset(rawValue: key)?.title ?? key }
+    /// The key of the view in use, or nil for a custom arrangement.
+    var currentViewKey: String? { selectedView ?? selectedPreset?.rawValue }
+    var currentViewName: String { selectedView ?? selectedPreset?.title ?? "Custom" }
     /// Built-in views remember their own widths, so widths alone are not an edit there.
     var isEdited: Bool {
         if let selectedView, let saved = savedViews.first(where: { $0.name == selectedView }) { return saved.layout != layout }
@@ -385,16 +403,19 @@ final class ModuleLayoutStore: ObservableObject {
         switchTo(preset: nil, saved: saved)
     }
     func applyView(_ name: String) {
-        if let preset = ModulePreset(rawValue: name) { apply(preset) } else { applySaved(name) }
+        if let preset = ModulePreset(rawValue: name) { apply(preset) }
+        else if savedViews.contains(where: { $0.name == name }) { applySaved(name) }
+        else if let preset = ModulePreset.named(name) { apply(preset) }
     }
     /// A view name people can tell apart from the others.
     func canName(_ raw: String, renaming: String? = nil) -> Bool {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !name.isEmpty && name.count <= 60 && !viewNames.contains { $0 != renaming && $0.caseInsensitiveCompare(name) == .orderedSame }
+        return !name.isEmpty && name.count <= 60 && ModulePreset.named(name) == nil
+            && !viewNames.contains { $0 != renaming && $0.caseInsensitiveCompare(name) == .orderedSame }
     }
     func savePreset(_ name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, ModulePreset(rawValue: name) == nil else { return }
+        guard !name.isEmpty, ModulePreset.named(name) == nil else { return }
         cancelMove()
         if let index = savedViews.firstIndex(where: { $0.name == name }) { savedViews[index].layout = layout }
         else { savedViews.append(SavedView(name: name, layout: layout)) }

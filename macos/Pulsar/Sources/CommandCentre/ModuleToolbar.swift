@@ -42,9 +42,10 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         menu.removeAllItems()
         if menu.title == "Modules popup" { addToggles(to: menu); return }
         if menu.title == "Layout popup" { menu.addItem(withTitle: Self.viewTitle(store), action: nil, keyEquivalent: "") }
-        for (index, name) in store.viewNames.enumerated() {
-            let item = add(name, key: index < 9 ? "\(index + 1)" : "", route: "view:" + name, to: menu)
-            item.state = store.currentViewName == name ? .on : .off
+        // Routes carry the stored key, so a renamed built-in view keeps its history.
+        for (index, key) in store.viewNames.enumerated() {
+            let item = add(store.viewTitle(key), key: index < 9 ? "\(index + 1)" : "", route: "view:" + key, to: menu)
+            item.state = store.currentViewKey == key ? .on : .off
         }
         menu.addItem(.separator())
         add("Save view…", route: "save", to: menu)

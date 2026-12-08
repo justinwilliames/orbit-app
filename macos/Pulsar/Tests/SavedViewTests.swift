@@ -231,4 +231,31 @@ final class SavedViewTests: XCTestCase {
         let save = try XCTUnwrap(items.first { $0.label == "Save view" })
         XCTAssertTrue(NSApp.sendAction(save.action!, to: save.target, from: save)); XCTAssertEqual(asked, 1)
     }
+    func testBuiltInRoutesUseRawValueNotTitle() {
+        store { store, _ in
+            let menu = NSMenu(title: "View"), actions = ModuleMenu(store: store)
+            actions.populate(menu)
+            let views = menu.items.filter { ($0.representedObject as? String)?.hasPrefix("view:") == true }
+            for (index, preset) in ModulePreset.allCases.enumerated() {
+                XCTAssertEqual(views[index].representedObject as? String, "view:" + preset.rawValue)
+                XCTAssertEqual(views[index].title, preset.title)
+                XCTAssertEqual(store.viewTitle(preset.rawValue), preset.title)
+                actions.select(views[index])
+                XCTAssertEqual(store.selectedPreset, preset); XCTAssertEqual(store.currentViewKey, preset.rawValue)
+                XCTAssertEqual(store.currentViewName, preset.title)
+            }
+        }
+    }
+    func testSavedViewNamesCannotTakeABuiltInKeyOrTitle() {
+        store { store, _ in
+            for preset in ModulePreset.allCases {
+                for name in [preset.rawValue, preset.title, preset.title.uppercased(), " " + preset.rawValue + " "] {
+                    XCTAssertFalse(store.canName(name), name)
+                    store.savePreset(name)
+                    XCTAssertTrue(store.savedViews.isEmpty, name)
+                }
+            }
+            XCTAssertTrue(store.canName("Mine"))
+        }
+    }
 }
