@@ -36,7 +36,11 @@ jobs:
     # Second guard, before any checkout: never act on a workflow_run that came from a
     # pull request or from another repository (a fork).
     if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
-    runs-on: ubuntu-latest
+    # 8 Dec 2026: hosted jobs stopped starting (account billing lock), so every job in this
+    # workflow runs on the self-hosted runner on Justin's Mac (label orbit-local). This
+    # workflow has no pull_request trigger, and the guard above drops workflow_run events
+    # that came from a pull request or a fork, so fork code never reaches that runner.
+    runs-on: [self-hosted, macOS, orbit-local]
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
     steps:
@@ -83,16 +87,25 @@ jobs:
     # Release tags and manual runs gate here; main runs were gated by Build Pulsar.
     if: needs.decide.outputs.should_run == 'true' && github.event_name != 'workflow_run'
     name: Gates (tests + cast)
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, orbit-local]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ env.SOURCE_SHA }}
+      # Self-hosted: a private venv in the runner's tool cache, first on PATH, instead of
+      # installing into a system Python (the Mac's /usr/bin/python3 is 3.9).
+      - name: Python toolchain (private venv)
+        run: |
+          VENV="$RUNNER_TOOL_CACHE/pulsar-ci-venv"
+          if [ ! -x "$VENV/bin/python3" ]; then
+            uv venv --seed --python 3.12 "$VENV"
+          fi
+          echo "$VENV/bin" >> "$GITHUB_PATH"
       # numpy as well as Pillow: without it cast-check's portrait-geometry
       # assertion prints "NOT RUN" and exits 0, which is how it never ran once.
       - name: Install Pillow + numpy
-        run: python3 -m pip install --quiet --break-system-packages Pillow==12.3.0 numpy
+        run: python3 -m pip install --quiet Pillow==12.3.0 numpy
       - name: Unit tests
         run: ./scripts/run-tests.sh
       - name: Claude/Codex integration parity
@@ -110,7 +123,7 @@ jobs:
     needs: [decide, gates]
     if: always() && needs.decide.outputs.should_run == 'true' && (needs.gates.result == 'success' || needs.gates.result == 'skipped')
     name: Build & package .dmg
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, orbit-local]
     timeout-minutes: 25
 
     steps:
@@ -123,9 +136,11 @@ jobs:
         uses: actions/cache@v5
         with:
           path: macos/Pulsar/.build
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('macos/Pulsar/Package.swift', 'macos/Pulsar/Sources/**/*.swift') }}
+          # Keyed per self-hosted runner: caches saved on hosted runners hold absolute
+          # /Users/runner/... paths, and restoring one broke the Sparkle XCFramework lookup.
+          key: swiftpm-${{ runner.name }}-${{ hashFiles('macos/Pulsar/Package.swift', 'macos/Pulsar/Sources/**/*.swift') }}
           restore-keys: |
-            swiftpm-${{ runner.os }}-
+            swiftpm-${{ runner.name }}-
 
       - name: Resolve build version from tag (or main)
         id: version
@@ -146,10 +161,23 @@ jobs:
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           echo "Building Pulsar $MARKETING_VERSION (build $BUILD_NUMBER)"
 
+      - name: Pick the SwiftPM build system
+        # Same rule as scripts/build-pulsar-app.sh: the default build system compiles MLX's
+        # .metal kernels, which needs Xcode's optional Metal Toolchain. The hosted image had
+        # it; the self-hosted Mac may not. Without it, use the native build system, which
+        # skips .metal sources (the app ships a prebuilt mlx.metallib instead).
+        run: |
+          if xcrun metal --version >/dev/null 2>&1; then
+            echo "SWIFT_BUILD_FLAGS=" >> "$GITHUB_ENV"
+          else
+            echo "Metal Toolchain not installed; building with --build-system native."
+            echo "SWIFT_BUILD_FLAGS=--build-system native" >> "$GITHUB_ENV"
+          fi
+
       - name: Build (unsigned, Release)
         run: |
           cd macos/Pulsar
-          swift build -c release
+          swift build -c release $SWIFT_BUILD_FLAGS
 
       - name: Locate built binary
         id: locate
@@ -158,7 +186,7 @@ jobs:
           # Ask SwiftPM where the products are instead of find-ing for them: newer
           # SwiftPM builds into .build/out/Products/Release and leaves .build/release
           # as a symlink find will not descend. Mirrors build-pulsar-app.sh.
-          RELEASE_DIR="$(cd macos/Pulsar && swift build -c release --show-bin-path)"
+          RELEASE_DIR="$(cd macos/Pulsar && swift build -c release $SWIFT_BUILD_FLAGS --show-bin-path)"
           BINARY_PATH="$RELEASE_DIR/Pulsar"
           if [ ! -f "$BINARY_PATH" ]; then
             echo "::error::Could not find Pulsar binary in $RELEASE_DIR"

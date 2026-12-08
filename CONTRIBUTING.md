@@ -29,7 +29,7 @@ cd ../..
 ./scripts/cast-check.sh
 ```
 
-These are the same checks CI runs on every pull request.
+These are the same checks CI runs on pull requests from branches of this repository.
 
 ### Tests that touch real things
 
@@ -57,8 +57,15 @@ Most tests use fixtures. A few do not, and they are opt-in:
 6. Images of the cast must follow [design/drones/PROVENANCE.md](design/drones/PROVENANCE.md).
    No real person's likeness.
 
-CI from a fork runs with a read-only token and no secrets. A maintainer may need to
-approve the first run.
+CI runs on a self-hosted runner on the maintainer's Mac (label `orbit-local`), not on
+GitHub-hosted machines. Pull requests from forks do not run there: the build job only
+runs for pushes, manual runs and pull requests from branches of this repository. If you
+send a pull request from a fork, run the build and test scripts above yourself and say
+so in the pull request; a maintainer runs CI on it from a branch here.
+
+The runner lives in `~/actions-runner-pulsar` and runs as a per-user launchd service.
+CI only runs while that Mac is awake and signed in. Check it with
+`cd ~/actions-runner-pulsar && ./svc.sh status`.
 
 ## Reporting bugs and security issues
 
