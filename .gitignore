@@ -25,3 +25,25 @@ generated-images/*-android-v7*.png
 
 # Local Swift compiler caches.
 /.build/
+
+# Secrets and credentials: never commit these. Keys live in the macOS keychain
+# or in GitHub Actions secrets, never in the tree.
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+*.secret
+*secrets*.json
+*credentials*.json
+id_rsa*
+id_ed25519*
+sparkle_private_key*
+ed25519_private*

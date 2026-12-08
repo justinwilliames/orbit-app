@@ -33,6 +33,9 @@ permissions:
 jobs:
   decide:
     name: Skip duplicate run?
+    # Second guard, before any checkout: never act on a workflow_run that came from a
+    # pull request or from another repository (a fork).
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
@@ -43,6 +46,17 @@ jobs:
           fetch-depth: 0
       - id: gate
         run: |
+          # Fork safety: "Build Pulsar" also runs on pull requests, including PRs from
+          # forks whose branch happens to be called main. Package only a Build run that
+          # came from a push to this repository, never from a pull request, because this
+          # workflow has a write token and the Sparkle signing key.
+          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
+            if [[ "${{ github.event.workflow_run.event }}" != "push" || "${{ github.event.workflow_run.head_repository.full_name }}" != "${{ github.repository }}" ]]; then
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Skipping: Build Pulsar run was not a push to this repository"
+              exit 0
+            fi
+          fi
           if [[ "${{ github.event_name }}" == "workflow_run" && "${{ github.event.workflow_run.conclusion }}" != "success" ]]; then
             echo "should_run=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Skipping: Build Pulsar did not succeed"
