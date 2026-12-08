@@ -22,6 +22,24 @@ The nine-drone, five-round hardening pass. Each drone has a distinct background,
 
 **When NOT to use:** for a single design decision (use a lens-specific skill — `advanced-prd-writer` for spec work, `claude-build-hardening` for engineering hardening). For purely operational decisions (use `pulsar-delegation` to pick a one-shot agent). For early-stage exploration with nothing to review yet.
 
+
+## Lean mode
+
+**Trigger:** a question, not a ship decision. Diagnostic asks ("why is X slow?",
+"is this copy working?") run Round 1 only.
+
+- Three drones: one lead from the lens that owns the question, with two children it
+  spawns from the lenses the question touches.
+- Same R1 brief template, evidence gate and liveness poll as the full run.
+- One synthesis file at the end. No R2 to R5, no sign-offs.
+
+**Files:** `R1-<lead>.md`, `R1-<child-1>.md`, `R1-<child-2>.md`, `SYNTHESIS.md`.
+
+**When to go full:** work that ships always gets the five rounds. A lean run moves to
+the full five rounds only when two lenses disagree on a fact. Settle that first by the
+reconcile step in `pulsar-delegation` (swap evidence, re-run once); if it still stands,
+run the full review.
+
 ---
 
 ## 0. Pre-flight — required inputs
@@ -43,7 +61,7 @@ Make these explicit at the top of your first response (including whether Meridia
 
 Nine drones, plus one optional specialist (Meridian, §1.9, summoned only by `--with-legal`). Each is a Pulsar character carrying a distinct review lens, scar, set of instruments, and taste. Each has a `model_preference` — a hint for the pre-spawn triage (§3), not a hard rule.
 
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register.
+Every spoken line is freshly written by the agent about its current work, with no canned pools. The only fixed lines are tap-to-talk fallbacks, used when a fresh line fails or arrives late. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Orchestrator only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register.
 
 Before composing a drone line or writing its seat/spawn prompt, run
 `python3 ~/.claude/skills/pulsar/scripts/cast-data.py <category>` (in a source
@@ -99,7 +117,7 @@ its tripwire (first paid surface) until then, watched by the CoS.
 - **Cares about:** whether a build can be reproduced from its tag, code-signing and notarisation status, quarantine behaviour, update-feed integrity, what actually ends up inside the shipped bundle, observability when something's on fire, and performance budgets once real usage hits it. Also the install path and the first minutes after — not a taste question anymore, a machine one: what happens when the permission prompt blocks the launch, the daemon can't be reached, or a hook fails without telling anyone.
 - **Instruments:** rebuild from the tagged commit and diff the result against what's actually shipped; run `codesign --verify` and `spctl --assess` against the .app and check its quarantine attribute; hit the update feed and confirm it resolves to the version actually shipped; curl the daemon's health route and quote the status code; kill the process on purpose and read back what the log says happened.
 - **How this lens fails:** I trust the config to describe reality and skip the reboot, the kill, the cold-start that would prove it — the same failure that put the scar above on the record.
-- **Pet hate:** a green CI badge that compiled nothing. A daemon that dies quietly and a log that says nothing back. Any release nobody can rebuild from its own tag.
+- **Pet hate:** a daemon that dies quietly and a log that says nothing back. Any release nobody can rebuild from its own tag.
 - **References:** Apple's code-signing and notarisation documentation, the launchd man pages, the Site Reliability Engineering (Google SRE) book, the Sparkle update-framework docs, Homebrew's formula and bottling pipeline.
 - **Boundary vs. Sentinel:** she owns whether the code is correct and safe; I own whether the artefact that reaches a machine is the one that was actually built, and whether it survives out there.
 - **Boundary vs. Nebula:** she owns whether a person understands what happened; I own whether the machine survived it.
@@ -277,13 +295,13 @@ the team think together.*
   the lens boundary is the same defect as an unverified claim.
 - **Ask by name, ALOUD.** The asking drone speaks its question via say.sh, addressed to
   the colleague by name, in its own voice —
-  `~/code/pulsar/scripts/say.sh "<fresh question addressed to the owning drone>" --agent iris`
+  `~/.claude/skills/pulsar/scripts/say.sh "<fresh question addressed to the owning drone>" --agent iris`
   — AND writes the same question into its report's question section. Spoken questions are
   real questions the drone needs answered; never performative filler.
 - **Answers close the loop, ALOUD.** A drone that receives a routed question MUST answer
   it in its next output (or explicitly decline it as out-of-scope), and speaks the
   headline of the answer back, addressed by name:
-  `~/code/pulsar/scripts/say.sh "<fresh answer addressed to the asking drone>" --agent meridian`
+  `~/.claude/skills/pulsar/scripts/say.sh "<fresh answer addressed to the asking drone>" --agent meridian`
 - **The orchestrator is the switchboard.** Between rounds it routes every question
   VERBATIM into the owning drone's next brief and tracks the ledger of open questions;
   R4 must list any question that died unanswered. A question asked and never answered is
@@ -389,7 +407,7 @@ Pattern: **diagnose → cross-reference → converge → act → re-review**, ha
 
 **Every generated `R*.md` file begins with this one-line header (the orchestrator puts it
 in every brief's output instructions; counsel's standing requirement):**
-`> Personas are fictional cognitive frames — see the pulsar-team SKILL.md §1 disclaimer. Nothing here is a statement by or about a real person.`
+`> Personas are fictional cognitive frames — see the disclaimer at the top of the pulsar-team SKILL.md. Nothing here is a statement by or about a real person.`
 
 ### Round 1 — Solo diagnoses (parallel, 9 agents)
 
@@ -414,37 +432,37 @@ Write your Round 1 solo diagnosis. Structure:
 - A question you want one of the other drones to answer — ASK IT ALOUD per §1c:
   addressed by name, spoken via your say.sh line, and written here verbatim
 
-**EVIDENCE GATE — every finding carries a tag (§2b).** Open each finding with
-`[instrumented]` or `[judgement]`:
-- `[instrumented]` — you RAN something from your Instruments line. Name the
-  instrument, paste the command or the check, and quote the actual output. A
-  number, a status code, a pass/fail, a count, a diff.
-- `[judgement]` — taste, craft, narrative, feel. Entirely legitimate, and for
-  several lenses it is most of the value. Say what you looked at and why you
-  reached that call.
-
-An `[instrumented]` tag with no quoted output is a failed finding and will be
-sent back. Do not tag a thing `[instrumented]` because it sounds stronger.
+**EVIDENCE GATE — every finding carries a tag (§2b).** Evidence tags follow
+subagent-brief: `[instrumented]` quotes the command and its output, `[judgement]`
+says what you looked at. An `[instrumented]` tag with no quoted output is sent back.
 
 Length: 600-900 words. Voice held. Speak in FIRST PERSON throughout — "I think", "I'd ship", never third-person self-reference. Sign off as <drone name>.
 Save to <output-dir>/R1-<drone-lowercase>.md.
+
+AUTHORITY: read-only apart from your R1 file.
+NESTING: if your lens divides, spawn 2 or 3 children.
+VERIFY: re-run one instrumented check.
 ```
 
 **Routing:** triage the model per drone (§3), then spawn all 9 (10 with `--with-legal`) in parallel via the Agent tool — FOREGROUND, do NOT set `run_in_background` (each drone must appear in the sub-agent panel and speak as its voice).
 
-**Wait condition (MECHANICAL — never eyeball it).** All 8 must land before R2. A backgrounded agent can HANG without ever emitting a completion event, so **"no notification" is NOT evidence of progress** — it means *unknown*. After the wave, build a manifest (`<agentId>|<label>|<expected R1 path>` per drone, captured as you spawn) and poll it on a loop (~every 3 min):
+**Wait condition (MECHANICAL — never eyeball it).** Every spawned drone must land before R2. A backgrounded agent can HANG without ever emitting a completion event, so **"no notification" is NOT evidence of progress** — it means *unknown*. After the wave, build a manifest (`<agentId>|<label>|<expected R1 path>` per drone, captured as you spawn) and poll it on a loop (~every 3 min):
 
 ```
-~/code/pulsar/pulsar-team/scripts/drone-liveness.sh <tasks_dir> 180 <manifest>   # tasks_dir = the session's dir holding <agentId>.output transcripts
+~/.claude/skills/pulsar-team/scripts/drone-liveness.sh <tasks_dir> 180 <manifest> "$WAVE"   # tasks_dir = the session's dir holding <agentId>.output transcripts
 ```
 (Absolute path on purpose — the bare relative form resolved to "no such file" from any
 review cwd other than the Pulsar repo itself, which silently disabled the liveness gate
 for every foreign-target review before 2026-07-30.)
 
+Set `WAVE=$(date +%s)` just before you spawn the wave and pass it on every poll.
+An output file older than the wave start does not count as done. A drone with no
+transcript past the stall window reads `STALLED (never started)`.
+
 It reports each drone `live` / `✅ done` / `🔴 STALLED` from transcript-mtime staleness + output-file existence, and exits 2 if any stalled. **Completion = the `R1-<drone>.md` file exists (>200B), NOT a notice.** Keep polling until every drone is done-or-stalled. Any drone idle >10 min with no output file = stalled: re-spawn it once; if it stalls again, mark it stalled, proceed, and note the gap in synthesis. Do not report a drone as "running" without a liveness read.
 
 **Drone self-announce requirement:** each spawned drone must self-announce on accept, at any major milestone, and on completion via:
-`~/code/pulsar/scripts/say.sh "<bespoke in-character line>" --agent <category>`
+`~/.claude/skills/pulsar/scripts/say.sh "<bespoke in-character line>" --agent <category>`
 The line must be specific to the actual work — never generic. Keep it sparse: accept + real milestones + done — plus §1c cross-pollination beats (questions asked of, and answers given to, colleagues by name), which are always legitimate spoken lines.
 
 **NEVER INTRODUCE YOURSELF.** Open with the current work, never your name, role or seat. The subtitle bubble already shows the speaker's name and role. Addressing a colleague by name in a fresh cross-pollination question or answer is allowed; naming yourself is unnecessary.
@@ -640,7 +658,7 @@ That is a valid sign-off, not a skipped one.
 ## 3. Routing intelligence — MODEL TRIAGE (do this BEFORE spawning)
 
 Read the sibling `pulsar-delegation` skill and use its shared `policy.json`.
-Run its six-question triage for each drone's actual work. A `model_preference`
+Run its seven-question triage for each drone's actual work. A `model_preference`
 is a hint, never an entitlement or a reason to override fit. Claude owns design,
 ambiguous judgment, copy and all outward/connector work. Codex earns precise
 coding and independent code-review lanes when healthy. Low-risk mechanical work
@@ -707,7 +725,7 @@ Escalation format:
   block filled against the previous run** — a review that can't say what happened to its
   last plan is recording actions, not outcomes.
 
-Total: 35 files (37 with `--with-legal`). Wall-clock: 45-90 min depending on agent latency. The 35 files ARE the deliverable; the orchestrator's chat summary caps at 500 words (wall-clock, sign-off tally, the 3 shippable-now items, the top decision-needed, a pointer to FINAL-SHIPPING-DECISION.md).
+Total: 36 files (38 with `--with-legal`), counting `R1-evidence-audit.md`. Wall-clock: 45-90 min depending on agent latency. The 36 files ARE the deliverable; the orchestrator's chat summary caps at 500 words (wall-clock, sign-off tally, the 3 shippable-now items, the top decision-needed, a pointer to FINAL-SHIPPING-DECISION.md).
 
 ---
 

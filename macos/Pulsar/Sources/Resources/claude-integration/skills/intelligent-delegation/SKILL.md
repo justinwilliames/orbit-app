@@ -35,7 +35,7 @@ session burns context, not after.
 4. **Parallelism** — are there 2+ independent units that could execute concurrently?
 5. **Large-surface** — does the chunk's *required read surface* exceed roughly 150K tokens (monorepo-wide review, a large transcript, multi-hundred-file analysis)? If yes, that chunk goes to a fresh large-context delegate, never into this seat.
 6. **Model fit** — *only ask this if 1–5 are all no.* Does the task genuinely need the strongest model's reasoning (multi-file design, architectural trade-offs, ambiguous spec, nuanced review)? If not, hand it to a single sub-agent on a lighter tier.
-7. **Nesting** — can a delegated chunk split again into 2+ independent parts that each need real work (over ~5 minutes or ~30K tokens of reading)? Yes: spawn it as a lead with a NESTING grant in its brief (up to 3 layers: lead, worker, leaf). No: a plain worker with `NESTING: none`.
+7. **Nesting** — can a delegated chunk split again into 2+ independent parts that each need real work (over ~5 minutes or ~30K tokens of reading)? Yes: spawn it as a lead with a NESTING grant in its brief (up to 3 layers: lead, worker, leaf). No: a plain worker with `NESTING: none`. No NESTING line: when the work divides, spawn 2 or 3 children per lead, three layers at most.
 
 **The decision rule:**
 

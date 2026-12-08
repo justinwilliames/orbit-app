@@ -7,7 +7,8 @@
 #   • SubagentStop     → subagent-stop.sh
 #   • Stop             → stop-hook.sh, chime.sh
 #   • UserPromptSubmit → turn-start.sh
-#   • SessionStart     → session-start-voice.sh
+#   • SessionStart     → session-start-voice.sh, intelligent-delegation-primer.sh
+#   • SubagentStart    → subagent-delegation-primer.sh (as well as subagent-start.sh)
 #
 # EVERYTHING ELSE is left untouched. Pulsar's own statusLine is removed, while
 # custom status lines and non-Pulsar hooks sharing those events all survive.
@@ -125,6 +126,9 @@ MANAGED = [
     ("Notification", "live-hook.sh"),
     ("SessionEnd", "live-hook.sh"),
     ("SessionStart",     "session-start-voice.sh"),
+    # The two delegation primers the app wires (ClaudeIntegrationInstaller.delegationHookScripts).
+    ("SessionStart",     "intelligent-delegation-primer.sh"),
+    ("SubagentStart",    "subagent-delegation-primer.sh"),
 ]
 results = []
 for event, script in MANAGED:

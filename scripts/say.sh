@@ -267,6 +267,15 @@ case "${ACTION:-speak}" in
       exit 1
     }
 
+    # One log line per spoken line, so a line sent without --agent is visible
+    # instead of silently landing on the default voice. Best-effort: logging
+    # never blocks or fails the speak path.
+    SAY_LOG="${PULSAR_SAY_LOG:-$HOME/.pulsar/say-agents.log}"
+    {
+      mkdir -p "$(dirname "$SAY_LOG")" &&
+      printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${AGENT:-untagged}" >>"$SAY_LOG"
+    } 2>/dev/null || true
+
     # Daemon is the Swift app. If it's not running, stay silent — there is
     # no out-of-app fallback path. Voice fires ONLY when the app is open
     # (popover + voice are a single feature; no daemon = no voice).

@@ -22,7 +22,7 @@
     },
     "fable": {
       "provider": "claude",
-      "model": "claude-fable-5-1",
+      "model": "claude-fable-5-2",
       "label": "Fable",
       "effort": "high",
       "explicitOnly": true

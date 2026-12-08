@@ -36,7 +36,7 @@ final class RoutingPolicyTests: XCTestCase {
             XCTAssertEqual(route.model, expected, kind.rawValue)
             let fallback = try policy.resolve(kind: kind, providers: [claude])
             XCTAssertEqual(fallback.provider, .claude, kind.rawValue)
-            XCTAssertNotEqual(fallback.model, "claude-fable-5-1")
+            XCTAssertNotEqual(fallback.model, "claude-fable-5-2")
             XCTAssertTrue(fallback.line.contains(": "))
             switch kind {
             case .coding, .tests, .mechanical, .lint, .rename, .summary: XCTAssertEqual(fallback.model, "claude-sonnet-5-5")
@@ -55,7 +55,7 @@ final class RoutingPolicyTests: XCTestCase {
         XCTAssertEqual(try policy.resolve(kind: .coding, providers: health).provider, .codex)
         health[1].remaining = 0
         XCTAssertEqual(try policy.resolve(kind: .coding, providers: health).model, "claude-sonnet-5-5")
-        health[0].modelRemaining = ["claude-opus-5-5": 0, "claude-fable-5-1": 1]
+        health[0].modelRemaining = ["claude-opus-5-5": 0, "claude-fable-5-2": 1]
         XCTAssertEqual(try policy.resolve(kind: .architecture, providers: health).model, "claude-sonnet-5-5")
         health[0].remaining = 0
         XCTAssertThrowsError(try policy.resolve(kind: .outward, providers: health))
@@ -89,8 +89,8 @@ final class RoutingPolicyTests: XCTestCase {
 
     func testFableRequiresExplicitRequestAndFallsBackWhenMeterEmpty() throws {
         let policy = try RoutingPolicy.bundled(home: policyHome)
-        XCTAssertEqual(try policy.resolve(kind: .reasoning, providers: full, explicitModel: "fable").model, "claude-fable-5-1")
-        var health = full; health[0].modelRemaining = ["claude-fable-5-1": 0]
+        XCTAssertEqual(try policy.resolve(kind: .reasoning, providers: full, explicitModel: "fable").model, "claude-fable-5-2")
+        var health = full; health[0].modelRemaining = ["claude-fable-5-2": 0]
         XCTAssertEqual(try policy.resolve(kind: .reasoning, providers: health, explicitModel: "fable").model, "claude-opus-5-5")
         for kind in RoutingTaskKind.allCases { XCTAssertFalse(try policy.resolve(kind: kind, providers: full).model.contains("fable")) }
     }

@@ -109,7 +109,9 @@ PY_STATUSLINE
 PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/test-routing.py"
 
 cmp "$REPO_ROOT/scripts/cast-data.py" "$CLAUDE_PAYLOAD/scripts/cast-data.py"
-cmp "$REPO_ROOT/macos/Pulsar/Sources/Resources/cast.json" "$CLAUDE_PAYLOAD/cast.json"
-cmp "$CLAUDE_PAYLOAD/cast.json" "$CODEX_PAYLOAD/cast.json"
+# One cast: the installer copies Resources/cast.json itself, so the Claude payload
+# carries no second copy. The Codex stage still gets one.
+test ! -e "$CLAUDE_PAYLOAD/cast.json"
+cmp "$REPO_ROOT/macos/Pulsar/Sources/Resources/cast.json" "$CODEX_PAYLOAD/cast.json"
 python3 "$REPO_ROOT/scripts/test-polish-voice.py"
 echo "Integration parity checks passed."

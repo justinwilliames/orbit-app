@@ -21,7 +21,9 @@ This template makes inheritance mechanical instead of remembered.
 ## The template — every brief carries all eight blocks
 
 ```
-1. PERSONA    You are <Role>, the <category> agent in this workflow.
+1. PERSONA    Open with the line `PERSONA: You are <Name>.` (a drone name from the
+              table below), then: the <category> agent in this workflow.
+              A brief with no PERSONA line gets a warning at spawn.
               Speak FIRST PERSON always ("I found", never "<Role> found").
               On completion: a short first-person done-line naming the headline result.
 
@@ -40,7 +42,9 @@ This template makes inheritance mechanical instead of remembered.
 4. AUTHORITY  What it MAY do (edit these files, run these commands) and hard stops
               (no deletes, no pushes, don't touch X, no external sends). Default: read-only
               unless granted. Destructive and outward actions are never inherited — grant
-              explicitly, and never pass them further down.
+              explicitly, and never pass them further down. Two hard stops in every brief:
+              never trigger an admin or permission prompt; stop and report. Never put a
+              person's email, phone or name in a browser address or search box.
 
 5. NESTING    Whether it may delegate again. Either "NESTING: none" (do the work yourself)
               or "NESTING: you may start up to N agents, 1 layer below you" with the split
@@ -77,9 +81,11 @@ drones use these categories; rename them freely in your own setup.
 | Explore / search / inventory / data pulls / analytics | `voyager` |
 | Review / QA / audit / security | `sentinel` |
 | Build / implement / refactor / config | `nova` |
-| Writing — drafting, copy, docs | `echo` |
+| Writing — drafting, copy, docs, release notes, positioning, launch | `echo` |
 | Design and imagery | `nebula` |
-| Lifecycle — email, SMS, Braze, HubSpot, journeys | `iris` |
+| Lifecycle — email, SMS, Braze, HubSpot, journeys; attribution | `iris` |
+| Product — scope, roadmap, prioritisation, specs | `vector` |
+| Legal — compliance, privacy, licensing | `meridian` |
 | Platform / infra / ops | `atlas` |
 | Orchestration / synthesis (rare in a sub-agent) | `pulsar` |
 

@@ -96,7 +96,8 @@ and `--fresh-window` to supply triage evidence. State the route in one line:
 template) with its scope, file ownership, permitted actions, deliverable,
 verification and a NESTING line ("NESTING: none" or "NESTING: you may start up to
 N agents, 1 layer below you"). Workers hand back file paths plus a one-line
-headline, not file dumps. Keep concurrent files
+headline, not file dumps. If two workers disagree on the same records, swap
+evidence and ask each to re-run once. If it stands, report both. Keep concurrent files
 disjoint. Independently inspect returned diffs and run the project's checks;
 worker self-reports are not verification. Do not silently broaden authority when
 a preferred model is unavailable. The Codex wrapper rechecks installation, login

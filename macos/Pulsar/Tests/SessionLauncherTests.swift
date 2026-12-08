@@ -634,7 +634,7 @@ extension SessionLauncherTests {
         let cli = try client(home, runner: fake)
         _ = try request(home, model: "fable")
         let providers = RoutingFixtureProviders(values: [.init(id: .claude, available: true, status: "Connected",
-            modelRemaining: ["claude-fable-5-1": 0])])
+            modelRemaining: ["claude-fable-5-2": 0])])
         await SessionLauncher(home: home, cli: cli, providers: providers).processPending(enabled: true)
         let launches = await fake.launches()
         XCTAssertTrue(launches.first?.arguments.contains("claude-opus-5-5") == true)

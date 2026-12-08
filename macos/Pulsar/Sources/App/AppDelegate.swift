@@ -107,6 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = OrchestratorSender.shared // Migrate stale composer journal presentation on launch.
         AppDelegate.shared = self
         if !UISnapshotMode.enabled { SetupRecord.restore(defaults: .standard, home: FileManager.default.homeDirectoryForCurrentUser) }
+        // Reinstall the shipped skills once per app build; changed files are backed up first.
+        if !UISnapshotMode.enabled { try? ClaudeIntegrationInstaller().refreshSkillsAfterUpdate() }
         WorkLogStore.shared.start()
         dockBadge = UserWaits.badge(workLog: .shared, sessions: .shared)
             .sink { NSApp.dockTile.badgeLabel = $0 }

@@ -310,7 +310,7 @@ def offline_launch():
         health = routing.discover(home, executable, args.model, environment=env, claude_connected=connected)
         selected = routing.resolve(args.task_kind, health, args.model, request['triage'], args.outward)
         selected_model = selected['model']
-        aliases = {'opus': 'claude-opus-5-5', 'sonnet': 'claude-sonnet-5-5', 'haiku': 'claude-haiku-5-5', 'fable': 'claude-fable-5-1', 'opus[1m]': 'claude-opus-5-5', 'sonnet[1m]': 'claude-sonnet-5-5'}
+        aliases = {'opus': 'claude-opus-5-5', 'sonnet': 'claude-sonnet-5-5', 'haiku': 'claude-haiku-5-5', 'fable': 'claude-fable-5-2', 'opus[1m]': 'claude-opus-5-5', 'sonnet[1m]': 'claude-sonnet-5-5'}
         if args.model in aliases and aliases[args.model] == selected_model:
             selected_model = args.model
         if prefs.get('sessionLauncher.askBeforeStarting', False) is True:
@@ -472,6 +472,13 @@ try:
     parser.add_argument('--context-fraction', type=float, default=0)
     parser.add_argument('--fresh-window', action='store_true')
     args = parser.parse_args()
+    # Warn, never refuse: a brief should open with "PERSONA: You are <Name>."
+    try:
+        with open(args.brief_file, encoding='utf-8', errors='replace') as source:
+            if not re.search(r'^\s*PERSONA:', source.read(20481), re.M):
+                print('pulsar-spawn: warning: brief has no PERSONA: line; open it with "PERSONA: You are <Name>."', file=sys.stderr)
+    except OSError:
+        pass
     home = Path(os.environ['HOME']).resolve()
     cwd = Path(args.cwd).resolve(strict=True)
     if not Path(args.cwd).is_absolute() or not cwd.is_dir() or not cwd.is_relative_to(home):

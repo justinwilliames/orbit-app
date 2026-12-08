@@ -386,7 +386,10 @@ final class ClaudeIntegrationInstaller {
         }
         if fm.fileExists(atPath: dest.path) {
             if fm.contentsEqual(atPath: src.path, andPath: dest.path) { return }
-            try fm.removeItem(at: dest)
+            // A hand-edited installed file is never lost: move it aside first.
+            let backup = URL(fileURLWithPath: dest.path + ".pulsar-bak.\(Int(Date().timeIntervalSince1970))")
+            if fm.fileExists(atPath: backup.path) { try fm.removeItem(at: backup) }
+            try fm.moveItem(at: dest, to: backup)
         }
         try fm.copyItem(at: src, to: dest)
         copiedFiles.append(dest.path)
@@ -1100,6 +1103,25 @@ extension ClaudeIntegrationInstaller {
         }
         eventOK = true
         return report
+    }
+
+    /// After an app update, reinstall the shipped skill files so an installed copy
+    /// never lags the app. Runs once per build, only when the skill is already
+    /// installed, and never touches settings.json. Each changed file is moved to
+    /// `<file>.pulsar-bak.<timestamp>` first (see `copyReplacing`).
+    /// Returns true when it copied the payload.
+    @discardableResult
+    func refreshSkillsAfterUpdate(build: String = LocalEvents.build,
+                                  defaults: UserDefaults = .standard) throws -> Bool {
+        let key = "claudeIntegration.skillsRefreshedForBuild"
+        guard defaults.string(forKey: key) != build else { return false }
+        let skillDir = claudeDir.appendingPathComponent("skills/pulsar", isDirectory: true)
+        guard let payloadDir, FileManager.default.fileExists(atPath: payloadDir.path),
+              FileManager.default.fileExists(atPath: skillDir.path) else { return false }
+        try copyPayload(from: payloadDir, skillDir: skillDir,
+                        scriptsDir: skillDir.appendingPathComponent("scripts", isDirectory: true))
+        defaults.set(build, forKey: key)
+        return true
     }
 
     /// How many installed skill files differ from the ones this build of Pulsar ships.
