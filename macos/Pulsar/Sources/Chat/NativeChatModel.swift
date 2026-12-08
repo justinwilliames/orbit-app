@@ -277,7 +277,7 @@ final class NativeChatModel: ObservableObject {
     func receiveTranscript(_ data: Data) {
         do {
             for object in try transcriptDecoder.append(data) {
-                if ClaudeUsageLimit.isLimit(object) { usageLimit(); return }
+                if ClaudeUsageLimit.isLimit(object) { usageLimit(object); return }
                 if let id = object["sessionId"] as? String { sessionID = id }
                 if object["type"] as? String == "system", object["subtype"] as? String == "turn_duration" {
                     let serialized = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
@@ -351,7 +351,7 @@ final class NativeChatModel: ObservableObject {
         if let id = signpostID { os_signpost(.end, log: log, name: "ChatFirstEventToGlyph", signpostID: id) }
     }
     private func consume(_ object: [String: Any]) {
-        if ClaudeUsageLimit.isLimit(object) { usageLimit(); return }
+        if ClaudeUsageLimit.isLimit(object) { usageLimit(object); return }
         let type = object["type"] as? String
         if type == "system", object["subtype"] as? String == "init" {
             sessionID = object["session_id"] as? String ?? sessionID
@@ -519,9 +519,10 @@ final class NativeChatModel: ObservableObject {
         guard account != self.account else { return }
         newConversation(); self.account = account; waitingForUsageReset = false
     }
-    private func usageLimit() {
+    private func usageLimit(_ object: [String: Any]? = nil) {
         guard !waitingForUsageReset else { return }
         waitingForUsageReset = true
+        AccountUsage.recordLimit(account: account.name, object: object, home: accounts.home)
         let message = "Usage limit reached for Claude account \(account.label). Waiting for reset."
         fail(message)
         entries.append(ChatEntry(kind: .notice, text: message))
