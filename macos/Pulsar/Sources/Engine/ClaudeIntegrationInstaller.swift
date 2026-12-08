@@ -324,6 +324,16 @@ final class ClaudeIntegrationInstaller {
                 try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try copyReplacing(source, to: dest)
             }
+
+            // Drone toolkits: the declarations and each drone's skill pack, so
+            // cast-data.py can add a toolkit's line to that drone's brief and the
+            // drone can read its pack. Replaced whole, so a removed pack goes too.
+            let toolkits = payloadDir.appendingPathComponent("toolkits", isDirectory: true)
+            if fm.fileExists(atPath: toolkits.appendingPathComponent("toolkits.json").path) {
+                let dest = skillDir.appendingPathComponent("toolkits", isDirectory: true)
+                if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                try fm.copyItem(at: toolkits, to: dest)
+            }
         } catch let e as InstallError {
             throw e
         } catch {

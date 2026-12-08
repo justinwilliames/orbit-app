@@ -36,15 +36,38 @@ def personas_enabled():
         return True
 
 
+def load_toolkits():
+    """Return (toolkits document, folder it came from), or (None, None)."""
+    override = os.environ.get('ORBIT_TOOLKITS_JSON')
+    here = Path(__file__).resolve().parent
+    candidates = [Path(override)] if override else [
+        here.parent / 'toolkits/toolkits.json',
+        here.parent / 'macos/Pulsar/Sources/Resources/claude-integration/toolkits/toolkits.json']
+    for path in candidates:
+        if path.is_file():
+            return json.loads(path.read_text()), path.parent
+    return None, None
+
+
+def toolkit_lines(name):
+    """Brief lines for the drone's toolkits. Drones without a toolkit get none."""
+    doc, folder = load_toolkits()
+    if not doc:
+        return []
+    return [kit['briefLine'].replace('{pack}', str(folder / 'packs' / kit['pack'])).replace('{server}', kit['server'])
+            for kit in doc.get('toolkits', []) if kit.get('drone') == name]
+
+
 def personality(cast, name, enabled=None):
     if enabled is None:
         enabled = personas_enabled()
+    tools = toolkit_lines(name)
     if not enabled:
-        return cast["promptGuardrails"] + "\n" + cast["drones"][name]["role"] + ": Use neutral, factual language and plain role titles. No character names, personas, jokes or catchphrases. Use the default voice."
+        return '\n'.join([cast["promptGuardrails"] + "\n" + cast["drones"][name]["role"] + ": Use neutral, factual language and plain role titles. No character names, personas, jokes or catchphrases. Use the default voice.", *tools])
     p = cast['drones'][name].get('personality')
     if not p:
-        return ''
-    return '\n'.join([cast['promptPreamble'], cast['promptGuardrails'], p['bio'], p['talk'], p['humour'], *p['examples']])
+        return '\n'.join(tools)
+    return '\n'.join([cast['promptPreamble'], cast['promptGuardrails'], p['bio'], p['talk'], p['humour'], *p['examples'], *tools])
 
 
 def fail(message):

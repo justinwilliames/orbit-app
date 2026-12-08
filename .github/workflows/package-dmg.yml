@@ -293,6 +293,9 @@ jobs:
           ./scripts/stage-codex-integration.sh \
             "$APP_PATH/Contents/Resources/codex-integration"
 
+          # Orbit's local tools engine and its bundled Node (drone toolkits).
+          ./scripts/stage-mcp-engine.sh "$APP_PATH/Contents/Resources"
+
           # Embed Sparkle.framework. The binary loads @rpath/Sparkle.framework
           # and carries an @executable_path/../Frameworks rpath (set in
           # Package.swift), so the framework must live at Contents/Frameworks

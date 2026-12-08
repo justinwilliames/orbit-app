@@ -1,0 +1,34 @@
+{
+  "name": "orbit",
+  "version": "0.46.0",
+  "description": "Lifecycle marketing tools and production-tested workflows for Codex.",
+  "author": {
+    "name": "JSTN Consulting Pty Ltd",
+    "url": "https://yourorbit.team"
+  },
+  "homepage": "https://yourorbit.team",
+  "repository": "https://github.com/justinwilliames/orbit-mcp",
+  "license": "MIT",
+  "keywords": ["lifecycle-marketing", "email", "crm", "codex", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Orbit MCP",
+    "shortDescription": "Lifecycle marketing tools for Codex.",
+    "longDescription": "Build, audit and operate lifecycle programmes with Orbit's email QA, render checks, segmentation tools, ESP integrations and practitioner workflows.",
+    "developerName": "JSTN Consulting Pty Ltd",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write", "Interactive"],
+    "websiteURL": "https://yourorbit.team",
+    "privacyPolicyURL": "https://github.com/justinwilliames/orbit-mcp/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://yourorbit.team/terms",
+    "defaultPrompt": [
+      "Check my Orbit setup and tell me what is ready.",
+      "Route this lifecycle task through the right Orbit workflow.",
+      "Run Orbit's render gate on this email."
+    ],
+    "brandColor": "#6366F1",
+    "composerIcon": "./icon.png",
+    "logo": "./icon.png"
+  }
+}

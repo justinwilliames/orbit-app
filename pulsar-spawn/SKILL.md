@@ -17,6 +17,10 @@ Prepare every brief with the subagent-brief skill. Open it with
 Echo, Atlas, Iris, Vector or Meridian. A brief without it gets a warning, not a refusal.
 Include files, success criteria,
 verification, and "report back to the from= address on this message".
+Drone toolkits: a drone with a toolkit (see `toolkits/toolkits.json` beside the
+cast) gets its toolkit line from cast-data.py automatically. Give another drone a
+toolkit's line only when its task needs that toolkit, for example a Braze
+segmentation check for Voyager; quote the line from that toolkit's entry.
 Every brief carries a NESTING line ("NESTING: none" or "NESTING: you may start up
 to N agents, 1 layer below you") and asks for file paths plus a one-line headline
 back, not file dumps. A long-lived owner that runs long hands off to a fresh

@@ -1,0 +1,265 @@
+{
+  "_comment": "Maps every skill in mcp/skills to the one drone whose pack carries it, or to the shared pack with a reason. scripts/test-toolkits.py fails when a skill is added to mcp/skills without a row here. Edit this file to move a skill between packs, then run scripts/build-toolkit-packs.py.",
+  "source": "mcp/skills",
+  "skills": {
+    "ai-personalization": {
+      "drone": "iris"
+    },
+    "anti-slop-editor": {
+      "drone": "echo"
+    },
+    "apple-mpp-response": {
+      "drone": "iris"
+    },
+    "attribution-audit": {
+      "drone": "voyager"
+    },
+    "b2b-lifecycle": {
+      "drone": "iris"
+    },
+    "brain-graphify-setup": {
+      "drone": "nova"
+    },
+    "braze-build-packager": {
+      "drone": "atlas"
+    },
+    "braze-campaign-operations": {
+      "drone": "iris"
+    },
+    "braze-canvas-conformance": {
+      "drone": "sentinel"
+    },
+    "braze-canvas-creator": {
+      "drone": "iris"
+    },
+    "braze-canvas-qa": {
+      "drone": "sentinel"
+    },
+    "braze-canvas-reader": {
+      "drone": "iris"
+    },
+    "braze-claude-in-chrome-build": {
+      "drone": "iris"
+    },
+    "braze-content-block-audit": {
+      "drone": "iris"
+    },
+    "braze-data-validation": {
+      "drone": "sentinel"
+    },
+    "braze-deliverability": {
+      "drone": "iris"
+    },
+    "braze-documentation-expert": {
+      "drone": "iris"
+    },
+    "braze-instance-audit": {
+      "drone": "iris"
+    },
+    "braze-master-template": {
+      "drone": "nebula"
+    },
+    "braze-mcp-operations": {
+      "drone": "iris"
+    },
+    "braze-namer": {
+      "drone": "iris"
+    },
+    "braze-operator": {
+      "drone": "iris"
+    },
+    "braze-parameterized-canvas": {
+      "drone": "iris"
+    },
+    "braze-performance": {
+      "drone": "voyager"
+    },
+    "braze-segment-analysis": {
+      "drone": "iris"
+    },
+    "braze-segment-builder": {
+      "drone": "iris"
+    },
+    "braze-template-sync": {
+      "drone": "nebula"
+    },
+    "braze-test-users": {
+      "drone": "sentinel"
+    },
+    "claude-design-email-header": {
+      "drone": "nebula"
+    },
+    "competitive-intel": {
+      "drone": "iris"
+    },
+    "content-block-system": {
+      "drone": "nebula"
+    },
+    "copy-framework": {
+      "drone": "echo"
+    },
+    "crm-data-model": {
+      "drone": "atlas"
+    },
+    "customerio-documentation-expert": {
+      "drone": "iris"
+    },
+    "deliverability-management": {
+      "drone": "iris"
+    },
+    "design-to-email-componentization": {
+      "drone": "nebula"
+    },
+    "discovery-sprint": {
+      "drone": "iris"
+    },
+    "email-design-ingestion": {
+      "drone": "nebula"
+    },
+    "email-header-design": {
+      "drone": "nebula"
+    },
+    "email-production-qa": {
+      "drone": "sentinel"
+    },
+    "email-production-system": {
+      "drone": "nebula"
+    },
+    "email-render-qa": {
+      "drone": "sentinel"
+    },
+    "email-template-learning": {
+      "drone": "nebula"
+    },
+    "esp-migration": {
+      "drone": "atlas"
+    },
+    "esp-reporting": {
+      "drone": "voyager"
+    },
+    "experiment-design": {
+      "drone": "voyager"
+    },
+    "gmail-bulk-sender-compliance": {
+      "drone": "sentinel"
+    },
+    "gmail-delivery-truth": {
+      "drone": "iris"
+    },
+    "graphic-design": {
+      "drone": "nebula"
+    },
+    "growth-marketing": {
+      "drone": "iris"
+    },
+    "hubspot-documentation-expert": {
+      "drone": "iris"
+    },
+    "ip-warming": {
+      "drone": "iris"
+    },
+    "iterable-documentation-expert": {
+      "drone": "iris"
+    },
+    "journey-mapping": {
+      "drone": "iris"
+    },
+    "klaviyo-documentation-expert": {
+      "drone": "iris"
+    },
+    "lifecycle-audit": {
+      "drone": "iris"
+    },
+    "lifecycle-design": {
+      "drone": "iris"
+    },
+    "lifecycle-reporting": {
+      "drone": "voyager"
+    },
+    "liquid-branch-coverage": {
+      "drone": "sentinel"
+    },
+    "mailchimp-documentation-expert": {
+      "drone": "iris"
+    },
+    "martech-audit": {
+      "drone": "atlas"
+    },
+    "multichannel-orchestration": {
+      "drone": "iris"
+    },
+    "notion-documentation-export": {
+      "drone": "echo"
+    },
+    "onboarding-design": {
+      "drone": "iris"
+    },
+    "posthog-documentation-expert": {
+      "drone": "voyager"
+    },
+    "postmaster-tools-setup": {
+      "drone": "iris"
+    },
+    "pre-launch-review": {
+      "drone": "sentinel"
+    },
+    "program-brief": {
+      "drone": "iris"
+    },
+    "project-kickoff": {
+      "drone": "iris"
+    },
+    "quarterly-planning": {
+      "drone": "iris"
+    },
+    "reputation-recovery": {
+      "drone": "iris"
+    },
+    "retention-economics": {
+      "drone": "voyager"
+    },
+    "segmentation-strategy": {
+      "drone": "iris"
+    },
+    "sfmc-documentation-expert": {
+      "drone": "iris"
+    },
+    "smart-header-builder": {
+      "drone": "nebula"
+    },
+    "sms-playbook": {
+      "drone": "iris"
+    },
+    "social-listening": {
+      "drone": "echo"
+    },
+    "sources": {
+      "drone": "shared",
+      "reason": "Citation list that the other skills point to for their claims; every pack needs it, so it ships once in the shared pack."
+    },
+    "strategic-stress-test": {
+      "drone": "iris"
+    },
+    "stripo-email-builder": {
+      "drone": "nebula"
+    },
+    "stripo-integration": {
+      "drone": "atlas"
+    },
+    "stripo-library-cleanup": {
+      "drone": "nebula"
+    },
+    "stripo-module-bindings": {
+      "drone": "atlas"
+    },
+    "template-brain": {
+      "drone": "nova"
+    },
+    "template-library-management": {
+      "drone": "nebula"
+    },
+    "winback-playbook": {
+      "drone": "iris"
+    }
+  }
+}

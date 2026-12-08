@@ -78,6 +78,18 @@ jobs:
         run: ./scripts/test-integration-parity.sh
       - name: SubagentStart routing
         run: python3 scripts/test-subagent-routing.py
+      - name: Drone toolkits and connectors (Python, Swift)
+        run: |
+          python3 scripts/test-toolkits.py
+          ./scripts/test-toolkits-swift.sh
+      - name: Orbit engine (mcp/) checks and tests
+        working-directory: mcp
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Stage the engine as the app ships it
+        run: ./scripts/stage-mcp-engine.sh "$RUNNER_TEMP/engine-stage"
 
       - name: Install Pillow + numpy (cast-check design-surface assertions)
         # --break-system-packages: the runner's python3 is Homebrew's, which is

@@ -202,6 +202,15 @@ if [ -d "$RESOURCE_BUNDLE" ]; then
   # containing the Pulsar skill, lifecycle hooks, and their scripts.
   "$SCRIPT_DIR/stage-codex-integration.sh" \
     "$APP_BUNDLE/Contents/Resources/codex-integration"
+
+  # Orbit's local tools engine (mcp/) with its own Node, so the drone toolkits
+  # run on a Mac with nothing else installed. ORBIT_SKIP_ENGINE=1 skips it for a
+  # quick local build; that build's toolkits stay unregistered.
+  if [ "${ORBIT_SKIP_ENGINE:-0}" != "1" ]; then
+    "$SCRIPT_DIR/stage-mcp-engine.sh" "$APP_BUNDLE/Contents/Resources"
+  else
+    echo "Skipping the local tools engine (ORBIT_SKIP_ENGINE=1)."
+  fi
 else
   echo "Error: SPM resource bundle not found in $PRODUCTS_DIR — the heads would ship blank." >&2
   exit 1

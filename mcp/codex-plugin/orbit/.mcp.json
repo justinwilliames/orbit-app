@@ -1,0 +1,51 @@
+{
+  "mcpServers": {
+    "orbit": {
+      "command": "node",
+      "args": [
+        "./scripts/start-codex.mjs"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "HOME",
+        "USERPROFILE",
+        "ORBIT_COMPANY_NAME",
+        "ORBIT_DEFAULT_PLATFORM",
+        "ORBIT_DEFAULT_GEOGRAPHY",
+        "ORBIT_GOOGLE_AI_API_KEY",
+        "ORBIT_FIGMA_API_TOKEN",
+        "ORBIT_BRAZE_API_KEY",
+        "ORBIT_BRAZE_REST_ENDPOINT",
+        "ORBIT_STRIPO_PLUGIN_ID",
+        "ORBIT_STRIPO_SECRET_KEY",
+        "ORBIT_STRIPO_REST_API_TOKEN",
+        "ORBIT_STRIPO_WORKSPACE_ID",
+        "ORBIT_STRIPO_MASTER_TEMPLATE_ID",
+        "ORBIT_ITERABLE_API_KEY",
+        "ORBIT_ITERABLE_ENDPOINT",
+        "ORBIT_CUSTOMERIO_APP_API_KEY",
+        "ORBIT_CUSTOMERIO_REGION",
+        "ORBIT_KLAVIYO_API_KEY",
+        "ORBIT_MAILCHIMP_API_KEY",
+        "ORBIT_MAILCHIMP_SERVER_PREFIX",
+        "ORBIT_SFMC_CLIENT_ID",
+        "ORBIT_SFMC_CLIENT_SECRET",
+        "ORBIT_SFMC_SUBDOMAIN",
+        "ORBIT_SFMC_ACCOUNT_ID",
+        "ORBIT_SEGMENT_API_TOKEN",
+        "ORBIT_SEGMENT_REGION",
+        "ORBIT_RUDDERSTACK_ACCESS_TOKEN",
+        "ORBIT_RUDDERSTACK_REGION",
+        "ORBIT_AMPLITUDE_API_KEY",
+        "ORBIT_AMPLITUDE_SECRET_KEY",
+        "ORBIT_AMPLITUDE_REGION",
+        "ORBIT_DATABRICKS_HOST",
+        "ORBIT_DATABRICKS_TOKEN",
+        "ORBIT_UPDATE_CHECK",
+        "ORBIT_DEBUG_TRACE"
+      ],
+      "startup_timeout_sec": 60,
+      "tool_timeout_sec": 3600
+    }
+  }
+}
