@@ -318,23 +318,25 @@ final class WorkLogTests: XCTestCase {
         XCTAssertFalse(window.isOnAnyScreen)
     }
 
-    func testPressOpensTheLinkOrStartsAMessage() async throws {
+    /// Justin, 8 Dec 2026: "clicking anything in missions should pre-populate in the orchestrator,
+    /// not open browsers or external apps". A row with a link puts the link in the draft instead.
+    func testPressStagesAnOrchestratorDraftWithTheLink() async throws {
         let store = try store(full())
-        var about = [String](), opened = [URL]()
-        let (_, host) = try mount(WorkLogView(store: store, about: { about.append($0) }, fixedNow: now, openLink: { url, _ in opened.append(url) }),
+        var drafts = [String](), titles = [String]()
+        let (_, host) = try mount(WorkLogView(store: store, draft: { drafts.append($0); titles.append($1) }, fixedNow: now),
                                   width: 520, height: 900)
         try await settle(host)
         try press("Needs you, Sample palette", in: host)
-        XCTAssertEqual(about, ["Sample palette"]); XCTAssertTrue(opened.isEmpty)
+        XCTAssertEqual(drafts, ["Sample palette: Choose ocean or forest."])
         try press("Working, Notebook export", in: host)
-        XCTAssertEqual(opened.map(\.absoluteString), ["https://example.com/export"]); XCTAssertEqual(about.count, 1)
-        XCTAssertEqual(SessionLink.aboutLine("Sample\n palette "), "About Sample palette: ")
+        XCTAssertEqual(drafts.last, "Notebook export: Building the archive step. https://example.com/export")
+        XCTAssertEqual(titles, ["Sample palette", "Notebook export"])
     }
 
     func testArrowsAndReturnWorkFromTheKeyboard() async throws {
         let store = try store(full())
         var about = [String]()
-        let (window, host) = try mount(WorkLogView(store: store, about: { about.append($0) }, fixedNow: now), width: 520, height: 900)
+        let (window, host) = try mount(WorkLogView(store: store, draft: { _, title in about.append(title) }, fixedNow: now), width: 520, height: 900)
         try await settle(host)
         func table(_ view: NSView) -> NSTableView? { view as? NSTableView ?? view.subviews.lazy.compactMap(table).first }
         XCTAssertTrue(window.makeFirstResponder(try XCTUnwrap(table(host), "Native list")))

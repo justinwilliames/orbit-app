@@ -2,11 +2,33 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// Every link in Missions stays inside the app (Justin, 8 Dec 2026: "missions should never link out
-/// of the app"). Slack links open in the Slack pane, claude.ai links open in a page signed in with the
-/// Orchestrator's claude.ai account, and every other web page opens in the in-app browser window.
-/// Nothing here hands a URL to the system: no default browser, no Slack or Claude desktop app.
+/// Every click in Missions starts a message to the Orchestrator (Justin, 8 Dec 2026: "clicking anything
+/// in missions should pre-populate in the orchestrator, not open browsers or external apps"). `ask` puts
+/// a short prompt about the item in the Orchestrator's composer, link included, and never sends it.
+/// `open` is the in-app browser for pages outside Missions (Support development). Slack links open in the
+/// Slack pane, claude.ai links in a page signed in with the Orchestrator's account, the rest in the
+/// in-app browser window. Nothing here hands a URL to the system: no default browser, no desktop app.
 enum MissionLinks {
+    /// The one prompt shape for a Missions item: "<title>: <detail>. <link>". The user finishes and sends it.
+    static func prompt(title: String, detail: String? = nil, url: URL? = nil) -> String {
+        func flat(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let name = flat(title).isEmpty ? "This work" : flat(title)
+        var parts: [String] = []
+        if let detail, !flat(detail).isEmpty {
+            let line = flat(detail)
+            parts.append(line.last.map { ".!?".contains($0) } == true ? line : line + ".")
+        }
+        if let url, destination(url) != nil { parts.append(url.absoluteString) }
+        return parts.isEmpty ? name + ": " : name + ": " + parts.joined(separator: " ")
+    }
+
+    /// Replaced in tests. Live: opens the Orchestrator chat and stages the text in its composer.
+    @MainActor static var drafter: @MainActor (String, String) -> Void = { SessionLink.draft($0, title: $1) }
+
+    /// The single path for every click in Missions.
+    @MainActor static func ask(title: String, detail: String? = nil, url: URL? = nil) {
+        drafter(prompt(title: title, detail: detail, url: url), title)
+    }
     enum Destination: Equatable {
         case slack(URL)
         case claude(URL)
@@ -32,9 +54,9 @@ enum MissionLinks {
         presenter(destination, title)
     }
 
-    /// For SwiftUI `Link`s and Markdown links inside Missions views.
-    @MainActor static var urlAction: OpenURLAction {
-        OpenURLAction { url in open(url); return .handled }
+    /// For SwiftUI `Link`s and Markdown links inside Missions views: the link goes to the Orchestrator.
+    @MainActor static func urlAction(title: String = "Link") -> OpenURLAction {
+        OpenURLAction { url in ask(title: title, url: url); return .handled }
     }
 
     @MainActor private static func present(_ destination: Destination, title: String) {

@@ -3,16 +3,15 @@ import SwiftUI
 /// Missions: a compact log of ongoing work, exactly as the Orchestrator last wrote it.
 struct WorkLogView: View {
     @ObservedObject var store: WorkLogStore
-    /// Replaced in tests; otherwise the message starts in the Orchestrator's composer.
-    var about: (@MainActor (String) -> Void)?
+    /// Replaced in tests; otherwise `MissionLinks.ask` stages (text, title) in the Orchestrator's composer.
+    /// Every click, Return and link in Missions goes here. Nothing opens a browser or another app.
+    var draft: @MainActor (String, String) -> Void
     /// Fixed in tests; live views follow the clock once a minute.
     var fixedNow: Date?
-    /// Replaced in tests; otherwise the link opens inside the app (`MissionLinks`), never in the system.
-    var openLink: @MainActor (URL, String) -> Void
     @WindowObservedObject private var live: LiveSessionStore
-    init(store: WorkLogStore = .shared, about: (@MainActor (String) -> Void)? = nil, fixedNow: Date? = nil, sessions: LiveSessionStore = .shared,
-         openLink: @escaping @MainActor (URL, String) -> Void = { MissionLinks.open($0, title: $1) }) {
-        self.store = store; self.about = about; self.fixedNow = fixedNow; self.openLink = openLink
+    init(store: WorkLogStore = .shared, draft: @escaping @MainActor (String, String) -> Void = { MissionLinks.drafter($0, $1) },
+         fixedNow: Date? = nil, sessions: LiveSessionStore = .shared) {
+        self.store = store; self.draft = draft; self.fixedNow = fixedNow
         _live = WindowObservedObject(wrappedValue: sessions)
     }
     private var shown: WorkLog? { UserWaits(log: store.log, sessions: live.snapshot.sessions).merged(into: store.log) }
@@ -27,7 +26,7 @@ struct WorkLogView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
-        .environment(\.openURL, OpenURLAction { url in openLink(url, "Link"); return .handled })
+        .environment(\.openURL, OpenURLAction { url in draft(MissionLinks.prompt(title: "Link", url: url), "Link"); return .handled })
         .onAppear { store.start() }
     }
 
@@ -88,7 +87,7 @@ struct WorkLogView: View {
                                 .buttonStyle(WorkLogRowStyle())
                                 .eventTarget(row.id)
                                 .accessibilityLabel(spoken(row, now: now))
-                                .accessibilityHint(row.link == nil ? "Starts a message to the Orchestrator" : "Opens the link in Orbit")
+                                .accessibilityHint("Starts a message to the Orchestrator")
                                 .accessibilityIdentifier("work-log-" + row.id)
                                 .id(row.id).tag(row.id)
                                 .listRowBackground(selected == row.id ? DesignTokens.accentTint : nil)
@@ -142,9 +141,12 @@ struct WorkLogView: View {
 
     private func open(_ row: WorkLogRow) {
         selected = row.id
-        if let link = row.link { openLink(link, row.title) }
-        else if let about { about(row.title) }
-        else { SessionLink.about(row.title, hint: row.needs) }
+        draft(Self.prompt(row), row.title)
+    }
+
+    /// "<title>: <needs or line>. <link>"
+    static func prompt(_ row: WorkLogRow) -> String {
+        MissionLinks.prompt(title: row.title, detail: row.needs ?? (row.line.isEmpty ? nil : row.line), url: row.link)
     }
 }
 

@@ -139,6 +139,8 @@ final class NativeChatModel: ObservableObject {
     func stage(_ context: String) {
         draft = draft.isEmpty ? context : draft + "\n\n" + context
     }
+    /// Puts the cursor in the composer, e.g. after Missions staged a draft.
+    func focusComposer() { openedLink = nil; composerFocusRequest += 1 }
     /// Missions may use only the existing connection to this exact conversation.
     func ownsMissionTarget(_ target: InboxAsk.Target) -> Bool {
         connected && sessionID != nil && (sessionID == target.cli_session_id || sessionID == target.session_local_id)

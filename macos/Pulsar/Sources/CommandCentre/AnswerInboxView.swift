@@ -133,7 +133,7 @@ struct AnswerInboxView: View {
         }
         .padding(compact ? 10 : 16)
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
-        .environment(\.openURL, MissionLinks.urlAction)
+        .environment(\.openURL, MissionLinks.urlAction(title: "Request"))
         .onAppear {
             if let initialAskID, let ask = snapshot.asks.first(where: { $0.id == initialAskID }) { select(ask) }
             else if compact { selected = rows(.needs).first?.id }
@@ -275,7 +275,7 @@ struct AnswerInboxView: View {
                     if developerActions, let id = ask.target.session_local_id, SessionLink.canOpen(id),
                        let remote = ChiefOfStaffWebModel.remoteSessionURL(forLocalId: id) {
                         Menu {
-                            EventButton(id: "AnswerInboxView.open_session_developer", surface: "missions", "Open session (developer)") { MissionLinks.open(remote, title: UserFacingText.line(ask.mission, fallback: "Session")) }
+                            EventButton(id: "AnswerInboxView.open_session_developer", surface: "missions", "Ask about session (developer)") { MissionLinks.ask(title: UserFacingText.line(ask.mission, fallback: "Session"), detail: "Session", url: remote) }
                         } label: { Text("Developer").font(.caption) }
                             .menuStyle(.borderlessButton).fixedSize()
                     }
@@ -290,7 +290,7 @@ struct AnswerInboxView: View {
                                 .padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
                         }
                         if let link = preview.url, let url = MissionPreview.url(link), MissionLinks.destination(url) != nil {
-                            EventButton(id: "AnswerInboxView.link1", surface: "AnswerInboxView", "Open preview") { MissionLinks.open(url, title: UserFacingText.line(ask.mission, fallback: "Preview")) }
+                            EventButton(id: "AnswerInboxView.link1", surface: "AnswerInboxView", "Ask about preview") { MissionLinks.ask(title: UserFacingText.line(ask.mission, fallback: "Preview"), detail: "Preview", url: url) }
                         }
                     }
                 }

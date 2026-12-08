@@ -78,7 +78,45 @@ final class MissionLinksTests: XCTestCase {
         MissionLinks.open(URL(string: "https://github.com/example/repo/pull/1")!)
         MissionLinks.open(URL(string: "slack://open")!)
         XCTAssertEqual(seen, [.browser(URL(string: "https://github.com/example/repo/pull/1")!)])
-        _ = MissionLinks.urlAction
+        _ = MissionLinks.urlAction()
+    }
+
+    func testPromptShapeForEachKindOfItem() {
+        let pr = URL(string: "https://github.com/example/repo/pull/1")!
+        XCTAssertEqual(MissionLinks.prompt(title: "Cart chaser", detail: "Choose a subject line", url: pr),
+                       "Cart chaser: Choose a subject line. https://github.com/example/repo/pull/1")
+        XCTAssertEqual(MissionLinks.prompt(title: " Cart\n chaser ", detail: "Two options are ready."), "Cart chaser: Two options are ready.")
+        XCTAssertEqual(MissionLinks.prompt(title: "Cart chaser"), "Cart chaser: ")
+        XCTAssertEqual(MissionLinks.prompt(title: "", url: pr), "This work: https://github.com/example/repo/pull/1")
+        // App schemes and files never ride along into the draft.
+        XCTAssertEqual(MissionLinks.prompt(title: "X", url: URL(string: "slack://open")!), "X: ")
+        XCTAssertEqual(MissionLinks.prompt(title: "X", url: URL(string: "file:///etc/hosts")!), "X: ")
+    }
+
+    func testEveryMissionsClickGoesThroughTheDrafterNeverThePresenter() {
+        let oldDrafter = MissionLinks.drafter, oldPresenter = MissionLinks.presenter
+        defer { MissionLinks.drafter = oldDrafter; MissionLinks.presenter = oldPresenter }
+        var drafts: [String] = [], presented: [MissionLinks.Destination] = []
+        MissionLinks.drafter = { text, _ in drafts.append(text) }
+        MissionLinks.presenter = { destination, _ in presented.append(destination) }
+        let artifact = URL(string: "https://claude.ai/public/artifacts/0000")!
+        MissionLinks.ask(title: "Report", detail: "Preview", url: artifact)
+        XCTAssertEqual(drafts, ["Report: Preview. https://claude.ai/public/artifacts/0000"])
+        XCTAssertEqual(presented, [], "Missions clicks never open the in-app browser, Slack pane or any app")
+    }
+
+    /// Missions sources call `MissionLinks.ask` (or the WorkLogView `draft` hook), never `MissionLinks.open`,
+    /// `SessionLink.open*` or the in-app browser.
+    func testMissionsSourcesNeverOpenAPage() throws {
+        let openers = [#"\bMissionLinks\.open\s*\("#, #"\bInAppBrowser\b"#, #"\bSessionLink\.open"#, #"\bSlackWebModel\b"#]
+        var failures: [String] = []
+        for name in Self.missionFiles where name != "MissionLinks.swift" {
+            let code = Self.code(try String(contentsOf: sources.appendingPathComponent(name), encoding: .utf8))
+            for pattern in openers where code.range(of: pattern, options: .regularExpression) != nil { failures.append("\(name) matches \(pattern)") }
+        }
+        XCTAssertEqual(failures, [])
+        let view = Self.code(try String(contentsOf: sources.appendingPathComponent("WorkLogView.swift"), encoding: .utf8))
+        XCTAssertTrue(view.contains("MissionLinks.drafter("), "WorkLogView's default draft goes through MissionLinks.drafter")
     }
 
     func testTheInAppBrowserKeepsPagesInItsOwnWindow() {

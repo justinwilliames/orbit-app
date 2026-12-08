@@ -57,6 +57,13 @@ enum SessionLink {
         ChiefOfStaffWebModel.shared.accept(aboutLine(title), sessionId: "", title: title, hint: hint)
     }
 
+    /// Opens the Orchestrator chat with `text` staged in its composer and the cursor there. Never sends.
+    @MainActor static func draft(_ text: String, title: String) {
+        present()
+        ChiefOfStaffWebModel.shared.accept(text, sessionId: "", title: UserFacingText.line(title, fallback: "Missions"))
+        if NativeChatSettings.enabled() { NativeChatModel.shared.focusComposer() }
+    }
+
     @MainActor static func chat(_ context: SessionContext) {
         ask(title: context.title, status: context.ask, sessionID: context.id)
     }
