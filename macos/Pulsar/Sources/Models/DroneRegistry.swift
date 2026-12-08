@@ -97,25 +97,82 @@ enum DroneRegistry {
             return WorkerCasting.choose(.init(description: [title, description ?? ""].joined(separator: " "), type: type, tools: Set(toolMix))).category
         }
         if let explicit, drone(for: explicit) != nil { return explicit.lowercased() }
-        let context = ([title, type ?? "", description ?? ""] + toolMix).joined(separator: " ").lowercased()
-        let candidates = drones.filter { $0.category != "pulsar" }
-        // Explicit types keep this cheap to type-check; CI's compiler timed out on the inferred form.
-        var scored: [(drone: Drone, score: Int)] = []
-        for drone in candidates {
-            var terms: [String] = drone.areas
-            terms.append(contentsOf: drone.agentTypes)
-            terms.append(contentsOf: drone.keywords)
-            var score = 0
-            for term in terms where !term.isEmpty && context.contains(term.lowercased()) { score += 1 }
-            scored.append((drone: drone, score: score))
+        let words = routingWords(([title, type ?? "", description ?? ""] + toolMix).joined(separator: " "))
+        if let best = ranked(words).first, best.score > 0 { return best.drone.category }
+        // Nothing matched: the drone the text names, then a stable spread over the nine.
+        if let named = WorkerCasting.namedDrone(in: [title, description ?? ""].joined(separator: " ")) { return named }
+        return fallbackCategory(id: id)
+    }
+
+    /// Every candidate with its score, best first.
+    /// Ties go to the more specific match (the longest term that matched), then to the lower
+    /// `routingPriority` number (the order the SubagentStart hook uses), then to the category name.
+    static func ranked(_ words: [Substring]) -> [(drone: Drone, score: Int, specificity: Int)] {
+        let channel = channelTerms.contains { matches(term: $0, in: words) }
+        var scored: [(drone: Drone, score: Int, specificity: Int)] = []
+        for drone in drones where drone.category != "pulsar" {
+            var score = 0, specificity = 0
+            for term in drone.areas + drone.agentTypes + drone.keywords where matches(term: term, in: words) {
+                score += 1
+                specificity = max(specificity, term.filter { $0 != "*" }.count)
+            }
+            if channel, drone.category == "echo", writingVerbs.contains(where: { matches(term: $0, in: words) }) { score += channelBonus }
+            if channel, drone.category == "iris", !writingVerbs.contains(where: { matches(term: $0, in: words) }),
+               lifecycleVerbs.contains(where: { matches(term: $0, in: words) }) { score += channelBonus }
+            scored.append((drone: drone, score: score, specificity: specificity))
         }
-        let matches: [(drone: Drone, score: Int)] = scored.sorted { (a: (drone: Drone, score: Int), b: (drone: Drone, score: Int)) -> Bool in
+        return scored.sorted { (a: (drone: Drone, score: Int, specificity: Int), b: (drone: Drone, score: Int, specificity: Int)) -> Bool in
             if a.score != b.score { return a.score > b.score }
-            return a.drone.routingPriority > b.drone.routingPriority
+            if a.specificity != b.specificity { return a.specificity > b.specificity }
+            if a.drone.routingPriority != b.drone.routingPriority { return a.drone.routingPriority < b.drone.routingPriority }
+            return a.drone.category < b.drone.category
         }
-        if let best = matches.first, best.score > 0 { return best.drone.category }
+    }
+
+    /// When no term matches and no drone is named: a hash of the id, so a session keeps one face.
+    static func fallbackCategory(id: String) -> String {
+        let candidates = drones.filter { $0.category != "pulsar" }
         let hash = id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
         return candidates[Int(hash % UInt64(candidates.count))].category
+    }
+
+    /// "Email copy" is writing and lifecycle work at once: the verb decides.
+    /// A writing verb sends it to Echo; build or audit sends it to Iris.
+    static let channelTerms = ["email*", "sms", "canvas*", "braze", "hubspot", "segment*", "journey*", "nurtur*"]
+    static let writingVerbs = ["writ*", "rewrit*", "draft*", "copywrit*", "proofread*"]
+    static let lifecycleVerbs = ["build*", "audit*"]
+    static let channelBonus = 3
+
+    /// Lowercased words: runs of letters and digits.
+    static func routingWords(_ text: String) -> [Substring] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }
+    }
+    /// Cast terms match whole words, never inside one: "art" misses "start", "pm" misses "npm".
+    /// A trailing `*` makes the last word a stem ("analys*" matches "analyse").
+    /// A term of several words matches them in a row.
+    private static func parse(_ term: String) -> (parts: [Substring], stem: Bool) {
+        let stem = term.hasSuffix("*")
+        return (routingWords(stem ? String(term.dropLast()) : term), stem)
+    }
+    /// Parsed once: drawing asks for categories often.
+    private static let parsedTerms: [String: (parts: [Substring], stem: Bool)] = {
+        let all = drones.flatMap { $0.areas + $0.agentTypes + $0.keywords } + channelTerms + writingVerbs + lifecycleVerbs
+        return Dictionary(all.map { ($0, parse($0)) }, uniquingKeysWith: { first, _ in first })
+    }()
+    static func matches(term: String, in words: [Substring]) -> Bool {
+        let (parts, stem) = parsedTerms[term] ?? parse(term)
+        guard !parts.isEmpty, words.count >= parts.count else { return false }
+        for start in 0...(words.count - parts.count) {
+            var hit = true
+            for (offset, part) in parts.enumerated() {
+                let word = words[start + offset]
+                if word == part || (stem && offset == parts.count - 1 && word.hasPrefix(part)) { continue }
+                hit = false
+                break
+            }
+            if hit { return true }
+        }
+        return false
     }
 
     static func personalityPrompt(for category: String) -> String {

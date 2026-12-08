@@ -39,7 +39,7 @@ enum WorkerCasting {
         "nova": ["code", "swift", "linter", "parser", "validator", "=api", "function", "=tool", "toggle", "=tab", "button", "tooltip", "compiler", "=lane", "cut-off", "feature", "endpoint", "backend", "pull request"],
         "nebula": ["image", "visual", "icon", "logo", "layout", "=look", "design", "illustration", "artwork", "poster", "colour", "palette", "typograph", "mockup", "=ui", "=ux"],
         "echo": ["copy", "=doc", "docs", "changelog", "release notes", "readme", "prose", "=blog", "wording", "guide", "headline"],
-        "iris": ["nurtur", "lifecycle", "retention", "onboarding", "welcome", "journey", "growth", "=seo", "=crm", "winback", "win-back", "activation", "segment", "newsletter", "campaign", "subscriber", "deliverab"],
+        "iris": ["nurtur", "lifecycle", "email", "=sms", "canvas", "braze", "hubspot", "retention", "onboarding", "welcome", "journey", "growth", "=seo", "=crm", "winback", "win-back", "activation", "segment", "newsletter", "campaign", "subscriber", "deliverab"],
         "atlas": ["infra", "=ci", "pipeline", "server", "runner", "=repo", "release branch", "=disk", "backup", "=sessions", "config", "environment"],
         "vector": ["roadmap", "requirement", "=prd", "=spec", "=scope", "priorit", "backlog", "=rice", "tradeoff", "trade-off"],
         "meridian": ["legal", "=law", "privacy", "consent", "licence", "license", "complian", "=terms", "gdpr", "regulat", "trademark", "copyright", "indemnif"],
@@ -49,6 +49,12 @@ enum WorkerCasting {
         ("design", "nebula"), ("visual", "nebula"), ("ui", "nebula"), ("ux", "nebula"), ("copy", "echo"), ("docs", "echo"), ("legal", "meridian"), ("privacy", "meridian"),
         ("compliance", "meridian"), ("lifecycle", "iris"), ("growth", "iris"), ("scope", "vector"), ("data", "voyager"), ("analytics", "voyager"), ("infra", "atlas"),
     ]
+    /// "Email copy" is writing and lifecycle work at once: the verb decides. A writing verb already
+    /// scores for Echo; build or audit next to a lifecycle channel is Iris's.
+    private static let channels = ["email", "=sms", "canvas", "braze", "hubspot", "segment", "journey", "nurtur"]
+    private static let channelVerbs = ["build", "audit"]
+    /// Agent types that say nothing about the work. They score for nobody.
+    static let genericTypes: Set<String> = ["general-purpose", "general", "generalist", "claude", "plan", "task"]
     private static let toolWork: [(String, String)] = [
         ("Edit", "nova"), ("MultiEdit", "nova"), ("NotebookEdit", "nova"), ("WebSearch", "voyager"), ("WebFetch", "voyager"), ("Grep", "voyager"), ("Glob", "voyager"),
     ]
@@ -62,9 +68,18 @@ enum WorkerCasting {
         if let best = winner(scores) { return Choice(category: best, clear: true) }
         for (tool, role) in toolWork where evidence.tools.contains(tool) { scores[role, default: 0] += 2 }
         if let best = winner(scores) { return Choice(category: best, clear: true) }
-        let most = scores.values.max() ?? 0
-        return Choice(category: generalists.first { scores[$0] ?? 0 == most } ?? generalists[0], clear: false)
+        return Choice(category: fallback(scores), clear: false)
     }
+
+    /// No clear winner and no name in the brief: the first worker in `generalists` among whoever
+    /// scored best. With no evidence at all that is Atlas, and `clear` is false so callers know it is a guess.
+    static func fallback(_ scores: [String: Int]) -> String {
+        let most = scores.values.max() ?? 0
+        return generalists.first { scores[$0] ?? 0 == most } ?? generalists[0]
+    }
+
+    /// The worker a brief names ("You are Iris", "--agent iris", or a capitalised name), if any.
+    static func namedDrone(in text: String) -> String? { named(in: Evidence(description: text)) }
 
     /// For a row nothing more is known about. Drawing asks often, so answers are kept.
     static func category(of text: String) -> String {
@@ -101,7 +116,7 @@ enum WorkerCasting {
         return String(text[start...].prefix(400))
     }
     private static func typeScore(_ type: String?) -> [String: Int] {
-        guard let type = type?.lowercased(), !type.isEmpty, let generic = DroneRegistry.drone(for: "atlas")?.agentTypes, !generic.contains(type) else { return [:] }
+        guard let type = type?.lowercased(), !type.isEmpty, !genericTypes.contains(type) else { return [:] }
         let parts = Set(type.split(whereSeparator: { !$0.isLetter }).map(String.init) + [type])
         return DroneRegistry.drones.reduce(into: [:]) { if $1.category != "pulsar", !parts.isDisjoint(with: $1.agentTypes) { $0[$1.category] = 4 } }
     }
@@ -125,6 +140,9 @@ enum WorkerCasting {
             }
             for role in generalists where work[role]!.contains(where: { cue in !cue.contains(" ") && !cue.contains("-") && matches(word, cue) }) { scores[role, default: 0] += 2 }
         }
+        if words.contains(where: { word in channels.contains { matches(word, $0) } }),
+           words.contains(where: { word in channelVerbs.contains { matches(word, $0) } }),
+           !words.contains(where: { word in verbs["echo"]!.contains { matches(word, $0) } }) { scores["iris", default: 0] += 4 }
         for role in generalists { for cue in work[role]! where (cue.contains(" ") || cue.contains("-")) && lower.contains(cue) { scores[role, default: 0] += 2 } }
         for (lens, role) in lenses {
             for (i, word) in words.enumerated() where word == lens && i + 1 < words.count && ["review", "check", "sign", "pass", "audit"].contains(words[i + 1]) { scores[role, default: 0] += 4 }
