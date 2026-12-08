@@ -1,5 +1,6 @@
 /* What people see. The bundle is Orbit.app; the bundle id, process (executable) and data
    folder keep the Pulsar name, so permissions, Keychain grants and scripts keep working.
-   CFBundleName stays short: macOS uses it for the app menu and caps it at 16 characters. */
-CFBundleDisplayName = "Orbit: AI Command Centre";
+   The name is plain "Orbit" everywhere on the Mac; "AI Command Centre" is for marketing
+   pages only. */
+CFBundleDisplayName = "Orbit";
 CFBundleName = "Orbit";

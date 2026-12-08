@@ -193,7 +193,7 @@ struct ModuleToolbar: NSViewRepresentable {
             bar.centeredItemIdentifiers = [.init("Pulsar.modules")]
             bar.delegate = self; bar.displayMode = .iconOnly; bar.allowsUserCustomization = false
             toolbar = bar; window.toolbar = bar; window.toolbarStyle = .unified
-            window.title = AppName.full; window.titleVisibility = .hidden
+            window.title = AppName.name; window.titleVisibility = .hidden
             appearanceWatch = window.observe(\.effectiveAppearance) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.applyColours() }
             }
@@ -235,12 +235,8 @@ struct ModuleToolbar: NSViewRepresentable {
         func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
             if identifier.rawValue == "Pulsar.mark" {
                 let item = NSToolbarItem(itemIdentifier: identifier)
-                item.label = AppName.short
+                item.label = AppName.name
                 let host = NSHostingView(rootView: PulsarToolbarTitle(windowWidth: toggles.windowWidth))
-                toggles.widthChanged = { [weak host] width in
-                    guard let host, (host.rootView.windowWidth >= PulsarToolbarTitle.fullNameWidth) != (width >= PulsarToolbarTitle.fullNameWidth) else { return }
-                    host.rootView = PulsarToolbarTitle(windowWidth: width); host.frame.size = host.fittingSize
-                }
                 host.frame.size = host.fittingSize
                 item.view = host; item.isBordered = false; item.visibilityPriority = .high
                 return item
@@ -376,18 +372,16 @@ struct PulsarToolbarTitle: View {
     // Account for that padding without cropping or replacing the asset.
     static let markCanvasSize = font.capHeight * 1024 / 423
     static let markWidth = font.capHeight * 667 / 423
-    /// The full name needs room beside the module toggles.
-    static let fullNameWidth: CGFloat = 1100
     var windowWidth: CGFloat = 0
     var body: some View {
         HStack(alignment: .center, spacing: 7) {
             BrandMark(size: Self.markCanvasSize)
                 .frame(width: Self.markWidth, height: Self.font.capHeight)
-            Text(windowWidth >= Self.fullNameWidth ? AppName.full : AppName.short).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+            Text(AppName.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
         }
         .foregroundStyle(DesignTokens.textPrimary)
         .frame(height: 28)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(AppName.full)
+        .accessibilityLabel(AppName.name)
     }
 }

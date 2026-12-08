@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What the Add-account sheet shows for the name typed so far.
 struct AddAccountForm {
-    static let helper = "A name you’ll recognise, like Work or your email. \(AppName.short) makes a folder for this account’s sign-in."
+    static let helper = "A name you’ll recognise, like Work or your email. \(AppName.name) makes a folder for this account’s sign-in."
     var typed: String
     var existing: ClaudeAccounts.State
 

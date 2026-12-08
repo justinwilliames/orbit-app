@@ -97,11 +97,11 @@ struct PopoverRootView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(AppName.full).font(.headline).lineLimit(1)
+                Text(AppName.name).font(.headline).lineLimit(1)
                 Spacer()
                 ConnectionStatusView(status: viewModel.connectionStatus)
                 EventButton(id: "PopoverRootView.nsapp_terminate", surface: "PopoverRootView") { NSApp.terminate(nil) } label: { Image(systemName: "power") }
-                    .buttonStyle(GhostButtonStyle()).help("Quit \(AppName.short)")
+                    .buttonStyle(GhostButtonStyle()).help("Quit \(AppName.name)")
             }
             HStack(spacing: 4) {
                 ForEach(DashboardTab.allCases, id: \.self) { tab in

@@ -547,7 +547,7 @@ final class UISnapshotHarness: XCTestCase {
             AnswerInbox.shared.installUISnapshot(InboxSnapshot(asks: fixtureAsks()))
             let aboutSize = framedSize(content: CGSize(width: 360, height: 420))
             let about = try await mount(AboutView(), size: aboutSize, titled: true)
-            about.title = "About " + AppName.full
+            about.title = "About " + AppName.name
             try await capture(about, surface: "about", size: aboutSize, fixture: "shipping AboutView; app version/credits; generic copyright")
             dispose(about)
             for label in ["claude", "slack"] {

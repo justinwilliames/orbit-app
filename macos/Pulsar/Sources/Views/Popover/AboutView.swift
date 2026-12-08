@@ -12,7 +12,7 @@ struct AboutView: View {
                 .shadow(color: DesignTokens.shadow.opacity(0.12), radius: 10, y: 6)
 
             VStack(spacing: 6) {
-                Text(AppName.full)
+                Text(AppName.name)
                     .font(.title2.weight(.semibold))
 
                 Text("by Orbit AI")

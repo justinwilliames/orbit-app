@@ -210,7 +210,7 @@ struct ClaudeAccountsView: View {
                 EventButton(id: "ClaudeAccountsView.add_account", surface: "settings", "+ Add account") { model.addTapped() }
             }
             accountPicker("Account for usage", value: model.usage) { value in Task { await model.setUsage(value) } }
-            Text("The CLI chat and new sessions \(AppName.short) starts use this account. Folder rules below still apply. Changing it starts a new CLI chat. Sessions are always read from this Mac.")
+            Text("The CLI chat and new sessions \(AppName.name) starts use this account. Folder rules below still apply. Changing it starts a new CLI chat. Sessions are always read from this Mac.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             if let confirmation = model.confirmation {
                 HStack(alignment: .firstTextBaseline) {

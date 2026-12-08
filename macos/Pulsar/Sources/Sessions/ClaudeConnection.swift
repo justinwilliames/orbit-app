@@ -82,7 +82,7 @@ final class ClaudeConnection: ObservableObject {
     func openLoginInTerminal(command: String) {
         var error: NSDictionary?
         NSAppleScript(source: Self.terminalScript(command: command))?.executeAndReturnError(&error)
-        loginError = error == nil ? nil : "Couldn’t open Terminal. Copy the command and run it there, or allow \(AppName.full) to control Terminal in System Settings → Privacy & Security → Automation."
+        loginError = error == nil ? nil : "Couldn’t open Terminal. Copy the command and run it there, or allow \(AppName.name) to control Terminal in System Settings → Privacy & Security → Automation."
     }
 }
 
