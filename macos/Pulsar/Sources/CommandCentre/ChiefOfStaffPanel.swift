@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Darwin
 import CryptoKit
 import SwiftUI
@@ -35,6 +36,8 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
     /// Frame sources from the CSP of each document this web view loaded (see FrameSourcePolicy).
     private var frameSources: [ObjectIdentifier: FrameSourcePolicy] = [:]
     private var urlObservation: NSKeyValueObservation?
+    /// Keeps the claude.ai page zoom on the Interface size setting, live.
+    private var pageZoomWatch: AnyCancellable?
     private var signInGeneration = 0
     private var seatGeneration = 0
     private var seatWatcher: DispatchSourceFileSystemObject?
@@ -83,13 +86,27 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     /// An isolated page port skips seat discovery, stores, watchers and live navigation.
     init(voicePage: VoiceComposerPage, sessionURL: URL, coordinator: ComposerCoordinator,
-         store: WKWebsiteDataStore? = nil) {
+         store: WKWebsiteDataStore? = nil, interfaceScale: InterfaceScaleStore = .shared) {
         injectedVoicePage = voicePage; voiceCoordinator = coordinator
         super.init()
+        followInterfaceScale(interfaceScale)
         self.sessionURL = sessionURL
         if let store { websiteDataStore = store }
     }
     private(set) var documentGeneration = 0
+
+    /// The page zoom for an Interface size value (1.0 is the designed size).
+    static func pageZoom(for scale: Double) -> CGFloat { CGFloat(InterfaceScale.clamp(scale)) }
+
+    /// Applies the Interface size to the claude.ai web view now, to each web view the
+    /// module creates, and again whenever the setting changes.
+    private func followInterfaceScale(_ store: InterfaceScaleStore) {
+        pageZoomWatch = store.$scale.combineLatest($webView)
+            .sink { scale, webView in
+                let zoom = Self.pageZoom(for: scale)
+                if let webView, webView.pageZoom != zoom { webView.pageZoom = zoom }
+            }
+    }
 
     func openSession(_ url: URL) {
         guard SessionLink.developerActions() else { return }
@@ -334,6 +351,7 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
 
     override init() {
         super.init()
+        followInterfaceScale(.shared)
         if UISnapshotMode.enabled {
             webView = UISnapshotWebPage.make(label: "claude.ai content")
             hasFinishedInitialLoad = true
@@ -942,8 +960,8 @@ struct ChiefOfStaffPanel: View {
                 }.padding(10).background(DesignTokens.accentTint)
                     .accessibilityElement(children: .contain)
             }
-            PaneHealthBanner(pane: "Claude", signedIn: model.signedIn, failed: model.needsReconnect,
-                offline: model.offline, updatedAt: model.lastSuccessfulLoad) { model.retryLoad() }
+            // No page-loaded or status strip (Justin, 8 Dec 2026): the web view fills the
+            // module. Reload is in the module bar; a failed load shows inside the web area.
             if let draft = model.pendingVoiceDraft {
                 VoiceDraftToast(draft: draft) { model.insertPendingVoiceDraft() }
             }
@@ -986,7 +1004,8 @@ struct ChiefOfStaffPanel: View {
                     // loads in place. Only a failed load puts something over it.
                     .overlay {
                         if WebModuleOverlay.claudeState(failed: model.needsReconnect) == .failed {
-                            ErrorState(text: "Pulsar couldn’t load. Check your connection and try again.") { model.retryLoad() }
+                            ErrorState(text: model.offline ? "You’re offline. Pulsar will load when you’re back online."
+                                                : "Pulsar couldn’t load. Check your connection and try again.") { model.retryLoad() }
                         }
                     }
             } else {
