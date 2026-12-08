@@ -32,22 +32,6 @@ final class CommandCentrePolishTests: XCTestCase {
     }
 
     @MainActor
-    func testMissionSelectionRefreshKeepsHistoryAndIdentity() throws {
-        let now = Date()
-        let first = MissionAsk(id: "one", title: "Notebook export: archive", createdAt: now, updatedAt: now, status: "Queued")
-        var later = first
-        later.id = "two"; later.updatedAt = now.addingTimeInterval(1); later.status = "In build"
-        let model = WorkloadPresentation()
-        let original = try XCTUnwrap(MissionEngine.group([first]).first)
-        model.open(.mission(original), in: [.mission(original)])
-        let updated = try XCTUnwrap(MissionEngine.group([first, later]).first)
-        model.refresh([[.mission(updated)]])
-        XCTAssertEqual(model.selection?.id, original.id)
-        XCTAssertEqual(model.selection?.mission?.history.count, 2)
-        XCTAssertEqual(model.selection?.summary, "In build")
-    }
-
-    @MainActor
     func testActiveScopeAndRoutineCountExcludeTuckedAndArchivedRuns() throws {
         let now = Date().timeIntervalSince1970 * 1000
         func run(_ id: String, state: AgentNode.State = .running) -> AgentNode {
@@ -57,8 +41,6 @@ final class CommandCentrePolishTests: XCTestCase {
         let snapshot = AgentMapSnapshot(workloadNodes: [run("one"), run("two"), run("tucked"), run("archived", state: .archived)])
         let tucked: (String) -> Bool = { $0 == "tucked" }
         XCTAssertEqual(Set(snapshot.activeScope(tucked: tucked).map(\.id)), ["one", "two"])
-        XCTAssertEqual(WorkloadCardItem.runLabel(99), "×99")
-        XCTAssertEqual(WorkloadCardItem.runLabel(100), "99+")
     }
 
     @MainActor
@@ -208,64 +190,6 @@ final class RedesignFoundationTests: XCTestCase {
         let store = AgentMapStore()
         store.apply(AgentMapSnapshot(workloadNodes: [node("waiting", state: .waiting), node("running", state: .running)]))
         XCTAssertTrue(store.missions.missions.isEmpty)
-    }
-
-    func testInspectorMovesWithinColumnAndClosesWhenItemDisappears() {
-        let first = WorkloadCardItem(node: node("first"), section: "📁 Work")
-        let second = WorkloadCardItem(node: node("second"), section: "📁 Work")
-        let model = WorkloadPresentation()
-        model.open(first, in: [first, second])
-        model.move(-1)
-        XCTAssertEqual(model.selection, first)
-        model.move(1)
-        XCTAssertEqual(model.selection, second)
-        model.move(1)
-        XCTAssertEqual(model.selection, second)
-        model.refresh([[first]])
-        XCTAssertNil(model.selection)
-    }
-
-    func testInspectorTemporarilyReplacesSlackOnlyBelowBreakpoint() {
-        XCTAssertTrue(WorkloadPresentation.replacesSlack(width: 640, isOpen: true))
-        XCTAssertTrue(WorkloadPresentation.replacesSlack(width: 1067, isOpen: true))
-        XCTAssertFalse(WorkloadPresentation.replacesSlack(width: 1068, isOpen: true))
-        XCTAssertFalse(WorkloadPresentation.replacesSlack(width: 640, isOpen: false))
-    }
-
-    func testCardAndNavigationRenderAtTheirContentWidths() throws {
-        let n = node("local_fixture", state: .blocked)
-        let item = WorkloadCardItem(node: n,
-            need: NeedsItem(id: "fixture", kind: .blocked, session: n,
-                            text: "Choose the approach for the next implementation. This request has a second line and more detail available in the inspector.", since: Date().addingTimeInterval(-43200).timeIntervalSince1970 * 1000),
-            section: "📁 Example section")
-        for appearance in [ColorScheme.light, .dark] {
-            let fixture = VStack(alignment: .leading, spacing: DesignTokens.Space.lg) {
-                SegmentedNav(selection: .constant(1), items: [(0, "Orchestrator", 0), (1, "Missions", 128), (2, "Command Centre", 0)])
-                WorkloadCard(item: item, selected: false, open: {}) {
-                    HStack(spacing: DesignTokens.Space.sm) {
-                        Button("Chat") {}.buttonStyle(SecondaryButtonStyle())
-                        Button("Accept") {}.buttonStyle(SecondaryButtonStyle())
-                        Spacer()
-                        Icon(.squareArrowOutUpRight).foregroundStyle(DesignTokens.textTertiary)
-                    }
-                }.frame(width: DesignTokens.Layout.column)
-            }
-            .padding(DesignTokens.Space.twenty)
-            .foregroundStyle(DesignTokens.text)
-            .background(DesignTokens.surface)
-            .environment(\.colorScheme, appearance)
-            let renderer = ImageRenderer(content: fixture)
-            renderer.scale = 2
-            let image = try XCTUnwrap(renderer.nsImage)
-            XCTAssertGreaterThan(image.size.height, 200)
-            XCTAssertLessThanOrEqual(image.size.width, DesignTokens.Layout.minimumWindow)
-            if let directory = ProcessInfo.processInfo.environment["PULSAR_TEST_SNAPSHOTS"] {
-                let data = try XCTUnwrap(image.tiffRepresentation)
-                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
-                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("workload-\(appearance == .dark ? "dark" : "light").png"))
-            }
-        }
     }
 
     func testReaderPreservesCompleteSourceReport() throws {
@@ -655,31 +579,6 @@ final class FourPolishTests: XCTestCase {
                             XCTAssertTrue(layout.frames.contains { $0.midX < width / 2 })
                             XCTAssertTrue(layout.frames.contains { $0.midX > width / 2 })
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    func testBoardColumnsFitAndOverflowOnlyIntoScrollContent() {
-        for window: CGFloat in [1280, 1440, 1920] {
-            for width in [window, window * 0.5, (window - DesignTokens.Layout.dividerHitArea) * 0.5] {
-                for count in 1...7 {
-                    let layout = WorkloadBoardLayout(width: width, columnCount: count)
-                    XCTAssertGreaterThanOrEqual(layout.columnWidth, 280)
-                    XCTAssertLessThanOrEqual(layout.columnWidth, 360)
-                    for box in layout.frames.prefix(layout.visibleCount) {
-                        XCTAssertGreaterThanOrEqual(box.minX, 20)
-                        XCTAssertLessThanOrEqual(box.maxX, width - 20)
-                    }
-                    for index in layout.frames.indices.dropFirst() {
-                        XCTAssertEqual(layout.frames[index].minX - layout.frames[index - 1].maxX, 16)
-                    }
-                    // Every column can be brought fully into view by snapping to its leading edge.
-                    for box in layout.frames {
-                        let snapped = box.offsetBy(dx: -(box.minX - 20), dy: 0)
-                        XCTAssertGreaterThanOrEqual(snapped.minX, 20)
-                        XCTAssertLessThanOrEqual(snapped.maxX, width - 20)
                     }
                 }
             }

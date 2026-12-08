@@ -26,7 +26,7 @@ struct CommandCentreView: View {
     private let initialTab: Tab?
 
     init(store: AgentMapStore, slack: SlackWebModel, setup: SetupModel,
-         viewModel: DashboardViewModel, initialTab: Tab? = nil, presentation: WorkloadPresentation? = nil,
+         viewModel: DashboardViewModel, initialTab: Tab? = nil,
          meeting: MeetingAutoMute = .shared) {
         self.meeting = meeting
         self.store = store; self.slack = slack; self.setup = setup; self.viewModel = viewModel; self.initialTab = initialTab

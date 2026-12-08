@@ -9,7 +9,7 @@ final class OrchestratorActionTests: XCTestCase {
     func testEveryDefaultSessionActionRoutesToOrchestrator() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let surfaces = ["CommandCentre/AnswerInboxView.swift", "CommandCentre/PermissionCards.swift",
-            "CommandCentre/WorkloadBoard.swift", "CommandCentre/LiveMapView.swift", "CommandCentre/AgentBar.swift",
+            "CommandCentre/LiveMapView.swift", "CommandCentre/AgentBar.swift",
             "CommandCentre/SessionSourceChip.swift", "CommandCentre/CommandCentreView.swift",
             "CommandCentre/CommandCentreConstellation.swift", "CommandCentre/RoutingFlowView.swift", "SystemHealth/SystemHealthView.swift"]
         for surface in surfaces {
