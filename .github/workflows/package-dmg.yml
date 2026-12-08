@@ -26,6 +26,11 @@ on:
 env:
   # The commit being packaged: the Build run's commit for workflow_run, else this one.
   SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  # Public update feed (9 Dec 2026). This source repo is private, so its release files
+  # cannot be downloaded by the app. The signed .dmg and appcast.xml are also published
+  # to this public, release-files-only repository, and the appcast points there.
+  # The app reads https://github.com/<FEED_REPO>/releases/latest/download/appcast.xml.
+  FEED_REPO: justinwilliames/orbit-releases
 
 permissions:
   contents: write
@@ -466,7 +471,7 @@ jobs:
             RELEASE_TAG="$GITHUB_REF_NAME"
             SHORT_VERSION="${GITHUB_REF_NAME#v}"
           fi
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${DMG_NAME}"
+          DOWNLOAD_URL="https://github.com/${FEED_REPO}/releases/download/${RELEASE_TAG}/${DMG_NAME}"
 
           KEY_FILE=$(mktemp)
           printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$KEY_FILE"
@@ -487,12 +492,12 @@ jobs:
           <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
             <channel>
               <title>Orbit</title>
-              <link>https://github.com/${GITHUB_REPOSITORY}/releases/latest</link>
+              <link>https://github.com/${FEED_REPO}/releases/latest</link>
               <description>Orbit gives Claude Code and Codex a local voice. Speech stays on your Mac; model downloads and update links use the network.</description>
               <language>en</language>
               <item>
                 <title>Orbit ${SHORT_VERSION}</title>
-                <link>https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}</link>
+                <link>https://github.com/${FEED_REPO}/releases/tag/${RELEASE_TAG}</link>
                 <sparkle:version>${VERSION}</sparkle:version>
                 <sparkle:shortVersionString>${SHORT_VERSION}</sparkle:shortVersionString>
                 <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
@@ -592,3 +597,42 @@ jobs:
             The `xattr` step above is required because Orbit is open-source and unsigned — no Apple Developer ID, no $99/yr tax. Run it once. You're done.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Publish the same signed files to the public feed repository. GITHUB_TOKEN only
+      # reaches this repository, so this step needs ORBIT_RELEASES_TOKEN: a fine-grained
+      # token with Contents read and write on FEED_REPO only. Without it the step warns
+      # and the public feed keeps its last build.
+      - name: Publish to the public update feed
+        if: steps.appcast.outcome == 'success' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          GH_TOKEN: ${{ secrets.ORBIT_RELEASES_TOKEN }}
+          DMG_PATH: ${{ steps.dmg.outputs.dmg_path }}
+          DMG_NAME: ${{ steps.dmg.outputs.dmg_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::warning::ORBIT_RELEASES_TOKEN is not set; the public feed at ${FEED_REPO} was not updated."
+            exit 0
+          fi
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            TAG="latest"
+            if gh release view "$TAG" -R "$FEED_REPO" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$DMG_PATH" dist/appcast.xml -R "$FEED_REPO" --clobber
+              # Keep one build on the rolling release: drop older .dmg files.
+              gh release view "$TAG" -R "$FEED_REPO" --json assets -q '.assets[].name' \
+                | grep -E '\.dmg$' | grep -vxF "$DMG_NAME" \
+                | while read -r OLD; do gh release delete-asset "$TAG" "$OLD" -R "$FEED_REPO" -y; done
+              gh release edit "$TAG" -R "$FEED_REPO" --latest
+            else
+              gh release create "$TAG" "$DMG_PATH" dist/appcast.xml -R "$FEED_REPO" \
+                --target main --title "Orbit — latest build" --latest \
+                --notes "Rolling build of the Orbit Mac app. Every update is EdDSA-signed."
+            fi
+          else
+            TAG="$GITHUB_REF_NAME"
+            gh release create "$TAG" "$DMG_PATH" dist/appcast.xml -R "$FEED_REPO" \
+              --target main --title "Orbit $TAG" --latest \
+              --notes "Orbit $TAG. Download the .dmg, drag Orbit into Applications, then run xattr -dr com.apple.quarantine /Applications/Orbit.app once."
+          fi
+          curl -fsSL -o /dev/null -w "Public feed: HTTP %{http_code}\n" \
+            "https://github.com/${FEED_REPO}/releases/latest/download/appcast.xml"

@@ -28,7 +28,7 @@ An Apple Silicon Mac on macOS 26 (Tahoe) or later, and Claude Code, Codex, or bo
 
 ## Get it
 
-Download the latest DMG from [Releases](https://github.com/justinwilliames/orbit-app/releases/latest). Setup steps are in the README under [Install the app](../README.md#install-the-app). Mac-specific setup notes are in [SETUP_MAC.md](SETUP_MAC.md).
+Download the latest DMG from [Releases](https://github.com/justinwilliames/orbit-releases/releases/latest). Setup steps are in the README under [Install the app](../README.md#install-the-app). Mac-specific setup notes are in [SETUP_MAC.md](SETUP_MAC.md).
 
 ## Related
 

@@ -63,9 +63,44 @@ runs for pushes, manual runs and pull requests from branches of this repository.
 send a pull request from a fork, run the build and test scripts above yourself and say
 so in the pull request; a maintainer runs CI on it from a branch here.
 
-The runner lives in `~/actions-runner-pulsar` and runs as a per-user launchd service.
-CI only runs while that Mac is awake and signed in. Check it with
-`cd ~/actions-runner-pulsar && ./svc.sh status`.
+The runner for this repository lives in `~/actions-runner-orbit-app` and runs as a
+per-user launchd service. CI only runs while that Mac is awake and signed in. Check it with
+`cd ~/actions-runner-orbit-app && ./svc.sh status`.
+
+It was added on 9 Dec 2026, when this repository took over from `pulsar-by-orbit`. The old
+runner in `~/actions-runner-pulsar` still serves `pulsar-by-orbit` until that repository
+is retired. A runner folder serves one repository. To register a runner folder for this
+repository, run this. No sudo is needed: the service is a per-user launch agent.
+
+```bash
+mkdir ~/actions-runner-orbit-app && cd ~/actions-runner-pulsar
+cp -R bin externals config.sh env.sh run.sh runsvc.sh safe_sleep.sh svc.sh \
+  run-helper.cmd.template run-helper.sh.template .env .path ~/actions-runner-orbit-app/
+cd ~/actions-runner-orbit-app
+./config.sh --unattended \
+  --url https://github.com/justinwilliames/orbit-app \
+  --token "$(gh api -X POST repos/justinwilliames/orbit-app/actions/runners/registration-token -q .token)" \
+  --name orbit-local-$(scutil --get LocalHostName) --labels orbit-local --work _work
+./svc.sh install && ./svc.sh start
+gh api repos/justinwilliames/orbit-app/actions/runners -q '.runners[] | "\(.name) \(.status)"'
+```
+
+To retire the old runner once nothing uses `pulsar-by-orbit`:
+
+```bash
+cd ~/actions-runner-pulsar && ./svc.sh stop && ./svc.sh uninstall
+./config.sh remove --token "$(gh api -X POST repos/justinwilliames/pulsar-by-orbit/actions/runners/remove-token -q .token)"
+```
+
+### Public update feed
+
+This repository is private, so its release files are not downloadable by the app. The
+package workflow also publishes the signed `.dmg` and `appcast.xml` to the public,
+release-files-only repository `justinwilliames/orbit-releases`. The app's `SUFeedURL` is
+`https://github.com/justinwilliames/orbit-releases/releases/latest/download/appcast.xml`.
+That step needs the repository secret `ORBIT_RELEASES_TOKEN`: a fine-grained token with
+Contents read and write on `orbit-releases` only. Without it the step warns and the feed
+keeps its last build. The Sparkle signing key (`SPARKLE_ED_PRIVATE_KEY`) is unchanged.
 
 ## Reporting bugs and security issues
 
