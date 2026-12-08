@@ -61,25 +61,31 @@ enum DesignTokens {
         return palettes[ThemeStore.shared.selected]!.rings[index]
     }
 
-    // page.tsx:332,573; legacy names remain on the 4pt grid.
+    /// The interface size (Settings > Appearance > Interface size), 0.70 to 1.10.
+    /// Reading it, or any scaled token below, inside a view body redraws that view when it changes.
+    static var scale: Double { InterfaceScale.current }
+    /// A design size in points at the current interface size, on the half point.
+    static func scaled(_ points: CGFloat) -> CGFloat { InterfaceScale.scaled(points, by: scale) }
+
+    // page.tsx:332,573; legacy names remain on the 4pt grid. Scaled by the interface size.
     enum Space {
-        static let xxs: CGFloat = 4
-        static let xs: CGFloat = 4
-        static let sm: CGFloat = 8
-        static let md: CGFloat = 12
-        static let lg: CGFloat = 16
-        static let twenty: CGFloat = 20
-        static let xl: CGFloat = 24
-        static let xxl: CGFloat = 32
-        static let card = lg
-        static let section = xl
+        static var xxs: CGFloat { scaled(4) }
+        static var xs: CGFloat { scaled(4) }
+        static var sm: CGFloat { scaled(8) }
+        static var md: CGFloat { scaled(12) }
+        static var lg: CGFloat { scaled(16) }
+        static var twenty: CGFloat { scaled(20) }
+        static var xl: CGFloat { scaled(24) }
+        static var xxl: CGFloat { scaled(32) }
+        static var card: CGFloat { lg }
+        static var section: CGFloat { xl }
     }
-    // orbit-demo.tsx:793,676; page.tsx:439; activation-key-reveal.tsx:113.
+    // orbit-demo.tsx:793,676; page.tsx:439; activation-key-reveal.tsx:113. Scaled by the interface size.
     enum Radius {
-        static let small: CGFloat = 6
-        static let medium: CGFloat = 8
-        static let large: CGFloat = 12
-        static let xl: CGFloat = 16
+        static var small: CGFloat { scaled(6) }
+        static var medium: CGFloat { scaled(8) }
+        static var large: CGFloat { scaled(12) }
+        static var xl: CGFloat { scaled(16) }
         static let pill: CGFloat = .infinity
     }
     // globals.css:154-238.
@@ -93,31 +99,38 @@ enum DesignTokens {
         }
     }
     // layout.tsx:41-53,73-78; globals.css:54-57; SPEC defines the native scale.
+    // Sizes follow the interface size; the font is laid out at that size, never scaled as an image.
     enum Typography {
-        static var display: Font { BundledFonts.font("bricolage-500", size: 22, weight: .medium) }
-        static var title: Font { BundledFonts.font("inter-variable", size: 15, weight: .semibold) }
-        static var body: Font { BundledFonts.font("inter-variable", size: 13, weight: .regular) }
-        static var label: Font { BundledFonts.font("inter-variable", size: 12, weight: .medium) }
-        static var eyebrow: Font { BundledFonts.font("inter-variable", size: 11, weight: .semibold) }
-        static var mono: Font { BundledFonts.font("jetbrains-mono-variable", size: 11, weight: .medium, monospaced: true) }
+        static var display: Font { BundledFonts.font("bricolage-500", size: scaled(22), weight: .medium) }
+        static var title: Font { BundledFonts.font("inter-variable", size: scaled(15), weight: .semibold) }
+        static var body: Font { BundledFonts.font("inter-variable", size: scaled(13), weight: .regular) }
+        static var label: Font { BundledFonts.font("inter-variable", size: scaled(12), weight: .medium) }
+        static var eyebrow: Font { BundledFonts.font("inter-variable", size: scaled(11), weight: .semibold) }
+        static var mono: Font { BundledFonts.font("jetbrains-mono-variable", size: scaled(11), weight: .medium, monospaced: true) }
+        /// The system font at a design size, scaled by the interface size.
+        static func system(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+            .system(size: scaled(size), weight: weight, design: design)
+        }
     }
     enum FaceSize {
         static let all: [CGFloat] = [16, 24, 32, 56, 120]
         static func nearest(_ size: CGFloat) -> CGFloat { all.min(by: { abs($0 - size) < abs($1 - size) }) ?? 32 }
     }
+    /// Point sizes at the current interface size.
     enum TypeSize {
-        static let caption: CGFloat = 12
-        static let body: CGFloat = 13
-        static let title: CGFloat = 15
-        static let heading: CGFloat = 22
-        static let display: CGFloat = 22
-        static let hero: CGFloat = 32
+        static var caption: CGFloat { scaled(12) }
+        static var body: CGFloat { scaled(13) }
+        static var title: CGFloat { scaled(15) }
+        static var heading: CGFloat { scaled(22) }
+        static var display: CGFloat { scaled(22) }
+        static var hero: CGFloat { scaled(32) }
     }
+    /// Control and icon metrics follow the interface size; window, pane and column sizes do not.
     enum Layout {
-        static let controlHeight: CGFloat = 28
-        static let mark: CGFloat = 22
-        static let inlineIcon: CGFloat = 16
-        static let statusDot: CGFloat = 6
+        static var controlHeight: CGFloat { scaled(28) }
+        static var mark: CGFloat { scaled(22) }
+        static var inlineIcon: CGFloat { scaled(16) }
+        static var statusDot: CGFloat { scaled(6) }
         static let column: CGFloat = 300
         static let foldedColumn: CGFloat = 160
         static let inspector: CGFloat = 420
@@ -131,10 +144,10 @@ enum DesignTokens {
         static let settingsHeight: CGFloat = 680
         static let setupWidth: CGFloat = 800
         static let onboardingWidth: CGFloat = 760
-        static let zoomPicker: CGFloat = 230
-        static let progress: CGFloat = 140
-        static let stepNumber: CGFloat = 28
-        static let stepInset: CGFloat = 40
+        static var zoomPicker: CGFloat { scaled(230) }
+        static var progress: CGFloat { scaled(140) }
+        static var stepNumber: CGFloat { scaled(28) }
+        static var stepInset: CGFloat { scaled(40) }
         static let dividerHitArea: CGFloat = 12
         static let dividerActive: CGFloat = 3
         static let border: CGFloat = 1

@@ -168,7 +168,7 @@ struct ThemePicker: View {
             .padding(.vertical, 4)
             .accessibilityIdentifier("settings.colourTheme")
             Text("Each palette has a light and a dark version. The icons show background, surface and accent.")
-                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                .font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary)
         }
     }
 }

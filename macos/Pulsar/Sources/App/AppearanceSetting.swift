@@ -87,9 +87,9 @@ struct TriColourSwatch: View {
                 }
             }
         }
-        .frame(width: 56, height: 36)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(DesignTokens.border, lineWidth: 1))
+        .frame(width: DesignTokens.scaled(56), height: DesignTokens.scaled(36))
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.scaled(7), style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.scaled(7), style: .continuous).strokeBorder(DesignTokens.border, lineWidth: 1))
     }
 }
 
@@ -103,21 +103,21 @@ struct SwatchTile: View {
     let action: () -> Void
     var body: some View {
         EventButton(id: eventID, surface: "settings", action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: DesignTokens.scaled(6)) {
                 TriColourSwatch(rows: rows)
                     .padding(3)
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.scaled(9), style: .continuous)
                         .strokeBorder(selected ? DesignTokens.accentText : Color.clear, lineWidth: 2))
                     .overlay(alignment: .topTrailing) {
                         if selected {
                             Image(systemName: "checkmark.circle.fill")
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(DesignTokens.onPrimary, DesignTokens.accentText)
-                                .font(.system(size: 14, weight: .semibold))
-                                .offset(x: 5, y: -5)
+                                .font(DesignTokens.Typography.system(14, weight: .semibold))
+                                .offset(x: DesignTokens.scaled(5), y: -DesignTokens.scaled(5))
                         }
                     }
-                Text(name).font(.caption).fontWeight(selected ? .semibold : .regular)
+                Text(name).font(DesignTokens.Typography.system(10)).fontWeight(selected ? .semibold : .regular)
                     .foregroundStyle(selected ? DesignTokens.text : DesignTokens.textSecondary)
             }
             .contentShape(Rectangle())
@@ -134,7 +134,7 @@ struct AppearanceModeSection: View {
     @Bindable private var themes = ThemeStore.shared
     var body: some View {
         Section("Mode") {
-            HStack(spacing: 18) {
+            HStack(spacing: DesignTokens.scaled(18)) {
                 ForEach(AppearanceOverride.allCases) { mode in
                     SwatchTile(rows: ThemeSwatch.rows(for: mode, theme: themes.selected), name: mode.name,
                                selected: store.selected == mode,
@@ -147,7 +147,39 @@ struct AppearanceModeSection: View {
             }
             .padding(.vertical, 4)
             Text("System follows your Mac. Light and Dark apply to every Orbit window straight away.")
-                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                .font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary)
+        }
+    }
+}
+
+/// Interface size: one slider for type, icons and spacing in every Orbit window, applied as it moves.
+struct InterfaceSizeSection: View {
+    @ObservedObject private var store: InterfaceScaleStore
+    init(store: InterfaceScaleStore = .shared) { self.store = store }
+    var body: some View {
+        Section {
+            HStack(spacing: DesignTokens.Space.md) {
+                Text("Interface size")
+                Slider(value: $store.scale, in: InterfaceScale.minimum...InterfaceScale.maximum, step: InterfaceScale.step) {
+                    Text("Interface size")
+                } minimumValueLabel: {
+                    Text(InterfaceScale.percentLabel(InterfaceScale.minimum)).font(DesignTokens.Typography.system(10))
+                        .foregroundStyle(DesignTokens.textSecondary)
+                } maximumValueLabel: {
+                    Text(InterfaceScale.percentLabel(InterfaceScale.maximum)).font(DesignTokens.Typography.system(10))
+                        .foregroundStyle(DesignTokens.textSecondary)
+                }
+                .labelsHidden()
+                .accessibilityLabel("Interface size")
+                .accessibilityValue(InterfaceScale.percentLabel(store.scale))
+                .accessibilityIdentifier("settings.interfaceSize")
+                Text(InterfaceScale.percentLabel(store.scale))
+                    .monospacedDigit()
+                    .frame(minWidth: DesignTokens.scaled(40), alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
+            Text("Makes text, icons and spacing smaller or larger in every Orbit window. 100% is the standard size.")
+                .font(DesignTokens.Typography.system(10)).foregroundStyle(DesignTokens.textSecondary)
         }
     }
 }

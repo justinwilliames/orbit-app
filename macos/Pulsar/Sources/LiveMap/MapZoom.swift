@@ -365,7 +365,7 @@ struct MapZoomControls: View {
         .background(MapZoomControlsMarker(model: model).accessibilityHidden(true))
         .accessibilityElement(children: .contain).accessibilityLabel("Map zoom")
     }
-    private func icon(_ name: String) -> some View { Image(systemName: name).font(.system(size: 11, weight: .medium)) }
+    private func icon(_ name: String) -> some View { Image(systemName: name).font(DesignTokens.Typography.system(11, weight: .medium)) }
 }
 
 private struct MapZoomControlsMarker: NSViewRepresentable {
