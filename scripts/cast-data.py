@@ -70,17 +70,36 @@ def personality(cast, name, enabled=None):
     return '\n'.join([cast['promptPreamble'], cast['promptGuardrails'], p['bio'], p['talk'], p['humour'], *p['examples'], *tools])
 
 
+def fail(message):
+    """One line on stderr, exit 2: a cast error never prints a traceback."""
+    sys.stderr.write('cast-data: ' + message.replace('\n', ' ') + '\n')
+    sys.exit(2)
+
+
+def main():
+    try:
+        cast = load_cast()
+        enabled = personas_enabled()
+        arg = sys.argv[1] if len(sys.argv) > 1 else '--all'
+        if arg == '--names':
+            print('|'.join(cast['drones']))
+        elif arg == '--all':
+            for name in cast['drones']:
+                block = personality(cast, name, enabled)
+                if block:
+                    label = cast['drones'][name]['name' if enabled else 'role']
+                    print(f'\n{label} (--agent {name})\n{block}')
+        else:
+            name = arg.lower()
+            if name not in cast['drones']:
+                fail(f"unknown drone '{arg}' (known: {', '.join(cast['drones'])})")
+            print(personality(cast, name, enabled))
+    except (OSError, ValueError) as error:
+        # Missing or unreadable cast file, or invalid JSON.
+        fail(f'cannot read the cast: {error}')
+    except (KeyError, TypeError, AttributeError) as error:
+        fail(f'cast.json is malformed (missing or wrong field {error})')
+
+
 if __name__ == '__main__':
-    cast = load_cast()
-    enabled = personas_enabled()
-    arg = sys.argv[1] if len(sys.argv) > 1 else '--all'
-    if arg == '--names':
-        print('|'.join(cast['drones']))
-    elif arg == '--all':
-        for name in cast['drones']:
-            block = personality(cast, name, enabled)
-            if block:
-                label = cast['drones'][name]['name' if enabled else 'role']
-                print(f'\n{label} (--agent {name})\n{block}')
-    else:
-        print(personality(cast, arg.lower(), enabled))
+    main()

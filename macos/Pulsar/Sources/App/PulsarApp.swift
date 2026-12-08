@@ -18,6 +18,7 @@ struct PulsarApp: App {
         .commands {
             CommandMenu("Voice") {
                 VoiceChatMenuItem(viewModel: appDelegate.viewModel)
+                DictationMenuItems()
             }
         }
 
@@ -38,6 +39,7 @@ struct MenuBarLabel: View {
     @ObservedObject var sessions = LiveSessionStore.shared
     @ObservedObject var workLog = WorkLogStore.shared
     @ObservedObject var meeting = MeetingAutoMute.shared
+    @ObservedObject var dictation = DictationService.shared
 
     var body: some View {
         let needs = UserWaits(log: workLog.log, sessions: sessions.snapshot.sessions).count
@@ -46,6 +48,9 @@ struct MenuBarLabel: View {
                 Text("Muted · in a meeting").font(.caption)
             } else {
                 BrandMark(size: 18).opacity(viewModel.isMuted ? 0.4 : 1)
+            }
+            if dictation.isListening {
+                Image(systemName: "waveform").accessibilityLabel("\(AppName.name) is listening")
             }
             if workLog.problem != nil && needs == 0 { Label("Unavailable", systemImage: "exclamationmark.circle").font(.caption) }
             else if needs > 0 { Label("\(needs)", systemImage: "hand.raised.fill").monospacedDigit().foregroundStyle(DesignTokens.warning).accessibilityLabel("Waiting on you: \(needs)") }

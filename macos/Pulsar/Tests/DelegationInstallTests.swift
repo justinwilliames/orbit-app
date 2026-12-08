@@ -172,4 +172,62 @@ final class DelegationInstallTests: XCTestCase {
         XCTAssertEqual(installer().missingDelegationHooks(), [])
         XCTAssertEqual(installer().staleSkillFileCount(), 0)
     }
+
+    /// A hand-edited installed file is moved to `<file>.pulsar-bak.<timestamp>`
+    /// before the installer replaces it; an unchanged file is left alone.
+    func testReinstallBacksUpHandEditedFileBeforeReplacingIt() throws {
+        try installer().install()
+        let installed = claude.appendingPathComponent("skills/pulsar/CANON.md")
+        let original = try Data(contentsOf: installed)
+        let edited = Data("my hand edit\n".utf8)
+        try edited.write(to: installed)
+
+        try installer().install()
+
+        XCTAssertEqual(try Data(contentsOf: installed), original, "payload version restored")
+        let names = try FileManager.default.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path)
+        let backups = names.filter { $0.hasPrefix("CANON.md.pulsar-bak.") }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(try Data(contentsOf: installed.deletingLastPathComponent().appendingPathComponent(backups[0])), edited)
+
+        try installer().install()
+        let again = try FileManager.default.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path)
+        XCTAssertEqual(again.filter { $0.contains(".pulsar-bak.") }, backups, "unchanged files make no backup")
+    }
+
+    /// One cast: the installer copies Resources/cast.json, so the payload has no second copy.
+    func testPayloadCarriesNoSecondCastAndInstallerStillWritesCast() throws {
+        XCTAssertFalse(FileManager.default.fileExists(atPath: payload.appendingPathComponent("cast.json").path))
+        try installer().install()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar/cast.json").path))
+    }
+
+    /// An app update reinstalls the shipped skills: a hand-edited installed skill is
+    /// backed up and replaced with the new copy, once per build.
+    func testUpdateReinstallsSkillsAndBacksUpHandEdits() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "pulsar-test-" + UUID().uuidString))
+        try installer().install()
+        XCTAssertTrue(try installer().refreshSkillsAfterUpdate(build: "build-1", defaults: defaults))
+        let skill = claude.appendingPathComponent("skills/pulsar-team/SKILL.md")
+        let shipped = try Data(contentsOf: skill)
+        let edited = Data("---\nname: pulsar-team\n---\nmy hand edit\n".utf8)
+        try edited.write(to: skill)
+
+        XCTAssertFalse(try installer().refreshSkillsAfterUpdate(build: "build-1", defaults: defaults), "same build: no copy")
+        XCTAssertEqual(try Data(contentsOf: skill), edited)
+
+        XCTAssertTrue(try installer().refreshSkillsAfterUpdate(build: "build-2", defaults: defaults))
+        XCTAssertEqual(try Data(contentsOf: skill), shipped, "new copy installed")
+        let names = try FileManager.default.contentsOfDirectory(atPath: skill.deletingLastPathComponent().path)
+        let backups = names.filter { $0.hasPrefix("SKILL.md.pulsar-bak.") }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(try Data(contentsOf: skill.deletingLastPathComponent().appendingPathComponent(backups[0])), edited)
+    }
+
+    /// No installed skill: an update installs nothing.
+    func testUpdateRefreshSkipsWhenSkillNotInstalled() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "pulsar-test-" + UUID().uuidString))
+        XCTAssertFalse(try installer().refreshSkillsAfterUpdate(build: "build-1", defaults: defaults))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: claude.appendingPathComponent("skills/pulsar").path))
+    }
 }

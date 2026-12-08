@@ -43,8 +43,8 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(routing.resolve('architecture', [claude, codex])['provider'], 'claude')
         codex['remaining'] = 0
         self.assertEqual(routing.resolve('coding', [claude, codex])['model'], 'claude-sonnet-5-5')
-        self.assertEqual(routing.resolve('reasoning', [claude], explicit='fable')['model'], 'claude-fable-5-1')
-        claude['modelRemaining'] = {'claude-fable-5-1': 0}
+        self.assertEqual(routing.resolve('reasoning', [claude], explicit='fable')['model'], 'claude-fable-5-2')
+        claude['modelRemaining'] = {'claude-fable-5-2': 0}
         self.assertEqual(routing.resolve('reasoning', [claude], explicit='fable')['model'], 'claude-opus-5-5')
         route = routing.resolve('coding', [claude], triage=dict(requiredReadTokens=280000))
         self.assertTrue(route['largeContext'])

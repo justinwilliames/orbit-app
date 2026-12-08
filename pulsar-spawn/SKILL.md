@@ -12,7 +12,10 @@ to another session to type, approve or check anything. Live outward steps
 (sends, CRM writes) happen in the Orchestrator's own session on the user's direct
 ask there.
 Triage first with the built-in intelligent-delegation skill; fan-out is the default.
-Prepare every brief with the subagent-brief skill. Include files, success criteria,
+Prepare every brief with the subagent-brief skill. Open it with
+`PERSONA: You are <Name>.`, naming one drone: Pulsar, Voyager, Sentinel, Nova, Nebula,
+Echo, Atlas, Iris, Vector or Meridian. A brief without it gets a warning, not a refusal.
+Include files, success criteria,
 verification, and "report back to the from= address on this message".
 Drone toolkits: a drone with a toolkit (see `toolkits/toolkits.json` beside the
 cast) gets its toolkit line from cast-data.py automatically. Give another drone a
