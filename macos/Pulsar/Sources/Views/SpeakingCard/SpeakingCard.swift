@@ -41,6 +41,9 @@ final class SpeakingCardController {
     private var timer: Timer?
     private var started = false
     private var generation = 0
+    /// What the panel was last sized for. A queued-lines note or session name appearing mid-line
+    /// makes the card taller, so a change re-measures instead of clipping the last line.
+    private var measuredKey: String?
 
     static func liveConditions() -> SpeakingCardModel.Conditions {
         SpeakingCardModel.Conditions(
@@ -93,7 +96,13 @@ final class SpeakingCardController {
     func refresh() {
         let wasVisible = model.isVisible
         let previousID = model.line?.id
-        model.update(playing: currentLine(), conditions: conditions(), now: now())
+        let playing = currentLine(), conditions = conditions(), now = now()
+        // A short line can start and finish before this refresh runs. Show it for its linger
+        // rather than skipping it.
+        if playing == nil, let finished = finishedLine(now: now), finished.id != model.line?.id {
+            model.update(playing: finished, conditions: conditions, now: now)
+        }
+        model.update(playing: playing, conditions: conditions, now: now)
         if model.isVisible {
             show(resize: !wasVisible || previousID != model.line?.id)
             if timer == nil { startTimer() }
@@ -115,12 +124,19 @@ final class SpeakingCardController {
             text: text, sessionName: playback.sessionName, queued: playback.queuedCount)
     }
 
+    /// The line that started most recently, when it has already finished within the linger.
+    private func finishedLine(now: Date) -> SpeakingCardModel.Line? {
+        guard let last = playback.recentLines.first, last.status != "muted (meeting)", !last.text.isEmpty,
+              now.timeIntervalSince(last.timestamp) < SpeakingCardModel.lingerSeconds else { return nil }
+        return SpeakingCardModel.Line(id: last.id, category: last.category, text: last.text, sessionName: last.sessionTitle)
+    }
+
     /// Observation fires once per registration, so each change re-registers.
     private func observePlayback() {
         guard started else { return }
         withObservationTracking {
             _ = (playback.isPlaying, playback.currentId, playback.currentText,
-                 playback.currentAgentCategory, playback.queuedCount)
+                 playback.currentAgentCategory, playback.queuedCount, playback.recentLines.first?.id)
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -144,15 +160,22 @@ final class SpeakingCardController {
         let panel: NSWindow
         if let window { panel = window } else { panel = makeWindow(); window = panel }
         if panel.contentView == nil {
-            let host = NSHostingView(rootView: SpeakingCardView(model: model, playback: playback, lipSync: lipSync,
-                portraitManager: portraitManager, open: { [weak self] in self?.openOrbit() },
-                dismiss: { [weak self] in self?.dismiss() }))
+            let host = NSHostingView(rootView: cardView())
+            // The controller sizes the panel. Left on, the host's own size constraints shrink a
+            // new panel to nothing before SwiftUI has laid the card out.
+            host.sizingOptions = []
             panel.contentView = host
             panel.setAccessibilityLabel("Speaking now")
         }
-        if resize || !panel.isVisible, let host = panel.contentView {
-            host.layoutSubtreeIfNeeded()
-            let size = host.fittingSize
+        let current = panel.frame.size
+        let layoutKey = model.line.map { "\($0.id)|\($0.queued > 0)|\($0.sessionName ?? "")" }
+        if resize || !panel.isVisible || layoutKey != measuredKey || current.width < 1 || current.height < Self.minimumHeight {
+            // Measure in a detached host. A host that is already the content view of a panel
+            // that has never been on screen reports a fitting size of zero, which put the
+            // first card after every launch on screen at 0 by 0 points.
+            let size = Self.measure(cardView())
+            guard size.width >= 1, size.height >= Self.minimumHeight else { return }
+            measuredKey = layoutKey
             let screen = NSScreen.main ?? NSScreen.screens.first
             let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
             let margin = DesignTokens.Space.lg
@@ -162,15 +185,29 @@ final class SpeakingCardController {
         guard !panel.isVisible || panel.alphaValue < 1 else { return }
         if reduceMotion() {
             panel.alphaValue = 1
-            panel.orderFrontRegardless()
+            UserWindowPresentation.show(panel, activate: false)
         } else {
             if !panel.isVisible { panel.alphaValue = 0 }
-            panel.orderFrontRegardless()
+            UserWindowPresentation.show(panel, activate: false)
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
                 panel.animator().alphaValue = 1
             }
         }
+    }
+
+    /// A card with a face, a name and one line of text is never shorter than this.
+    static let minimumHeight: CGFloat = 40
+
+    static func measure(_ view: SpeakingCardView) -> CGSize {
+        let probe = NSHostingView(rootView: view)
+        probe.layoutSubtreeIfNeeded()
+        return probe.fittingSize
+    }
+
+    private func cardView() -> SpeakingCardView {
+        SpeakingCardView(model: model, playback: playback, lipSync: lipSync, portraitManager: portraitManager,
+            open: { [weak self] in self?.openOrbit() }, dismiss: { [weak self] in self?.dismiss() })
     }
 
     private func hide() {
@@ -204,6 +241,9 @@ final class SpeakingCardController {
 /// revealed word by word while it plays.
 struct SpeakingCardView: View {
     static let width: CGFloat = 360
+    /// The face fills the card's height; the keyline stays thin at this size.
+    static let faceSize: CGFloat = 112
+    static let ringWidth: CGFloat = 2
 
     let model: SpeakingCardModel
     let playback: PlaybackState
@@ -215,7 +255,20 @@ struct SpeakingCardView: View {
 
     var body: some View {
         if let line = model.line {
-            card(line)
+            EventButton(id: "SpeakingCard.open", surface: "speaking-card", action: open) { card(line) }
+                .buttonStyle(SpeakingCardButtonStyle())
+                .help("Open Orbit")
+                .overlay(alignment: .topTrailing) {
+                    EventButton(id: "SpeakingCard.dismiss", surface: "speaking-card", action: dismiss) {
+                        Image(systemName: "xmark").font(.caption.weight(.semibold))
+                            .foregroundStyle(DesignTokens.textSecondary)
+                    }
+                    .buttonStyle(IconButtonStyle())
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss")
+                    .padding(.top, DesignTokens.Space.md - 2)
+                    .padding(.trailing, DesignTokens.Space.md - 2)
+                }
         } else {
             Color.clear.frame(width: Self.width, height: 1)
         }
@@ -227,22 +280,16 @@ struct SpeakingCardView: View {
         let role = droneRole(for: line.category)
         let revealed = speaking && !playback.globalPaused ? playback.revealedText : line.text
         return HStack(alignment: .top, spacing: DesignTokens.Space.md) {
-            FaceView(category: line.category, size: 48, amplitude: speaking ? lipSync.amplitude : 0,
-                     portraitManager: portraitManager, animated: speaking && !reduceMotion)
+            FaceView(category: line.category, size: Self.faceSize, amplitude: speaking ? lipSync.amplitude : 0,
+                     portraitManager: portraitManager, animated: speaking && !reduceMotion, ringWidth: Self.ringWidth)
             VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(name).font(.headline).foregroundStyle(droneColor(for: line.category))
                     Text(role).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
                     Spacer(minLength: 4)
                     SpeakingIndicator(active: speaking, colour: droneColor(for: line.category))
-                    EventButton(id: "SpeakingCard.dismiss", surface: "speaking-card", action: dismiss) {
-                        Image(systemName: "xmark").font(.caption.weight(.semibold))
-                            .foregroundStyle(DesignTokens.textSecondary)
-                            .frame(width: 20, height: 20).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss")
-                    .accessibilityLabel("Dismiss")
+                    // Room for the dismiss button, which sits over the card rather than inside its button.
+                    Color.clear.frame(width: 20, height: 20)
                 }
                 if let session = line.sessionName, !session.isEmpty {
                     Text(session).font(.caption2).foregroundStyle(DesignTokens.textTertiary).lineLimit(1)
@@ -261,20 +308,27 @@ struct SpeakingCardView: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.md + 2)
+        .padding(DesignTokens.Space.md)
         .frame(width: Self.width, alignment: .leading)
-        .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.xl, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.xl, style: .continuous)
-            .strokeBorder(DesignTokens.border, lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.xl, style: .continuous))
-        .onTapGesture(perform: open)
-        .help("Open Orbit")
         // One element for VoiceOver. The line is already audible, so nothing is announced.
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), \(role)\(speaking ? ", speaking" : ""): \(line.text)")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default, open)
         .accessibilityAction(named: "Dismiss", dismiss)
+    }
+}
+
+/// The whole card opens Orbit: the card surface, with the shared hover and pressed feedback.
+private struct SpeakingCardButtonStyle: ButtonStyle {
+    @State private var hovered = false
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.xl, style: .continuous)
+        return configuration.label
+            .background(DesignTokens.cardSurface, in: shape)
+            .overlay(shape.fill(DesignTokens.text.opacity(configuration.isPressed ? 0.08 : hovered ? 0.04 : 0)))
+            .overlay(shape.strokeBorder(DesignTokens.border, lineWidth: 1))
+            .onHover { hovered = $0 }
     }
 }
 

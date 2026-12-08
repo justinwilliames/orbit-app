@@ -75,10 +75,18 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var pending: [SSEEvent] = []
     private var pendingStatus: ConnectionStatus?
     private var delivery: DispatchWorkItem?
-    private let maxBackoff: TimeInterval = 30
+    private let maxBackoff: TimeInterval
+
+    /// The app's own daemon runs in the same process, so a refused loopback connection means it is
+    /// still starting. Retrying every second keeps the UI from missing whole lines after a relaunch:
+    /// on 8 Dec 2026 a 16 second backoff left it disconnected for all of a line Nebula spoke.
+    static func maxBackoff(for url: URL) -> TimeInterval {
+        ["127.0.0.1", "localhost", "::1"].contains(url.host ?? "") ? 1 : 30
+    }
 
     init(url: URL, onUpdate: @escaping UpdateHandler) {
         self.url = url; self.onUpdate = onUpdate
+        self.maxBackoff = Self.maxBackoff(for: url)
         super.init()
     }
 
@@ -139,6 +147,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         guard session === self.session else { completionHandler(.cancel); return }
         if let http = response as? HTTPURLResponse, http.statusCode == 200 {
             pendingStatus = .connected; scheduleDelivery()
+            retryCount = 0
             completionHandler(.allow)
         } else {
             completionHandler(.cancel); scheduleReconnect()

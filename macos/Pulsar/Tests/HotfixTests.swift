@@ -61,7 +61,9 @@ final class HotfixTests: XCTestCase {
         // Explicit show/About actions, the opted-in hotkey HUD and the Missions in-app browser use the shared presenter.
         let callerMethods = ["CommandCentreView.swift": "show", "AppDelegate.swift": "showAbout", "VoiceInputHUDController.swift": "refresh",
                              // The in-app browser opens only from a click on a Missions link.
-                             "MissionLinks.swift": "showWindow"]
+                             "MissionLinks.swift": "showWindow",
+                             // The speaking card is on by setting and never activates Orbit.
+                             "SpeakingCard.swift": "show"]
         let functions = try NSRegularExpression(pattern: #"\bfunc\s+(\w+)\s*\("#)
         for case let file as URL in FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)! where file.pathExtension == "swift" {
             let code = try String(contentsOf: file, encoding: .utf8)

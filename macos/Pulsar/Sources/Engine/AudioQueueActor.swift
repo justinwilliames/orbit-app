@@ -1288,6 +1288,11 @@ actor AudioQueueActor {
         return true
     }
 
+    /// The start event of the line playing now. `/events` replays it to a UI that connects
+    /// mid-line, so the speaking card and the agent bar still show that line.
+    private var currentPresentation: String?
+    func currentPresentationSnapshot() -> String? { currentPresentation }
+
     private func playEntry(_ entry: AudioEntry) async {
         let generation = playbackGeneration
         // Mute-gate: a line can reach here AFTER the user muted (it was already
@@ -1385,6 +1390,10 @@ actor AudioQueueActor {
                 case .fallback:
                     payload["presentation_fallback"] = true
                 }
+                // A UI that connects mid-line gets this line's start, not a clock it would ignore.
+                var replay = payload
+                replay["type"] = startDict["type"]
+                currentPresentation = jsonString(replay)
                 await broadcaster.broadcast(event: "voice_active", json: jsonString(payload))
                 if gate.observedStart && !loggedSpeech {
                     loggedSpeech = true
@@ -1412,6 +1421,7 @@ actor AudioQueueActor {
         }
         player?.stop()
         currentPlayer = nil
+        currentPresentation = nil
         // Stop speech motion even when the next queued line is still synthesising.
         // The stage retains the last face; only the playback animation stops.
         await broadcaster.broadcast(event: "voice_active", json: jsonString([

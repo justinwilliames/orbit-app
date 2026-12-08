@@ -164,4 +164,126 @@ final class SpeakingCardTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("speaking-card-\(dark ? "dark" : "light").png"))
         }
     }
+
+    private func event(_ json: [String: Any]) throws -> VoiceActiveEvent {
+        try JSONDecoder().decode(VoiceActiveEvent.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+    private func stamp(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
+
+    /// A controller on the real panel, as the app builds it, with Orbit in the background.
+    private func liveController(_ playback: PlaybackState, now: @escaping @MainActor () -> Date = { Date() })
+        -> (SpeakingCardController, () -> NSWindow?) {
+        var made: NSWindow?
+        let controller = SpeakingCardController(playback: playback, lipSync: LipSyncEngine(), portraitManager: PortraitManager(),
+            makeWindow: { let panel = SpeakingCardPanel.make(); made = panel; return panel },
+            conditions: { SpeakingCardModel.Conditions(enabled: true, appFrontmost: false, muted: false) },
+            now: now, reduceMotion: { true }, open: {})
+        return (controller, { made })
+    }
+
+    // 8 Dec 2026: the first card after each launch went on screen at 0 by 0 points, because a new
+    // panel's hosting view reported a fitting size of zero. Every relaunch hid one line's card.
+    func testBackgroundLineShowsAFullSizeCardOnANewPanel() throws {
+        let playback = PlaybackState()
+        let (controller, window) = liveController(playback)
+        defer { controller.stop() }
+        try playback.updateFromVoiceActive(event(["id": "bg1", "type": "speak", "text": "Card check from the background.",
+                                                  "duration": 2, "agent": "nebula"]))
+        controller.refresh()
+        let panel = try XCTUnwrap(window())
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.frame.width, SpeakingCardView.width, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(panel.frame.height, SpeakingCardView.faceSize)
+        XCTAssertEqual(panel.alphaValue, 1)
+        // Every Space, full-screen apps, and Orbit in the background.
+        XCTAssertTrue(panel.collectionBehavior.contains(.canJoinAllSpaces))
+        XCTAssertTrue(panel.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertFalse(panel.hidesOnDeactivate)
+        XCTAssertGreaterThanOrEqual(panel.level.rawValue, NSWindow.Level.floating.rawValue)
+        XCTAssertFalse(panel.canBecomeKey)
+    }
+
+    func testTwoLinesInTheSameSecondBothShowInTurn() throws {
+        let playback = PlaybackState()
+        let clock = Date()
+        let (controller, window) = liveController(playback, now: { clock })
+        defer { controller.stop() }
+        let ts = stamp(clock)
+        try playback.updateFromVoiceActive(event(["id": "s1", "type": "speak", "text": "First of two.", "duration": 1,
+                                                  "agent": "vector", "queued": 1, "ts": ts]))
+        controller.refresh()
+        XCTAssertEqual(controller.model.line?.id, "s1")
+        let firstHeight = try XCTUnwrap(window()).frame.height
+        // The queued note makes the card taller; it re-measures rather than clipping the line.
+        XCTAssertGreaterThanOrEqual(firstHeight, SpeakingCardView.faceSize)
+        try playback.updateFromVoiceActive(event(["id": "s1", "type": "ended", "queued": 1]))
+        try playback.updateFromVoiceActive(event(["id": "s2", "type": "speak", "text": "Second, same second.", "duration": 1,
+                                                  "agent": "nebula", "ts": ts]))
+        controller.refresh()
+        XCTAssertEqual(controller.model.line?.id, "s2")
+        XCTAssertEqual(controller.model.line?.category, "nebula")
+        XCTAssertEqual(window()?.isVisible, true)
+    }
+
+    func testALineThatStartsAndEndsBeforeARefreshStillShows() throws {
+        let playback = PlaybackState()
+        let clock = Date()
+        let (controller, window) = liveController(playback, now: { clock })
+        defer { controller.stop() }
+        try playback.updateFromVoiceActive(event(["id": "q1", "type": "speak", "text": "Quick one.", "duration": 0.4,
+                                                  "agent": "vector", "ts": stamp(clock)]))
+        try playback.updateFromVoiceActive(event(["id": "q1", "type": "ended"]))
+        controller.refresh()
+        XCTAssertEqual(controller.model.phase, .lingering)
+        XCTAssertEqual(controller.model.line?.text, "Quick one.")
+        XCTAssertEqual(window()?.isVisible, true)
+        // A line from before launch is not replayed as a card.
+        let stale = PlaybackState()
+        let (later, laterWindow) = liveController(stale, now: { clock })
+        defer { later.stop() }
+        try stale.updateFromVoiceActive(event(["id": "old", "type": "speak", "text": "Old line.", "duration": 1,
+                                               "ts": stamp(clock.addingTimeInterval(-60))]))
+        try stale.updateFromVoiceActive(event(["id": "old", "type": "ended"]))
+        later.refresh()
+        XCTAssertEqual(later.model.phase, .hidden)
+        XCTAssertNil(laterWindow())
+    }
+
+    /// The card's face comes from the bundled cast, not from the live map, so a drone whose
+    /// session is not on the map yet still has its own face, name and role.
+    func testEveryDroneResolvesItsFaceFromTheCastWithoutTheMap() throws {
+        for category in DroneRegistry.categories {
+            let playback = PlaybackState()
+            try playback.updateFromVoiceActive(event(["id": "f-\(category)", "type": "speak", "text": "Face check.",
+                                                      "duration": 1, "agent": category]))
+            XCTAssertEqual(playback.currentAgentCategory, category)
+            let drone = DroneRegistry.speaker(for: category)
+            XCTAssertEqual(drone.category, category)
+            XCTAssertNotNil(SharedFaceImageCache.shared.image(named: drone.portraitAsset), category)
+        }
+    }
+
+    func testTheCardNeverShowsEmpty() throws {
+        let playback = PlaybackState()
+        let (controller, window) = liveController(playback)
+        defer { controller.stop() }
+        try playback.updateFromVoiceActive(event(["id": "e1", "type": "speak", "text": "", "duration": 1, "agent": "nova"]))
+        controller.refresh()
+        XCTAssertEqual(controller.model.phase, .hidden)
+        XCTAssertNil(window())
+        // Every drone's card measures to a full card: face height, full width.
+        for category in DroneRegistry.categories {
+            let model = SpeakingCardModel()
+            model.update(playing: line("m-\(category)", "Short.", category: category), conditions: background, now: start)
+            let size = SpeakingCardController.measure(SpeakingCardView(model: model, playback: PlaybackState(),
+                lipSync: LipSyncEngine(), portraitManager: PortraitManager(), open: {}, dismiss: {}))
+            XCTAssertEqual(size.width, SpeakingCardView.width, accuracy: 1, category)
+            XCTAssertGreaterThanOrEqual(size.height, SpeakingCardView.faceSize, category)
+        }
+    }
+
+    func testLoopbackEventsReconnectWithinASecond() {
+        XCTAssertEqual(SSEClient.maxBackoff(for: URL(string: "http://127.0.0.1:7865/events")!), 1)
+        XCTAssertEqual(SSEClient.maxBackoff(for: URL(string: "https://example.com/events")!), 30)
+    }
 }

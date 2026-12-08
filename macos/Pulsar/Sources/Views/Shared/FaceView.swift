@@ -25,6 +25,8 @@ struct FaceView: View {
     var amplitude: Float = 0
     var portraitManager: PortraitManager? = nil
     var animated = false
+    /// Overrides the keyline width that otherwise scales with the face.
+    var ringWidth: CGFloat? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func portraitResourceName(for category: String) -> String? {
@@ -62,7 +64,7 @@ struct FaceView: View {
         .clipShape(shape)
         .overlay {
             // The keyline sits directly on the picture, with no gap inside it.
-            shape.strokeBorder(droneColor(for: resolved), lineWidth: geometry.ringWidth)
+            shape.strokeBorder(droneColor(for: resolved), lineWidth: ringWidth ?? geometry.ringWidth)
         }
         .scaleEffect(animated && !reduceMotion ? 1 + CGFloat(amplitude) * 0.025 : 1)
         .offset(y: animated && !reduceMotion ? -CGFloat(amplitude) * size * 0.015 : 0)

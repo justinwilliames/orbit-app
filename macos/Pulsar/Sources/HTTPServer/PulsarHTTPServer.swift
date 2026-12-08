@@ -554,6 +554,8 @@ final class PulsarHTTPServer: @unchecked Sendable {
         // when the stream dropped.
         let drones = await audioQueue.inFlightDronesSnapshot()
         let dronesJSON = (try? Self.jsonString(DronesInFlightPayload(drones: drones))) ?? "{\"drones\":{}}"
+        // The line playing now, so a UI that reconnects mid-line still shows who is speaking.
+        let speaking = await audioQueue.currentPresentationSnapshot()
 
         let bodyStream = AsyncStream<ByteBuffer> { continuation in
             let task = Task {
@@ -561,6 +563,9 @@ final class PulsarHTTPServer: @unchecked Sendable {
                 continuation.yield(ByteBuffer(string: Self.ssePayload(event: "state", json: stateJSON)))
                 continuation.yield(ByteBuffer(string: Self.ssePayload(event: "sessions", json: sessionsJSON)))
                 continuation.yield(ByteBuffer(string: Self.ssePayload(event: "drones_in_flight", json: dronesJSON)))
+                if let speaking {
+                    continuation.yield(ByteBuffer(string: Self.ssePayload(event: "voice_active", json: speaking)))
+                }
 
                 for await payload in clientStream {
                     if Task.isCancelled {
