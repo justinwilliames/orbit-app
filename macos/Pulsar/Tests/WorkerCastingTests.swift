@@ -107,3 +107,99 @@ extension WorkerCastingTests {
         XCTAssertNil(LiveSession.waitingOn(row, agents: 2))
     }
 }
+
+
+/// Which drone a piece of work goes to, on both paths: sessions scored against cast.json
+/// (`DroneRegistry.assignedCategory`) and sub-agents cast by `WorkerCasting.choose`.
+final class DroneRoutingTests: XCTestCase {
+    private func session(_ text: String, id: String = "routing-fixture") -> String {
+        DroneRegistry.assignedCategory(id: id, title: text)
+    }
+    private func agent(_ text: String, type: String? = nil) -> String {
+        WorkerCasting.choose(.init(description: text, type: type)).category
+    }
+    private var routes: [(String) -> String] { [{ self.session($0) }, { self.agent($0) }] }
+
+    func testWritingGoesToEchoAndDesignStaysWithNebula() {
+        for route in routes {
+            XCTAssertEqual(route("Draft the launch email copy"), "echo")
+            XCTAssertEqual(route("Design the header image"), "nebula")
+        }
+        XCTAssertEqual(DroneRegistry.drone(for: "echo")?.agentTypes, ["write", "writer", "scribe"])
+        XCTAssertFalse(DroneRegistry.drone(for: "nebula")!.agentTypes.contains("write"))
+        XCTAssertEqual(agent("Anything at all", type: "writer"), "echo")
+        XCTAssertEqual(DroneRegistry.assignedCategory(id: "fixture", type: "scribe"), "echo")
+    }
+
+    func testNumberWorkGoesToVoyager() {
+        XCTAssertEqual(session("Analyse the funnel metric by cohort"), "voyager")
+        XCTAssertEqual(agent("Analyse the funnel metric by cohort"), "voyager")
+        let sentinel = DroneRegistry.drone(for: "sentinel")!.keywords
+        for word in ["analys", "metric", "cohort", "funnel", "significance", "sample size"] {
+            XCTAssertFalse(sentinel.contains { $0.hasPrefix(word) }, word)
+        }
+    }
+
+    func testTermsMatchWholeWordsOnly() {
+        let words = DroneRegistry.routingWords("start the npm build, then inspect the docs")
+        XCTAssertFalse(DroneRegistry.matches(term: "art", in: words))
+        XCTAssertFalse(DroneRegistry.matches(term: "pm", in: words))
+        XCTAssertFalse(DroneRegistry.matches(term: "spec", in: words))
+        XCTAssertFalse(DroneRegistry.matches(term: "doc", in: words))
+        XCTAssertTrue(DroneRegistry.matches(term: "docs", in: words))
+        XCTAssertTrue(DroneRegistry.matches(term: "build*", in: DroneRegistry.routingWords("building")))
+        XCTAssertTrue(DroneRegistry.matches(term: "sample size*", in: DroneRegistry.routingWords("the sample sizes")))
+        XCTAssertFalse(DroneRegistry.matches(term: "sample size", in: DroneRegistry.routingWords("sample of a size")))
+        for route in routes {
+            XCTAssertFalse(["nebula", "vector"].contains(route("start the npm build")))
+            XCTAssertNotEqual(route("inspect the spec"), "nebula")
+        }
+        XCTAssertEqual(session("start the npm build"), "nova")
+    }
+
+    func testLifecycleChannelsGoToIrisAndTheVerbDecidesEmailCopy() {
+        for route in routes {
+            XCTAssertEqual(route("Build the Braze canvas for the nurture"), "iris")
+            XCTAssertEqual(route("Audit the email copy"), "iris")
+            XCTAssertEqual(route("Draft the email"), "echo")
+            XCTAssertEqual(route("Write the SMS copy"), "echo")
+        }
+        let iris = Set(DroneRegistry.drone(for: "iris")!.keywords)
+        for word in ["sms", "canvas*", "email*", "braze", "hubspot", "segment*", "journey*", "nurtur*"] { XCTAssertTrue(iris.contains(word), word) }
+    }
+
+    func testAtlasIsNotTheCatchAll() {
+        XCTAssertFalse(DroneRegistry.drone(for: "atlas")!.agentTypes.contains("general-purpose"))
+        for type in WorkerCasting.genericTypes {
+            XCTAssertNotEqual(DroneRegistry.assignedCategory(id: "fixture", title: "Draft the changelog", type: type), "atlas", type)
+        }
+    }
+
+    /// Ties go to the longer matched term, then the lower routingPriority number.
+    func testTiesPreferTheMoreSpecificMatchThenTheLowerPriorityNumber() {
+        // "vulnerab*" (Sentinel, 8 letters) against "code" (Nova, 4): one term each.
+        let specific = DroneRegistry.ranked(DroneRegistry.routingWords("vulnerability code"))
+        XCTAssertEqual(specific[0].score, specific[1].score)
+        XCTAssertEqual(specific[0].drone.category, "sentinel")
+        // "find" (Voyager, priority 2) against "code" (Nova, priority 4): same length, same score.
+        let priority = DroneRegistry.ranked(DroneRegistry.routingWords("find code"))
+        XCTAssertEqual(priority[0].score, priority[1].score)
+        XCTAssertEqual(priority[0].specificity, priority[1].specificity)
+        XCTAssertEqual(priority[0].drone.category, "voyager")
+        XCTAssertLessThan(priority[0].drone.routingPriority, priority[1].drone.routingPriority)
+    }
+
+    func testFallbackIsTheNamedDroneThenAStableSpread() {
+        XCTAssertEqual(session("You are Iris. Something unrelated."), "iris")
+        XCTAssertEqual(session("zzz qqq", id: "abc"), DroneRegistry.fallbackCategory(id: "abc"))
+        XCTAssertEqual(DroneRegistry.fallbackCategory(id: "abc"), DroneRegistry.fallbackCategory(id: "abc"))
+        let spread = Set((0..<200).map { DroneRegistry.fallbackCategory(id: "session-\($0)") })
+        XCTAssertFalse(spread.contains("pulsar"))
+        XCTAssertGreaterThan(spread.count, 5, "the fallback spreads, it does not default to one drone")
+        // Sub-agents: no evidence at all is an unclear guess, first in `generalists`.
+        let guess = WorkerCasting.choose(.init(description: "zzz qqq"))
+        XCTAssertEqual(guess, .init(category: WorkerCasting.fallback([:]), clear: false))
+        XCTAssertEqual(WorkerCasting.fallback(["iris": 1, "echo": 1]), "echo")
+        XCTAssertEqual(WorkerCasting.choose(.init(description: "zzz", prompt: "You are Vector, on this.")).category, "vector")
+    }
+}

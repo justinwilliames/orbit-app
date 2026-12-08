@@ -615,6 +615,8 @@ struct HeaderReloadButton: View {
 @MainActor
 enum FullScreenChrome {
     static let alwaysShowToolbarKey = "fullScreen.alwaysShowToolbar"
+    /// AppKit adds its own Enter Full Screen item to the View menu unless this is false.
+    nonisolated static let appKitMenuItemKey = "NSFullScreenMenuItemEverywhere"
     static var alwaysShowToolbar: Bool {
         get { UserDefaults.standard.bool(forKey: alwaysShowToolbarKey) }
         set {

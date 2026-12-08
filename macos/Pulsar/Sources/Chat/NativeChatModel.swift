@@ -108,12 +108,17 @@ final class NativeChatModel: ObservableObject {
         self.accounts = accounts; self.overflowRouter = overflowRouter
         self.injectedTransport = transport != nil
         self.permissions = permissions ?? .shared
-        self.permissionTimeout = permissionTimeout; self.resolve = resolve
+        self.permissionTimeout = permissionTimeout; self.resolve = Self.cliResolver(snapshot: UISnapshotMode.enabled, resolve)
         if transport == nil { self.account = (try? accounts.orchestrator()) ?? .default }
     }
 
     deinit { reader?.cancel() }
 
+    /// UI snapshot runs render fixtures only: they never find, and so never launch, a real Claude CLI.
+    /// Each launched `claude -p` would spend usage and appear as a session on the live map.
+    nonisolated static func cliResolver(snapshot: Bool, _ resolve: @escaping () -> URL?) -> () -> URL? {
+        snapshot ? { nil } : resolve
+    }
     func installUISnapshot(_ value: [ChatEntry], phoneUnavailable: Bool = false) {
         precondition(UISnapshotMode.enabled)
         newConversation()

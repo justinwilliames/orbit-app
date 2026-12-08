@@ -9,6 +9,7 @@ enum AgentBarStatus {
 
 /// A permanent part of the window layout. Speaker identity always belongs to the line.
 struct AgentBar: View {
+    static let title = ModuleID.cast.title
     let viewModel: DashboardViewModel
     @WindowObservedObject var sessions: LiveSessionStore
     var embedded = false
@@ -42,7 +43,11 @@ struct AgentBar: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
-                    if embedded || expanded { Text("Agents").font(.headline); LiveCapsule(count: sessions.snapshot.sessionCount, agents: sessions.snapshot.agentCount); Spacer() }
+                    if embedded || expanded {
+                        // In the workspace the module bar already says Agents; the count stays here.
+                        if !embedded { Text(Self.title).font(.headline) }
+                        LiveCapsule(count: sessions.snapshot.sessionCount, agents: sessions.snapshot.agentCount); Spacer()
+                    }
                     if !embedded {
                     EventButton(id: "AgentBar.expanded_toggle", surface: "cast") { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
                         .buttonStyle(GhostButtonStyle())

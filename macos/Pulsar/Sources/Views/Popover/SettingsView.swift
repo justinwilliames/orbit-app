@@ -50,6 +50,7 @@ struct SettingsView: View {
                 UserPhotoSection()
                 ClaudeConnectionView()
                 CheckForUpdatesView(updater: updater)
+                SupportDevelopmentSection()
             }.formStyle(.grouped)
         case .accounts:
             Form {

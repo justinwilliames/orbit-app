@@ -12,6 +12,11 @@ on:
     # actually cause cast drift were the ones CI never ran on.
   workflow_dispatch:
 
+# Read-only token. Pull requests from forks run this workflow with no secrets and
+# this token only; nothing here needs write access.
+permissions:
+  contents: read
+
 jobs:
   build:
     # Pulsar uses Liquid Glass APIs introduced in macOS 26 (Tahoe). The
@@ -71,6 +76,8 @@ jobs:
         run: ./scripts/run-tests.sh
       - name: Claude/Codex integration parity
         run: ./scripts/test-integration-parity.sh
+      - name: SubagentStart routing
+        run: python3 scripts/test-subagent-routing.py
       - name: Drone toolkits and connectors (Python, Swift)
         run: |
           python3 scripts/test-toolkits.py

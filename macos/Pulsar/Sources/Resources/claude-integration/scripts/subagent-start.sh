@@ -148,8 +148,50 @@ with open(os.environ["PULSAR_CAST_FILE"]) as f:
     cast = json.load(f)["drones"]
 CAST = "|".join(map(re.escape, cast))
 TYPE_MAP = {key: name for name, d in cast.items() for key in d["agentTypes"] + d["areas"]}
-KEYWORDS = [(d["keywords"], name) for name, d in sorted(cast.items(), key=lambda pair: pair[1]["routingPriority"])]
 
+# Whole-word matching, the same rule as DroneRegistry.matches in the app: "art"
+# never matches "start", "pm" never matches "npm". A trailing "*" makes the last
+# word a stem ("analys*" matches "analyse"). Several words match in a row.
+def words(text):
+    return re.findall(r"[^\W_]+", text.lower())
+
+def term_hits(term, ws):
+    stem = term.endswith("*")
+    parts = words(term[:-1] if stem else term)
+    if not parts or len(ws) < len(parts):
+        return False
+    for i in range(len(ws) - len(parts) + 1):
+        if all(ws[i + j] == p or (stem and j == len(parts) - 1 and ws[i + j].startswith(p))
+               for j, p in enumerate(parts)):
+            return True
+    return False
+
+# "Email copy" is writing and lifecycle work at once: the verb decides.
+CHANNELS = ["email*", "sms", "canvas*", "braze", "hubspot", "segment*", "journey*", "nurtur*"]
+WRITING_VERBS = ["writ*", "rewrit*", "draft*", "copywrit*", "proofread*"]
+LIFECYCLE_VERBS = ["build*", "audit*"]
+
+def best_by_terms(text):
+    # Score = terms matched (areas + agentTypes + keywords). Ties: the longest
+    # matched term, then the lower routingPriority number, then the name.
+    ws = words(text)
+    channel = any(term_hits(t, ws) for t in CHANNELS)
+    writing = any(term_hits(t, ws) for t in WRITING_VERBS)
+    lifecycle = any(term_hits(t, ws) for t in LIFECYCLE_VERBS)
+    ranked = []
+    for name, d in cast.items():
+        if name == "pulsar":
+            continue
+        hits = [t for t in d["areas"] + d["agentTypes"] + d["keywords"] if term_hits(t, ws)]
+        score = len(hits)
+        if channel and name == "echo" and writing:
+            score += 3
+        if channel and name == "iris" and lifecycle and not writing:
+            score += 3
+        specificity = max((len(t.rstrip("*")) for t in hits), default=0)
+        ranked.append((-score, -specificity, d["routingPriority"], name))
+    ranked.sort()
+    return ranked[0][3] if ranked and ranked[0][0] < 0 else ""
 
 GENERALIST_TYPES = {"general-purpose", "general", "generalist", "claude", "plan", "task", ""}
 
@@ -178,12 +220,11 @@ if not category and agent_type not in GENERALIST_TYPES:
 
 # Priority 4 — keyword match over the recovered task text.
 if not category:
-    for words, cat in KEYWORDS:
-        if any(w in agent_type for w in words) or any(w in prompt for w in words):
-            category = cat
-            break
+    category = best_by_terms(prompt + " " + ("" if agent_type in GENERALIST_TYPES else agent_type))
 
-# Priority 5 — generalist home / neutral unknown.
+# Priority 5 — the explicit fallback when nothing matched and no drone is
+# named: atlas for a generic agent type, else "unknown" (the app shows atlas and
+# the --upgrade pass keeps looking for task text).
 if not category:
     category = "atlas" if agent_type in GENERALIST_TYPES else "unknown"
 
@@ -206,6 +247,13 @@ post_registration() {
 extract() { # $1 = json, $2 = field
   printf '%s' "$1" | /usr/bin/jq -r --arg field "$2" '.[$field] // ""' 2>/dev/null || true
 }
+
+# ── Categorise-only mode (tests) ────────────────────────────────────────────
+# $0 --categorise < payload.json   prints the category JSON and registers nothing.
+if [ "${1:-}" = "--categorise" ]; then
+  categorise "$(cat 2>/dev/null || true)"
+  exit 0
+fi
 
 # ── Background upgrade mode ─────────────────────────────────────────────────
 # $0 --upgrade <agent_id> <session_id> <transcript_path>

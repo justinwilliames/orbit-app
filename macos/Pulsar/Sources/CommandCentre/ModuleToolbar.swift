@@ -46,6 +46,12 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         if item.menu == nil { mainMenu.addItem(item) }
     }
     func menuNeedsUpdate(_ menu: NSMenu) { populate(menu) }
+    /// Backstop: whatever AppKit inserted after the rebuild, the View menu keeps one full-screen item.
+    func menuWillOpen(_ menu: NSMenu) { Self.keepOneFullScreenItem(in: menu) }
+    static func keepOneFullScreenItem(in menu: NSMenu) {
+        let toggles = menu.items.filter { $0.action == #selector(NSWindow.toggleFullScreen(_:)) }
+        for item in toggles.dropFirst() { menu.removeItem(item) }
+    }
     func populate(_ menu: NSMenu) {
         menu.removeAllItems()
         if menu.title == "Modules popup" { addToggles(to: menu); return }
@@ -78,6 +84,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
             menu.addItem(.separator())
             for item in inheritedViewItems { menu.addItem(item) }
         }
+        if menu.title == "View" { Self.keepOneFullScreenItem(in: menu) }
     }
     /// What the toolbar's own overflow menu shows when the window is too narrow.
     func overflowItem(_ title: String, route: String) -> NSMenuItem {

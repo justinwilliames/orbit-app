@@ -74,11 +74,13 @@ drones use these categories; rename them freely in your own setup.
 
 | Work | Category |
 |---|---|
-| Explore / search / inventory / data pulls | `voyager` |
+| Explore / search / inventory / data pulls / analytics | `voyager` |
 | Review / QA / audit / security | `sentinel` |
 | Build / implement / refactor / config | `nova` |
-| Creative — drafting, copy, docs, design | `nebula` |
-| Platform / infra / general | `atlas` |
+| Writing — drafting, copy, docs | `echo` |
+| Design and imagery | `nebula` |
+| Lifecycle — email, SMS, Braze, HubSpot, journeys | `iris` |
+| Platform / infra / ops | `atlas` |
 | Orchestration / synthesis (rare in a sub-agent) | `pulsar` |
 
 ## Spawn mechanics

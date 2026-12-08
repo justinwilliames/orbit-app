@@ -182,7 +182,8 @@ See [docs/PRIVACY.md](docs/PRIVACY.md) for the full data-flow description.
 ## Development
 
 ```bash
-cd macos/Pulsar
+git clone https://github.com/justinwilliames/pulsar-by-orbit.git
+cd pulsar-by-orbit/macos/Pulsar
 swift build
 
 cd ../..
@@ -190,11 +191,14 @@ cd ../..
 ./scripts/cast-check.sh
 ```
 
+Requires macOS 26 or later and Xcode 26. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
+full checks, the opt-in live tests and how to open a pull request.
+
 The Claude contract is [SKILL.md](SKILL.md). The Codex contract is [skills/pulsar/SKILL.md](skills/pulsar/SKILL.md), with lifecycle hooks in [hooks/hooks.json](hooks/hooks.json). Release packaging is defined by [.github/workflows/package-dmg.yml](.github/workflows/package-dmg.yml).
 
 ## Licence and credits
 
-Pulsar is MIT-licensed. Kokoro-82M is Apache-2.0; Swift-Kokoro and MLX Swift are MIT. Full attribution is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Pulsar is free and open source under the MIT licence. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Kokoro-82M is Apache-2.0; Swift-Kokoro and MLX Swift are MIT. Full attribution is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ### Voices and pronunciations
 
