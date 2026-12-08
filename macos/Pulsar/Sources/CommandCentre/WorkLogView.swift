@@ -19,8 +19,11 @@ struct WorkLogView: View {
     @State private var selected: String?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            content(now: fixedNow ?? context.date)
+        ModuleLoadingGate(ready: store.loaded, fetching: "Reading the work log…",
+                          timedOut: "The work log didn’t load.", retry: { store.reload() }) {
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                content(now: fixedNow ?? context.date)
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()

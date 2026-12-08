@@ -46,7 +46,7 @@ struct AgentBar: View {
                     if embedded || expanded {
                         // In the workspace the module bar already says Agents; the count stays here.
                         if !embedded { Text(Self.title).font(.headline) }
-                        LiveCapsule(count: sessions.snapshot.sessionCount, agents: sessions.snapshot.agentCount); Spacer()
+                        liveCount; Spacer()
                     }
                     if !embedded {
                     EventButton(id: "AgentBar.expanded_toggle", surface: "cast") { expanded.toggle() } label: { Image(systemName: "sidebar.left") }
@@ -108,13 +108,25 @@ struct AgentBar: View {
         }
     }
 
+    /// The count reads as a real zero until the first scan, so it waits for one.
+    private var liveCount: some View {
+        ModuleLoadingGate(ready: sessions.scanned, fetching: "Finding live sessions…",
+                          timedOut: "Live sessions didn’t load.", compact: true) {
+            LiveCapsule(count: sessions.snapshot.sessionCount, agents: sessions.snapshot.agentCount)
+        }
+    }
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             OverlayScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     Color.clear.frame(height: 1).id("newest")
                     if viewModel.playback.recentLines.isEmpty {
-                        Text("No spoken lines yet").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                        // Before the history is read, an empty list is not "no lines".
+                        ModuleLoadingGate(ready: viewModel.playback.historyLoaded, fetching: "Reading spoken lines…",
+                                          timedOut: "Spoken lines couldn’t be read.", compact: true) {
+                            Text("No spoken lines yet").font(.caption).foregroundStyle(DesignTokens.textSecondary)
+                        }
                     }
                     ForEach(Array(viewModel.playback.recentLines.enumerated()), id: \.element.id) { index, line in
                         // Newest first: each day's heading sits above that day's lines, today's included.

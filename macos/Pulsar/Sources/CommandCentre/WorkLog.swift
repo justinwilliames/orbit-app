@@ -129,6 +129,8 @@ final class WorkLogStore: ObservableObject {
     @Published private(set) var log: WorkLog?
     /// Set when the latest file could not be read; `log` then holds the last good list.
     @Published private(set) var problem: String?
+    /// False until the file has been read once, found missing or failed.
+    @Published private(set) var loaded = false
     let file: URL
     private let home: URL
     private var watcher: WorkLogWatcher?
@@ -167,6 +169,7 @@ final class WorkLogStore: ObservableObject {
         } catch { return .bad("The work log can’t be opened.") }
     }
     private func apply(_ loaded: Loaded) {
+        if !self.loaded { self.loaded = true }
         switch loaded {
         case .missing: publish(nil, nil)
         case .good(let next): publish(next, nil)
@@ -189,7 +192,8 @@ private final class WorkLogWatcher: @unchecked Sendable {
     // Confined to queue.
     private var sources: [DispatchSourceFileSystemObject] = []
     private var pending: DispatchWorkItem?
-    private var signature: [Int64] = []
+    /// Nil until the first look, so a log that is missing from the start still reports once.
+    private var signature: [Int64]?
 
     init(home: URL, file: URL, changed: @escaping @Sendable () -> Void) {
         self.home = home; self.file = file; self.changed = changed

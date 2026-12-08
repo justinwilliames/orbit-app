@@ -964,10 +964,16 @@ struct ChiefOfStaffPanel: View {
                     .overlay {
                         if model.needsReconnect {
                             ErrorState(text: "Orchestrator couldn’t load. Check your connection and try again.") { model.retryLoad() }
-                        } else if !model.hasFinishedInitialLoad { SkeletonLayout(text: "Loading Orchestrator…") }
+                        } else {
+                            ModuleLoadingGate(ready: model.hasFinishedInitialLoad, fetching: "Loading the Orchestrator from claude.ai…",
+                                              timedOut: "The Orchestrator is taking too long to load. Check your connection and try again.",
+                                              timeout: 30, retry: { model.retryLoad() }) { Color.clear.allowsHitTesting(false) }
+                        }
                     }
             } else {
-                SkeletonLayout(text: "Loading Orchestrator…")
+                ModuleLoadingGate(ready: false, fetching: "Loading the Orchestrator from claude.ai…",
+                                  timedOut: "The Orchestrator is taking too long to load. Check your connection and try again.",
+                                  timeout: 30, retry: { model.retryLoad() }) { EmptyView() }
             }
         }
         .background(DesignTokens.surface)

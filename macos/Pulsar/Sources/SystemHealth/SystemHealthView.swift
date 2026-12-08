@@ -88,7 +88,26 @@ struct SystemHealthView: View {
     var fixture = false
     var embedded = false
     private var snapshot: HealthSnapshot { model.snapshot }
+    /// Tiles and counts read as current, so nothing shows until the first sample lands.
+    static func ready(_ snapshot: HealthSnapshot, fixture: Bool) -> Bool { fixture || snapshot.sampleCount > 0 }
     var body: some View {
+        ModuleLoadingGate(ready: Self.ready(snapshot, fixture: fixture), fetching: "Measuring Orbit and the Mac…",
+                          timedOut: "System Health couldn’t take a reading.") { readings }
+        .background(DesignTokens.surface)
+        .background(HealthWindowOpen { value in windowOpen = value; configure() })
+        .background(FlowWindowVisibility { value in windowVisible = value; configure() })
+        .onChange(of: moduleVisible) { configure() }
+        .onReceive(LiveSessionStore.shared.$snapshot.map(\.processOwners).removeDuplicates()) { owners in
+            if !fixture { model.setOwners(owners) }
+        }
+        .onAppear { if !fixture { configure() } }
+        .onDisappear { if !fixture { model.configure(windowOpen: false, moduleVisible: false) } }
+        .alert(pendingStop?.confirmation ?? "Stop process?", isPresented: Binding(get: { pendingStop != nil }, set: { if !$0 { pendingStop = nil } })) {
+            EventButton(id: "SystemHealthView.cancel", surface: "systemHealth", "Cancel", role: .cancel) { pendingStop = nil }
+            EventButton(id: "SystemHealthView.stop_process", surface: "systemHealth", "Stop process", role: .destructive) { if let process = pendingStop { model.stop(process) }; pendingStop = nil }
+        } message: { Text("Sends a termination request to this process. Unsaved work may be lost.") }
+    }
+    private var readings: some View {
         ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -140,19 +159,6 @@ struct SystemHealthView: View {
         .onChange(of: model.reviewRequest) { _, _ in scrollToReview(proxy) }
         .onAppear { scrollToReview(proxy) }
         }
-        .background(DesignTokens.surface)
-        .background(HealthWindowOpen { value in windowOpen = value; configure() })
-        .background(FlowWindowVisibility { value in windowVisible = value; configure() })
-        .onChange(of: moduleVisible) { configure() }
-        .onReceive(LiveSessionStore.shared.$snapshot.map(\.processOwners).removeDuplicates()) { owners in
-            if !fixture { model.setOwners(owners) }
-        }
-        .onAppear { if !fixture { configure() } }
-        .onDisappear { if !fixture { model.configure(windowOpen: false, moduleVisible: false) } }
-        .alert(pendingStop?.confirmation ?? "Stop process?", isPresented: Binding(get: { pendingStop != nil }, set: { if !$0 { pendingStop = nil } })) {
-            EventButton(id: "SystemHealthView.cancel", surface: "systemHealth", "Cancel", role: .cancel) { pendingStop = nil }
-            EventButton(id: "SystemHealthView.stop_process", surface: "systemHealth", "Stop process", role: .destructive) { if let process = pendingStop { model.stop(process) }; pendingStop = nil }
-        } message: { Text("Sends a termination request to this process. Unsaved work may be lost.") }
     }
     private func scrollToReview(_ proxy: ScrollViewProxy) {
         guard let section = model.reviewSection else { return }

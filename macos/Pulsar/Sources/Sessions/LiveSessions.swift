@@ -2477,6 +2477,8 @@ final class LiveSessionStore: ObservableObject {
     @Published private(set) var snapshot = LiveSessionsSnapshot()
     @Published private(set) var updatedAt: Date?
     @Published private(set) var readerError: String?
+    /// False until the first scan lands; counts before then would read as a real zero.
+    @Published private(set) var scanned: Bool
     func presentation(for row: LiveSession, now: Date, waitingOnYou: Bool = false) -> SessionActivityPresentation {
         SessionActivityPresentation(activity: AgentBreakdown.activity(row, now: now, stale: readerError != nil, waiting: waitingOnYou), lastActivityAt: row.lastActivityAt)
     }
@@ -2496,7 +2498,10 @@ final class LiveSessionStore: ObservableObject {
     private var task: Task<Void, Never>?
     private let engine: LiveSessions
     private var startup: Task<Void, Never>?
-    init(snapshot: LiveSessionsSnapshot = LiveSessionsSnapshot(), engine: LiveSessions = .shared) { self.snapshot = snapshot; self.readerError = snapshot.readerError; self.engine = engine }
+    init(snapshot: LiveSessionsSnapshot = LiveSessionsSnapshot(), engine: LiveSessions = .shared) {
+        self.snapshot = snapshot; self.readerError = snapshot.readerError; self.engine = engine
+        scanned = snapshot != LiveSessionsSnapshot()
+    }
     func stop() { task?.cancel(); task = nil; startup?.cancel(); startup = nil }
     /// The session a spoken line names beside its speaker. Lines from Pulsar's own seat, or its
     /// agents, name nothing: that seat is Pulsar, not a session. Others name their session.
@@ -2517,6 +2522,7 @@ final class LiveSessionStore: ObservableObject {
     /// Transport latency stamps are diagnostic, not presentation state. A duplicate
     /// snapshot must not invalidate every session/map/inbox subscriber.
     func apply(_ value: LiveSessionsSnapshot, now: Date = Date()) {
+        if !scanned { scanned = true }
         if snapshot.sessions != value.sessions || snapshot.castWork != value.castWork
             || snapshot.readerError != value.readerError || snapshot.workingIDs != value.workingIDs { snapshot = value }
         if readerError != value.readerError { readerError = value.readerError }

@@ -18,6 +18,8 @@ final class PlaybackState {
     var stage = CastStageState()
     var audibleCategory: String?
     var recentLines: [SpokenLine] = []
+    /// False until the spoken history has been read once; an empty list before then is not "no lines".
+    var historyLoaded = false
     private var receivedSpeechIDs = Set<String>()
     private let spokenHistoryURL: URL
     private let timeline: AnimationTimeline
@@ -29,7 +31,7 @@ final class PlaybackState {
     }
 
     func loadSpokenHistory() async {
-        guard !UISnapshotMode.enabled else { return }
+        guard !UISnapshotMode.enabled else { historyLoaded = true; return }
         await loadSpokenHistory(from: spokenHistoryURL)
     }
 
@@ -50,6 +52,7 @@ final class PlaybackState {
             if $0.element.timestamp != $1.element.timestamp { return $0.element.timestamp > $1.element.timestamp }
             return $0.offset < $1.offset
         }.prefix(50).map(\.element))
+        historyLoaded = true
     }
     func recordMeetingLine(id: String, text: String, category: String?, session: String?, sessionRef: String?) {
         recentLines.removeAll { $0.id == id }

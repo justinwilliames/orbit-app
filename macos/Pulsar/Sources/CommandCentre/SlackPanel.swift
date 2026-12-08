@@ -560,7 +560,11 @@ struct SlackPanel: View {
                 .overlay {
                     if model.needsReconnect {
                         ErrorState(text: "Slack couldn’t load. Check your connection and try again.") { model.goHome() }
-                    } else if !model.hasFinishedInitialLoad { SkeletonLayout(text: "Loading Slack…") }
+                    } else {
+                        ModuleLoadingGate(ready: model.hasFinishedInitialLoad, fetching: "Loading Slack…",
+                                          timedOut: "Slack is taking too long to load. Check your connection and try again.",
+                                          timeout: 30, retry: { model.goHome() }) { Color.clear.allowsHitTesting(false) }
+                    }
                 }
         }
         .background(DesignTokens.surface)
