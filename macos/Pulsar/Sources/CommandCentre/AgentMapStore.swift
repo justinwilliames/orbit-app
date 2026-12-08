@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CryptoKit
 import Foundation
 import SwiftUI
@@ -759,6 +760,18 @@ final class AgentMapStore: ObservableObject {
     private var missionLive = LiveSessionsSnapshot()
     private var missionReconciler = MissionReconciler()
     private var missionUpdates: Task<Void, Never>?
+    private var workLogWatch: AnyCancellable?
+
+    /// Missions follow the work log as soon as it changes, through the same watcher the work log view uses.
+    /// A missing log is left to the next poll, which falls back to the older asks files.
+    func watchWorkLog(_ workLog: WorkLogStore) {
+        workLog.start()
+        workLogWatch = workLog.$log.sink { [weak self] log in
+            guard let self, let log else { return }
+            self.applyMissionSource(MissionReader.board(log, settings: MissionSettings.load(), source: workLog.file.path),
+                live: self.missionLive)
+        }
+    }
 
     func applyMissionSource(_ source: MissionBoard, live: LiveSessionsSnapshot, now: Date = Date()) {
         if source.error == nil { missionSource = source }
@@ -999,6 +1012,7 @@ final class AgentMapStore: ObservableObject {
         guard !UISnapshotMode.enabled else { return }
         guard pollTask == nil else { return }
         MemoryPressureController.shared.register(reader)
+        watchWorkLog(.shared)
         missionUpdates = Task { [weak self] in
             for await live in await LiveSessions.shared.updates() {
                 guard let self else { return }
@@ -1050,6 +1064,7 @@ final class AgentMapStore: ObservableObject {
         pollTask?.cancel()
         pollTask = nil
         missionUpdates?.cancel(); missionUpdates = nil
+        workLogWatch?.cancel(); workLogWatch = nil
     }
 
     func refresh() {

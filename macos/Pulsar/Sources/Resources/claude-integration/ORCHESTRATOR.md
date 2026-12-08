@@ -94,6 +94,12 @@ writes to `~/.claude/pulsar/work-log.json`, plus a question or prompt open in a
 running session; Pulsar never fills it from anything else. Rewrite the whole file about every 30 minutes (see §7),
 and at once when the user answers something or a piece of work finishes.
 
+Pulsar watches the file and redraws Missions, and the mission groups on the live map,
+as soon as it changes. Each open row is one item: `needs_you` rows first with their
+`needs`, then `working` and `waiting` rows with their `line`. The "Updated" time is the
+newest of `curatedAt`, a top-level `updatedAt` and every row's `updatedAt`. Pulsar reads
+`asks.json` for Missions only when `work-log.json` is missing.
+
 | Field | Meaning |
 | --- | --- |
 | `version` | Always `1`. |
@@ -105,7 +111,7 @@ and at once when the user answers something or a piece of work finishes.
 | `rows[].updatedAt` | When this row last changed: ISO 8601 with a time zone. |
 | `rows[].needs` | Only for `needs_you`: the exact thing the user must do or decide. Without it, the row shows as waiting. |
 | `rows[].session` | Optional session id the row is about (`sessions` for several). Marks that agent as waiting on `needs_you`. |
-| `rows[].link` | Optional `https` page that clicking the row opens. |
+| `rows[].link` | Optional `https` page. Clicking the row drafts a message to the Orchestrator with this link in it. |
 
 - One row per piece of work, never per session, agent or prompt.
 - `needs_you` only when nothing can move without the user: a go-live yes, a choice

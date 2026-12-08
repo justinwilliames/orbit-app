@@ -219,8 +219,10 @@ Sync home: ~/code/pulsar (repo root, canonical — installed skill copies must b
 ## User actions and workspace layouts
 
 Missions shows only the work log the Orchestrator writes to
-`~/.claude/pulsar/work-log.json` about every 30 minutes. The schema, states and
-an example writer are in `ORCHESTRATOR.md` §5.
+`~/.claude/pulsar/work-log.json` about every 30 minutes, and redraws when the
+file changes. Its "Updated" time is the newest `updatedAt` in the file.
+`asks.json` is read for Missions only when the work log is missing. The schema,
+states and an example writer are in `ORCHESTRATOR.md` §5.
 
 `pulsar-needs` is the only way to put an answerable request under Requests in
 the menu bar. Setup installs it beside `pulsar-spawn` and links both

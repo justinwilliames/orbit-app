@@ -49,6 +49,8 @@ struct WorkLog: Equatable, Sendable {
     static let doneFor: TimeInterval = 24 * 3600
     var curatedAt: Date
     var rows: [WorkLogRow]
+    /// The file's own top-level `updatedAt`, when it has one.
+    var updatedAt: Date? = nil
     /// Rows that could not be read. The rest of the list still shows.
     var skipped = 0
 
@@ -57,17 +59,20 @@ struct WorkLog: Equatable, Sendable {
             row.state == state && (state != .done || row.updatedAt.map { now.timeIntervalSince($0) < Self.doneFor } != false)
         }
     }
-    func isStale(now: Date) -> Bool { now.timeIntervalSince(curatedAt) > Self.staleAfter }
+    /// The newest change the file records: `curatedAt`, its `updatedAt` or any row's `updatedAt`.
+    var latestUpdate: Date { ([curatedAt, updatedAt].compactMap { $0 } + rows.compactMap(\.updatedAt)).max() ?? curatedAt }
+    func isStale(now: Date) -> Bool { now.timeIntervalSince(latestUpdate) > Self.staleAfter }
     func header(now: Date, calendar: Calendar = .current) -> String {
         let formatter = DateFormatter()
         formatter.calendar = calendar; formatter.timeZone = calendar.timeZone
         formatter.locale = Locale(identifier: "en_GB")
+        let latest = latestUpdate
         guard isStale(now: now) else {
             formatter.dateFormat = "HH:mm"
-            return "Updated \(formatter.string(from: curatedAt)) by Orchestrator"
+            return "Updated \(formatter.string(from: latest)) by Orchestrator"
         }
-        formatter.dateFormat = calendar.isDate(curatedAt, inSameDayAs: now) ? "HH:mm" : "d MMM, HH:mm"
-        return "Not updated since \(formatter.string(from: curatedAt))"
+        formatter.dateFormat = calendar.isDate(latest, inSameDayAs: now) ? "HH:mm" : "d MMM, HH:mm"
+        return "Not updated since \(formatter.string(from: latest))"
     }
 
     struct Unreadable: LocalizedError, Equatable {
@@ -88,7 +93,7 @@ struct WorkLog: Equatable, Sendable {
             throw Unreadable("The work log doesn’t say when it was last updated.")
         }
         guard let values = root["rows"] as? [Any] else { throw Unreadable("The work log has no list of work.") }
-        var seen = Set<String>(), log = WorkLog(curatedAt: curatedAt, rows: [])
+        var seen = Set<String>(), log = WorkLog(curatedAt: curatedAt, rows: [], updatedAt: MissionParser.date(root["updatedAt"]))
         for value in values {
             guard let row = row(value), seen.insert(row.id).inserted else { log.skipped += 1; continue }
             log.rows.append(row)

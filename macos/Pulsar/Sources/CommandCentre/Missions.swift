@@ -37,6 +37,8 @@ struct MissionAsk: Identifiable, Hashable, Sendable {
     var priority: Double?
     var excluded = false
     var mission: String? = nil
+    /// Set for work-log rows: the Orchestrator's own state decides the column, never text heuristics.
+    var column: MissionColumn? = nil
     var statusLine: String { lastUpdate.isEmpty ? status : lastUpdate }
 }
 
@@ -86,6 +88,8 @@ struct MissionBoard: Equatable, Sendable {
     var source: String?
     var error: String?
     var now = Date.distantPast
+    /// The newest time the source says it changed (work log: its newest `updatedAt`), never a load time.
+    var updatedAt: Date? = nil
 
     func cards(_ column: MissionColumn, showDone: Bool = false) -> [Mission] {
         let rows = missions.filter { $0.column == column }
@@ -199,7 +203,33 @@ enum MissionParser {
 
 struct MissionReader: Sendable {
     var home = FileManager.default.homeDirectoryForCurrentUser
+    /// One mission per open work-log row: needs_you, then working, then waiting. Done rows stay off.
+    static func board(_ log: WorkLog, settings: MissionSettings, source: String?, now: Date = Date()) -> MissionBoard {
+        let order: [WorkLogRow.State] = [.needsYou, .working, .waiting]
+        let missions = log.rows.filter { $0.state != .done }.map { row -> Mission in
+            let at = row.updatedAt ?? log.curatedAt
+            let column: MissionColumn = row.state == .needsYou ? .waiting : row.state == .working ? .active : .prioritised
+            let ask = MissionAsk(id: row.id, title: row.title, createdAt: at, updatedAt: at, status: row.state.word,
+                sessions: row.sessions.sorted(), lastUpdate: row.state == .needsYou ? (row.needs ?? row.line) : row.line,
+                question: row.state == .needsYou ? row.needs : nil, links: row.link.map { [$0.absoluteString] } ?? [],
+                mission: row.id, column: column)
+            return Mission(id: row.id, title: row.title, history: [ask], column: column)
+        }.enumerated().sorted { lhs, rhs in
+            let left = order.firstIndex(of: log.rows.first { $0.id == lhs.element.id }?.state ?? .waiting) ?? 0
+            let right = order.firstIndex(of: log.rows.first { $0.id == rhs.element.id }?.state ?? .waiting) ?? 0
+            return left == right ? lhs.offset < rhs.offset : left < right
+        }.map(\.element)
+        return MissionBoard(missions: missions, settings: settings, source: source, now: now, updatedAt: log.latestUpdate)
+    }
+
+    /// The work log is the one source. The older asks files are read only when it is missing.
     func read(settings: MissionSettings, now: Date = Date()) -> MissionBoard {
+        let workLog = home.appendingPathComponent(".claude/pulsar/work-log.json")
+        switch WorkLogStore.read(workLog) {
+        case .good(let log): return Self.board(log, settings: settings, source: workLog.path, now: now)
+        case .bad(let message): return MissionBoard(settings: settings, source: workLog.path, error: message, now: now)
+        case .missing: break
+        }
         let json = home.appendingPathComponent(".claude/pulsar/asks.json")
         let configured = settings.asksLog.hasPrefix("~/")
             ? home.appendingPathComponent(String(settings.asksLog.dropFirst(2)))
@@ -213,7 +243,8 @@ struct MissionReader: Sendable {
             let data = try Data(contentsOf: url)
             let asks = try url == json ? MissionParser.json(data, fallbackDate: modified)
                 : MissionParser.markdown(String(decoding: data, as: UTF8.self), fallbackDate: modified)
-            return MissionBoard(missions: MissionEngine.group(asks), settings: settings, source: url.path, now: now)
+            return MissionBoard(missions: MissionEngine.group(asks), settings: settings, source: url.path, now: now,
+                updatedAt: asks.map(\.updatedAt).max() ?? modified)
         } catch {
             return MissionBoard(settings: settings, source: url.path, error: error.localizedDescription, now: now)
         }
@@ -339,6 +370,12 @@ enum MissionEngine {
             mission.liveSessions = live.sessions.filter { linkedIDs.contains($0.id) && $0.isLive(at: now) }.sorted { $0.id < $1.id }
             mission.accountNames = Set(live.sessions.filter { linkedIDs.contains($0.id) }.map(\.accountLabel)).sorted()
             let latest = mission.latest
+            // Work-log rows carry the Orchestrator's state; free-text rules below are for older asks files.
+            if let column = latest.column {
+                mission.column = column
+                mission.waitingOn = column == .waiting ? latest.question : nil
+                return mission
+            }
             let status = latest.status.lowercased(), line = latest.statusLine.lowercased(), section = latest.section.lowercased()
             let state = status + " " + line + " " + section
             func isDone(_ row: MissionAsk) -> Bool {
@@ -365,6 +402,9 @@ enum MissionEngine {
     }
 
     static func ordered(_ lhs: Mission, _ rhs: Mission) -> Bool {
+        // Waiting on you first, then active, prioritised, done and parked.
+        let rank = MissionColumn.allCases
+        if lhs.column != rhs.column, let left = rank.firstIndex(of: lhs.column), let right = rank.firstIndex(of: rhs.column) { return left < right }
         if lhs.column == .prioritised && rhs.column == .prioritised && lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
         if lhs.latest.updatedAt != rhs.latest.updatedAt { return lhs.latest.updatedAt > rhs.latest.updatedAt }
         return lhs.id < rhs.id

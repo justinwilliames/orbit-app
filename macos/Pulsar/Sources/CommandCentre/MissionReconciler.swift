@@ -24,7 +24,7 @@ struct MissionReconciler {
         let nextRows = Dictionary(live.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let sameSource = source.map {
             $0.missions == nextSource.missions && $0.settings == nextSource.settings
-                && $0.source == nextSource.source && $0.error == nextSource.error
+                && $0.source == nextSource.source && $0.error == nextSource.error && $0.updatedAt == nextSource.updatedAt
         } == true
         var changed = Set<String>()
         var structural = !sameSource || excluded != excludedIDs || rows.count != nextRows.count

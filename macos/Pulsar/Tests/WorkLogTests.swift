@@ -451,4 +451,61 @@ final class WorkLogTests: XCTestCase {
         XCTAssertEqual(store.log?.isStale(now: Date()), false)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.file.deletingLastPathComponent().path).filter { $0.hasPrefix(".work-log-") }, [])
     }
+
+    // MARK: Missions board from the work log
+
+    func testMissionsBoardHasOneItemPerRowNeedsYouFirst() throws {
+        let home = try home(), folder = home.appendingPathComponent(".claude/pulsar")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // An older asks file must not win while the work log exists.
+        try Data(#"{"version":1,"asks":[{"id":"old","title":"Old ask","status":"Queued"}]}"#.utf8).write(to: folder.appendingPathComponent("asks.json"))
+        try document([
+            row("export", "working", title: "Notebook export", line: "Building the archive step.", ago: 2, extra: ["link": "https://example.com/export"]),
+            row("palette", "needs_you", title: "Sample palette", line: "Two options are ready.", ago: 9, extra: ["needs": "Choose ocean or forest."])
+        ]).write(to: folder.appendingPathComponent("work-log.json"))
+        let source = MissionReader(home: home).read(settings: MissionSettings(), now: now)
+        XCTAssertNil(source.error)
+        XCTAssertEqual(source.source, folder.appendingPathComponent("work-log.json").path)
+        let board = MissionEngine.reconcile(source, live: LiveSessionsSnapshot(), now: now)
+        XCTAssertEqual(board.missions.map(\.id), ["palette", "export"])
+        XCTAssertEqual(board.visible.map(\.title), ["Sample palette", "Notebook export"])
+        XCTAssertEqual(board.missions.map(\.column), [.waiting, .active])
+        XCTAssertEqual(board.missions[0].summary, "Choose ocean or forest.")
+        XCTAssertEqual(board.missions[1].summary, "Building the archive step.")
+        XCTAssertEqual(board.missions[1].latest.links, ["https://example.com/export"])
+        // A click drafts the PR 28 message to the Orchestrator, link included.
+        XCTAssertEqual(MissionLinks.prompt(title: board.missions[1].title, detail: board.missions[1].summary, url: URL(string: board.missions[1].latest.links[0])),
+                       "Notebook export: Building the archive step. https://example.com/export")
+        // asks.json is only a fallback when the work log is missing.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("work-log.json"))
+        XCTAssertEqual(MissionReader(home: home).read(settings: MissionSettings(), now: now).missions.first?.title, "Old ask")
+    }
+
+    func testMissionsUpdatedTimeIsTheNewestUpdatedAt() throws {
+        // curatedAt is four hours old; one row changed two minutes ago.
+        let log = try WorkLog.decode(document([
+            row("a", "working", ago: 90), row("b", "needs_you", ago: 2, extra: ["needs": "Pick one."]), row("c", "waiting", ago: 30)
+        ], curatedAgo: 240))
+        let newest = now.addingTimeInterval(-2 * 60)
+        XCTAssertEqual(log.latestUpdate, newest)
+        XCTAssertEqual(MissionReader.board(log, settings: MissionSettings(), source: nil, now: now).updatedAt, newest)
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
+        XCTAssertFalse(log.isStale(now: now))
+        XCTAssertEqual(log.header(now: now, calendar: calendar), "Updated 09:28 by Orchestrator")
+        // A top-level updatedAt newer than every row also counts.
+        let root = try JSONSerialization.data(withJSONObject: ["version": 1, "curatedAt": stamp(240), "updatedAt": stamp(1), "rows": [row("a", "working", ago: 90)]])
+        XCTAssertEqual(try WorkLog.decode(root).latestUpdate, now.addingTimeInterval(-60))
+    }
+
+    func testChangingTheWorkLogUpdatesTheMissionsBoard() async throws {
+        let workLog = try store(document([row("first", "working", title: "First piece", ago: 5)]))
+        let map = AgentMapStore()
+        map.watchWorkLog(workLog)
+        try await waitFor("The board shows the first log") { map.missions.missions.map(\.title) == ["First piece"] }
+        try document([row("first", "working", title: "First piece", ago: 5),
+                      row("second", "needs_you", title: "Second piece", ago: 1, extra: ["needs": "Say yes."])]).write(to: workLog.file, options: .atomic)
+        try await waitFor("The board follows the rewrite") { map.missions.missions.map(\.title) == ["Second piece", "First piece"] }
+        XCTAssertEqual(map.missions.updatedAt, now.addingTimeInterval(-60))
+        XCTAssertEqual(map.missions.missions.first?.column, .waiting)
+    }
 }
