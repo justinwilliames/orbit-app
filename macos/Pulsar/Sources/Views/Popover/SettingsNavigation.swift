@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Settings sections in sidebar order. Raw values are the persisted selection.
 enum SettingsSection: String, CaseIterable, Hashable, Identifiable {
-    case general, appearance, accounts, providers, voice, dictation, panels, setup, advanced
+    case general, appearance, accounts, providers, drones, voice, dictation, panels, setup, advanced
 
     var id: String { rawValue }
 
@@ -13,6 +13,7 @@ enum SettingsSection: String, CaseIterable, Hashable, Identifiable {
         case .appearance: return "Appearance"
         case .accounts: return "Accounts"
         case .providers: return "Models"
+        case .drones: return "Drones"
         case .voice: return "Voice"
         case .dictation: return "Dictation"
         case .panels: return "Panels"
@@ -27,6 +28,7 @@ enum SettingsSection: String, CaseIterable, Hashable, Identifiable {
         case .appearance: return "paintpalette"
         case .accounts: return "person.crop.circle"
         case .providers: return "cpu"
+        case .drones: return "person.3"
         case .voice: return "waveform"
         case .dictation: return "mic"
         case .panels: return "rectangle.3.group"
@@ -62,15 +64,18 @@ final class SettingsWindowAction: ObservableObject {
 /// System Settings style navigation: icon and label per section, arrow keys move the selection.
 struct SettingsSidebar: View {
     @Binding var selection: SettingsSection
+    @ObservedObject private var dronesBadge = DronesPendingBadge.shared
     var body: some View {
         List(SettingsSection.allCases, selection: Binding<SettingsSection?>(
             get: { selection }, set: { if let value = $0 { selection = value } })) { section in
             Label(section.title, systemImage: section.systemImage)
+                .badge(section == .drones ? dronesBadge.count : 0)
                 .tag(section)
                 .accessibilityIdentifier("settings.sidebar." + section.rawValue)
         }
         .listStyle(.sidebar)
         .frame(width: 180)
         .accessibilityLabel("Settings sections")
+        .onAppear { dronesBadge.refresh() }
     }
 }

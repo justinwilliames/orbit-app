@@ -67,7 +67,7 @@ final class AppearanceSettingTests: XCTestCase {
 
     func testEverySectionIsReachableFromTheSidebarWithIconAndLabel() {
         let sections = SettingsSection.allCases
-        XCTAssertEqual(sections.map(\.title), ["General", "Appearance", "Accounts", "Models", "Voice", "Dictation", "Panels", "Setup", "Advanced"])
+        XCTAssertEqual(sections.map(\.title), ["General", "Appearance", "Accounts", "Models", "Drones", "Voice", "Dictation", "Panels", "Setup", "Advanced"])
         XCTAssertEqual(Set(sections.map(\.systemImage)).count, sections.count)
         for section in sections {
             XCTAssertNotNil(NSImage(systemSymbolName: section.systemImage, accessibilityDescription: nil), section.title)

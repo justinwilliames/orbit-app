@@ -61,6 +61,8 @@ struct SettingsView: View {
                 ProviderSettingsView()
                 ConnectorsSettingsView()
             }.formStyle(.grouped)
+        case .drones:
+            DronesSettingsView()
         case .voice:
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
