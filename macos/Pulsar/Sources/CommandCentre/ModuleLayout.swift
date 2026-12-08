@@ -76,14 +76,6 @@ struct ModuleLayout: Codable, Equatable {
             return Self(columns: [[.missions], [.map], [.chat, .cast, .slack, .systemHealth]], widths: [0.28, 0.44, 0.28], collapsed: [.cast, .slack, .systemHealth], narrow: .standard)
         }
     }
-    /// Add a newly shipped module without discarding the user's saved arrangement.
-    var addingHealthIfNeeded: Self {
-        var result = self
-        if version == 1, columns.count >= Self.baseColumns, !columns.flatMap({ $0 }).contains(.systemHealth) {
-            result.columns[columns.count - 1].append(.systemHealth); result.hidden.insert(.systemHealth)
-        }
-        return result
-    }
     /// Reject a corrupt/unknown schema rather than producing missing or duplicate panes.
     var isValid: Bool {
         version == 1 && (Self.baseColumns...Self.maximumColumns).contains(columns.count) && widths.count == columns.count &&
@@ -156,13 +148,10 @@ struct SavedView: Equatable {
 }
 
 /// Reads a layout written by any version of the app: modules this build doesn't know are
-/// ignored, and modules the saved layout doesn't have appear at their default place.
+/// ignored, and modules the saved layout doesn't have appear at their default place, hidden.
 enum ModuleLayoutReader {
     static func layout(_ data: Data) -> ModuleLayout? {
-        if let strict = try? JSONDecoder().decode(ModuleLayout.self, from: data) {
-            let value = strict.addingHealthIfNeeded
-            if value.isValid { return value }
-        }
+        if let strict = try? JSONDecoder().decode(ModuleLayout.self, from: data), strict.isValid { return strict }
         guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         if let wide = object.removeValue(forKey: "wide") as? [String: Any] {
             for key in ["columns", "widths", "filled"] { object[key] = wide[key] }
@@ -180,7 +169,8 @@ enum ModuleLayoutReader {
         let missing = ModuleID.allCases.filter { !flat.contains($0.rawValue) }
         for id in missing {
             kept[preset.location(id)?.column ?? columns.count - 1].append(id.rawValue)
-            if preset.hidden.contains(id) { hidden.append(id.rawValue) }
+            // A module new to a saved layout starts hidden; the user turns it on.
+            hidden.append(id.rawValue)
         }
         object["columns"] = kept; object["hidden"] = hidden
         object["collapsed"] = ((object["collapsed"] as? [String]) ?? []).filter(known.contains)
@@ -293,7 +283,8 @@ final class ModuleLayoutStore: ObservableObject {
         let presets = defaults.data(forKey: Self.storageKey + ".presets").flatMap { try? JSONDecoder().decode([String: ModuleLayout].self, from: $0) } ?? [:]
         let selection = defaults.string(forKey: Self.storageKey + ".selected")
         let retired = ModuleLayout(columns: [[.map, .chat], [.missions], [.cast, .slack, .systemHealth]], widths: [0.42, 0.34, 0.24], collapsed: [.cast], hidden: [.systemHealth])
-        let removed = (selection != nil && selectedPreset == nil) || (selection == nil && restored == retired && !presets.values.contains(where: { $0.addingHealthIfNeeded == retired }))
+        let removed = (selection != nil && selectedPreset == nil) || (selection == nil && restored == retired && !presets.values.contains(where: { value in
+            (try? JSONEncoder().encode(value)).flatMap(ModuleLayoutReader.layout) == retired }))
         layout = !removed && restored?.isValid == true ? restored! : .preset(.default)
         if removed { selectedPreset = .default }
         if restored == nil { selectedPreset = .default }

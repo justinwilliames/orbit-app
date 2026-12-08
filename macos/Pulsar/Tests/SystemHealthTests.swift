@@ -209,10 +209,13 @@ final class SystemHealthTests: XCTestCase {
         XCTAssertNil(HealthSamplingMode.stopped.interval)
     }
     @MainActor
-    func testHealthModuleMigratesAndSupportsAllModuleActions() {
+    func testHealthModuleMigratesAndSupportsAllModuleActions() throws {
         var old = ModuleLayout.preset(.default)
         old.columns[2].removeAll { $0 == .systemHealth }; old.hidden = [.slack]
-        let migrated = old.addingHealthIfNeeded
+        old.narrow?.order.removeAll { $0 == .systemHealth }; old.narrow?.collapsed.remove(.systemHealth)
+        let data = try JSONEncoder().encode(old)
+        XCTAssertFalse(try JSONDecoder().decode(ModuleLayout.self, from: data).isValid)
+        let migrated = try XCTUnwrap(ModuleLayoutReader.layout(data))
         XCTAssertTrue(migrated.isValid); XCTAssertTrue(migrated.hidden.contains(.systemHealth)); XCTAssertTrue(migrated.hidden.contains(.slack))
         let name = "PulsarTests.health." + UUID().uuidString
         let defaults = TestDefaults.suite( name)!

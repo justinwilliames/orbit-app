@@ -106,7 +106,8 @@ final class SavedViewTests: XCTestCase {
         let layout = try XCTUnwrap(ModuleLayoutReader.layout(Data(newer.utf8)))
         XCTAssertTrue(layout.isValid)
         XCTAssertEqual(layout.columns, [["cast", "missions"], ["chat"], ["map", "slack", "systemHealth"]].map { $0.map { ModuleID(rawValue: $0)! } })
-        XCTAssertEqual(layout.hidden, [.slack]); XCTAssertEqual(layout.collapsed, [.map])
+        // Modules the saved layout lacked come back hidden, so a new module starts off.
+        XCTAssertEqual(layout.hidden, [.slack, .missions, .systemHealth]); XCTAssertEqual(layout.collapsed, [.map])
         XCTAssertEqual(layout.weights, [.cast: 1.5]); XCTAssertEqual(layout.widths, [0.3, 0.4, 0.3])
         XCTAssertEqual(Set(layout.narrow!.order), Set(ModuleID.allCases)); XCTAssertEqual(layout.narrow!.minimumHeights, [.chat: 440])
         XCTAssertNil(ModuleLayoutReader.layout(Data(#"{"columns":[["chat","chat"],[],[]],"widths":[1]}"#.utf8)))
