@@ -4,7 +4,7 @@ import SwiftUI
 struct AboutView: View {
     private let repositoryURL = URL(string: "https://github.com/justinwilliames/pulsar-by-orbit")!
     private let upstreamURL = URL(string: "https://github.com/tomc98/speak")!
-    private let orbitURL = URL(string: "https://yourorbit.team")!
+    private let issuesURL = URL(string: "https://github.com/justinwilliames/pulsar-by-orbit/issues")!
 
     var body: some View {
         VStack(spacing: 18) {
@@ -44,7 +44,7 @@ struct AboutView: View {
                     orbitLogoImage
                         .frame(width: 14, height: 14)
                         .foregroundStyle(DesignTokens.textSecondary)
-                    EventLink(id: "AboutView.link2", surface: "AboutView", "yourorbit.team", destination: orbitURL)
+                    EventLink(id: "AboutView.link2", surface: "AboutView", "Report an issue", destination: issuesURL)
                         .font(.callout)
                 }
 

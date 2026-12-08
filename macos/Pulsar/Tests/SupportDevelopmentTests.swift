@@ -59,4 +59,14 @@ final class SupportDevelopmentTests: XCTestCase {
             XCTAssertNil(code.range(of: pattern, options: .regularExpression), pattern)
         }
     }
+
+    /// The About screen links only to GitHub. The old yourorbit.team site is retired.
+    func testAboutScreenHasNoRetiredSiteLink() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Views/Popover/AboutView.swift")
+        let text = try String(contentsOf: source, encoding: .utf8)
+        XCTAssertFalse(text.contains("yourorbit.team"))
+        XCTAssertTrue(text.contains(#"EventLink(id: "AboutView.link2", surface: "AboutView", "Report an issue", destination: issuesURL)"#))
+        XCTAssertTrue(text.contains(#""https://github.com/justinwilliames/pulsar-by-orbit/issues""#))
+    }
 }
