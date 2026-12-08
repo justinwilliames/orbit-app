@@ -1,0 +1,55 @@
+cache/
+.env
+config.json
+logs/
+__pycache__/
+*.pyc
+.DS_Store
+.worklog/
+
+# Internal engineering/team-review artifacts — never publish (contain internal notes)
+design/pulsar-team-*/
+design/team-review-*/
+design/ux-review-*/
+
+# Cast pipeline working directories — large, regenerable, or superseded.
+# The APPROVED masters (generated-images/*-android-v8-aligned.png) and the
+# archival originals ARE committed: the generator takes no seed, so a lost
+# master cannot be reproduced. Everything below is intermediate.
+generated-images/best/
+generated-images/frame-sheets/
+generated-images/*-android-v5*.png
+generated-images/*-android-v6*.png
+generated-images/*-android-v7*.png
+.local/
+
+# Local Swift compiler caches.
+/.build/
+
+# Secrets and credentials: never commit these. Keys live in the macOS keychain
+# or in GitHub Actions secrets, never in the tree.
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+*.secret
+*secrets*.json
+*credentials*.json
+id_rsa*
+id_ed25519*
+sparkle_private_key*
+ed25519_private*
+
+# Private working notes and superseded art: kept in the private archive only.
+design/handover-*.md
+design/hardening-loop/
+design/wallpaper/
+generated-images/_rescued-*/

@@ -1,0 +1,599 @@
+import Foundation
+import Combine
+import os
+
+struct ChatEntry: Identifiable, Equatable {
+    enum Kind { case user, assistant, tool, artifact, mission, notice }
+    var id: String = UUID().uuidString
+    var kind: Kind
+    var text: String
+    var detail = ""
+    var url: URL?
+    var turn: UUID?
+    var artifactTitleProvided = false
+    /// Images the user sent with this message.
+    var images: [ChatImage] = []
+}
+
+/// The claude.ai web chat is the default Orchestrator chat; the CLI chat is opt-in.
+/// `fallbackKey` keeps its name for existing installs: true (or unset) means claude.ai.
+/// The previous beta preference is intentionally ignored.
+enum NativeChatSettings {
+    static let key = "chat.useNativeBeta" // retained for preference migration/history only
+    static let fallbackKey = "chat.claudeWebFallback"
+    static let defaultEnabled = false
+    static func enabled(in defaults: UserDefaults = UISnapshotMode.defaults) -> Bool {
+        !((defaults.object(forKey: fallbackKey) as? Bool) ?? true)
+    }
+}
+
+@MainActor
+final class NativeChatModel: ObservableObject {
+    static let shared = NativeChatModel()
+    @Published var draft = ""
+    /// Launch flags owned by the chat's features; they apply when the process next starts.
+    @Published var launchOptions = ChatLaunchOptions()
+    @Published private(set) var composerFocusRequest = 0
+    @Published private(set) var openedLink: ChatOpenedLink?
+    @Published private(set) var entries: [ChatEntry] = []
+    @Published private(set) var busy = false
+    @Published private(set) var queued: [String] = []
+    /// Images waiting in the composer strip; they go with the next send.
+    @Published private(set) var pendingImages: [ChatImage] = []
+    @Published private(set) var status = "Ready"
+    @Published private(set) var phoneURL: URL?
+    /// The header's status slot. The CLI process has no phone link, so it names the account.
+    var headerLine: String { usesPhoneTransport ? UserFacingText.line(remoteControlStatus) : "CLI chat · " + account.label }
+    var usesPhoneTransport: Bool { injectedTransport && transport is ChatRemoteTransport }
+    var transportDiagnostic: String { remoteControlStatus == "Phone access unavailable" ? "Phone transport unavailable; chat uses stream-json fallback." : remoteControlStatus }
+    @Published private(set) var remoteControlStatus = "Connecting phone access…"
+    @Published private(set) var sessionID: String?
+    @Published private(set) var tools: [String] = []
+    @Published private(set) var firstEventMilliseconds: Double?
+    @Published private(set) var firstGlyphMilliseconds: Double?
+    @Published private(set) var renderGeneration = UUID()
+    @Published private(set) var account: ClaudeAccount = .default
+    @Published private(set) var waitingForUsageReset = false
+    /// What the reply is doing right now (Sending, Thinking, a tool in plain words).
+    /// Nil while reply text streams and when idle. The chat shows it in the reply bubble.
+    @Published private(set) var activity: String?
+    private var transport: any ChatTransport
+    /// The owned working folder of the CLI chat; nil when a test injects a transport.
+    private var workspace: ChatWorkspace?
+    private var workdir: URL?
+    private var exitReason: String?
+    private let injectedTransport: Bool
+    private let resolve: () -> URL?
+    private let cwd: URL
+    private let accounts: ClaudeAccounts
+    private let overflowRouter: OverflowRouter
+    private var lastPrompt: String?
+    private var lastImages: [ChatImage] = []
+    private var overflowHandled = false
+    private let permissionTimeout: UInt64
+    private var reader: Task<Void, Never>?
+    private var permissionIDs: [String: String] = [:]
+    var pendingPermissionCount: Int { permissionIDs.count }
+    private let permissions: PermissionCenter
+    private var processSessionID = UUID().uuidString
+    private var decoder = ChatJSONLines()
+    private var connected = false
+    private var transcriptDecoder = ChatJSONLines()
+    private var transcriptUUIDs: Set<String> = []
+    private var completedTranscriptTurns: Set<String> = []
+    private var transcriptTurn: String?
+    private var pendingUser: String?
+    /// The row shown the moment the user sends; the CLI's own echo of it takes the row over.
+    private var optimisticUserID: String?
+    /// The prompt of a send that failed; the chat offers Retry while this is set.
+    @Published private(set) var failedPrompt: String?
+    private var failedImages: [ChatImage] = []
+    private var queuedImages: [[ChatImage]] = []
+    private var usesTranscript: Bool { (transport as? ChatRemoteTransport)?.usesTranscript == true }
+    private var generation = UUID()
+    private var assistantIndex: Int?
+    private var turnStart = 0
+    private var voiceReply: ((String) -> Void)?
+    private var queuedVoiceReplies: [((String) -> Void)?] = []
+    private var blockTools: [Int: String] = [:]
+    private var submittedAt: UInt64?
+    private var eventAt: UInt64?
+    private let log = OSLog(subsystem: "com.pulsar.app", category: "NativeChat")
+    private var signpostID: OSSignpostID?
+
+    init(transport: (any ChatTransport)? = nil, cwd: URL = FileManager.default.homeDirectoryForCurrentUser,
+         accounts: ClaudeAccounts = ClaudeAccounts(home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser), overflowRouter: OverflowRouter = OverflowRouter(),
+         permissionTimeout: UInt64 = 600_000_000_000, permissions: PermissionCenter? = nil, resolve: @escaping () -> URL? = { ClaudeCLIResolver().resolveBundled() ?? ClaudeCLIResolver().resolve() }) {
+        self.transport = transport ?? ChatRemoteTransport(); self.cwd = cwd
+        self.accounts = accounts; self.overflowRouter = overflowRouter
+        self.injectedTransport = transport != nil
+        self.permissions = permissions ?? .shared
+        self.permissionTimeout = permissionTimeout; self.resolve = Self.cliResolver(snapshot: UISnapshotMode.enabled, resolve)
+        if transport == nil { self.account = (try? accounts.orchestrator()) ?? .default }
+    }
+
+    deinit { reader?.cancel() }
+
+    /// UI snapshot runs render fixtures only: they never find, and so never launch, a real Claude CLI.
+    /// Each launched `claude -p` would spend usage and appear as a session on the live map.
+    nonisolated static func cliResolver(snapshot: Bool, _ resolve: @escaping () -> URL?) -> () -> URL? {
+        snapshot ? { nil } : resolve
+    }
+    func installUISnapshot(_ value: [ChatEntry], phoneUnavailable: Bool = false) {
+        precondition(UISnapshotMode.enabled)
+        newConversation()
+        entries = value; status = "Ready"; draft = ""; busy = false
+        if phoneUnavailable { remoteControlStatus = "Phone access unavailable" }
+    }
+    func openLink(_ url: URL, title: String = "Artifact") {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        openedLink = ChatOpenedLink(url: url, title: title)
+    }
+    func closeLink() { openedLink = nil }
+    func artifactPageLoaded(_ url: URL, title: String?) {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return }
+        if let index = entries.firstIndex(where: { $0.kind == .artifact && $0.url == url && !$0.artifactTitleProvided }) {
+            entries[index].text = String(title.prefix(200))
+        }
+    }
+    func stage(_ context: String) {
+        draft = draft.isEmpty ? context : draft + "\n\n" + context
+    }
+    /// Puts the cursor in the composer, e.g. after Missions staged a draft.
+    func focusComposer() { openedLink = nil; composerFocusRequest += 1 }
+    /// Missions may use only the existing connection to this exact conversation.
+    func ownsMissionTarget(_ target: InboxAsk.Target) -> Bool {
+        connected && sessionID != nil && (sessionID == target.cli_session_id || sessionID == target.session_local_id)
+    }
+    func sendMissionAnswer(_ text: String, to target: InboxAsk.Target) throws -> Bool {
+        guard ownsMissionTarget(target) else { return false }
+        guard !busy, permissionIDs.isEmpty, !waitingForUsageReset else {
+            throw InboxOutbox.Failure("The session is busy or waiting for permission. Try sending again when it is ready.")
+        }
+        submit(text)
+        guard busy else { throw InboxOutbox.Failure("The session input could not be written") }
+        return true
+    }
+    func sendDraft() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let images = pendingImages
+        guard !text.isEmpty || !images.isEmpty else { return }
+        draft = ""; pendingImages = []
+        if busy { queued.append(text); queuedVoiceReplies.append(nil); queuedImages.append(images); return }
+        submit(text, images: images)
+    }
+    /// Adds images to the composer strip, at most ChatImageAttach.maxCount per message.
+    func attach(_ images: [ChatImage]) {
+        let room = ChatImageAttach.maxCount - pendingImages.count
+        pendingImages += images.prefix(max(0, room))
+        if images.count > room { status = "At most \(ChatImageAttach.maxCount) images per message." }
+    }
+    func removeImage(_ id: String) { pendingImages.removeAll { $0.id == id } }
+    func stageVoiceText(_ text: String, reply: @escaping (String) -> Void) {
+        VoiceInputLog.event("native composer staged for review")
+        stage(text)
+        openedLink = nil
+        composerFocusRequest += 1
+    }
+    func sendVoiceText(_ text: String, reply: @escaping (String) -> Void) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if busy { queued.append(text); queuedVoiceReplies.append(reply); queuedImages.append([]); return }
+        submit(text, voiceReply: reply)
+    }
+    /// Sends the failed prompt again. Its row is still in the chat, so none is added.
+    func retry() {
+        guard let text = failedPrompt, !busy else { return }
+        submit(text, images: failedImages, echo: false)
+    }
+    /// A message that cannot go yet returns to the composer, images included.
+    private func restage(_ text: String, _ images: [ChatImage]) {
+        if !text.isEmpty { stage(text) }
+        pendingImages = images + pendingImages.filter { pending in !images.contains(pending) }
+    }
+    private func submit(_ text: String, images: [ChatImage] = [], voiceReply: ((String) -> Void)? = nil, echo: Bool = true) {
+        guard !waitingForUsageReset else { restage(text, images); return }
+        if !connected && !injectedTransport {
+            do {
+                let selected = try accounts.orchestrator()
+                if selected != account { changeAccount(selected) }
+                try prepareProcess()
+            } catch { status = "Check the workspace account in Settings."; restage(text, images); return }
+        }
+        guard let executable = resolve() else { status = "Install Claude Code in Settings."; restage(text, images); return }
+        self.voiceReply = voiceReply; turnStart = entries.count
+        pendingUser = text; lastPrompt = text; lastImages = images; overflowHandled = false
+        failedPrompt = nil; failedImages = []
+        // The sender sees their message at once, whatever the transport and before Claude answers.
+        if echo {
+            let row = ChatEntry(kind: .user, text: text, images: images)
+            optimisticUserID = row.id
+            entries.append(row)
+            addArtifacts(text)
+        }
+        busy = true; status = "Working · Esc to interrupt"; activity = "Sending"
+        assistantIndex = nil; blockTools = [:]
+        submittedAt = DispatchTime.now().uptimeNanoseconds; eventAt = nil
+        firstEventMilliseconds = nil; firstGlyphMilliseconds = nil; renderGeneration = UUID()
+        signpostID = OSSignpostID(log: log)
+        if let id = signpostID { os_signpost(.begin, log: log, name: "ChatSubmitToFirstEvent", signpostID: id) }
+        do {
+            if !connected { try connect(executable) }
+            try transport.write(ChatWire.user(text, images: images))
+        } catch { fail("Couldn’t start or write to Claude Code. Check your connection in Settings.") }
+    }
+
+    /// Production chat: one `claude -p` stream-json process in the owned folder. It answers
+    /// in about a second once warm; Remote Control needs the interactive CLI, so it is off here.
+    private func prepareProcess() throws {
+        let selected = try accounts.orchestrator()
+        if selected != account { changeAccount(selected) }
+        let workspace = ChatWorkspace(home: accounts.home, account: account)
+        workdir = try workspace.prepare()
+        self.workspace = workspace
+        transport = ChatProcessTransport(environment: account.environment(home: accounts.home))
+    }
+
+    /// Starts the CLI before the first send, so a message only waits for Claude, not start-up.
+    func warm() {
+        guard !connected, !injectedTransport, !busy, !waitingForUsageReset, NativeChatSettings.enabled() else { return }
+        guard (try? prepareProcess()) != nil, let executable = resolve() else { return }
+        do { try connect(executable) } catch { disconnect() }
+    }
+
+    private func connect(_ executable: URL) throws {
+        decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines(); generation = UUID(); exitReason = nil
+        phoneURL = nil
+        remoteControlStatus = transport is ChatRemoteTransport ? "Connecting phone access…" : workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access unavailable"
+        let token = generation
+        let directory = workdir ?? cwd
+        // A session the CLI already created must be resumed: reusing --session-id exits 1.
+        let existing = sessionID ?? workspace.flatMap { FileManager.default.fileExists(atPath: $0.transcript(session: processSessionID).path) ? processSessionID : nil }
+        let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: existing, session: processSessionID, cwd: directory, options: launchOptions), cwd: directory)
+        connected = true
+        reader = Task { [weak self] in
+            for await event in stream {
+                guard !Task.isCancelled, let self, self.generation == token else { return }
+                switch event {
+                case .usageLimit: self.usageLimit()
+                case .bytes(let data): self.receive(data)
+                case .exited(let code): self.exited(code)
+                case .writeFailed: self.fail("Claude Code I/O failed. Send a message to resume.")
+                case .session(let id): self.sessionID = id
+                case .remoteControl(let url): self.phoneURL = url; self.remoteControlStatus = "On your phone"
+                case .fallback:
+                    self.phoneURL = nil; self.remoteControlStatus = "Phone access unavailable"
+                    self.pendingUser = nil
+                case .transcript(let data): self.receiveTranscript(data)
+                case .failed(let reason): self.exitReason = reason
+                }
+            }
+        }
+    }
+
+    func receive(_ data: Data) {
+        do { for object in try decoder.append(data) { consume(object) } }
+        catch { fail("Claude sent an invalid or oversized stream. Try again in Orchestrator.") }
+    }
+    func receiveTranscript(_ data: Data) {
+        do {
+            for object in try transcriptDecoder.append(data) {
+                if ClaudeUsageLimit.isLimit(object) { usageLimit(); return }
+                if let id = object["sessionId"] as? String { sessionID = id }
+                if object["type"] as? String == "system", object["subtype"] as? String == "turn_duration" {
+                    let serialized = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+                    let key = object["uuid"] as? String ?? String(decoding: serialized, as: UTF8.self)
+                    if transcriptUUIDs.insert(key).inserted { completeTranscriptTurn() }
+                    continue
+                }
+                guard let uuid = object["uuid"] as? String,
+                      object["isSidechain"] as? Bool != true, object["isMeta"] as? Bool != true,
+                      let message = object["message"] as? [String: Any] else { continue }
+                let isNew = transcriptUUIDs.insert(uuid).inserted
+                let type = object["type"] as? String
+                let blocks = message["content"] as? [[String: Any]] ?? []
+                let text = message["content"] as? String ?? blocks.compactMap {
+                    $0["type"] as? String == "text" ? $0["text"] as? String : nil
+                }.joined(separator: "\n")
+                if !isNew {
+                    // Some CLI versions append revisions with the same UUID.
+                    // Reconcile the row without duplicating tools/results or turns.
+                    if let index = entries.firstIndex(where: { $0.id == uuid }), !text.isEmpty { entries[index].text = text; addArtifacts(text) }
+                    if type == "assistant", message["stop_reason"] as? String == "end_turn" { completeTranscriptTurn() }
+                    continue
+                }
+                if type == "user" {
+                    if !text.isEmpty {
+                        if let id = optimisticUserID, let index = entries.firstIndex(where: { $0.id == id }),
+                           Self.same(entries[index].text, text) {
+                            // The CLI's record of the message already on screen: one row, now with the CLI's id.
+                            entries[index].id = uuid; optimisticUserID = nil
+                        } else {
+                            entries.append(ChatEntry(id: uuid, kind: .user, text: text))
+                            addArtifacts(text)
+                        }
+                        transcriptTurn = uuid
+                        pendingUser = nil; busy = true; status = "Working · Esc to interrupt"
+                    }
+                    for block in blocks where block["type"] as? String == "tool_result" { toolResult(block) }
+                } else if type == "assistant" {
+                    assistantIndex = nil
+                    if !text.isEmpty {
+                        activity = nil
+                        firstEvent()
+                        entries.append(ChatEntry(id: uuid, kind: .assistant, text: text, turn: renderGeneration))
+                        addArtifacts(text)
+                    }
+                    for block in blocks where block["type"] as? String == "tool_use" { tool(block) }
+                    if message["stop_reason"] as? String == "end_turn" { completeTranscriptTurn() }
+                }
+            }
+        } catch { fail("Claude’s transcript could not be read. Send a message to resume.") }
+    }
+
+    private func completeTranscriptTurn() {
+        guard let turn = transcriptTurn, completedTranscriptTurns.insert(turn).inserted else { return }
+        consume(["type": "result"])
+    }
+
+    private func firstEvent() {
+        guard busy, eventAt == nil, let submittedAt else { return }
+        let now = DispatchTime.now().uptimeNanoseconds; eventAt = now
+        firstEventMilliseconds = Double(now - submittedAt) / 1_000_000
+        if let id = signpostID {
+            os_signpost(.end, log: log, name: "ChatSubmitToFirstEvent", signpostID: id)
+            os_signpost(.begin, log: log, name: "ChatFirstEventToGlyph", signpostID: id)
+        }
+    }
+    /// Called by the text renderer after drawing actual text, not onAppear/layout.
+    func didDrawGlyph(generation: UUID) {
+        guard generation == renderGeneration, firstGlyphMilliseconds == nil, let eventAt else { return }
+        firstGlyphMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - eventAt) / 1_000_000
+        if let id = signpostID { os_signpost(.end, log: log, name: "ChatFirstEventToGlyph", signpostID: id) }
+    }
+    private func consume(_ object: [String: Any]) {
+        if ClaudeUsageLimit.isLimit(object) { usageLimit(); return }
+        let type = object["type"] as? String
+        if type == "system", object["subtype"] as? String == "init" {
+            sessionID = object["session_id"] as? String ?? sessionID
+            tools = object["tools"] as? [String] ?? []
+            if busy { activity = "Thinking" }
+        }
+        if type == "stream_event", let event = object["event"] as? [String: Any] {
+            firstEvent()
+            let index = event["index"] as? Int ?? 0
+            switch event["type"] as? String {
+            case "message_start": assistantIndex = nil; blockTools = [:]; if busy { activity = "Thinking" }
+            case "content_block_start":
+                if let block = event["content_block"] as? [String: Any], block["type"] as? String == "tool_use" {
+                    tool(block); blockTools[index] = block["id"] as? String
+                }
+            case "content_block_delta":
+                if let delta = event["delta"] as? [String: Any] {
+                    if let text = delta["text"] as? String { appendText(text) }
+                    if delta["type"] as? String == "thinking_delta", busy, assistantIndex == nil { activity = "Thinking" }
+                    if let partial = delta["partial_json"] as? String, let id = blockTools[index], let row = entries.firstIndex(where: { $0.id == id }) {
+                        entries[row].detail += partial
+                    }
+                }
+            case "content_block_stop", "message_stop":
+                if let index = assistantIndex { addArtifacts(entries[index].text) }
+            default: break
+            }
+        } else if type == "assistant", let message = object["message"] as? [String: Any] {
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            let text = message["content"] as? String ?? blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+            if !text.isEmpty {
+                firstEvent()
+                if let index = assistantIndex { entries[index].text = text; addArtifacts(text) }
+                else { appendText(text); addArtifacts(text) }
+            }
+            for block in blocks where block["type"] as? String == "tool_use" { tool(block) }
+        } else if type == "user", let message = object["message"] as? [String: Any] {
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            addArtifacts(message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator: "\n"))
+            for block in blocks where block["type"] as? String == "tool_result" { toolResult(block) }
+            if busy, blocks.contains(where: { $0["type"] as? String == "tool_result" }) { activity = "Thinking" }
+        } else if type == "control_request" {
+            permission(object)
+        } else if type == "control_cancel_request", let id = object["request_id"] as? String {
+            cancelPermission(id)
+        } else if type == "result" {
+            if let text = object["result"] as? String { addArtifacts(text) }
+            sessionID = object["session_id"] as? String ?? sessionID
+            // PTY permissions are withdrawn by the transport only when transcript
+            // progress follows the menu. Replayed earlier turns cannot cancel a card.
+            if !usesTranscript { withdrawPending() }
+            guard busy else { return } // A duplicate result must not speak twice.
+            let completedReply = entries.dropFirst(turnStart).last { $0.kind == .assistant }?.text ?? ""
+            let completion = voiceReply; voiceReply = nil
+            busy = false; activity = nil
+            if object["is_error"] as? Bool != true, !completedReply.isEmpty { completion?(completedReply) }
+            status = object["is_error"] as? Bool == true ? "Claude ended the turn with an error." : "Ready"
+            assistantIndex = nil
+            if !queued.isEmpty {
+                submit(queued.removeFirst(), images: queuedImages.isEmpty ? [] : queuedImages.removeFirst(), voiceReply: queuedVoiceReplies.removeFirst())
+            }
+        }
+    }
+    private func appendText(_ text: String) {
+        guard !text.isEmpty else { return }
+        activity = nil
+        if assistantIndex == nil {
+            entries.append(ChatEntry(kind: .assistant, text: "", turn: renderGeneration)); assistantIndex = entries.count - 1
+        }
+        entries[assistantIndex!].text += text
+        addArtifacts(entries[assistantIndex!].text, requireTerminator: true)
+    }
+    private func tool(_ block: [String: Any]) {
+        guard let id = block["id"] as? String, let name = block["name"] as? String else { return }
+        let input = (try? JSONSerialization.data(withJSONObject: block["input"] ?? [:], options: [.sortedKeys])) ?? Data()
+        let detail = String(decoding: input, as: UTF8.self)
+        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].detail = detail }
+        else { entries.append(ChatEntry(id: id, kind: .tool, text: name, detail: detail == "{}" ? "" : detail)) }
+        if busy { activity = ChatToolActivity.describe(name: name, input: block["input"] as? [String: Any] ?? [:]) }
+        assistantIndex = nil
+    }
+    private func toolResult(_ block: [String: Any]) {
+        guard let id = block["tool_use_id"] as? String else { return }
+        let result = ChatArtifactURL.result(block["content"])
+        var text = result.text
+        let isArtifact = entries.contains { $0.id == id && ($0.text == "Artifact" || $0.text.hasPrefix("Artifact ·")) }
+        if Self.artifactURLs(text).isEmpty, block["is_error"] as? Bool != true,
+           let url = ChatArtifactURL.resultURL(block["content"], artifactTool: isArtifact) { text += "\n" + url.absoluteString }
+        if let index = entries.firstIndex(where: { $0.id == id }) {
+            if !entries[index].text.hasSuffix(" · done") && !entries[index].text.hasSuffix(" · failed") {
+                entries[index].text += block["is_error"] as? Bool == true ? " · failed" : " · done"
+            }
+            entries[index].detail += "\n" + text
+        }
+        addArtifacts(text, title: result.title)
+        // A versioned public widget contract: JSON in tool-result text, no executable content.
+        if let data = (block["content"] as? String ?? text).data(using: .utf8), let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           value["type"] as? String == "pulsar.mission", value["version"] as? Int == 1, let title = value["title"] as? String {
+            entries.append(ChatEntry(kind: .mission, text: String(title.prefix(200)), detail: String((value["status"] as? String ?? "Ready").prefix(200))))
+        }
+    }
+    private func addArtifacts(_ text: String, title: String? = nil, requireTerminator: Bool = false) {
+        for url in ChatArtifactURL.detect(text, requireTerminator: requireTerminator) {
+            let identity = ChatArtifactURL.identity(url)
+            let markdown = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\("# + NSRegularExpression.escapedPattern(for: url.absoluteString) + #"\)"#)
+            let match = markdown?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+            let linkTitle = match.flatMap { Range($0.range(at: 1), in: text).map { String(text[$0]) } }
+            let discoveredTitle = title ?? linkTitle
+            if let index = entries.firstIndex(where: { $0.kind == .artifact && $0.url.flatMap(ChatArtifactURL.identity) == identity }) {
+                if let discoveredTitle, title != nil || !entries[index].artifactTitleProvided {
+                    entries[index].text = discoveredTitle; entries[index].artifactTitleProvided = true
+                }
+            } else {
+                entries.append(ChatEntry(kind: .artifact, text: discoveredTitle ?? "Artifact", url: url, artifactTitleProvided: discoveredTitle != nil))
+            }
+        }
+    }
+    static func artifactURLs(_ text: String) -> [URL] { ChatArtifactURL.detect(text) }
+    private func permission(_ object: [String: Any]) {
+        guard let id = object["request_id"] as? String, let request = object["request"] as? [String: Any] else { return }
+        guard request["subtype"] as? String == "can_use_tool", let tool = request["tool_name"] as? String,
+              let input = request["input"] as? [String: Any] else {
+            // Fail closed for unsupported permission/control requests.
+            try? transport.write(ChatWire.line(["type": "control_response", "response": ["subtype": "error", "request_id": id, "error": "Unsupported request"]]))
+            return
+        }
+        guard permissionIDs[id] == nil else { return }
+        let body: [String: Any] = ["session": sessionID ?? processSessionID, "name": "Orchestrator", "cwd": cwd.path, "account": account.name,
+                                   "tool_name": tool, "input": input, "can_allow_once": request["can_allow_once"] as? Bool ?? true]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return }
+        let token = generation
+        let cardID = permissions.enqueue(bodyData, timeout: permissionTimeout) { [weak self] response in
+            guard let self, self.connected, self.generation == token else { return }
+            self.permissionIDs.removeValue(forKey: id)
+            do {
+                let answer = try JSONSerialization.jsonObject(with: response)
+                try self.transport.write(ChatWire.line(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": answer]]))
+            } catch { self.fail("Permission response failed. Claude was stopped safely.") }
+        }
+        permissionIDs[id] = cardID
+    }
+    func answer(_ id: String, allow: Bool) {
+        guard let cardID = permissionIDs[id] else { return }
+        permissions.userClicked(cardID, choice: allow ? .once : .deny)
+    }
+    private func cancelPermission(_ id: String) {
+        if let cardID = permissionIDs.removeValue(forKey: id) { permissions.withdraw(cardID) }
+    }
+    private func withdrawPending() {
+        for id in Array(permissionIDs.keys) { cancelPermission(id) }
+    }
+    func interrupt() {
+        guard busy else { return }
+        queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; withdrawPending()
+        do { try transport.interrupt(); status = "Interrupt requested" }
+        catch { fail("Claude was stopped. Send a message to resume.") }
+    }
+    func disconnect() {
+        withdrawPending(); transport.stop(); reader?.cancel(); reader = nil
+        generation = UUID(); connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; status = "Paused · send to resume"
+        phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access paused"
+    }
+    /// Explicit Settings selection is the sole account-change path.
+    func changeAccount(_ account: ClaudeAccount) {
+        guard account != self.account else { return }
+        newConversation(); self.account = account; waitingForUsageReset = false
+    }
+    private func usageLimit() {
+        guard !waitingForUsageReset else { return }
+        waitingForUsageReset = true
+        let message = "Usage limit reached for Claude account \(account.label). Waiting for reset."
+        fail(message)
+        entries.append(ChatEntry(kind: .notice, text: message))
+        if (try? accounts.load().limitAction) == .useOverflow { useOverflow() }
+    }
+    /// Explicit use is also available when the default action is Wait for reset.
+    func useOverflow() {
+        guard waitingForUsageReset, !busy else { return }
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty || !overflowHandled else { return }
+        guard let text = prompt.isEmpty ? lastPrompt : prompt else { return }
+        let policy: ClaudeAccounts.State
+        do { policy = try accounts.load() } catch { status = "Check overflow in Settings. Waiting for reset."; return }
+        if !prompt.isEmpty { entries.append(ChatEntry(kind: .user, text: prompt)); draft = "" }
+        let work = OverflowWork(prompt: text, cwd: cwd, account: account), token = generation
+        busy = true; status = "Checking overflow…"
+        reader = Task { [weak self, overflowRouter] in
+            let result = await overflowRouter.use(work, order: policy.overflow, action: .useOverflow)
+            guard let self, self.generation == token else { return }
+            self.busy = false
+            if let result {
+                self.overflowHandled = true
+                self.status = "Overflow · " + result.source.label + (result.succeeded ? " · completed" : " · failed")
+                self.entries.append(ChatEntry(kind: result.succeeded ? .assistant : .notice, text: result.output, detail: result.source.label))
+            } else { self.status = "No overflow source available. Waiting for reset · " + self.account.label }
+        }
+    }
+    /// Lane R calls this only after the account's usage window resets.
+    func usageWindowDidReset() {
+        waitingForUsageReset = false
+        status = "Ready · \(account.label)"
+    }
+    func newConversation() {
+        closeLink()
+        lastPrompt = nil; overflowHandled = false
+        assistantIndex = nil; blockTools = [:]
+        decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines()
+        pendingUser = nil; turnStart = 0; optimisticUserID = nil; failedPrompt = nil; failedImages = []; lastImages = []; pendingImages = []
+        disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
+    }
+    private func exited(_ code: Int32) {
+        let wasBusy = busy, reason = exitReason
+        disconnect()
+        // The turn did not finish: keep the message and offer Retry, wherever the reply got to.
+        if wasBusy, let lastPrompt { failedPrompt = lastPrompt; failedImages = lastImages }
+        if wasBusy {
+            status = decoder.hasRemainder ? "Claude closed an incomplete stream. Send to resume."
+                : reason.map(Self.exitReason) ?? "Claude exited (\(code)). Send to resume."
+        } else if code != 0, let reason {
+            // A failed exit after the turn ended still says why; the session id is kept, so
+            // the next send resumes this conversation.
+            let line = Self.exitReason(reason)
+            status = line + (line.hasSuffix(".") ? "" : ".") + " Send to resume."
+        }
+    }
+    /// The CLI's own words, except where a plainer line says what to do.
+    nonisolated static func exitReason(_ reason: String) -> String {
+        if reason.contains("--permission-prompt-tool") {
+            return "Claude couldn’t reach Orbit’s permission helper. Open Settings and run Set up Claude Code."
+        }
+        return "Claude stopped: " + reason
+    }
+    private static func same(_ a: String, _ b: String) -> Bool {
+        a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private func fail(_ message: String) {
+        // The message stays on screen; Retry sends it again.
+        if busy || pendingUser != nil, let lastPrompt { failedPrompt = lastPrompt; failedImages = lastImages }
+        // Closing the pipe denies any unanswered request; never retry an approval.
+        for id in Array(permissionIDs.keys) { cancelPermission(id) }
+        transport.stop(); reader?.cancel(); reader = nil; generation = UUID()
+        connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; status = message
+        phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from the Orchestrator" : "Phone access stopped"
+    }
+}

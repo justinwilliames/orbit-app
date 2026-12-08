@@ -1,0 +1,23 @@
+{
+  "notion_brief_contains": [
+    "# Program Brief",
+    "## Objective",
+    "## Audience"
+  ],
+  "braze_build_sheet_contains": [
+    "Made with Orbit AI",
+    "## Source Brief",
+    "```md",
+    "# Program Brief"
+  ],
+  "composed_module_contains": [
+    "Universal Header"
+  ],
+  "notion_index_contains": [
+    "Made with Orbit AI",
+    "A free lifecycle marketer, built into Claude"
+  ],
+  "vector_pdf_forbidden_tokens": [
+    "PNG"
+  ]
+}

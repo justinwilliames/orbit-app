@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="pulsar-composer-version" content="2">
+<title>Offline Claude rich composer fixture</title>
+<main>
+  <section data-testid="conversation"></section>
+  <div class="composer"><div class="tiptap ProseMirror" contenteditable="true" data-placeholder="Reply to Claude…"><p><br></p></div>
+    <button aria-label="Send message">Send</button>
+  </div>
+</main>
+<script>
+window.fixture = {clicks: 0, enters: 0, inputs: 0};
+const editor = document.querySelector('.ProseMirror');
+editor.addEventListener('input', () => fixture.inputs++);
+editor.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { fixture.enters++; e.preventDefault(); } });
+document.querySelector('button').addEventListener('click', () => fixture.clicks++);
+</script>

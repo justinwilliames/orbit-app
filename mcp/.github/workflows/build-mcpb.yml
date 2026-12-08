@@ -1,0 +1,92 @@
+name: Build Orbit packages
+
+on:
+  # Manual only, and it never publishes: the release and website steps were
+  # removed from this public copy.
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - run: npm ci
+
+      # Fail the build only on high-or-critical severity advisories so
+      # noise from low/moderate findings doesn't block shipping. Pinned
+      # to --production so dev-only deps (esbuild, mcpb tooling) don't
+      # gate releases — they don't ship in the .mcpb.
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      # The test suite (tests/suites/*.test.mjs, run via `npm test`) is
+      # the actual quality gate — contract tests, manifest-drift guard,
+      # Braze/Stripo/ESP flows, calculator correctness. A release with a
+      # failing test never reaches a GitHub Release.
+      - name: Run tests
+        run: npm test
+
+      # The two end-to-end harnesses, which nothing in CI ran until now.
+      # `evals` had been dead for 56 days — the SSRF guard blocked the
+      # loopback mock it starts itself, so it crashed uncaught two-thirds
+      # of the way through and emitted zero bytes of valid output — and
+      # `smoke` contained no assertion at all and exited 0 regardless of
+      # what came back, while package.json's own docstring named it as the
+      # re-check after a dependency change. Both now fail loudly, so both
+      # belong in the gate; a harness nobody runs rots into a name.
+      - name: Run smoke + evals
+        run: |
+          npm run smoke > /dev/null
+          npm run evals > /dev/null
+
+      - run: npm run build:extension
+
+      # The Codex release reuses the exact server bundle above, then adds
+      # Codex's plugin manifest, native routing skill and local installer.
+      - run: npm run build:codex
+
+      # After the build because fetch-guides rewrites data/guides-export.json — the file COUNTS.guides reads.
+      # And with `git diff` because build-extension.js:46-50 repairs the runner's tree silently: bundle right, commit wrong.
+      - name: Verify the tree that ships
+        run: |
+          npm run verify:counts
+          git diff --exit-code -- README.md orbit.md manifest.json data/counts.json data/repo-description.txt
+          npx @anthropic-ai/mcpb validate .mcpb-build/manifest.json
+
+      # Package the .mcpb bundle for distribution.
+      - name: Package .mcpb
+        run: |
+          cd .mcpb-build
+          zip -r ../orbit-lifecycle-marketing-system-for-claude.mcpb . -x "*.DS_Store"
+
+      - name: Package Codex plugin
+        run: |
+          cd .codex-build
+          zip -r ../orbit-lifecycle-marketing-system-for-codex.zip . -x "*.DS_Store"
+
+      # Extract the version from manifest.json so the versioned key in
+      # the release tag matches. Jobs downstream use this env var.
+      - name: Extract version
+        id: version
+        run: |
+          VERSION=$(node -e "console.log(require('./manifest.json').version)")
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building orbit-v$VERSION"
+
+      # Everything a broken pipeline used to need a real version number to
+      # discover — the build, the tests, the manifest validation and the
+      # package — happens above this line. Stop here, before the release.
+      - name: Dry run — stop before anything leaves the runner
+        run: |
+          set -euo pipefail
+          ls -l orbit-lifecycle-marketing-system-for-claude.mcpb
+          ls -l orbit-lifecycle-marketing-system-for-codex.zip
+          echo "Dry run OK. Nothing was uploaded or promoted."
+

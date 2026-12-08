@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline Remote Control composer fixture</title>
+<style>#conversation [data-testid], #conversation [data-message-author-role] { white-space: pre-wrap; }</style>
+<main>
+  <section id="conversation"><div data-testid="user-message">Earlier fixture turn</div></section>
+  <form data-testid="composer">
+    <textarea aria-label="Message Claude Code" placeholder="Message Claude Code..."></textarea>
+    <button type="submit" aria-label="Send message" disabled>Send</button>
+  </form>
+</main>
+<input id="unrelated" value="Leave this fixture field alone">
+<button id="other" aria-label="Send message" onclick="window.otherClicks++">Unrelated Send</button>
+<script>
+window.fixture = {clicks: 0, confirm: true, wrongRole: false};
+window.otherClicks = 0;
+const form = document.querySelector('form');
+form.addEventListener('input', () => { form.querySelector('button').disabled = false; });
+form.addEventListener('submit', event => {
+  event.preventDefault(); fixture.clicks++;
+  const editor = form.querySelector('textarea, [contenteditable]');
+  const payload = editor.value ?? editor.innerText;
+  if (editor.tagName === 'TEXTAREA') editor.value = ''; else editor.innerText = '';
+  if (fixture.confirm) {
+    const turn = document.createElement('div');
+    turn.setAttribute('data-message-author-role', fixture.wrongRole ? 'assistant' : 'user');
+    turn.textContent = payload; document.querySelector('#conversation').append(turn);
+  }
+});
+</script>

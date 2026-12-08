@@ -1,0 +1,122 @@
+{
+  "layout": {
+    "canvas": [
+      1750,
+      820
+    ],
+    "cols": 5,
+    "rows": 2
+  },
+  "cast": [
+    {
+      "name": "Pulsar",
+      "role": "Orchestrator",
+      "colour": [
+        67,
+        99,
+        216
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/pulsar-mouth-0.png",
+      "frame_sha256": "ee8605cb0f00e9bb7757e5f01e539f00d2a12423025a709fc59dbc63771dc2bb"
+    },
+    {
+      "name": "Vector",
+      "role": "Product Manager",
+      "colour": [
+        255,
+        225,
+        25
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/vector-mouth-0.png",
+      "frame_sha256": "2fb01eb7a20cc6227aee3829117f6cca2f5905077872a32ea6dcb0dcb0d4eaa2"
+    },
+    {
+      "name": "Voyager",
+      "role": "Data & Analytics",
+      "colour": [
+        245,
+        130,
+        49
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/voyager-mouth-0.png",
+      "frame_sha256": "f72f71c070d00ca297891783cceb314b0e08ec83e0c15406f957f7f4a0d64639"
+    },
+    {
+      "name": "Sentinel",
+      "role": "QA & Security",
+      "colour": [
+        70,
+        240,
+        240
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/sentinel-mouth-0.png",
+      "frame_sha256": "24ecc496d321803546b746fd03315b642cf7148d01d1bb2bff9d60fe88b58bca"
+    },
+    {
+      "name": "Nova",
+      "role": "Software Engineer",
+      "colour": [
+        60,
+        180,
+        75
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/nova-mouth-0.png",
+      "frame_sha256": "2cfe406cc757e6501c846e182ab42bf895cf51107c937e8c0f1f06b8ac51db4d"
+    },
+    {
+      "name": "Nebula",
+      "role": "Product Designer",
+      "colour": [
+        240,
+        50,
+        230
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/nebula-mouth-0.png",
+      "frame_sha256": "81956085e7fd36a05739b196d56a1198dfebef68a876fb560ee0f2161662e703"
+    },
+    {
+      "name": "Echo",
+      "role": "Product Marketing & Docs",
+      "colour": [
+        188,
+        246,
+        12
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/echo-mouth-0.png",
+      "frame_sha256": "1d859acc6a2dbb924851ff58fe9813353387318cca9072fccbdeb0f922eaf816"
+    },
+    {
+      "name": "Atlas",
+      "role": "Platform & SRE",
+      "colour": [
+        230,
+        25,
+        75
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/atlas-mouth-0.png",
+      "frame_sha256": "441e8d3dc77f90874e52245b4111ecb99d33774e1af7f193dc74f9a53562340f"
+    },
+    {
+      "name": "Iris",
+      "role": "Growth & Lifecycle",
+      "colour": [
+        250,
+        190,
+        190
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/iris-mouth-0.png",
+      "frame_sha256": "ef6a84466e18c552c979874ef39edd73ed720c9d07bea4ed0f8a163668788a2b"
+    },
+    {
+      "name": "Meridian",
+      "role": "General Counsel",
+      "colour": [
+        0,
+        0,
+        117
+      ],
+      "frame": "macos/Pulsar/Sources/Resources/meridian-mouth-0.png",
+      "frame_sha256": "018bd895dd3744ae52c76dbf51c59bc7cbbfe57cfc10357f78f2c5d66c9ca8f3"
+    }
+  ]
+}

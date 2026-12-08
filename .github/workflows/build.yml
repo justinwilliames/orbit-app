@@ -1,0 +1,108 @@
+name: Build Pulsar
+
+on:
+  push:
+    branches: [main]
+    # NO paths filter: it was macos/Pulsar/** and cast-check reads five files
+    # outside it (scripts/, design/, the embedded payload), so the commits that
+    # actually cause cast drift were the ones CI never ran on.
+  pull_request:
+    # NO paths filter: it was macos/Pulsar/** and cast-check reads five files
+    # outside it (scripts/, design/, the embedded payload), so the commits that
+    # actually cause cast drift were the ones CI never ran on.
+  workflow_dispatch:
+
+# Read-only token. Pull requests from forks run this workflow with no secrets and
+# this token only; nothing here needs write access.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Pulsar uses Liquid Glass APIs introduced in macOS 26 (Tahoe). The
+    # runner is pinned to the explicit macos-26 label — no soft fallback.
+    # Sentinel's R1 #1 (ratified): a workflow that "passes" without ever
+    # compiling on the real target OS is a truth-telling failure, not a
+    # convenience. If the runner drops below macOS 26 the precheck below
+    # fails the job outright rather than skipping to green.
+    # 2 Dec 2026: the macos-26 label went unassigned twice ("not acquired by Runner of type
+    # hosted"), so the gate ran nothing. macos-latest is assigned reliably; the precheck below
+    # still fails the job on anything older than macOS 26, so this is not a soft fallback.
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          swift --version
+          xcode-select -p || true
+
+      - name: Require macOS 26+
+        id: precheck
+        run: |
+          MAJOR=$(sw_vers -productVersion | cut -d. -f1)
+          if [ "$MAJOR" -lt 26 ]; then
+            echo "::error::Runner is on macOS $(sw_vers -productVersion); Pulsar requires macOS 26+ (Liquid Glass APIs). Failing rather than skipping — a green run must mean it actually compiled on-target."
+            exit 1
+          fi
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v5
+        with:
+          path: macos/Pulsar/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('macos/Pulsar/Package.swift', 'macos/Pulsar/Sources/**/*.swift') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-
+
+      - name: Build (release)
+        working-directory: macos/Pulsar
+        run: swift build -c release
+
+      - name: Verify binary
+        run: |
+          # SwiftPM's own answer, not a find: newer SwiftPM symlinks .build/release.
+          BINARY="$(cd macos/Pulsar && swift build -c release --show-bin-path)/Pulsar"
+          if [ ! -f "$BINARY" ]; then
+            echo "::error::Build did not produce a Pulsar binary"
+            exit 1
+          fi
+          file "$BINARY"
+          echo "Built: $BINARY"
+
+      - name: Run tests
+        run: ./scripts/run-tests.sh
+      - name: Claude/Codex integration parity
+        run: ./scripts/test-integration-parity.sh
+      - name: SubagentStart routing
+        run: python3 scripts/test-subagent-routing.py
+      - name: Drone toolkits and connectors (Python, Swift)
+        run: |
+          python3 scripts/test-toolkits.py
+          ./scripts/test-toolkits-swift.sh
+      - name: Orbit engine (mcp/) checks and tests
+        working-directory: mcp
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Stage the engine as the app ships it
+        run: ./scripts/stage-mcp-engine.sh "$RUNNER_TEMP/engine-stage"
+
+      - name: Install Pillow + numpy (cast-check design-surface assertions)
+        # --break-system-packages: the runner's python3 is Homebrew's, which is
+        # PEP 668 externally-managed — a bare `pip install` hard-fails there and
+        # took every CI run red on 2026-07-30 while the tests themselves passed.
+        run: python3 -m pip install --quiet --break-system-packages Pillow==12.3.0 numpy
+
+      - name: Cast-consistency check
+        run: ./scripts/cast-check.sh
+
+      - name: README artwork matches shipped cast
+        run: |
+          python3 scripts/build-readme-header.py
+          python3 scripts/build-drone-swarm.py
+          # Compare the cast manifest, not pixels: runner fonts differ from developer Macs.
+          git diff --exit-code -- assets/readme/drone-swarm.cast.json

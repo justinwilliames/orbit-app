@@ -1,0 +1,566 @@
+name: Package DMG
+
+# Builds an unsigned Orbit.app, wraps it in a .dmg, and (when
+# triggered by a v*.*.* tag) attaches the .dmg + appcast.xml to a GitHub
+# Release. Modelled on the orion-by-orbit build workflow.
+#
+# No Apple Developer ID required for now. Output is unsigned — users see a
+# Gatekeeper prompt on first launch and bypass it once with
+# `xattr -dr com.apple.quarantine /Applications/Orbit.app`
+# (documented in the README and in each release's body).
+
+on:
+  # main: run after "Build Pulsar" succeeds instead of in parallel with it. Both used
+  # to queue macOS jobs on every push; hosted macOS arm64 capacity is scarce and jobs
+  # were cancelled unstarted ("not acquired by Runner of type hosted"). Build already
+  # runs the same gates on the same commit, so a main run skips its own gates.
+  workflow_run:
+    workflows: ["Build Pulsar"]
+    types: [completed]
+    branches: [main]
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch: {}
+
+env:
+  # The commit being packaged: the Build run's commit for workflow_run, else this one.
+  SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+permissions:
+  contents: write
+
+jobs:
+  decide:
+    name: Skip duplicate run?
+    # Second guard, before any checkout: never act on a workflow_run that came from a
+    # pull request or from another repository (a fork).
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.gate.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+      - id: gate
+        run: |
+          # Fork safety: "Build Pulsar" also runs on pull requests, including PRs from
+          # forks whose branch happens to be called main. Package only a Build run that
+          # came from a push to this repository, never from a pull request, because this
+          # workflow has a write token and the Sparkle signing key.
+          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
+            if [[ "${{ github.event.workflow_run.event }}" != "push" || "${{ github.event.workflow_run.head_repository.full_name }}" != "${{ github.repository }}" ]]; then
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Skipping: Build Pulsar run was not a push to this repository"
+              exit 0
+            fi
+          fi
+          if [[ "${{ github.event_name }}" == "workflow_run" && "${{ github.event.workflow_run.conclusion }}" != "success" ]]; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping: Build Pulsar did not succeed"
+            exit 0
+          fi
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            if git tag --points-at HEAD | grep -qE '^v[0-9]'; then
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Skipping main run — commit has v* tag"
+              exit 0
+            fi
+          fi
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+
+  gates:
+    # THE GATES THAT ACTUALLY BIND.
+    #
+    # This is the only workflow that reaches a user — it builds and publishes the
+    # .dmg. It used to run NO checks at all: run-tests.sh and cast-check.sh live in
+    # build.yml, which triggers on a push to main, and a TAG push is not a branch
+    # push. So every release shipped ungated while a green tick on main implied
+    # otherwise. Gates that do not run on the release path are decoration.
+    needs: decide
+    # Release tags and manual runs gate here; main runs were gated by Build Pulsar.
+    if: needs.decide.outputs.should_run == 'true' && github.event_name != 'workflow_run'
+    name: Gates (tests + cast)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      # numpy as well as Pillow: without it cast-check's portrait-geometry
+      # assertion prints "NOT RUN" and exits 0, which is how it never ran once.
+      - name: Install Pillow + numpy
+        run: python3 -m pip install --quiet --break-system-packages Pillow==12.3.0 numpy
+      - name: Unit tests
+        run: ./scripts/run-tests.sh
+      - name: Claude/Codex integration parity
+        run: ./scripts/test-integration-parity.sh
+      - name: Cast checks
+        run: ./scripts/cast-check.sh
+      - name: README artwork matches shipped cast
+        run: |
+          python3 scripts/build-readme-header.py
+          python3 scripts/build-drone-swarm.py
+          # Compare the cast manifest, not pixels: runner fonts differ from developer Macs.
+          git diff --exit-code -- assets/readme/drone-swarm.cast.json
+
+  build:
+    needs: [decide, gates]
+    if: always() && needs.decide.outputs.should_run == 'true' && (needs.gates.result == 'success' || needs.gates.result == 'skipped')
+    name: Build & package .dmg
+    runs-on: macos-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v5
+        with:
+          path: macos/Pulsar/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('macos/Pulsar/Package.swift', 'macos/Pulsar/Sources/**/*.swift') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-
+
+      - name: Resolve build version from tag (or main)
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            MARKETING_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            MARKETING_VERSION="0.0.${{ github.run_number }}"
+          fi
+          # Monotonic, human-meaningful build number derived from the semver
+          # (MAJOR*1e6 + MINOR*1e3 + PATCH). CFBundleVersion and the appcast's
+          # sparkle:version both use this one axis, so Sparkle's update check
+          # compares like for like and only ever sees the number increase.
+          # 10# forces base-10 so a zero-padded patch (e.g. 08) isn't read as octal.
+          IFS='.' read -r _MAJ _MIN _PAT <<< "$MARKETING_VERSION"
+          BUILD_NUMBER=$(( 10#${_MAJ:-0} * 1000000 + 10#${_MIN:-0} * 1000 + 10#${_PAT:-0} ))
+          echo "marketing_version=$MARKETING_VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "Building Pulsar $MARKETING_VERSION (build $BUILD_NUMBER)"
+
+      - name: Build (unsigned, Release)
+        run: |
+          cd macos/Pulsar
+          swift build -c release
+
+      - name: Locate built binary
+        id: locate
+        run: |
+          set -e
+          # Ask SwiftPM where the products are instead of find-ing for them: newer
+          # SwiftPM builds into .build/out/Products/Release and leaves .build/release
+          # as a symlink find will not descend. Mirrors build-pulsar-app.sh.
+          RELEASE_DIR="$(cd macos/Pulsar && swift build -c release --show-bin-path)"
+          BINARY_PATH="$RELEASE_DIR/Pulsar"
+          if [ ! -f "$BINARY_PATH" ]; then
+            echo "::error::Could not find Pulsar binary in $RELEASE_DIR"
+            find macos/Pulsar/.build -type f | sort
+            exit 1
+          fi
+          echo "binary_path=$BINARY_PATH" >> "$GITHUB_OUTPUT"
+          echo "release_dir=$RELEASE_DIR" >> "$GITHUB_OUTPUT"
+          echo "Found binary at: $BINARY_PATH"
+          echo "Release dir contents:"
+          ls "$RELEASE_DIR" | head -20
+
+      - name: Assemble Orbit.app bundle
+        id: bundle
+        run: |
+          set -e
+          APP_PATH="$RUNNER_TEMP/Orbit.app"
+          mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
+
+          cp "${{ steps.locate.outputs.binary_path }}" "$APP_PATH/Contents/MacOS/Pulsar"
+          cp macos/Pulsar/Info.plist "$APP_PATH/Contents/Info.plist"
+          cp -R macos/Pulsar/Resources/en.lproj "$APP_PATH/Contents/Resources/"
+          # Stamp the shipped version into the bundle so the app self-reports the
+          # release version (not the stale repo default) and Sparkle compares like
+          # for like (bundle CFBundleVersion vs appcast sparkle:version).
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.version.outputs.marketing_version }}" "$APP_PATH/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.version.outputs.build_number }}" "$APP_PATH/Contents/Info.plist"
+          cp macos/Pulsar/Sources/Resources/AppIcon.icns "$APP_PATH/Contents/Resources/AppIcon.icns"
+          # Third-party licence attributions must ship IN the bundle (Apache-2.0
+          # §4 + MIT notice conditions) — keep in lockstep with build-pulsar-app.sh.
+          cp THIRD-PARTY-NOTICES.md "$APP_PATH/Contents/Resources/THIRD-PARTY-NOTICES.md"
+
+          if [ -d assets/portraits ]; then
+            mkdir -p "$APP_PATH/Contents/Resources/assets"
+            cp -R assets/portraits "$APP_PATH/Contents/Resources/assets/portraits"
+          fi
+
+          # Face PNGs (Pulsar + drone mouth/blink frames + OrbitLogo): SPM copies
+          # them into the build's resource bundle; extract into Contents/Resources
+          # so Bundle.main / NSImage(named:) can find them. WITHOUT this the DMG
+          # shipped with BLANK heads — the local build-pulsar-app.sh did this copy,
+          # CI did not (a parity gap that blanked every public release's faces).
+          RES_BUNDLE="${{ steps.locate.outputs.release_dir }}/Pulsar_Pulsar.bundle"
+          if [ -d "$RES_BUNDLE" ]; then
+            # Flat on older SwiftPM, Contents/Resources/ on newer.
+            [ -d "$RES_BUNDLE/Contents/Resources" ] && RES_BUNDLE="$RES_BUNDLE/Contents/Resources"
+            cp "$RES_BUNDLE/cast.json" "$APP_PATH/Contents/Resources/cast.json"
+            cp "$RES_BUNDLE/pronunciations.default.json" "$APP_PATH/Contents/Resources/pronunciations.default.json"
+            find "$RES_BUNDLE" -maxdepth 1 -name "*.png" -exec cp {} "$APP_PATH/Contents/Resources/" \;
+            PNG_COUNT=$(ls "$APP_PATH/Contents/Resources/"*.png 2>/dev/null | wc -l | tr -d ' ')
+            if [ "$PNG_COUNT" -eq 0 ]; then
+              echo "::error::No face PNGs found in $RES_BUNDLE — heads would ship BLANK"
+              exit 1
+            fi
+            echo "Copied $PNG_COUNT face/logo PNGs from the SPM resource bundle."
+          else
+            echo "::error::SPM resource bundle (Pulsar_Pulsar.bundle) not found — heads would ship BLANK"
+            exit 1
+          fi
+
+          # Misaki's G2P lexicon bundle. SwiftPM's Bundle.module looks beside the
+          # main bundle or at the runner's absolute .build path — neither exists on
+          # a user's machine, so without this copy every Kokoro line fails at
+          # synthesis and the app crashes on its first word (2026-09-02). Mirrors
+          # build-pulsar-app.sh; MisakiResources reads Contents/Resources first.
+          MISAKI_BUNDLE="${{ steps.locate.outputs.release_dir }}/Misaki_Misaki.bundle"
+          if [ ! -d "$MISAKI_BUNDLE" ]; then
+            echo "::error::Misaki_Misaki.bundle not found — Kokoro would ship MUTE"
+            exit 1
+          fi
+          cp -R "$MISAKI_BUNDLE" "$APP_PATH/Contents/Resources/Misaki_Misaki.bundle"
+          for f in us_gold us_silver gb_gold gb_silver; do
+            if [ -z "$(find "$APP_PATH/Contents/Resources/Misaki_Misaki.bundle" -name "$f.json")" ]; then
+              echo "::error::$f.json missing from the shipped Misaki bundle"
+              exit 1
+            fi
+          done
+          echo "Copied Misaki lexicon bundle to Contents/Resources."
+
+          # MLX's Metal shader library. `swift build` cannot compile MLX's Metal
+          # kernels and fails silently, so the shaders are fetched prebuilt and
+          # placed beside the executable (MLX checks the binary's own directory
+          # first). CI never did this: every published DMG shipped without them,
+          # and since the macOS `say` fallback was removed on 2026-08-14 that means
+          # a DMG user's app installed and NEVER SPOKE. Fatal — Kokoro is the only
+          # engine, so there is nothing to degrade to.
+          if ! ./scripts/fetch-mlx-metallib.sh "$APP_PATH/Contents/MacOS/mlx.metallib"; then
+            echo "::error::could not fetch mlx.metallib — the DMG would ship MUTE"
+            exit 1
+          fi
+          echo "Embedded mlx.metallib ($(du -h "$APP_PATH/Contents/MacOS/mlx.metallib" | cut -f1))."
+
+          # Claude voice-integration payload — the exact files the in-app
+          # installer drops into ~/.claude (skill + hooks + say.sh + the
+          # uninstall script for manual reversal). Mirrors build-pulsar-app.sh's
+          # sync list; without this the CI-built DMG ships with no installer
+          # payload and the in-app "Set up / Remove" buttons are inert.
+          CI_STAGE="$APP_PATH/Contents/Resources/claude-integration"
+          mkdir -p "$CI_STAGE/scripts"
+          cp SKILL.md    "$CI_STAGE/SKILL.md"
+          cp CANON.md    "$CI_STAGE/CANON.md"
+          cp ORCHESTRATOR.md "$CI_STAGE/ORCHESTRATOR.md"
+          cp scripts/cast-data.py "$CI_STAGE/scripts/cast-data.py"
+          cp voices.json "$CI_STAGE/voices.json"
+          for f in pulsar-spawn pulsar-permissions pulsar-permissions.py pulsar-routing.py pulsar-worker.py codex_bridge.sh \
+                   say.sh live-hook.sh codex.sh session-ref.sh session-start-voice.sh stop-hook.sh chime.sh \
+                   turn-start.sh statusline.sh subagent-start.sh subagent-stop.sh \
+                   runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
+            cp "scripts/$f" "$CI_STAGE/scripts/$f"
+          done
+          chmod +x "$CI_STAGE/scripts/"* 2>/dev/null || true
+          mkdir -p "$CI_STAGE/skills/orbit-spawn" "$CI_STAGE/skills/orbit-delegation"
+          cp orbit-spawn/SKILL.md "$CI_STAGE/skills/orbit-spawn/SKILL.md"
+          cp skills/orbit-delegation/* "$CI_STAGE/skills/orbit-delegation/"
+
+          # The orbit-team skill (the 9-drone review team). The Swift installer
+          # copies this into ~/.claude/skills/orbit-team, but only if the payload
+          # contains it — and this workflow, which builds EVERY public-release
+          # DMG, never staged it. So the "DMG users finally get /orbit-team" fix
+          # was inert for every real download until this block existed
+          # (adversarial review 2026-07-30). Mirrors build-pulsar-app.sh:44-50.
+          mkdir -p "$CI_STAGE/skills/orbit-team/scripts"
+          cp orbit-team/SKILL.md "$CI_STAGE/skills/orbit-team/SKILL.md"
+          cp orbit-team/scripts/*.sh "$CI_STAGE/skills/orbit-team/scripts/" 2>/dev/null || true
+          chmod +x "$CI_STAGE/skills/orbit-team/scripts/"*.sh 2>/dev/null || true
+          # Fail loudly rather than shipping another silently-inert payload.
+          test -s "$CI_STAGE/skills/orbit-team/SKILL.md" \
+            || { echo "::error::orbit-team skill missing from the DMG payload"; exit 1; }
+
+          # Codex plugin payload — a self-contained local marketplace used by
+          # the Settings screen's one-click Codex installer.
+          ./scripts/stage-codex-integration.sh \
+            "$APP_PATH/Contents/Resources/codex-integration"
+
+          # Orbit's local tools engine and its bundled Node (drone toolkits).
+          ./scripts/stage-mcp-engine.sh "$APP_PATH/Contents/Resources"
+
+          # Embed Sparkle.framework. The binary loads @rpath/Sparkle.framework
+          # and carries an @executable_path/../Frameworks rpath (set in
+          # Package.swift), so the framework must live at Contents/Frameworks
+          # or the app dyld-crashes on launch. Mirrors build-pulsar-app.sh.
+          # ditto preserves the framework's Versions/ symlink layout.
+          FRAMEWORK_SRC="${{ steps.locate.outputs.release_dir }}/Sparkle.framework"
+          if [ ! -d "$FRAMEWORK_SRC" ]; then
+            echo "::error::Sparkle.framework not found at $FRAMEWORK_SRC"
+            find "${{ steps.locate.outputs.release_dir }}" -maxdepth 1 | sort
+            exit 1
+          fi
+          mkdir -p "$APP_PATH/Contents/Frameworks"
+          ditto "$FRAMEWORK_SRC" "$APP_PATH/Contents/Frameworks/Sparkle.framework"
+
+          chmod +x "$APP_PATH/Contents/MacOS/Pulsar"
+
+          echo "app_path=$APP_PATH" >> "$GITHUB_OUTPUT"
+          echo "Found .app at: $APP_PATH"
+
+      # The swift build step above produces a binary with only the
+      # *linker-signed* ad-hoc stamp the arm64 linker emits during
+      # compilation. macOS treats linker-signed binaries as effectively
+      # unsigned for TCC purposes — Accessibility / Mic / Keychain grants
+      # are silently ignored even when the user has toggled the permission
+      # on in System Settings.
+      #
+      # Replacing it with an explicit ad-hoc signature (`codesign --sign -`)
+      # produces a code signature with a real Designated Requirement keyed to
+      # the binary's CDHash. TCC honours that. Doesn't replace a real
+      # Developer ID for distribution but is the highest level of unsigned
+      # distribution macOS will treat as a stable identity.
+      - name: Replace linker-signed stamp with explicit ad-hoc signature
+        run: |
+          set -e
+          APP_PATH="${{ steps.bundle.outputs.app_path }}"
+
+          echo "Before re-signing:"
+          codesign -dv --verbose=4 "$APP_PATH" 2>&1 | grep -E "Signature|flags|CDHash" || true
+
+          # `--deep` re-signs nested frameworks (Sparkle.framework) so the
+          # bundle is internally consistent. `--force` overrides the existing
+          # linker-signed signature.
+          #
+          # Intentionally NOT passing `--options runtime`. Hardened runtime
+          # without the matching entitlements (com.apple.security.cs.*)
+          # prevents Sparkle.framework from loading at app launch — the
+          # binary signs cleanly but the .app silently fails to start. We
+          # can revisit hardened runtime after the real Developer ID cert
+          # lands and we set up the full notarisation flow with
+          # entitlements; for ad-hoc distribution it adds risk without
+          # benefit because TCC doesn't require it.
+          # Inside-out: sign the embedded framework (deep, to catch its nested
+          # XPC services + Updater.app) first, then the whole app so the outer
+          # signature seals the framework.
+          codesign --force --deep --sign - "$APP_PATH/Contents/Frameworks/Sparkle.framework"
+          codesign --force --deep --sign - "$APP_PATH"
+
+          echo "After re-signing:"
+          codesign -dv --verbose=4 "$APP_PATH" 2>&1 | grep -E "Signature|flags|CDHash" || true
+
+          # Sanity check: signature should be `adhoc` without `linker-signed`.
+          if codesign -dv --verbose=4 "$APP_PATH" 2>&1 | grep -q "linker-signed"; then
+            echo "::error::Signature still flagged linker-signed after explicit codesign"
+            exit 1
+          fi
+
+          # Fail the build if the signature isn't valid — a broken sign ships a
+          # DMG that dyld-crashes or Gatekeeper blocks. This is the guard the
+          # 0.2.0 Sparkle attempt lacked.
+          if ! codesign --verify --deep --strict "$APP_PATH"; then
+            echo "::error::codesign --verify --deep --strict failed on $APP_PATH"
+            exit 1
+          fi
+
+      - name: Build .dmg via hdiutil
+        id: dmg
+        run: |
+          set -e
+          APP_PATH="${{ steps.bundle.outputs.app_path }}"
+          VERSION="${{ steps.version.outputs.marketing_version }}"
+          DMG_NAME="Orbit-${VERSION}.dmg"
+
+          mkdir -p dist dmg-staging
+          cp -R "$APP_PATH" dmg-staging/
+          ln -s /Applications dmg-staging/Applications
+
+          hdiutil create \
+            -volname "Orbit" \
+            -srcfolder dmg-staging \
+            -ov \
+            -format UDZO \
+            "dist/${DMG_NAME}"
+
+          echo "dmg_path=dist/${DMG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=${DMG_NAME}" >> "$GITHUB_OUTPUT"
+          ls -la dist/
+
+      # A convenience copy only — the release asset and appcast are the product.
+      # Every main push stores a ~63 MB DMG, and a full artifact quota used to fail
+      # this step and with it the tagged release that comes after (2026-10-19).
+      - name: Upload .dmg as workflow artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.dmg.outputs.dmg_name }}
+          path: ${{ steps.dmg.outputs.dmg_path }}
+          retention-days: 7
+
+      - name: Install Sparkle CLI tools (sign_update)
+        if: env.SPARKLE_ED_PRIVATE_KEY != ''
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -e
+          SPARKLE_VERSION="2.6.4"
+          curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" -o /tmp/sparkle.tar.xz
+          mkdir -p /tmp/sparkle && tar -xJf /tmp/sparkle.tar.xz -C /tmp/sparkle
+          SIGN_UPDATE=$(find /tmp/sparkle -name "sign_update" -type f | head -n 1)
+          if [ -z "$SIGN_UPDATE" ]; then
+            echo "::error::sign_update not found in Sparkle bundle"
+            exit 1
+          fi
+          chmod +x "$SIGN_UPDATE"
+          echo "SIGN_UPDATE=$SIGN_UPDATE" >> "$GITHUB_ENV"
+
+      - name: Sign .dmg + generate appcast.xml
+        id: appcast
+        if: env.SPARKLE_ED_PRIVATE_KEY != ''
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -e
+          DMG_PATH="${{ steps.dmg.outputs.dmg_path }}"
+          DMG_NAME="${{ steps.dmg.outputs.dmg_name }}"
+          VERSION="${{ steps.version.outputs.build_number }}"
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            RELEASE_TAG="latest"
+            SHORT_VERSION="0.0.${GITHUB_RUN_NUMBER}"
+          else
+            RELEASE_TAG="$GITHUB_REF_NAME"
+            SHORT_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${DMG_NAME}"
+
+          KEY_FILE=$(mktemp)
+          printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$KEY_FILE"
+          SIG_OUTPUT=$("$SIGN_UPDATE" -f "$KEY_FILE" "$DMG_PATH")
+          rm -f "$KEY_FILE"
+          ED_SIGNATURE=$(echo "$SIG_OUTPUT" | grep -oE 'sparkle:edSignature="[^"]*"' | sed 's/.*="\(.*\)"/\1/')
+          DMG_LENGTH=$(echo "$SIG_OUTPUT" | grep -oE 'length="[^"]*"' | sed 's/.*="\(.*\)"/\1/')
+          if [ -z "$ED_SIGNATURE" ] || [ -z "$DMG_LENGTH" ]; then
+            echo "::error::Could not parse sign_update output"
+            exit 1
+          fi
+
+          PUB_DATE=$(LC_TIME=C date -u +"%a, %d %b %Y %H:%M:%S +0000")
+
+          mkdir -p dist
+          cat > dist/appcast.xml <<APPCAST
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>Orbit</title>
+              <link>https://github.com/${GITHUB_REPOSITORY}/releases/latest</link>
+              <description>Orbit gives Claude Code and Codex a local voice. Speech stays on your Mac; model downloads and update links use the network.</description>
+              <language>en</language>
+              <item>
+                <title>Orbit ${SHORT_VERSION}</title>
+                <link>https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}</link>
+                <sparkle:version>${VERSION}</sparkle:version>
+                <sparkle:shortVersionString>${SHORT_VERSION}</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+                <pubDate>${PUB_DATE}</pubDate>
+                <enclosure
+                  url="${DOWNLOAD_URL}"
+                  length="${DMG_LENGTH}"
+                  type="application/octet-stream"
+                  sparkle:edSignature="${ED_SIGNATURE}" />
+              </item>
+            </channel>
+          </rss>
+          APPCAST
+
+      - name: Update rolling 'latest' release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: latest
+          name: "Orbit — latest dev build"
+          files: |
+            ${{ steps.dmg.outputs.dmg_path }}
+            dist/appcast.xml
+          prerelease: true
+          make_latest: "false"
+          body: |
+            **Orbit gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and authenticated update page use the network. This rolling owner-beta build is refreshed on every push to `main`.
+
+            Built from commit [`${{ env.SOURCE_SHA }}`](https://github.com/justinwilliames/pulsar-by-orbit/commit/${{ env.SOURCE_SHA }}).
+
+            > [!IMPORTANT]
+            > **You MUST run a Terminal command before this app will open.**
+            > Orbit is unsigned (no Apple Developer ID yet), so macOS Gatekeeper will refuse to launch it.
+
+            ## Install
+
+            ### 1. Download the .dmg below
+            ### 2. Drag Orbit into Applications
+            ### 3. ⚠️ REQUIRED — run this in Terminal
+
+            ```bash
+            xattr -dr com.apple.quarantine "/Applications/Orbit.app"
+            ```
+
+            One-time per install. Right-click → **Open** also works.
+
+            ### 4. Launch from Applications
+
+            Orbit runs from Applications. Its private-build Settings link opens this authenticated Releases page for updates.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create tagged GitHub Release with .dmg + appcast
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            ${{ steps.dmg.outputs.dmg_path }}
+            dist/appcast.xml
+          name: Orbit ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: false
+          make_latest: "true"
+          body: |
+            **Orbit gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and update page use the network.
+
+            > [!IMPORTANT]
+            > **You MUST run a Terminal command before this app will open.**
+            > Orbit is unsigned (no Apple Developer ID yet), so macOS Gatekeeper will refuse to launch it.
+
+            ## Install — three steps, do all of them
+
+            ### 1. Download the .dmg
+
+            Click `${{ steps.dmg.outputs.dmg_name }}` below.
+
+            ### 2. Drag Orbit into Applications
+
+            Open the `.dmg`, drag the **Orbit** icon into the **Applications** shortcut.
+
+            ### 3. ⚠️ REQUIRED — run this in Terminal
+
+            ```bash
+            xattr -dr com.apple.quarantine "/Applications/Orbit.app"
+            ```
+
+            One-time per install. Right-click → **Open** also works, as does System Settings → Privacy & Security → "Open Anyway".
+
+            ### 4. Launch from Applications
+
+            Orbit runs from Applications. Private-repository builds open authenticated GitHub Releases for updates.
+
+            ## What this is
+
+            Orbit gives Claude Code and Codex a local voice with no speech account or API key. Speech stays on your Mac; model downloads and update links use the network. It lives in your menu bar and speaks when your coding agent is done.
+
+            The `xattr` step above is required because Orbit is open-source and unsigned — no Apple Developer ID, no $99/yr tax. Run it once. You're done.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

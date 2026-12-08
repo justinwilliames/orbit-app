@@ -1,0 +1,397 @@
+{
+  "_comment": "Services the engine can use. Each row becomes one row in Settings, Connectors, with no UI code: add an entry here to add a connector. Values are stored only in the macOS Keychain (service \"Orbit Connectors\", account \"<id>.<key>\") and handed to the engine as the env variable at launch. Generated from mcp/server/integrations.js; scripts/test-toolkits.py keeps them in step.",
+  "keychainService": "Orbit Connectors",
+  "connectors": [
+    {
+      "id": "braze",
+      "name": "Braze",
+      "drones": [
+        "iris"
+      ],
+      "fields": [
+        {
+          "key": "braze_api_key",
+          "label": "API Key",
+          "env": "ORBIT_BRAZE_API_KEY",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "braze_rest_endpoint",
+          "label": "REST Endpoint",
+          "env": "ORBIT_BRAZE_REST_ENDPOINT",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_esp_auth",
+        "arguments": {
+          "platform": "braze"
+        }
+      }
+    },
+    {
+      "id": "iterable",
+      "name": "Iterable",
+      "drones": [
+        "iris"
+      ],
+      "fields": [
+        {
+          "key": "iterable_api_key",
+          "label": "API Key",
+          "env": "ORBIT_ITERABLE_API_KEY",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "iterable_endpoint",
+          "label": "API Endpoint",
+          "env": "ORBIT_ITERABLE_ENDPOINT",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_esp_auth",
+        "arguments": {
+          "platform": "iterable"
+        }
+      }
+    },
+    {
+      "id": "customerio",
+      "name": "Customer.io",
+      "drones": [
+        "iris"
+      ],
+      "fields": [
+        {
+          "key": "customerio_app_api_key",
+          "label": "App API Key",
+          "env": "ORBIT_CUSTOMERIO_APP_API_KEY",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "customerio_region",
+          "label": "Region",
+          "env": "ORBIT_CUSTOMERIO_REGION",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_esp_auth",
+        "arguments": {
+          "platform": "customerio"
+        }
+      }
+    },
+    {
+      "id": "klaviyo",
+      "name": "Klaviyo",
+      "drones": [
+        "iris"
+      ],
+      "fields": [
+        {
+          "key": "klaviyo_api_key",
+          "label": "API Key",
+          "env": "ORBIT_KLAVIYO_API_KEY",
+          "secret": true,
+          "required": true
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_esp_auth",
+        "arguments": {
+          "platform": "klaviyo"
+        }
+      }
+    },
+    {
+      "id": "mailchimp",
+      "name": "Mailchimp",
+      "drones": [
+        "iris"
+      ],
+      "fields": [
+        {
+          "key": "mailchimp_api_key",
+          "label": "API Key",
+          "env": "ORBIT_MAILCHIMP_API_KEY",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "mailchimp_server_prefix",
+          "label": "Server Prefix",
+          "env": "ORBIT_MAILCHIMP_SERVER_PREFIX",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_esp_auth",
+        "arguments": {
+          "platform": "mailchimp"
+        }
+      }
+    },
+    {
+      "id": "sfmc",
+      "name": "Salesforce Marketing Cloud",
+      "drones": [
+        "iris"
+      ],
+      "fields": [
+        {
+          "key": "sfmc_client_id",
+          "label": "Client ID",
+          "env": "ORBIT_SFMC_CLIENT_ID",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "sfmc_client_secret",
+          "label": "Client Secret",
+          "env": "ORBIT_SFMC_CLIENT_SECRET",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "sfmc_subdomain",
+          "label": "Subdomain",
+          "env": "ORBIT_SFMC_SUBDOMAIN",
+          "secret": false,
+          "required": false
+        },
+        {
+          "key": "sfmc_account_id",
+          "label": "Account ID (MID)",
+          "env": "ORBIT_SFMC_ACCOUNT_ID",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_esp_auth",
+        "arguments": {
+          "platform": "sfmc"
+        }
+      }
+    },
+    {
+      "id": "stripo",
+      "name": "Stripo",
+      "drones": [
+        "iris",
+        "nebula"
+      ],
+      "fields": [
+        {
+          "key": "stripo_plugin_id",
+          "label": "Plugin ID",
+          "env": "ORBIT_STRIPO_PLUGIN_ID",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "stripo_secret_key",
+          "label": "Secret Key",
+          "env": "ORBIT_STRIPO_SECRET_KEY",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "stripo_rest_api_token",
+          "label": "REST API Token",
+          "env": "ORBIT_STRIPO_REST_API_TOKEN",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "stripo_workspace_id",
+          "label": "Workspace ID",
+          "env": "ORBIT_STRIPO_WORKSPACE_ID",
+          "secret": false,
+          "required": false
+        },
+        {
+          "key": "stripo_master_template_id",
+          "label": "Master Template ID",
+          "env": "ORBIT_STRIPO_MASTER_TEMPLATE_ID",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_stripo_auth",
+        "arguments": {}
+      }
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "drones": [
+        "nebula"
+      ],
+      "fields": [
+        {
+          "key": "figma_api_token",
+          "label": "API Token",
+          "env": "ORBIT_FIGMA_API_TOKEN",
+          "secret": true,
+          "required": true
+        }
+      ],
+      "test": null
+    },
+    {
+      "id": "google_ai",
+      "name": "Google AI (Gemini)",
+      "drones": [
+        "nebula"
+      ],
+      "fields": [
+        {
+          "key": "google_ai_api_key",
+          "label": "Google AI API Key",
+          "env": "ORBIT_GOOGLE_AI_API_KEY",
+          "secret": true,
+          "required": true
+        }
+      ],
+      "test": null
+    },
+    {
+      "id": "segment",
+      "name": "Segment",
+      "drones": [
+        "iris",
+        "voyager"
+      ],
+      "fields": [
+        {
+          "key": "segment_api_token",
+          "label": "API Token",
+          "env": "ORBIT_SEGMENT_API_TOKEN",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "segment_region",
+          "label": "Region",
+          "env": "ORBIT_SEGMENT_REGION",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_data_auth",
+        "arguments": {
+          "platform": "segment"
+        }
+      }
+    },
+    {
+      "id": "rudderstack",
+      "name": "RudderStack",
+      "drones": [
+        "iris",
+        "voyager"
+      ],
+      "fields": [
+        {
+          "key": "rudderstack_access_token",
+          "label": "Access Token",
+          "env": "ORBIT_RUDDERSTACK_ACCESS_TOKEN",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "rudderstack_region",
+          "label": "Region",
+          "env": "ORBIT_RUDDERSTACK_REGION",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_data_auth",
+        "arguments": {
+          "platform": "rudderstack"
+        }
+      }
+    },
+    {
+      "id": "amplitude",
+      "name": "Amplitude",
+      "drones": [
+        "iris",
+        "voyager"
+      ],
+      "fields": [
+        {
+          "key": "amplitude_api_key",
+          "label": "API Key",
+          "env": "ORBIT_AMPLITUDE_API_KEY",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "amplitude_secret_key",
+          "label": "Secret Key",
+          "env": "ORBIT_AMPLITUDE_SECRET_KEY",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "amplitude_region",
+          "label": "Region",
+          "env": "ORBIT_AMPLITUDE_REGION",
+          "secret": false,
+          "required": false
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_data_auth",
+        "arguments": {
+          "platform": "amplitude"
+        }
+      }
+    },
+    {
+      "id": "databricks",
+      "name": "Databricks",
+      "drones": [
+        "iris",
+        "voyager"
+      ],
+      "fields": [
+        {
+          "key": "databricks_host",
+          "label": "Workspace Host",
+          "env": "ORBIT_DATABRICKS_HOST",
+          "secret": false,
+          "required": false
+        },
+        {
+          "key": "databricks_token",
+          "label": "Access Token",
+          "env": "ORBIT_DATABRICKS_TOKEN",
+          "secret": true,
+          "required": true
+        }
+      ],
+      "test": {
+        "tool": "orbit_check_data_auth",
+        "arguments": {
+          "platform": "databricks"
+        }
+      }
+    }
+  ]
+}

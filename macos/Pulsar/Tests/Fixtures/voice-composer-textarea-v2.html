@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="pulsar-composer-version" content="2">
+<title>Offline Claude textarea composer fixture</title>
+<main>
+  <section data-testid="conversation"></section>
+  <form><textarea id="prompt-textarea" aria-label="Reply to Claude" placeholder="How can I help you today?"></textarea>
+    <button type="submit" aria-label="Send message">Send</button>
+  </form>
+</main>
+<script>
+window.fixture = {clicks: 0, enters: 0, inputs: 0};
+const editor = document.querySelector('textarea');
+editor.addEventListener('input', () => fixture.inputs++);
+editor.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { fixture.enters++; e.preventDefault(); } });
+document.querySelector('form').addEventListener('submit', e => { e.preventDefault(); fixture.clicks++; });
+</script>

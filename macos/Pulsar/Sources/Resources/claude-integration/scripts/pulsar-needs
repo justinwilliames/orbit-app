@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# Orchestrator user action inbox, shipped verbatim by Pulsar Setup.
+set -euo pipefail
+# Resolve the ~/.local/bin convenience symlink before loading sibling helpers.
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+  LINK_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+  SCRIPT_PATH="$(readlink "$SCRIPT_PATH")"
+  case "$SCRIPT_PATH" in /*) ;; *) SCRIPT_PATH="$LINK_DIR/$SCRIPT_PATH" ;; esac
+done
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+. "$SCRIPT_DIR/runtime-python.sh"
+export PULSAR_SCRIPT_DIR="$SCRIPT_DIR"
+python3 - "$@" <<'PY'
+"""The Orchestrator's sole writer for Pulsar's user action inbox."""
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+from urllib.parse import urlparse
+
+KINDS = ('decision', 'approve_outward', 'permission', 'signin', 'tap')
+
+
+def validate(document):
+    if not isinstance(document, dict):
+        raise ValueError('Expected an inbox object')
+    if type(document.get('schema')) is not int or document['schema'] != 2 or not isinstance(document.get('asks'), list):
+        raise ValueError('Expected schema 2 and an asks array')
+
+
+def validate_ask(ask):
+    if not isinstance(ask, dict) or not isinstance(ask.get('id'), str) or not ask['id'].strip():
+        raise ValueError('Ask IDs must be nonempty and unique')
+    if type(ask.get('version')) is not int or ask['version'] < 1:
+        raise ValueError('Ask version must be a positive integer')
+    for field in ('mission', 'question', 'waiting_on'):
+        if not isinstance(ask.get(field), str) or not ask[field].strip():
+            raise ValueError(field + ' must be nonempty text')
+    if ask.get('kind') not in KINDS + ('reply', 'info'):
+        raise ValueError('Unknown ask kind')
+    if ask.get('state') not in ('open', 'answered', 'stale', 'done', 'parked'):
+        raise ValueError('Unknown ask state')
+    target = ask.get('target', {})
+    if not isinstance(target, dict) or any(not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', value) for value in target.values() if value is not None):
+        raise ValueError('Target session IDs must be nonempty text without whitespace')
+    options = ask.get('options', [])
+    if not isinstance(options, list) or any(not isinstance(o, str) or not o.strip() for o in options) or len(options) != len(set(options)):
+        raise ValueError('Options must be unique nonempty strings')
+    if ask['kind'] == 'approve_outward' or 'preview' in ask:
+        preview = ask.get('preview', {})
+        if not isinstance(preview, dict):
+            raise ValueError('Preview must be an object')
+        digest = preview.get('sha256', '')
+        if not isinstance(digest, str) or not re.fullmatch(r'[a-fA-F0-9]{64}', digest):
+            raise ValueError('Preview requires a SHA256')
+        inline = preview.get('text')
+        if isinstance(inline, str):
+            if hashlib.sha256(inline.encode()).hexdigest() != digest.lower():
+                raise ValueError('Preview hash does not match its text')
+        else:
+            link = urlparse(preview.get('url', ''))
+            if link.scheme not in ('http', 'https') or not link.netloc:
+                raise ValueError('Outward approval requires a preview URL and SHA256')
+
+
+def problems(document):
+    """Invalid rows by position. One bad row never hides or blocks the others."""
+    found, ids = {}, set()
+    for index, ask in enumerate(document['asks']):
+        try:
+            validate_ask(ask)
+            if ask['id'] in ids:
+                raise ValueError('Ask IDs must be nonempty and unique')
+            ids.add(ask['id'])
+        except (ValueError, TypeError, AttributeError) as error:
+            found[index] = str(error)
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    add = commands.add_parser('add')
+    for field in ('id', 'title', 'question'):
+        add.add_argument('--' + field, required=True)
+    add.add_argument('--option', action='append', default=[])
+    add.add_argument('--kind', choices=KINDS, default='decision')
+    add.add_argument('--session')
+    add.add_argument('--preview-url')
+    add.add_argument('--preview-sha256')
+    resolve = commands.add_parser('resolve')
+    resolve.add_argument('--id', required=True)
+    resolve.add_argument('--note', nargs='?', const='Resolved')
+    commands.add_parser('list')
+    args = parser.parse_args()
+    folder = Path.home() / '.claude/pulsar'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = folder / 'asks.json'
+    with (folder / 'asks.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        document = json.loads(path.read_text()) if path.exists() else {'schema': 2, 'updatedAt': '', 'asks': []}
+        validate(document)
+        bad = problems(document)
+        if args.command == 'list':
+            listed = dict(document, asks=[a for i, a in enumerate(document['asks']) if i not in bad])
+            if bad:
+                listed['invalid'] = [{'id': document['asks'][i].get('id') if isinstance(document['asks'][i], dict) else None,
+                                      'error': error} for i, error in bad.items()]
+                print('pulsar-needs: skipped %d invalid ask(s)' % len(bad), file=sys.stderr)
+            print(json.dumps(listed, indent=2))
+            return
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
+        previous = next((a for a in document['asks'] if isinstance(a, dict) and a.get('id') == args.id), None)
+        if args.command == 'add':
+            if bool(args.preview_url) != bool(args.preview_sha256):
+                raise ValueError('Supply both preview URL and SHA256')
+            # An ask with no target can't be answered: default to the session adding it.
+            session = args.session or os.environ.get('CLAUDE_CODE_SESSION_ID')
+            ask = dict(id=args.id, version=previous['version'] + 1 if previous and type(previous.get('version')) is int else 1,
+                       mission=args.title, question=args.question, options=args.option,
+                       kind=args.kind, waiting_on='user', state='open', since=stamp,
+                       updatedAt=stamp, target={'cli_session_id': session} if session else {})
+            if args.preview_url:
+                ask['preview'] = {'url': args.preview_url, 'sha256': args.preview_sha256}
+            if previous:
+                document['asks'][document['asks'].index(previous)] = ask
+            else:
+                document['asks'].append(ask)
+        else:
+            if previous is None:
+                raise ValueError('Unknown ask ID')
+            previous.update(state='done', updatedAt=stamp)
+            if args.note is not None:
+                previous['note'] = args.note
+        document['updatedAt'] = stamp
+        # Existing bad rows are kept untouched; only the row written here must be valid.
+        if args.command == 'add':
+            validate_ask(ask)
+        fd, temporary = tempfile.mkstemp(prefix='.asks-', dir=folder)
+        try:
+            with os.fdopen(fd, 'w') as output:
+                json.dump(document, output, indent=2)
+                output.write('\n')
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        try:
+            import runpy
+            runpy.run_path(str(Path(os.environ['PULSAR_SCRIPT_DIR']) / 'pulsar-events.py'))['record_event'](
+                'needs.' + args.command, 'missions', args.id, home=Path.home())
+        except (OSError, KeyError):
+            pass
+        print(json.dumps(previous if args.command == 'resolve' else ask))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, TypeError, KeyError) as error:
+        print('pulsar-needs: ' + str(error), file=sys.stderr)
+        sys.exit(1)
+
+PY

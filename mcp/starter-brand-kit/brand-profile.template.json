@@ -1,0 +1,14 @@
+{
+  "brand_name": "",
+  "primary_logo": "",
+  "alternate_logo": "",
+  "colors": {},
+  "example_assets": [],
+  "fonts": [],
+  "forbidden_treatments": [],
+  "preferred_header_families": [],
+  "default_canvas": {
+    "width": 1200,
+    "height": 400
+  }
+}

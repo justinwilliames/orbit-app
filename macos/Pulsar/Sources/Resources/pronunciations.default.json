@@ -1,0 +1,197 @@
+[
+  {
+    "word": "Pulsar",
+    "replacement": "pulsar",
+    "caseSensitive": false
+  },
+  {
+    "word": "Orbit",
+    "replacement": "orbit",
+    "caseSensitive": false
+  },
+  {
+    "word": "Kokoro",
+    "replacement": "[Kokoro](/kəkˈɔɹO/)",
+    "caseSensitive": false
+  },
+  {
+    "word": "Voyager",
+    "replacement": "voyager",
+    "caseSensitive": false
+  },
+  {
+    "word": "Sentinel",
+    "replacement": "sentinel",
+    "caseSensitive": false
+  },
+  {
+    "word": "Nova",
+    "replacement": "nova",
+    "caseSensitive": false
+  },
+  {
+    "word": "Nebula",
+    "replacement": "nebula",
+    "caseSensitive": false
+  },
+  {
+    "word": "Echo",
+    "replacement": "echo",
+    "caseSensitive": false
+  },
+  {
+    "word": "Iris",
+    "replacement": "iris",
+    "caseSensitive": false
+  },
+  {
+    "word": "Meridian",
+    "replacement": "meridian",
+    "caseSensitive": false
+  },
+  {
+    "word": "Atlas",
+    "replacement": "atlas",
+    "caseSensitive": false
+  },
+  {
+    "word": "Vector",
+    "replacement": "vector",
+    "caseSensitive": false
+  },
+  {
+    "word": "Braze",
+    "replacement": "braze",
+    "caseSensitive": false
+  },
+  {
+    "word": "HubSpot",
+    "replacement": "hub spot",
+    "caseSensitive": false
+  },
+  {
+    "word": "PostHog",
+    "replacement": "post hog",
+    "caseSensitive": false
+  },
+  {
+    "word": "Claude",
+    "replacement": "[Claude](/klˈɔd/)",
+    "caseSensitive": false
+  },
+  {
+    "word": "GitHub",
+    "replacement": "git hub",
+    "caseSensitive": false
+  },
+  {
+    "word": "macOS",
+    "replacement": "mac O S",
+    "caseSensitive": false
+  },
+  {
+    "word": "CI",
+    "replacement": "C I",
+    "caseSensitive": true
+  },
+  {
+    "word": "DMG",
+    "replacement": "D M G",
+    "caseSensitive": true
+  },
+  {
+    "word": "UTM",
+    "replacement": "U T M",
+    "caseSensitive": true
+  },
+  {
+    "word": "API",
+    "replacement": "A P I",
+    "caseSensitive": true
+  },
+  {
+    "word": "URL",
+    "replacement": "U R L",
+    "caseSensitive": true
+  },
+  {
+    "word": "PR",
+    "replacement": "P R",
+    "caseSensitive": true
+  },
+  {
+    "word": "AU",
+    "replacement": "A U",
+    "caseSensitive": true
+  },
+  {
+    "word": "NZ",
+    "replacement": "N Z",
+    "caseSensitive": true
+  },
+  {
+    "word": "UK",
+    "replacement": "U K",
+    "caseSensitive": true
+  },
+  {
+    "word": "US",
+    "replacement": "U S",
+    "caseSensitive": true
+  },
+  {
+    "word": "OK",
+    "replacement": "okay",
+    "caseSensitive": true
+  },
+  {
+    "word": "Sinch",
+    "replacement": "[Sinch](/sˈɪnʧ/)",
+    "caseSensitive": false
+  },
+  {
+    "word": "Twilio",
+    "replacement": "[Twilio](/twˈɪliO/)",
+    "caseSensitive": false
+  },
+  {
+    "word": "Notion",
+    "replacement": "notion",
+    "caseSensitive": false
+  },
+  {
+    "word": "Slack",
+    "replacement": "slack",
+    "caseSensitive": false
+  },
+  {
+    "word": "Anthropic",
+    "replacement": "[Anthropic](/ænθɹˈɑpɪk/)",
+    "caseSensitive": false
+  },
+  {
+    "word": "Hex",
+    "replacement": "hex",
+    "caseSensitive": false
+  },
+  {
+    "word": "Stripe",
+    "replacement": "stripe",
+    "caseSensitive": false
+  },
+  {
+    "word": "Knock",
+    "replacement": "knock",
+    "caseSensitive": false
+  },
+  {
+    "word": "Dub",
+    "replacement": "dub",
+    "caseSensitive": false
+  },
+  {
+    "word": "Inngest",
+    "replacement": "[Inngest](/ˈɪnʤɛst/)",
+    "caseSensitive": false
+  }
+]
