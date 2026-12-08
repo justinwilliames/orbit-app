@@ -30,10 +30,21 @@ Every write and every --check also scans every pack file against
 scripts/pack-denylist.json (owner names, home paths, employer names) and fails
 on a match. The packs are committed so the app and its tests work without a
 build step.
+
+The list stores words only as SHA-256 hashes of the lowercased word, so the
+public repo never names them. The scan splits text into word tokens, lowercases
+them and hashes each piece of a stored length, then compares.
+
+--repo [folder] scans every tracked file of the repository (or every file under
+folder) outside macos/Pulsar/Vendor for the words with scope "repo" (employer
+names) and fails on a match. CI runs it so an employer name cannot come back.
+--denylist <file> reads another list (the tests use a fake hashed word).
 """
+import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -152,20 +163,94 @@ def render(skill_map, toolkits):
     return files
 
 
-def denylist():
-    rows = json.loads(DENYLIST.read_text())["patterns"]
-    return [(re.compile(r["pattern"], re.I if r.get("ignoreCase") else 0), r["why"]) for r in rows]
+VENDOR = "macos/Pulsar/Vendor/"
+TOKEN = re.compile(r"\w+")
 
 
-def hygiene(files):
+def denylist(path=None):
+    """Return (hashed word rows, compiled regex rules) from the denylist file."""
+    data = json.loads((path or DENYLIST).read_text())
+    words = data.get("hashedWords", [])
+    rules = [(re.compile(r["pattern"], re.I if r.get("ignoreCase") else 0), r["why"]) for r in data.get("patterns", [])]
+    return words, rules
+
+
+class WordMatcher:
+    """Find hashed words in text without the words themselves.
+
+    A token matches a row when a piece of the token with the row's length hashes
+    to the row's sha256 and sits where the row's match mode allows: the whole
+    token (word), its start (prefix) or anywhere (substring)."""
+
+    def __init__(self, rows):
+        self.rows = {}
+        for r in rows:
+            self.rows.setdefault((r["sha256"], int(r["length"])), []).append(r)
+        self.lengths = sorted({int(r["length"]) for r in rows})
+        self.cache = {}
+
+    def token_hits(self, token):
+        token = token.lower()
+        if token in self.cache:
+            return self.cache[token]
+        hits = []
+        for n in self.lengths:
+            for start in range(0, len(token) - n + 1):
+                digest = hashlib.sha256(token[start:start + n].encode()).hexdigest()
+                for r in self.rows.get((digest, n), ()):
+                    mode = r.get("match", "substring")
+                    if mode == "substring" or (start == 0 and (mode == "prefix" or n == len(token))):
+                        hits.append(r["why"])
+        self.cache[token] = hits
+        return hits
+
+    def line_hits(self, line):
+        return [why for token in TOKEN.findall(line) for why in self.token_hits(token)]
+
+
+def hygiene(files, path=None):
     """Return one line per denylisted match in {relative path: text}."""
-    rules = denylist()
+    words, rules = denylist(path)
+    matcher = WordMatcher(words)
     hits = []
     for rel in sorted(files):
         for number, line in enumerate(files[rel].splitlines(), 1):
+            for why in sorted(set(matcher.line_hits(line))):
+                hits.append(f"{rel}:{number}: {why} (hashed word)")
             for rule, why in rules:
                 if rule.search(line):
                     hits.append(f"{rel}:{number}: {why} ({rule.pattern})")
+    return hits
+
+
+def repo_files(root):
+    """Tracked files when root is a git checkout, else every file under root."""
+    listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True)
+    if listed.returncode == 0 and listed.stdout:
+        return [n for n in listed.stdout.decode().split("\0") if n]
+    return [p.relative_to(root).as_posix() for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.parts]
+
+
+def repo_hygiene(root, path=None):
+    """Return one line per scope "repo" word found outside the Vendor folder."""
+    words, _ = denylist(path)
+    matcher = WordMatcher([r for r in words if r.get("scope") == "repo"])
+    hits = []
+    for rel in repo_files(root):
+        if rel.startswith(VENDOR):
+            continue
+        file = root / rel
+        if not file.is_file():
+            continue
+        data = file.read_bytes()
+        if b"\0" in data[:8192]:
+            continue
+        text = data.decode("utf-8", errors="replace")
+        if not any(matcher.token_hits(t) for t in set(TOKEN.findall(text))):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            for why in sorted(set(matcher.line_hits(line))):
+                hits.append(f"{rel}:{number}: {why} (hashed word)")
     return hits
 
 
@@ -182,6 +267,16 @@ def read_folder(folder):
 
 def main():
     args = sys.argv[1:]
+    listed = Path(args[args.index("--denylist") + 1]).resolve() if "--denylist" in args else None
+    if "--repo" in args:
+        after = args[args.index("--repo") + 1:]
+        root = Path(after[0]).resolve() if after and not after[0].startswith("--") else ROOT
+        hits = repo_hygiene(root, listed)
+        if hits:
+            print("Hygiene check failed: the repository names an employer outside macos/Pulsar/Vendor:", *hits, sep="\n  ")
+            return 1
+        print(f"Repository clean: no denylisted employer name outside macos/Pulsar/Vendor ({root.name}).")
+        return 0
     packs = Path(args[args.index("--packs") + 1]).resolve() if "--packs" in args else PACKS
     skill_map, toolkits = load()
     files = render(skill_map, toolkits)
@@ -192,7 +287,7 @@ def main():
         return 0
     if "--check" in args:
         on_disk = read_folder(packs) if packs.exists() else {}
-        hits = hygiene(on_disk)
+        hits = hygiene(on_disk, listed)
         if hits:
             print("Hygiene check failed: pack files name a person, a home path or an employer:", *hits, sep="\n  ")
             return 1
@@ -203,7 +298,7 @@ def main():
             return 1
         print(f"Packs up to date and clean: {len(files)} files.")
         return 0
-    hits = hygiene(files)
+    hits = hygiene(files, listed)
     if hits:
         print("Hygiene check failed, no packs written: the sources name a person, a home path or an employer:", *hits, sep="\n  ")
         return 1

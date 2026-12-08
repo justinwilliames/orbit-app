@@ -55,7 +55,7 @@ Then add the connector's id to each toolkit that needs it. The row appears in Se
 
 ## Release hygiene
 
-The open source app ships only generic material. Every build of the packs scans every pack file against `scripts/pack-denylist.json`. The list holds the owner's names, home paths and employer names. A match stops the build, and `--check` fails, which fails `scripts/test-toolkits.py`.
+The open source app ships only generic material. Every build of the packs scans every pack file against `scripts/pack-denylist.json`. The list holds the owner's names, home paths and employer names; the names are stored only as SHA-256 hashes of the lowercased word, so the public file never spells them. A match stops the build, and `--check` fails, which fails `scripts/test-toolkits.py`. CI also runs `scripts/build-toolkit-packs.py --repo`, which fails when an employer name appears in any tracked file outside `macos/Pulsar/Vendor`.
 
 - To block another word, add a row to the denylist. Nothing else changes.
 - When a match comes from a skill source, fix the source text with generic wording. Do not hand-edit a pack.

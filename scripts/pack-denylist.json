@@ -1,17 +1,83 @@
 {
-  "_comment": "Release hygiene for drone skill packs. scripts/build-toolkit-packs.py refuses to write packs, and --check fails, when any pack file matches one of these patterns. Patterns are Python regular expressions. Add a row to block a new name or path. This file is not bundled with the app.",
+  "_comment": "Release hygiene. scripts/build-toolkit-packs.py refuses to write drone skill packs, and --check fails, when any pack file matches a row here; --repo fails when a scope \"repo\" word appears in any tracked file outside macos/Pulsar/Vendor. Words are stored only as the SHA-256 of the lowercased word, so this public file never names them. The checker splits text into word tokens (letters, digits, underscore), lowercases them and hashes each piece of the stored length. match: word = the whole token, prefix = the start of a token, substring = anywhere in a token. scope: packs = pack files only, repo = pack files and the whole repository. To add a word, add a row with python3 -c 'import hashlib,sys; w=sys.argv[1].lower(); print(hashlib.sha256(w.encode()).hexdigest(), len(w))' WORD. patterns are Python regular expressions for paths and ids, checked in pack files only. This file is not bundled with the app.",
+  "hashedWords": [
+    {
+      "sha256": "102cf10b5286bad9fcfe5e275ace3ddd7dcc23931fb0ca93dc223daf9877cabd",
+      "length": 6,
+      "match": "word",
+      "scope": "packs",
+      "why": "owner's first name"
+    },
+    {
+      "sha256": "9be1a3047f943764b595ed96dcd9e333299293fc8b8f52c02323111fecc35e34",
+      "length": 9,
+      "match": "substring",
+      "scope": "packs",
+      "why": "owner's surname"
+    },
+    {
+      "sha256": "27bd8f2a366350b678035a90a6201273454458e7bdb763e1d827ba6eb851cce6",
+      "length": 15,
+      "match": "substring",
+      "scope": "packs",
+      "why": "owner's handle"
+    },
+    {
+      "sha256": "c89715af4e75b5173e574a5c6654c570c3511d8eb0c04f7d3e5873ad95a2ff96",
+      "length": 7,
+      "match": "substring",
+      "scope": "repo",
+      "why": "employer name"
+    },
+    {
+      "sha256": "011ac7e62beb8618876336f31a54f18964347d8990202487f5ec2979e91529e8",
+      "length": 8,
+      "match": "substring",
+      "scope": "repo",
+      "why": "former employer name"
+    },
+    {
+      "sha256": "c654ab8e57bb95f726b5e0f33087f8d72499cea4a46306323d50c2c5931b5f24",
+      "length": 5,
+      "match": "substring",
+      "scope": "repo",
+      "why": "former employer name"
+    },
+    {
+      "sha256": "e1eaff0eb106c162aaa2b5b15fe915f5817a5855983217f5e3b5d5d5d9bfbf39",
+      "length": 9,
+      "match": "substring",
+      "scope": "repo",
+      "why": "former employer name"
+    },
+    {
+      "sha256": "64686f98a42da48751847c2311865f1588d1d2e3b2575d2cf08b5d5799d2abd0",
+      "length": 9,
+      "match": "substring",
+      "scope": "repo",
+      "why": "former employer name"
+    }
+  ],
   "patterns": [
-    {"pattern": "\\bJustin\\b", "ignoreCase": false, "why": "owner's first name"},
-    {"pattern": "Williames", "ignoreCase": true, "why": "owner's surname"},
-    {"pattern": "justinwilliames", "ignoreCase": true, "why": "owner's handle"},
-    {"pattern": "/Users/", "ignoreCase": false, "why": "a home path"},
-    {"pattern": "~/code", "ignoreCase": false, "why": "a home path"},
-    {"pattern": "~/\\.claude", "ignoreCase": false, "why": "a home path"},
-    {"pattern": "\\beverlab", "ignoreCase": true, "why": "employer name"},
-    {"pattern": "\\blinktree", "ignoreCase": true, "why": "former employer name"},
-    {"pattern": "\\bdepop", "ignoreCase": true, "why": "former employer name"},
-    {"pattern": "\\btrainline", "ignoreCase": true, "why": "former employer name"},
-    {"pattern": "\\bdeliveroo", "ignoreCase": true, "why": "former employer name"},
-    {"pattern": "braze.*698b", "ignoreCase": true, "why": "an employer's Braze workspace id"}
+    {
+      "pattern": "/Users/",
+      "ignoreCase": false,
+      "why": "a home path"
+    },
+    {
+      "pattern": "~/code",
+      "ignoreCase": false,
+      "why": "a home path"
+    },
+    {
+      "pattern": "~/\\.claude",
+      "ignoreCase": false,
+      "why": "a home path"
+    },
+    {
+      "pattern": "braze.*698b",
+      "ignoreCase": true,
+      "why": "an employer's Braze workspace id"
+    }
   ]
 }

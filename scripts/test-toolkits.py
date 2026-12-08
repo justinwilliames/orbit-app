@@ -6,6 +6,7 @@
 Uses a fake engine and a fake `security` tool, so it never reads the real
 Keychain, never starts the real engine and never calls a live service.
 """
+import hashlib
 import json
 import os
 import re
@@ -139,25 +140,58 @@ for drone in CAST["drones"]:
     if drone not in with_kits:
         check("toolkit:" not in brief(drone), f"{drone} has no toolkit line")
 
-# 5b. Release hygiene: a clean copy of the packs passes, and a planted owner name,
-#     home path or employer-style workspace id in any pack file fails the check.
+# 5b. Release hygiene: the denylist stores words only as hashes, a clean copy of the
+#     packs passes, and a planted hashed word, home path or employer-style workspace id
+#     in any pack file fails the check. The planted word is a fake ("acmecorp") listed
+#     in a scratch denylist by its hash, so no real denylisted word is written here.
 build = [sys.executable, str(ROOT / "scripts/build-toolkit-packs.py"), "--check", "--packs"]
-denied = json.loads((ROOT / "scripts/pack-denylist.json").read_text())["patterns"]
-check(len(denied) >= 10 and all(re.compile(r["pattern"]) for r in denied), "the denylist loads")
-for planted in ["Ask Williames first.", "Saved in /Users/someone/notes.", "Workspace braze-698b-prod."]:
+denylist_data = json.loads((ROOT / "scripts/pack-denylist.json").read_text())
+hashed = denylist_data["hashedWords"]
+check(len(hashed) >= 8 and all(re.fullmatch(r"[0-9a-f]{64}", r["sha256"]) and r["match"] in {"word", "prefix", "substring"}
+                               and r["scope"] in {"packs", "repo"} for r in hashed), "the denylist stores only SHA-256 hashed words")
+check(sum(r["scope"] == "repo" for r in hashed) >= 5, "the employer words are scanned repo-wide")
+check(all(re.compile(r["pattern"]) for r in denylist_data["patterns"]), "the denylist regex rows load")
+fake = "acmecorp"
+fake_list = Path(tempfile.mkdtemp()) / "denylist.json"
+fake_list.write_text(json.dumps({"hashedWords": hashed + [
+    {"sha256": hashlib.sha256(fake.encode()).hexdigest(), "length": len(fake), "match": "substring", "scope": "repo", "why": "test employer"}],
+    "patterns": denylist_data["patterns"]}))
+check(fake not in (ROOT / "scripts/pack-denylist.json").read_text(), "the denylist file holds no plain word")
+for planted in ["Ask Acmecorp first.", "See the acmecorp-lifecycle repo.", "Saved in /Users/someone/notes.", "Workspace braze-698b-prod."]:
     scratch = Path(tempfile.mkdtemp())
     try:
         copy = scratch / "packs"
         shutil.copytree(TOOLKITS / "packs", copy)
-        clean = subprocess.run(build + [str(copy)], capture_output=True, text=True)
+        clean = subprocess.run(build + [str(copy), "--denylist", str(fake_list)], capture_output=True, text=True)
         check(clean.returncode == 0, "a clean copy of the packs passes the check")
         target = copy / "echo" / "writing-craft.md"
         target.write_text(target.read_text() + "\n" + planted + "\n")
-        dirty = subprocess.run(build + [str(copy)], capture_output=True, text=True)
+        dirty = subprocess.run(build + [str(copy), "--denylist", str(fake_list)], capture_output=True, text=True)
         check(dirty.returncode == 1 and "Hygiene check failed" in dirty.stdout and "echo/writing-craft.md" in dirty.stdout,
               f"the hygiene scan fails on a planted fixture: {planted}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+# 5c. Repo-wide hygiene: the real repository is clean, and a hashed employer word
+#     anywhere outside macos/Pulsar/Vendor fails --repo, while the Vendor folder is skipped.
+repo_check = [sys.executable, str(ROOT / "scripts/build-toolkit-packs.py"), "--repo"]
+real = subprocess.run(repo_check, capture_output=True, text=True)
+check(real.returncode == 0, f"the repository holds no denylisted employer name: {real.stdout.strip()}")
+scratch = Path(tempfile.mkdtemp())
+try:
+    (scratch / "macos/Pulsar/Vendor/dict").mkdir(parents=True)
+    (scratch / "docs").mkdir()
+    (scratch / "macos/Pulsar/Vendor/dict/words.json").write_text('{"acmecorp": "ok"}\n')
+    (scratch / "docs/note.md").write_text("Nothing to see.\n")
+    clean = subprocess.run(repo_check + [str(scratch), "--denylist", str(fake_list)], capture_output=True, text=True)
+    check(clean.returncode == 0, "the Vendor folder is skipped by the repo scan")
+    (scratch / "docs/note.md").write_text("Nothing to see.\nBuilt at AcmeCorp.\n")
+    dirty = subprocess.run(repo_check + [str(scratch), "--denylist", str(fake_list)], capture_output=True, text=True)
+    check(dirty.returncode == 1 and "docs/note.md:2" in dirty.stdout and "acmecorp" not in dirty.stdout.lower(),
+          "the repo scan fails on a planted word outside Vendor and does not print it")
+finally:
+    shutil.rmtree(scratch, ignore_errors=True)
+    shutil.rmtree(fake_list.parent, ignore_errors=True)
 
 # 6. A second toolkit for another drone is data only: its brief line appears.
 work = Path(tempfile.mkdtemp())

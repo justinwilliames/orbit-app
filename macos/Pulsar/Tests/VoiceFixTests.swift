@@ -44,7 +44,7 @@ final class VoiceFixTests: XCTestCase {
     }
     func testRealWordsNeverSpelled() throws {
         let n = try normalizer()
-        for word in ["canvases", "booked", "rescheduled", "Sinch", "Twilio", "Inngest", "Everlab", "flurbleQuux", "pulsarQueueDepth", "Zorbified", "replatforming"] {
+        for word in ["canvases", "booked", "rescheduled", "Sinch", "Twilio", "Inngest", "Acme", "flurbleQuux", "pulsarQueueDepth", "Zorbified", "replatforming"] {
             let out = n.normalize(word)
             print("WORD \(word) -> \(out) -> \(n.g2p(out).phonemes)")
             XCTAssertFalse(out.contains("[\(word.lowercased().first!)](/"), "\(word) was spelled: \(out)")
