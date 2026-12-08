@@ -80,7 +80,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
         return row.status
     }
     var agentTaskTitle: String {
-        let brief = UserFacingText.task((taskBrief ?? title).split(whereSeparator: \.isWhitespace).joined(separator: " "))
+        let brief = DroneRegistry.strippingName(UserFacingText.task((taskBrief ?? title).split(whereSeparator: \.isWhitespace).joined(separator: " ")))
         let short = SessionStatusSentence.shortened(brief, limit: 40)
         return short.count > 41 ? String(short.prefix(40)) + "…" : short
     }
@@ -136,7 +136,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var castSeat: String? = nil
     var castCategory: String {
         guard isAgent else { return DroneRegistry.assignedCategory(id: id, title: title, explicit: droneCategory) }
-        return droneCategory.flatMap { WorkerCasting.generalists.contains($0) ? $0 : nil } ?? WorkerCasting.category(of: taskBrief ?? title)
+        return droneCategory.flatMap { WorkerCasting.generalists.contains($0) ? $0 : nil } ?? DroneRegistry.namedDrone(in: taskBrief) ?? WorkerCasting.category(of: taskBrief ?? title)
     }
     var displayTitle: String {
         isAgent ? agentTaskTitle : SessionTitle.display(title)
@@ -199,6 +199,7 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     func mapLabel(_ activity: Activity) -> String {
         if let quiet = quietLabel(now: Date()) { return quiet }
         if let waitingOn, activity != .stale, activity != .waiting { return waitingOn }
+        if activity == .done { return "Finished" }
         return activity == .working ? actionSentence : activity.rawValue
     }
     static let liveWindow: TimeInterval = 600
@@ -332,6 +333,8 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
     private(set) var parentIDs: Set<String> = []
     private(set) var processOwners: [Int: String] = [:]
     private(set) var workingIDs = Set<String>()
+    /// The map state of every row still shown. Dead rows are absent (MapPresence).
+    private(set) var presence: [String: MapPresence.State] = [:]
     private var orderedLiveRows: [LiveSession] = []
     var castWork: [CastWorkEvent]? = nil
     var readerError: String? = nil
@@ -360,7 +363,7 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
         sessions = source.sessions.map(light)
         orderedLiveRows = source.orderedLiveRows.map(light)
         depths = source.depths; parentIDs = source.parentIDs
-        processOwners = source.processOwners; workingIDs = source.workingIDs
+        processOwners = source.processOwners; workingIDs = source.workingIDs; presence = source.presence
         castWork = source.castWork; readerError = source.readerError
     }
     init(from decoder: Decoder) throws {
@@ -397,13 +400,23 @@ struct LiveSessionsSnapshot: Codable, Equatable, Sendable {
               !zip(sessions, updated).contains(where: { old, new in
                   old.id != new.id || (ids.contains(old.id) && (old.parentId != new.parentId || old.live != new.live || old.cliPID != new.cliPID))
               }) else { sessions = updated; return }
-        let changed = Dictionary(updated.filter { ids.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let live = orderedLiveRows.map { changed[$0.id] ?? $0 }
+        // Presence rewrites rows and drops dead ones, so judge again from the published rows.
         replacingProgress = true; sessions = updated; replacingProgress = false
         rebuildLiveRows(live, now: now)
     }
 
-    private mutating func rebuildLiveRows(_ live: [LiveSession], now: Date) {
+    private mutating func rebuildLiveRows(_ candidates: [LiveSession], now: Date) {
+        presence = MapPresence.states(candidates, now: now)
+        let live: [LiveSession] = candidates.compactMap { value in
+            guard let state = presence[value.id] else { return nil }
+            var row = value
+            switch state {
+            case .working, .waitingOnYou: break
+            case .finished: row.state = .ended; row.waitingOn = nil
+            default: row.waitingOn = state.words; row.status = state.words
+            }
+            return row
+        }
         workingIDs = Set(live.filter { $0.activity(now: now) == .working }.map(\.id))
         func rank(_ row: LiveSession) -> Int { row.state == .waiting_on_user ? 0 : row.activity(now: now) == .working ? 1 : 2 }
         let active = live.sorted {
@@ -469,7 +482,11 @@ struct AgentBreakdown {
     let rows: [LiveSession]
     var sessionCount: Int { rows.filter { $0.parentId == nil }.count }
     var agentCount: Int { rows.count - sessionCount }
-    var countLabel: String { CountLabel.work(sessions: sessionCount, agents: agentCount) }
+    /// "3 working · 1 waiting on you · 2 waiting", by the same rules that decide who is shown.
+    var countLabel: String {
+        let now = Date(), states = MapPresence.states(rows, now: now)
+        return MapPresence.countLabel(rows.compactMap { states[$0.id] })
+    }
     static func activity(_ row: LiveSession, now: Date, stale: Bool = false, waiting: Bool = false) -> LiveSession.Activity {
         row.activity(now: now, stale: stale).resolving(waitingOnYou: waiting)
     }
@@ -494,7 +511,8 @@ enum SessionStatusSentence {
         }
         let file = (value("file_path") ?? value("path")).map { ($0 as NSString).lastPathComponent }
         if failed {
-            let name = tool ?? "Tool"
+            // A connector's tool name carries its id; name the service instead.
+            let name = tool.map { $0.hasPrefix("mcp__") ? connector($0, input: [:]) : $0 } ?? "Tool"
             if let file { return shortened(name + " failed on " + file, limit: 80) }
             // Shell arguments and result bodies may contain credentials; report only the program.
             let program = (value("command") ?? "").split(whereSeparator: \.isWhitespace)
@@ -523,18 +541,92 @@ enum SessionStatusSentence {
             case "Agent", "Task": sentence = fallbackAction
             case "WebFetch": sentence = value("url").flatMap { URL(string: $0)?.host }.map { "Reading " + $0 } ?? fallbackAction
             case "WebSearch": sentence = value("query").map { "Searching the web for " + $0 } ?? fallbackAction
-            case let name? where name.hasPrefix("mcp__"):
-                let parts = name.components(separatedBy: "__")
-                sentence = "Using " + parts.dropFirst().prefix(2).joined(separator: ": ")
+            case let name? where name.hasPrefix("mcp__"): sentence = connector(name, input: input)
             default:
                 sentence = UserFacingText.task(assistant).split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? (fallback.isEmpty ? "Thinking" : fallback)
             }
         }
-        let clean = sentence.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        // Justin, 8 Dec 2026: no codes in statuses. Ids, hashes and connector UUIDs never show.
+        let clean = sentence.split(whereSeparator: \.isWhitespace).filter { !isCode(String($0)) }.joined(separator: " ")
         return shortened(clean.isEmpty ? "Thinking" : clean, limit: 80)
+    }
+    /// A UUID, a hash, a long id or a Slack-style channel id: never words a person reads.
+    static func isCode(_ word: String) -> Bool {
+        let core = word.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard core.count >= 8 else { return false }
+        if core.range(of: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}", options: .regularExpression) != nil { return true }
+        let digits = core.filter(\.isNumber).count, letters = core.filter(\.isLetter).count
+        if core.allSatisfy(\.isHexDigit) && digits > 0 && core.count >= 12 { return true }
+        if digits >= 2 && letters >= 2 && !core.contains(where: { $0 == " " }) {
+            // Mixed letters and digits with no lower-case word shape: C09FAD9FJS1, abc123def456gh.
+            if core == core.uppercased() && core.count >= 9 { return true }
+            if core.count >= 16 { return true }
+        }
+        return false
+    }
+    /// An MCP tool as a verb and a service, plus the human target when the input names one.
+    /// "mcp__<uuid>__notion-fetch" reads "Reading Notion", never the connector's id.
+    static func connector(_ tool: String, input: [String: Any]) -> String {
+        let parts = tool.components(separatedBy: "__")
+        let action = (parts.last ?? "").lowercased(), server = parts.dropFirst().first?.lowercased() ?? ""
+        let words = Set(action.components(separatedBy: CharacterSet(charactersIn: "-_.")).filter { !$0.isEmpty })
+        let has: (String...) -> Bool = { keys in keys.contains { key in words.contains(key) || action.contains(key) } }
+        let service: String
+        if has("notion") { service = "Notion" }
+        else if has("slack") { service = "Slack" }
+        else if has("hubspot", "crm") { service = "HubSpot" }
+        else if has("canvas") { service = "a Braze canvas" }
+        else if has("campaign") && !has("hubspot") { service = "a Braze campaign" }
+        else if has("segment", "content_block", "email_template", "catalog") { service = "Braze" }
+        else if server.contains("braze") { service = "Braze" }
+        else if server == "orbit" || action.hasPrefix("orbit_") { service = "Orbit" }
+        else if server.contains("chrome") || server.contains("browser") { service = "the browser" }
+        else if server.contains("computer-use") { service = "an app" }
+        else if has("linear", "issue") { service = "Linear" }
+        else if has("stripe") { service = "Stripe" }
+        else if has("figma", "figjam") { service = "Figma" }
+        else if has("datadog") { service = "Datadog" }
+        else if has("cell", "notebook") { service = "Hex" }
+        else if has("calendar", "event") { service = "the calendar" }
+        else if has("thread", "draft", "gmail") { service = "Gmail" }
+        else if has("file", "drive") { service = "Google Drive" }
+        else if !server.isEmpty && !isCode(server) && server.count <= 20 && server.allSatisfy({ $0.isLetter || $0 == "-" }) { service = server.replacingOccurrences(of: "-", with: " ").capitalized }
+        else { service = "" }
+        let verb: String
+        if has("search", "query", "find") { verb = "Searching" }
+        else if has("get", "read", "fetch", "list", "view", "export", "download") { verb = "Reading" }
+        else if has("create", "update", "edit", "write", "upsert", "add", "save", "set", "replace", "upload", "publish") { verb = "Updating" }
+        else if has("send", "post", "reply", "schedule") { verb = "Sending to" }
+        else if has("run", "execute", "trigger") { verb = "Running" }
+        else { verb = "Using" }
+        guard !service.isEmpty else { return "Using a connector" }
+        var sentence = verb + " " + service
+        // The human target, when the input names one; a raw id never counts.
+        for key in ["title", "page_title", "name", "canvas_name", "channel_name", "file_name", "filename", "subject", "query"] {
+            guard let raw = input[key] as? String else { continue }
+            let target = raw.split(whereSeparator: \.isWhitespace).filter { !isCode(String($0)) }.joined(separator: " ")
+            guard target.count >= 2, target.count <= 60, !target.contains("://") else { continue }
+            sentence += ": " + target
+            break
+        }
+        return sentence
+    }
+    static let plumbing: Set<String> = ["cd", "ls", "cat", "echo", "pwd", "source", ".", "export", "set", "true", "false", "sleep", "head", "tail", "wc", "printf", "pushd", "popd", "builtin", "unset", "test", "[", "grep", "sed", "awk", "sort", "uniq", "cut", "tr", "xargs", "tee", "which", "command", "env", "date"]
+    /// A shell step that only moves around or prints: it never describes the work.
+    static func isPlumbing(_ step: String) -> Bool {
+        guard let first = step.split(whereSeparator: \.isWhitespace).first(where: { !$0.contains("=") }) else { return true }
+        if first.first?.isNumber == true || first.hasPrefix(">") || first.hasPrefix("<") { return true }
+        return plumbing.contains((String(first) as NSString).lastPathComponent)
     }
     /// Read only a small, unquoted command prefix. Arguments never become activity text.
     static func bash(_ command: String) -> String? {
+        // "cd repo && swift test" is about the test, not the cd. Skip shell plumbing to the first
+        // step that says something; a line that is only plumbing says nothing (8 Dec: "Running cd").
+        let steps = command.components(separatedBy: CharacterSet(charactersIn: ";|&\n")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if steps.count > 1 || steps.first.map(isPlumbing) == true {
+            guard let step = steps.first(where: { !isPlumbing($0) }) else { return nil }
+            return bash(step)
+        }
         let words = command.split(whereSeparator: \.isWhitespace).map(String.init)
         func safe(_ word: String) -> Bool {
             let lower = word.lowercased()
@@ -545,6 +637,7 @@ enum SessionStatusSentence {
         guard let start = words.firstIndex(where: { !$0.contains("=") }) else { return nil }
         let program = (words[start] as NSString).lastPathComponent
         guard safe(program), !program.hasPrefix("-") else { return nil }
+        if program == "say.sh" { return "Speaking" }
         let arguments = Array(words.dropFirst(start + 1))
         // A visible test selector is useful, but never copy arbitrary shell arguments.
         let isTest = arguments.prefix(2).contains("test") || ["pytest", "jest", "vitest"].contains(program)
@@ -838,6 +931,8 @@ actor LiveSessions {
         let evidence = castEvidence[row.id] ?? CastEvidence()
         if let explicit = evidence.explicit?.lowercased(), WorkerCasting.generalists.contains(explicit) { return explicit }
         let known = evidence.description ?? (row.title == "Agent" ? nil : row.title)
+        // A brief that names its drone ("Pulsar: …", "You are Nova") gets that drone's face.
+        if let named = DroneRegistry.namedDrone(in: known) ?? DroneRegistry.namedDrone(in: evidence.prompt) { return named }
         if known == nil, evidence.prompt == nil, let shown = row.droneCategory, WorkerCasting.generalists.contains(shown) { return shown }
         let choice = WorkerCasting.choose(.init(description: known, prompt: evidence.prompt, type: evidence.type, tools: evidence.firstTools))
         if evidence.briefed, choice.clear || evidence.toolCalls >= WorkerCasting.toolLimit { castDecided[row.id] = choice.category }
@@ -2447,10 +2542,13 @@ actor LiveSessions {
         let liveDeadlines = next.live.filter { !$0.isRunning && !$0.hasOpenQuestion }.map { $0.lastActivityAt.addingTimeInterval($0.isUnnamedOneShot ? LiveSession.oneShotLinger : ActiveSessionRule.lifetime) }
         let tailDeadlines = tails.values.filter { sessions[$0.sessionID]?.isLive(at: now) != true && sessions[$0.sessionID]?.recoveryEvidence?.needsMonitoring != true }
             .map { $0.lastLiveAt.addingTimeInterval(tailRetention) }
+        // A finished row fades, then leaves; a dead row is not drawn at all (MapPresence).
+        let fadeDeadlines = next.live.filter { next.presence[$0.id] == .finished || next.presence[$0.id] == nil }.map { $0.lastActivityAt.addingTimeInterval(MapPresence.fade) }
+            + next.live.filter { $0.isAgent && ($0.state == .thinking || $0.state == .tool) }.map { $0.lastActivityAt.addingTimeInterval(LiveSession.quietLimit) }
         let castDeadlines = castWork.map { $0.timestamp.addingTimeInterval(7200) }
         // Just past the boundary: exactly seven days is still inside the window.
         let windowDeadlines = ageOut.map { [$0.addingTimeInterval(0.05)] } ?? []
-        let deadline = (workingDeadlines + liveDeadlines + tailDeadlines + castDeadlines + windowDeadlines).filter { $0 > now }.min()
+        let deadline = (workingDeadlines + liveDeadlines + fadeDeadlines + tailDeadlines + castDeadlines + windowDeadlines).filter { $0 > now }.min()
         guard deadline != expiryDeadline else { return }
         expiry?.cancel(); expiry = nil; expiryDeadline = deadline
         if let deadline {

@@ -7,8 +7,9 @@ final class OrchestratorHubTests: XCTestCase {
     private typealias Job = StackedMapLayout.Job
     private let now = Date()
     private func row(_ id: String, parent: String? = nil, title: String? = nil, seat: Bool = false) -> LiveSession {
-        var row = LiveSession(id: id, title: title ?? id, startedAt: now, lastActivityAt: now)
-        row.parentId = parent
+        // Live as the test runs, not as the class was built: quiet rows now leave the map.
+        var row = LiveSession(id: id, title: title ?? id, startedAt: now, lastActivityAt: Date())
+        row.parentId = parent; row.state = .tool
         if seat { row.recoverySeat = OrchestratorSeat.marker }
         return row
     }
@@ -48,7 +49,8 @@ final class OrchestratorHubTests: XCTestCase {
         let layout = StackedMapLayout.make(jobs: jobs, size: CGSize(width: 800, height: 600))
         XCTAssertNil(layout.geometry.nodes.first { $0.id == seat }, "The seat is never a node of its own")
         XCTAssertEqual(layout.geometry.nodes.first { $0.id == seat + "/agent-a" }?.parent, MapGeometry.pulsarID)
-        XCTAssertEqual(AgentBreakdown(rows: LiveMapGraph.counted(rows, flow: RoutingFlowSnapshot())).countLabel, CountLabel.work(sessions: 1, agents: 3))
+        // The other session is waiting on its working agent (8 Dec 2026: named waiting states).
+        XCTAssertEqual(AgentBreakdown(rows: LiveMapGraph.counted(rows, flow: RoutingFlowSnapshot())).countLabel, "3 working · 1 waiting")
     }
 
     func testAHeadlessSeatMarkedByItsProcessIsTheHubToo() {
@@ -64,7 +66,7 @@ final class OrchestratorHubTests: XCTestCase {
         let rows = [row("s1"), row("s1/agent-1", parent: "s1"), row("s2")]
         let jobs = StackedMapLayout.jobs(rows) { LiveMapGraph.isOrchestratorSeat($0, flow: RoutingFlowSnapshot()) }
         XCTAssertEqual(jobs, [Job(id: "s1", agents: ["s1/agent-1"]), Job(id: "s2", agents: [])])
-        XCTAssertEqual(AgentBreakdown(rows: LiveMapGraph.counted(rows, flow: RoutingFlowSnapshot())).countLabel, CountLabel.work(sessions: 2, agents: 1))
+        XCTAssertEqual(AgentBreakdown(rows: LiveMapGraph.counted(rows, flow: RoutingFlowSnapshot())).countLabel, "3 working · 0 waiting")
     }
 
     @MainActor func testSpokenLinesFromTheSeatNameNoSession() {

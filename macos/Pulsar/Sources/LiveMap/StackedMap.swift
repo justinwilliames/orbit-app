@@ -226,7 +226,9 @@ struct StackedMapView: View, Equatable {
                     Text(words(row)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2).truncationMode(.tail)
                 }.multilineTextAlignment(align == .trailing ? .trailing : align == .center ? .center : .leading)
             }
-        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row) + ". " + words(row)).popover(isPresented: shows(row.id)) { detail(row) }
+        }.buttonStyle(StackedNodeStyle()).help(LiveMapGraph.title(row) + ". " + words(row))
+            .accessibilityLabel(LiveMapGraph.title(row) + ". " + words(row))
+            .popover(isPresented: shows(row.id)) { detail(row) }
             .offset(x: item.node.frame.minX, y: item.node.frame.minY)
     }
     /// Working now, by the same rule as the words under the name.
@@ -289,13 +291,46 @@ struct StackedMapView: View, Equatable {
     private func shows(_ id: String) -> Binding<Bool> {
         Binding(get: { selected == id }, set: { if !$0, selected == id { selected = nil } })
     }
+    static func runTime(_ start: Date, now: Date) -> String {
+        let minutes = Int(max(0, now.timeIntervalSince(start)) / 60)
+        if minutes < 1 { return "running under a minute" }
+        return minutes < 120 ? "running \(minutes) min" : "running \(minutes / 60) h \(minutes % 60) min"
+    }
+    /// The whole task, never cut short: only the small label on the map is truncated.
+    static func fullTask(_ row: LiveSession) -> String {
+        let task = row.isAgent ? (row.taskBrief ?? row.title) : row.displayTitle
+        return DroneRegistry.strippingName(UserFacingText.task(task))
+    }
+    /// Click detail (8 Dec 2026): name, the full task, what it is doing now in plain words,
+    /// who started it and for how long, and its own agents with their states. Status shows once.
     private func detail(_ row: LiveSession) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) { FaceView(category: Self.drone(row), size: 32); Text(LiveMapGraph.title(row)).font(.headline).lineLimit(2) }
-            Text(words(row)).font(.callout).foregroundStyle(DesignTokens.textSecondary).fixedSize(horizontal: false, vertical: true)
-            LiveMapStateLabel(activity: state(row), label: row.activityLine(state(row), now: Date()))
+        let parent = row.parentId.flatMap { byID[$0] }
+        let children = rows.filter { $0.parentId == row.id }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                FaceView(category: Self.drone(row), size: 32)
+                Text(DroneRegistry.speaker(for: Self.drone(row)).name).font(.headline)
+            }
+            ScrollView {
+                Text(Self.fullTask(row)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }.frame(maxHeight: 180)
+            LiveMapStateLabel(activity: state(row), label: "Now: " + words(row))
+            Text([parent.map { "Started by " + DroneRegistry.speaker(for: Self.drone($0)).name }, Self.runTime(row.startedAt, now: Date())]
+                .compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            if !children.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(children, id: \.id) { child in
+                        HStack(spacing: 6) {
+                            FaceView(category: Self.drone(child), size: 16)
+                            Text(DroneRegistry.speaker(for: Self.drone(child)).name).font(.caption.weight(.semibold))
+                            Text(words(child)).font(.caption).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
+                        }
+                    }
+                }
+            }
             EventButton(id: "StackedMap.ask_orchestrator", surface: "map", "Ask Orchestrator") { selected = nil; ask(row) }.buttonStyle(SecondaryButtonStyle())
-        }.padding(16).frame(width: 268)
+        }.padding(16).frame(width: 320)
     }
 }
 

@@ -394,7 +394,9 @@ final class HotfixTests: XCTestCase {
         func row(_ id: String, _ state: LiveSession.State, age: Double) -> LiveSession {
             LiveSession(id: id, title: id, state: state, startedAt: now, lastActivityAt: now.addingTimeInterval(-age), live: true)
         }
-        let snapshot = LiveSessionsSnapshot(sessions: [row("idle", .idle, age: 1), row("old-work", .tool, age: 50), row("wait", .waiting_on_user, age: 100), row("new-work", .thinking, age: 2)])
+        // Waiting means something open to answer (8 Dec 2026); a quiet row with nothing open leaves.
+        var wait = row("wait", .waiting_on_user, age: 100); wait.permissionRequested = true
+        let snapshot = LiveSessionsSnapshot(sessions: [row("idle", .idle, age: 1), row("old-work", .tool, age: 50), wait, row("new-work", .thinking, age: 2)])
         XCTAssertEqual(snapshot.rows.map(\.id), ["wait", "new-work", "old-work", "idle"])
         XCTAssertEqual(snapshot.rows[1].updatedLabel(now: now.addingTimeInterval(120)), "updated 2m ago")
     }

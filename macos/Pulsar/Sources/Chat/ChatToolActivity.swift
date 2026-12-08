@@ -29,13 +29,15 @@ enum ChatToolActivity {
                 let program = text("command")?.split(whereSeparator: { $0 == " " || $0 == "\n" })
                     .first { !$0.contains("=") }.map { (String($0) as NSString).lastPathComponent }
                 line = program.map { "Running \($0)" } ?? "Running a shell step"
+            case let connector where connector.hasPrefix("mcp__"):
+                line = SessionStatusSentence.connector(connector, input: input)
             default:
                 let parts = name.components(separatedBy: "__")
                 let tool = parts.count >= 3 ? parts.dropFirst(2).joined(separator: " ") : name
                 line = "Using " + tool.replacingOccurrences(of: "_", with: " ")
             }
         }
-        let flat = line.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let flat = line.split(whereSeparator: \.isWhitespace).filter { !SessionStatusSentence.isCode(String($0)) }.joined(separator: " ")
         return flat.count > 80 ? String(flat.prefix(79)) + "…" : flat
     }
 }

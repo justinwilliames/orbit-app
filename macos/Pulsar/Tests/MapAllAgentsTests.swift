@@ -201,7 +201,7 @@ final class MapAllAgentsTests: XCTestCase {
         XCTAssertEqual(shown(session(), 2).0, "Waiting on 2 agents"); XCTAssertEqual(shown(session(), 1).0, "Waiting on 1 agent"); XCTAssertEqual(shown(session(), 2).1, .working)
         XCTAssertEqual(shown(session { $0.runsCommand = true }, 0).0, "s")
         XCTAssertEqual(shown(session { $0.runsCommand = true }, 1).0, "Waiting on 1 agent")
-        XCTAssertEqual(shown(session { $0.state = .ended; $0.desktopNeedsUser = nil }, 0).0, "Done")
+        XCTAssertEqual(shown(session { $0.state = .ended; $0.desktopNeedsUser = nil }, 0).0, "Finished")
         XCTAssertEqual(shown(session { $0.state = .idle; $0.desktopNeedsUser = nil }, 0).0, "Idle")
         XCTAssertEqual(shown(session { $0.state = .ended; $0.desktopNeedsUser = nil }, 3).0, "Waiting on 3 agents")
         XCTAssertEqual(shown(session { $0.state = .thinking; $0.processBusy = true }, 2).0, "s", "Mid-turn it is working, not waiting")
@@ -269,7 +269,7 @@ final class MapAllAgentsTests: XCTestCase {
             try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
             window.orderOut(nil); window.contentView = nil; window.close()
         }
-        for count in [5, 12, 20] {
+        for count in [5, 12, 20, 26] {
             let rows = fixture(count)
             // The panel as it opens, Pulsar centred; then dragged to see what lies past its edge.
             try await shot(rows, CGSize(width: 760, height: 620), dark: true, name: "\(count)-panel")

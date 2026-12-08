@@ -200,7 +200,8 @@ final class StackedMapTests: XCTestCase {
     }
 
     @MainActor func testARealStartPulsesOnceOnItsOwnLineAndAQuietMapHoldsNothing() async throws {
-        let store = LiveSessionStore()
+        // An empty first reading: the map shows its loader until a reading arrives.
+        let store = LiveSessionStore(); store.apply(.init(sessions: []))
         let (window, host) = try await mount(store, size: CGSize(width: 423, height: 560))
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
         func settle(_ milliseconds: Int) async throws { for _ in 0..<(milliseconds / 30) { try await SafeSleep.sleep(.milliseconds(30)); host.layoutSubtreeIfNeeded() } }

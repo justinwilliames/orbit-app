@@ -89,11 +89,40 @@ enum DroneRegistry {
     static func category(forArea area: String) -> String {
         drones.first { $0.areas.contains(area.lowercased().trimmingCharacters(in: .whitespaces)) }?.category ?? "atlas"
     }
+    /// The drone a brief names for itself: "Pulsar: orchestrator pass", "Nova · fix the map" or
+    /// "You are Nova". The persona a brief asks for beats routing by its words (8 Dec 2026).
+    static func namedDrone(in text: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty else { return nil }
+        // Workers are never Pulsar: a brief that names Pulsar picks no face here.
+        for drone in drones where drone.category != "pulsar" {
+            for name in Set([drone.personaName.lowercased(), drone.category]) where !name.isEmpty {
+                for prefix in [name + ":", name + " ·", name + " -", name + " —", "you are " + name] {
+                    guard text.hasPrefix(prefix) else { continue }
+                    // A whole word: "Novac: …" names no drone.
+                    let rest = text.dropFirst(prefix.count)
+                    if prefix.hasPrefix("you are "), let next = rest.first, next.isLetter { continue }
+                    return drone.category
+                }
+            }
+        }
+        return nil
+    }
+    /// A task without the "Name:" its brief opened with; the map already shows the name.
+    static func strippingName(_ task: String) -> String {
+        let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Only the brief's "Name:" opener; "Nova · … helper" is a title the app built itself.
+        guard let cut = trimmed.firstIndex(of: ":"),
+              drones.contains(where: { $0.category != "pulsar" && [$0.personaName.lowercased(), $0.category].contains(trimmed[..<cut].trimmingCharacters(in: .whitespaces).lowercased()) })
+        else { return task }
+        let rest = trimmed[trimmed.index(after: cut)...].trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? task : rest
+    }
     /// One assignment for every session surface. Swift's randomized Hasher is unsuitable here.
     static func assignedCategory(id: String, title: String = "", type: String? = nil,
                                  description: String? = nil, toolMix: [String] = [], explicit: String? = nil) -> String {
         if id.contains("/agent-") || id.hasPrefix("worker-") || id.hasPrefix("codex-") {
             if let explicit = explicit?.lowercased(), WorkerCasting.generalists.contains(explicit) { return explicit }
+            if let named = namedDrone(in: description) ?? namedDrone(in: title) { return named }
             return WorkerCasting.choose(.init(description: [title, description ?? ""].joined(separator: " "), type: type, tools: Set(toolMix))).category
         }
         if let explicit, drone(for: explicit) != nil { return explicit.lowercased() }

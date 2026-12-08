@@ -187,3 +187,163 @@ final class MapParityTests: XCTestCase {
         XCTAssertEqual(SessionStatusSentence.make(tool: "Bash", input: ["command": "TOKEN=private swift test --filter Secret"], failed: true), "Bash failed: swift")
     }
 }
+
+/// Justin, 8 Dec 2026: dead sessions are not shown; waiting names what it waits on; a lead
+/// with live agents is never idle.
+final class MapPresenceTests: XCTestCase {
+    /// The map shows the shared loader until its first sessions reading, then never again.
+    @MainActor func testMapWaitsBehindTheLoaderForItsFirstReading() {
+        XCTAssertFalse(LiveMapView.firstReadingIn(scanned: false, updatedAt: nil, failed: false))
+        XCTAssertTrue(LiveMapView.firstReadingIn(scanned: true, updatedAt: nil, failed: false))
+        XCTAssertTrue(LiveMapView.firstReadingIn(scanned: false, updatedAt: Date(), failed: false))
+        XCTAssertTrue(LiveMapView.firstReadingIn(scanned: false, updatedAt: nil, failed: true))
+        // A store built from a reading (fixtures, snapshots) shows the map at once.
+        XCTAssertTrue(LiveSessionStore(snapshot: .init(sessions: [LiveSession(id: "a", title: "A", startedAt: Date(), lastActivityAt: Date())])).scanned)
+    }
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private func row(_ id: String, parent: String? = nil, state: LiveSession.State = .idle, ago: TimeInterval = 600, running: Bool = false) -> LiveSession {
+        var row = LiveSession(id: id, parentId: parent, title: "Session " + id, startedAt: now.addingTimeInterval(-3600), lastActivityAt: now.addingTimeInterval(-ago))
+        row.state = state; row.isRunning = running; row.live = true
+        return row
+    }
+
+    func testDeadSessionIsAbsent() {
+        XCTAssertNil(MapPresence.states([row("dead")], now: now)["dead"])
+    }
+    func testFinishedAgentFadesThenGoes() {
+        let agent = row("s/agent-a", parent: "s", state: .ended, ago: 2)
+        XCTAssertEqual(MapPresence.states([agent], now: now)[agent.id], .finished)
+        XCTAssertNil(MapPresence.states([agent], now: now.addingTimeInterval(MapPresence.fade))[agent.id])
+    }
+    func testParentWithOneLiveGrandchildStaysActive() {
+        let session = row("s"), lead = row("s/agent-lead", parent: "s", state: .ended, ago: 300)
+        let grandchild = row("s/agent-child", parent: "s/agent-lead", state: .tool, ago: 5)
+        let states = MapPresence.states([session, lead, grandchild], now: now)
+        XCTAssertEqual(states["s/agent-lead"], .waitingOnAgents(1))
+        XCTAssertEqual(states["s"], .waitingOnAgents(2))
+        XCTAssertEqual(states["s/agent-child"], .working)
+    }
+    func testWaitingOnYou() {
+        var asking = row("ask", state: .waiting_on_user, ago: 30, running: true); asking.permissionRequested = true
+        XCTAssertEqual(MapPresence.states([asking], now: now)["ask"], .waitingOnYou)
+    }
+    func testWaitingOnTestsAndCommands() {
+        var tests = row("t", state: .waiting_on_user, ago: 30, running: true); tests.runsCommand = true; tests.lastAction = "Running tests: MapPresence"
+        XCTAssertEqual(MapPresence.states([tests], now: now)["t"], .waitingOnCommand("Waiting on tests"))
+        var ci = row("c", state: .waiting_on_user, ago: 30, running: true); ci.runsCommand = true; ci.lastAction = "Running gh run watch"
+        XCTAssertEqual(MapPresence.states([ci], now: now)["c"], .waitingOnCommand("Waiting on CI"))
+    }
+    func testRunningSessionAtItsPromptWaitsForAMessage() {
+        let open = row("open", ago: 900, running: true)
+        XCTAssertEqual(MapPresence.states([open], now: now)["open"], .waitingForMessage)
+    }
+    func testCountLabelNamesOnlyWorkingAndWaiting() {
+        XCTAssertEqual(MapPresence.countLabel([.working, .working, .waitingOnYou, .waitingOnAgents(2), .waitingForMessage]),
+                       "2 working · 1 waiting on you · 2 waiting")
+        XCTAssertEqual(MapPresence.countLabel([MapPresence.State]()), "0 working · 0 waiting")
+    }
+    func testSnapshotDropsDeadRowsAndNamesTheWait() {
+        // The snapshot judges at the wall clock.
+        let now = Date()
+        func row(_ id: String, parent: String? = nil, state: LiveSession.State = .idle, ago: TimeInterval = 600, running: Bool = false) -> LiveSession {
+            var row = LiveSession(id: id, parentId: parent, title: "Session " + id, startedAt: now.addingTimeInterval(-3600), lastActivityAt: now.addingTimeInterval(-ago))
+            row.state = state; row.isRunning = running; row.live = true
+            return row
+        }
+        let lead = row("s/agent-lead", parent: "s", state: .thinking, ago: 5)
+        let child = row("s/agent-child", parent: "s/agent-lead", state: .tool, ago: 5)
+        let snapshot = LiveSessionsSnapshot(sessions: [row("s", running: true), lead, child, row("dead")])
+        XCTAssertEqual(Set(snapshot.rows.map(\.id)), ["s", "s/agent-lead", "s/agent-child"])
+        XCTAssertEqual(snapshot.rows.first { $0.id == "s/agent-lead" }?.waitingOn, "Waiting on 1 agent")
+        XCTAssertFalse(snapshot.countLabel.contains("session"))
+    }
+    func testOnlyABriefsNameOpenerIsStripped() {
+        XCTAssertEqual(DroneRegistry.strippingName("Nova: fix the map layout"), "fix the map layout")
+        XCTAssertEqual(DroneRegistry.strippingName("Nova · Parent helper"), "Nova · Parent helper")
+        XCTAssertEqual(DroneRegistry.strippingName("Pulsar: plan the week"), "Pulsar: plan the week")
+        XCTAssertEqual(DroneRegistry.strippingName("Novac: odd"), "Novac: odd")
+        XCTAssertEqual(DroneRegistry.namedDrone(in: "Nova: fix it"), "nova")
+        XCTAssertNil(DroneRegistry.namedDrone(in: "Pulsar: plan it"), "Workers are never Pulsar")
+    }
+    /// Justin, 8 Dec 2026: "make sure codes like this dont come through in statuses".
+    func testConnectorStatusesNeverShowIDs() {
+        let uuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}"
+        let fetch = SessionStatusSentence.make(tool: "mcp__51056587-6874-492f-9368-1fceb6e72eff__notion-fetch", input: ["id": "3fdcd3c7-9a56-810c-af33-f1bcb61fc19a"])
+        XCTAssertEqual(fetch, "Reading Notion")
+        XCTAssertNil(fetch.range(of: uuid, options: .regularExpression))
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__12c8598a-1c37-4ae1-ac82-566daa36e6e2__slack_search_public", input: ["query": "renewal launch"]), "Searching Slack: renewal launch")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__a751c228-74e3-4417-9fb9-f0a5add1a43c__get_canvas_details", input: ["canvas_id": "698b41ad-1111-2222-3333-444455556666"]), "Reading a Braze canvas")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__ad334af7-ddb9-47d2-b842-436ea547d4f4__search_crm_objects", input: [:]), "Searching HubSpot")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__0b7c1d2e-aaaa-bbbb-cccc-1234567890ab__frobnicate", input: [:]), "Using a connector")
+        XCTAssertEqual(SessionStatusSentence.make(tool: "mcp__notion__notion-fetch", input: ["title": "Everlab & Braze | Proposal Review"]), "Reading Notion: Everlab & Braze | Proposal Review")
+        let channel = SessionStatusSentence.make(tool: "mcp__x__slack_read_channel", input: ["channel_name": "C09FAD9FJS1"])
+        XCTAssertEqual(channel, "Reading Slack")
+        // A description carrying an id loses the id, keeps the words.
+        let described = SessionStatusSentence.make(tool: "Bash", input: ["description": "Fetch page 3fdcd3c7-9a56-810c-af33-f1bcb61fc19a from Notion"])
+        XCTAssertNil(described.range(of: uuid, options: .regularExpression))
+        XCTAssertEqual(described, "Fetch page from Notion")
+        let failed = SessionStatusSentence.make(tool: "mcp__51056587-6874-492f-9368-1fceb6e72eff__notion-fetch", failed: true)
+        XCTAssertNil(failed.range(of: uuid, options: .regularExpression), failed)
+    }
+    func testShellPlumbingNeverBecomesTheStep() {
+        XCTAssertNil(SessionStatusSentence.bash("cd /tmp"))
+        XCTAssertEqual(SessionStatusSentence.bash("cd repo && swift test --filter MapPresence"), "Running tests: MapPresence")
+        XCTAssertEqual(SessionStatusSentence.bash("~/.claude/skills/pulsar/scripts/say.sh --agent nova hi"), "Speaking")
+    }
+}
+
+/// Justin, 8 Dec 2026: "bunch them closer - too much space between agents". The tree must fit a
+/// normal map panel at a readable scale, with children close to their lead.
+final class MapCompactLayoutTests: XCTestCase {
+    /// The Orchestrator's own three leads with two children each, plus sessions with agents: 26 agents.
+    static func tree(agents: Int) -> [StackedMapLayout.Job] {
+        var hub = StackedMapLayout.Job(id: LiveMapGraph.centreID, agents: [], headless: true)
+        var count = 0
+        for lead in 0..<3 {
+            let id = "hub/lead-\(lead)"; hub.agents.append(id); count += 1
+            hub.nested[id] = (0..<2).map { "hub/lead-\(lead)/child-\($0)" }; count += 2
+        }
+        var jobs = [hub], session = 0
+        while count < agents {
+            let take = min(4, agents - count)
+            jobs.append(StackedMapLayout.Job(id: "session-\(session)", agents: (0..<take).map { "session-\(session)/agent-\($0)" }))
+            count += take; session += 1
+        }
+        return jobs
+    }
+    static func fitScale(_ layout: StackedMapLayout, panel: CGSize) -> CGFloat {
+        let bounds = layout.items.reduce(CGRect.null) { $0.union($1.node.frame) }
+        return min(panel.width * 0.9 / bounds.width, panel.height * 0.9 / bounds.height)
+    }
+    func testTwentySixAgentsFitAtReadableScale() {
+        let panel = CGSize(width: 1100, height: 760)
+        let layout = StackedMapLayout.make(jobs: Self.tree(agents: 26), size: panel)
+        let scale = Self.fitScale(layout, panel: panel)
+        print("MAP-FIT 26 agents scale=\(scale)")
+        // Was 0.39 before the radial tree (8 Dec 2026).
+        XCTAssertGreaterThanOrEqual(scale, 0.6)
+    }
+    func testChildrenSitCloseToTheirLead() {
+        let layout = StackedMapLayout.make(jobs: Self.tree(agents: 26), size: CGSize(width: 1100, height: 760))
+        let byID = Dictionary(uniqueKeysWithValues: layout.items.map { ($0.id, $0.node) })
+        for lead in 0..<3 {
+            for child in 0..<2 {
+                let a = byID["hub/lead-\(lead)"]!.centre, b = byID["hub/lead-\(lead)/child-\(child)"]!.centre
+                let distance = hypot(a.x - b.x, a.y - b.y)
+                print("MAP-FIT lead-child \(distance)")
+                // Was about 450 before the radial tree.
+                XCTAssertLessThanOrEqual(distance, 300)
+            }
+        }
+    }
+    func testFiftyAgentsStayApartAndFit() {
+        let panel = CGSize(width: 1100, height: 760)
+        let layout = StackedMapLayout.make(jobs: Self.tree(agents: 50), size: panel)
+        let scale = Self.fitScale(layout, panel: panel)
+        print("MAP-FIT 50 agents scale=\(scale)")
+        // Was 0.16 before the radial tree.
+        XCTAssertGreaterThanOrEqual(scale, 0.3)
+        let frames = layout.items.filter { $0.style != .pulsar }.map(\.node.frame)
+        for i in frames.indices { for j in frames.indices where j > i { XCTAssertFalse(frames[i].insetBy(dx: 1, dy: 1).intersects(frames[j].insetBy(dx: 1, dy: 1))) } }
+    }
+}

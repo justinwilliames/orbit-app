@@ -100,8 +100,9 @@ final class MapTruthTests: XCTestCase {
             ("handback", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "content": "{\"success\":true}"]]]], false),
             ("failed handback", ["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "is_error": true, "content": "Schema mismatch"]]]], true),
             ("woken", ["type": "user", "isMeta": true, "message": ["role": "user", "content": [["type": "text", "text": "The coordinator sent a message while you were working: again"]]]], true),
-            ("api error", ["type": "assistant", "isApiErrorMessage": true, "message": ["role": "assistant", "content": [["type": "text", "text": "API Error"]]]], true),
-            ("ended", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "end_turn", "content": [["type": "text", "text": "Done"]]]], true),
+            // Justin, 8 Dec 2026: a finished or failed agent fades and goes; it is not left on the map.
+            ("api error", ["type": "assistant", "isApiErrorMessage": true, "message": ["role": "assistant", "content": [["type": "text", "text": "API Error"]]]], false),
+            ("ended", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "end_turn", "content": [["type": "text", "text": "Done"]]]], false),
             ("running", ["type": "assistant", "message": ["role": "assistant", "stop_reason": "tool_use", "content": [["type": "tool_use", "id": "t2", "name": "Bash", "input": ["command": "sleep 900"]]]]], true)]
         for (name, last, expected) in endings {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()

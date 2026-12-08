@@ -81,7 +81,21 @@ struct LiveMapView: View {
             return image.map { (drone.category, Image(nsImage: $0)) }
         })
     }
+    /// The map waits for its first sessions reading behind the shared loader, so it never
+    /// flashes empty and then fills (Justin, 8 Dec 2026: "a loading animation before live map
+    /// shows all the agents").
+    static func firstReadingIn(scanned: Bool, updatedAt: Date?, failed: Bool) -> Bool {
+        scanned || updatedAt != nil || failed
+    }
+
     var body: some View {
+        ModuleLoadingGate(ready: Self.firstReadingIn(scanned: live.scanned, updatedAt: live.updatedAt, failed: live.readerError != nil),
+                          fetching: "Finding live sessions…", timedOut: "The live map didn’t load.") {
+            map
+        }
+    }
+
+    private var map: some View {
         GeometryReader { proxy in
             let available = Self.fitViewport(proxy.size, topInset: 48 + bannerHeight)
             let routeKey = LiveMapRouteKey(signature: scene.signature + scene.nodes.map(\.id), scale: viewport.transform.scale, zoom: viewport.zoom, size: proxy.size)
@@ -220,7 +234,7 @@ struct LiveMapView: View {
     }
     private func topControls(listOnly: Bool) -> some View {
         HStack(spacing: 4) {
-            Text("Live map").font(.system(size: 13, weight: .semibold)).padding(.horizontal, 8)
+            // The module bar already names the map; this row carries only its status and the List toggle.
             Spacer(minLength: 0)
             if !rows.isEmpty {
                 Circle().fill(DesignTokens.success).frame(width: 6, height: 6)
