@@ -40,7 +40,8 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let item = mainMenu.item(withTitle: "View") ?? NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let submenu = item.submenu ?? NSMenu(title: "View")
         guard submenu.delegate !== self else { return }
-        inheritedViewItems = submenu.items
+        // Full screen gets its own items below; AppKit's automatic one would duplicate them.
+        inheritedViewItems = submenu.items.filter { $0.action != #selector(NSWindow.toggleFullScreen(_:)) }
         populate(submenu); submenu.delegate = self; item.submenu = submenu
         if item.menu == nil { mainMenu.addItem(item) }
     }
@@ -72,6 +73,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         restore.keyEquivalentModifierMask = []; restore.isEnabled = store.expanded != nil
         add("Settings…", key: ",", route: "settings", to: menu)
         add("Reload focused panel", key: "r", route: "reload", to: menu)
+        if menu.title == "View" { addFullScreenItems(to: menu) }
         if menu.title == "View", !inheritedViewItems.isEmpty {
             menu.addItem(.separator())
             for item in inheritedViewItems { menu.addItem(item) }
@@ -87,6 +89,19 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let item = NSMenuItem(title: label, action: nil, keyEquivalent: ""), menu = NSMenu(title: title)
         populate(menu); menu.delegate = self; item.submenu = menu
         return item
+    }
+    /// Enter Full Screen (Control-Command-F) goes down the responder chain to the key window,
+    /// which retitles it Exit Full Screen while full screen is on.
+    private func addFullScreenItems(to menu: NSMenu) {
+        menu.addItem(.separator())
+        let inFullScreen = NSApp.keyWindow.map(FullScreenChrome.isFullScreen) ?? false
+        let toggle = NSMenuItem(title: inFullScreen ? "Exit Full Screen" : "Enter Full Screen",
+                                action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        toggle.keyEquivalentModifierMask = [.control, .command]
+        menu.addItem(toggle)
+        let toolbar = add("Always Show Toolbar in Full Screen", route: "fullScreenToolbar", to: menu)
+        toolbar.keyEquivalentModifierMask = []
+        toolbar.state = FullScreenChrome.alwaysShowToolbar ? .on : .off
     }
     private func addToggles(to menu: NSMenu) {
         for (index, id) in ModuleID.toggleOrder.enumerated() {
@@ -127,6 +142,7 @@ final class ModuleMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
             case "undelete": store.restoreDeletedView()
             case "voice": toggleVoice?()
             case "reset": store.reset()
+            case "fullScreenToolbar": FullScreenChrome.alwaysShowToolbar.toggle()
             case "move": store.moveRequested?(store.focused)
             case "expand": store.expand(store.focused)
             case "return": store.expand(nil)

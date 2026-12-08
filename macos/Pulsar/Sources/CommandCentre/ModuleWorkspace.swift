@@ -36,6 +36,10 @@ private final class FrameSizedHostingView<Content: View>: NSHostingView<Content>
         guard let window else { return }
         for (name, object) in [(NSWindow.didChangeOcclusionStateNotification, window as AnyObject),
                                (NSWindow.didDeminiaturizeNotification, window as AnyObject),
+                               // A full-screen transition resizes the window while it moves Spaces; a pass
+                               // skipped mid-transition must run at the final size.
+                               (NSWindow.didEnterFullScreenNotification, window as AnyObject),
+                               (NSWindow.didExitFullScreenNotification, window as AnyObject),
                                (NSApplication.didUnhideNotification, NSApp as AnyObject)] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {

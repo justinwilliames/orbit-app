@@ -503,10 +503,20 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
 
     func saveWindowState() {
         guard let window else { return }
+        // The full-screen frame is the screen, not the user's window. Saving it would reopen
+        // the window at screen size, under the menu bar, after a relaunch.
+        guard !FullScreenChrome.isFullScreen(window) else { return }
         savedWindow.save(open: savedWindow.wasOpen, frame: window.frame)
     }
     func windowDidMove(_ notification: Notification) { if window?.isVisible == true { saveWindowState() } }
     func windowDidResize(_ notification: Notification) { if window?.isVisible == true { saveWindowState() } }
+
+    /// The toolbar hides in full screen and slides down with the menu bar, so the modules
+    /// take the whole screen. "Always Show Toolbar in Full Screen" in the View menu keeps it.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
+        FullScreenChrome.options(proposedOptions, alwaysShowToolbar: FullScreenChrome.alwaysShowToolbar)
+    }
+    func windowDidExitFullScreen(_ notification: Notification) { saveWindowState() }
 
     private func makeWindow() -> NSWindow {
         let w = NSWindow(
@@ -549,7 +559,9 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
 
 
     func windowWillClose(_ notification: Notification) {
-        if let window { savedWindow.save(open: false, frame: window.frame) }
+        if let window {
+            savedWindow.save(open: false, frame: FullScreenChrome.isFullScreen(window) ? savedWindow.frame ?? window.frame : window.frame)
+        }
         window?.orderOut(nil)
         store.windowClosed()
         if UserDefaults.standard.object(forKey: "commandCentre.showSlack") as? Bool ?? true {
@@ -594,6 +606,30 @@ struct HeaderReloadButton: View {
                 withAnimation(.default) { angle = 0 }
             }
         }
+    }
+}
+
+/// Full-screen behaviour for the main window. On a display with a camera housing macOS keeps
+/// the strip beside it black in full screen; the space the app can win back is the toolbar's.
+@MainActor
+enum FullScreenChrome {
+    static let alwaysShowToolbarKey = "fullScreen.alwaysShowToolbar"
+    static var alwaysShowToolbar: Bool {
+        get { UserDefaults.standard.bool(forKey: alwaysShowToolbarKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: alwaysShowToolbarKey)
+            // Presentation options are read on entry; apply a change made while in full screen now.
+            if NSApp.windows.contains(where: isFullScreen) {
+                NSApp.presentationOptions = options(NSApp.presentationOptions, alwaysShowToolbar: newValue)
+            }
+        }
+    }
+    static func isFullScreen(_ window: NSWindow) -> Bool { window.styleMask.contains(.fullScreen) }
+    nonisolated static func options(_ proposed: NSApplication.PresentationOptions, alwaysShowToolbar: Bool) -> NSApplication.PresentationOptions {
+        // autoHideToolbar is only valid alongside fullScreen and autoHideMenuBar.
+        var options = proposed.union([.fullScreen, .autoHideMenuBar])
+        if alwaysShowToolbar { options.remove(.autoHideToolbar) } else { options.insert(.autoHideToolbar) }
+        return options
     }
 }
 
