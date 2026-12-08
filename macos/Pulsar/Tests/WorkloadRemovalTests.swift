@@ -327,7 +327,7 @@ final class WorkloadRemovalTests: XCTestCase {
             }
         }
         let view = try String(contentsOf: sources.appendingPathComponent("CommandCentreView.swift"), encoding: .utf8)
-        // The module toolbar uses the labelled native controls; reload is a View menu command.
+        // The nav holds the labelled controls; reload is a View menu command.
         XCTAssertFalse(view.contains("ActivityLogButton"))
         XCTAssertFalse(view.contains("HeaderReloadButton("))
         let toolbar = try String(contentsOf: sources.appendingPathComponent("ModuleToolbar.swift"), encoding: .utf8)

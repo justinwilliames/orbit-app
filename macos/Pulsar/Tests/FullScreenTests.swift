@@ -29,7 +29,7 @@ final class FullScreenTests: XCTestCase {
         XCTAssertEqual(toggles.first?.keyEquivalent, "f")
         XCTAssertEqual(toggles.first?.keyEquivalentModifierMask, [.control, .command])
         XCTAssertNil(toggles.first?.target, "goes down the responder chain to the key window")
-        XCTAssertTrue(menu.items.contains { $0.title == "Always Show Toolbar in Full Screen" })
+        XCTAssertFalse(menu.items.contains { $0.title == "Always Show Toolbar in Full Screen" }, "there is no toolbar")
     }
 
     func testAutomaticFullScreenItemIsNotDuplicated() {

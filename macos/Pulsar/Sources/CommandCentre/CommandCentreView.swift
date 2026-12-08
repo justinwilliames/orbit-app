@@ -40,24 +40,34 @@ struct CommandCentreView: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            DaemonRecoveryBanner()
+            // Banners sit beside the window buttons: the window has no title bar row.
+            DaemonRecoveryBanner().padding(.leading, ModuleGridGeometry.windowButtons.width)
             if onboardingSkipped && !onboardingComplete {
                 HStack {
                     Text("Finish connecting Orbit to unlock live work.").font(.caption)
                     Spacer()
                     EventButton(id: "CommandCentreView.finish_setup", surface: "CommandCentreView", "Finish setup") { onboardingSkipped = false }
-                }.padding(8).background(DesignTokens.surfaceAlt)
+                }.padding(8).padding(.leading, ModuleGridGeometry.windowButtons.width).background(DesignTokens.surfaceAlt)
             }
             if !onboardingComplete && !onboardingSkipped && onboardingPanel != nil {
                 HStack {
                     EventButton(id: "CommandCentreView.back_to_setup", surface: "CommandCentreView", "Back to setup") { onboardingPanel = nil }
                     Spacer()
-                }.buttonStyle(SecondaryButtonStyle()).padding(8)
+                }.buttonStyle(SecondaryButtonStyle()).padding(8).padding(.leading, ModuleGridGeometry.windowButtons.width)
             }
-            ModuleWorkspace(store: modules) { id, visibility in
-                NSHostingView.frameSized(rootView: ModuleHostedContent(visibility: visibility, content: moduleContent(id).eventTarget(id.rawValue).environment(viewModel).defaultAppStorage(UISnapshotMode.defaults)))
+            ModuleWorkspace(store: modules, nav: { placement in
+                let actions = ModuleMenu(store: modules)
+                actions.toggleVoice = { [viewModel] in Task { await viewModel.toggleMute() } }
+                let host = NSHostingView(rootView: NavRailView(store: modules, placement: placement, actions: actions, viewModel: viewModel, meeting: meeting,
+                    openSettings: { NotificationCenter.default.post(name: CommandCentreView.navigate, object: "Settings") })
+                    .interfaceScaleRoot())
+                host.sizingOptions = []
+                return host
+            }) { id, visibility in
+                NSHostingView.frameSized(rootView: ModuleHostedContent(visibility: visibility, content: moduleContent(id).eventTarget(id.rawValue).environment(viewModel).defaultAppStorage(UISnapshotMode.defaults).interfaceScaleRoot()))
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
         .overlay {
             if !onboardingComplete && !onboardingSkipped && onboardingPanel == nil {
                 VStack {
@@ -69,10 +79,10 @@ struct CommandCentreView: View {
                                 .frame(maxWidth: DesignTokens.Layout.onboardingWidth).frame(maxWidth: .infinity)
                         }
                     } else { SkeletonLayout(text: "Checking setup…") }
-                }.background(DesignTokens.raised)
+                }.padding(.top, ModuleGridGeometry.windowButtons.height).background(DesignTokens.raised)
             }
         }
-        .background(ModuleToolbar(store: modules, openSettings: showSettings, viewModel: viewModel, meeting: meeting, inSetup: !onboardingComplete && !onboardingSkipped))
+        .background(SettingsActionBridge())
         .alert(renamingView == nil ? "Save view" : "Rename view", isPresented: $savePreset) {
             TextField("View name", text: $presetName)
             EventButton(id: "CommandCentreView.save", surface: "CommandCentreView", renamingView == nil ? "Save" : "Rename") {
@@ -143,6 +153,7 @@ struct CommandCentreView: View {
             checked = true
         }
         .frame(minWidth: ModuleGeometry.minimumWindowWidth, minHeight: DesignTokens.Layout.minimumHeight)
+        .interfaceScaleRoot()
     }
     @ViewBuilder private func moduleContent(_ id: ModuleID) -> some View {
         switch id {
@@ -528,8 +539,7 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     func windowDidMove(_ notification: Notification) { if window?.isVisible == true { saveWindowState() } }
     func windowDidResize(_ notification: Notification) { if window?.isVisible == true { saveWindowState() } }
 
-    /// The toolbar hides in full screen and slides down with the menu bar, so the modules
-    /// take the whole screen. "Always Show Toolbar in Full Screen" in the View menu keeps it.
+    /// The menu bar hides in full screen, so the modules and the nav take the whole screen.
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
         FullScreenChrome.options(proposedOptions, alwaysShowToolbar: FullScreenChrome.alwaysShowToolbar)
     }
@@ -538,12 +548,13 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
     private func makeWindow() -> NSWindow {
         let w = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: DesignTokens.Layout.windowWidth, height: DesignTokens.Layout.windowHeight),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
-        w.title = "Pulsar"
+        w.title = AppName.name
         w.tabbingMode = .disallowed
-        w.toolbarStyle = .unified
-        w.titlebarAppearsTransparent = true
+        // Full-window content: no toolbar and no title, only the window buttons at the top left.
+        // The nav bar and the modules start at the top edge; the workspace keeps them clear of the buttons.
+        Self.applyChrome(w)
         w.minSize = NSSize(width: ModuleGeometry.minimumWindowWidth, height: DesignTokens.Layout.minimumHeight)
         installNavigationMenu()
         w.collectionBehavior = [.fullScreenPrimary, .managed]
@@ -555,6 +566,14 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
         if let frame = savedWindow.frame { w.setFrame(frame, display: false) }
         else if !w.setFrameUsingName("PulsarCommandCentre") { w.center() }
         return w
+    }
+
+    static func applyChrome(_ window: NSWindow) {
+        window.styleMask.insert(.fullSizeContentView)
+        window.toolbar = nil
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
     }
 
     private func installNavigationMenu() {

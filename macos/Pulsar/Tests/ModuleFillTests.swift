@@ -227,35 +227,17 @@ final class ModuleFillTests: XCTestCase {
             XCTAssertEqual(store.layout.activeWidths[1], 0.76, accuracy: 1e-9)
         }
     }
-    private func bar(_ store: ModuleLayoutStore, width: CGFloat) -> (NSWindow, ModuleToggleBar) {
-        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 600), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        let coordinator = ModuleToolbar.Coordinator(store: store, viewModel: DashboardViewModel())
-        coordinator.install(on: window); window.orderBack(nil)
-        objc_setAssociatedObject(window, "coordinator", coordinator, .OBJC_ASSOCIATION_RETAIN)
-        return (window, window.toolbar!.items.compactMap { $0.view as? ModuleToggleBar }[0])
-    }
-    func testHeaderToggleForEveryModuleShowsAndHidesItInOneClick() throws {
+    func testNavToggleForEveryModuleShowsAndHidesItInOneClick() throws {
         XCTAssertEqual(Set(ModuleID.toggleOrder), Set(ModuleID.allCases))
-        XCTAssertEqual(ModuleID.toggleOrder.count, ModuleID.allCases.count)
-        for width in [480.0, 900, 1600] {
-            store { store, defaults in
-                let (window, bar) = bar(store, width: width); defer { window.close() }
-                for (segment, id) in ModuleID.toggleOrder.enumerated() {
-                    for _ in 0..<2 {
-                        let wasShown = !store.layout.hidden.contains(id)
-                        XCTAssertEqual(bar.isSelected(forSegment: segment), wasShown)
-                        bar.setSelected(!wasShown, forSegment: segment); bar.sendAction(bar.action, to: bar.target)
-                        XCTAssertEqual(store.layout.hidden.contains(id), wasShown)
-                        XCTAssertEqual(bar.isSelected(forSegment: segment), !wasShown)
-                        XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, store.layout)
-                    }
-                    XCTAssertEqual(bar.image(forSegment: segment)?.accessibilityDescription, id.title)
-                    XCTAssertTrue(bar.toolTip(forSegment: segment)!.contains(id.title))
-                    XCTAssertEqual(bar.label(forSegment: segment) ?? "", width >= ModuleToggleBar.labelWidth ? id.title : "")
-                    XCTAssertGreaterThanOrEqual(bar.width(forSegment: segment) == 0 ? 40 : bar.width(forSegment: segment), 40)
+        store { store, defaults in
+            let nav = NavRailFixture(store: store, meeting: MeetingAutoMute(defaults: defaults, apply: { _ in })); defer { nav.close() }
+            for id in ModuleID.toggleOrder {
+                for _ in 0..<2 {
+                    let wasShown = !store.layout.hidden.contains(id)
+                    XCTAssertTrue(nav.press("NavRail.toggle." + id.rawValue))
+                    XCTAssertEqual(store.layout.hidden.contains(id), wasShown)
+                    XCTAssertEqual(ModuleLayoutStore(defaults: defaults).layout, store.layout)
                 }
-                XCTAssertGreaterThanOrEqual(bar.frame.height, 28)
-                XCTAssertTrue(window.toolbar!.visibleItems!.contains { $0.view === bar }, "toggles always visible at \(width)")
             }
         }
     }
@@ -283,35 +265,26 @@ final class ModuleFillTests: XCTestCase {
         }
     }
     func testVoiceOverReadsEachToggleAndItsState() throws {
-        store { store, _ in
-            let (window, bar) = bar(store, width: 900); defer { window.close() }
-            XCTAssertEqual(bar.accessibilityLabel(), "Modules")
-            let children = (bar.cell as? NSSegmentedCell)?.accessibilityChildren() ?? []
-            XCTAssertEqual(children.count, ModuleID.allCases.count)
-            for (child, id) in zip(children, ModuleID.toggleOrder) {
-                let element = child as! NSAccessibilityProtocol
-                XCTAssertTrue([element.accessibilityLabel(), element.accessibilityTitle()].contains(id.title), id.title)
-                XCTAssertEqual((element.accessibilityValue() as? NSNumber)?.boolValue, !store.layout.hidden.contains(id), id.title)
+        try store { store, defaults in
+            let nav = NavRailFixture(store: store, meeting: MeetingAutoMute(defaults: defaults, apply: { _ in })); defer { nav.close() }
+            for id in ModuleID.toggleOrder {
+                let element = try XCTUnwrap(nav.element("NavRail.toggle." + id.rawValue) as? NSAccessibilityProtocol, id.title)
+                XCTAssertEqual(element.accessibilityLabel(), NavRailView.shortTitle(id))
+                XCTAssertEqual(element.accessibilityValue() as? String, store.layout.hidden.contains(id) ? "Off" : "On", id.title)
             }
         }
     }
-    func testEveryControlHasAWorkingOverflowEntry() throws {
-        store { store, _ in
-            let (window, _) = bar(store, width: 480); defer { window.close() }
-            let items = window.toolbar!.items
-            let modules = items.first { $0.label == "Modules" }?.menuFormRepresentation?.submenu
-            XCTAssertEqual(modules?.items.map(\.title), ModuleID.toggleOrder.map { "Show " + $0.title })
-            let layout = items.first { $0.label == "Layout" }?.menuFormRepresentation?.submenu
-            XCTAssertEqual(items.first { $0.label == "Layout" }?.menuFormRepresentation?.title, "Views")
-            XCTAssertEqual(layout?.items.prefix(3).map(\.title), ModulePreset.allCases.map(\.rawValue))
-            let voice = items.first { $0.label == "Voice" }?.menuFormRepresentation
-            XCTAssertNotNil(voice?.target); XCTAssertEqual(voice?.title, "Agents speak")
-            let actions = voice?.target as? ModuleMenu
+    func testEveryNavControlHasAMenuRoute() throws {
+        try store { store, _ in
+            let menu = NSMenu(title: "View"), actions = ModuleMenu(store: store)
+            actions.populate(menu)
+            XCTAssertEqual(menu.items.filter { $0.title.hasPrefix("Show ") && ($0.representedObject as? String)?.hasPrefix("toggle:") == true }.count,
+                           ModuleID.toggleOrder.count)
             var toggled = 0
-            XCTAssertNotNil(actions?.toggleVoice)
-            actions?.toggleVoice = { toggled += 1 }
-            actions?.select(voice!)
+            actions.toggleVoice = { toggled += 1 }
+            actions.perform("voice", cause: "nav")
             XCTAssertEqual(toggled, 1)
+            XCTAssertNotNil(menu.items.first { $0.representedObject as? String == "nav" }, "Show Navigation")
         }
     }
     func testPaneBannerNamesThePageLoadRatherThanAnUpdate() {

@@ -371,19 +371,11 @@ final class ModuleSystemTests: XCTestCase {
         workspace.resizeColumns(0, delta: 10, initial: store.layout.widths)
         XCTAssertGreaterThanOrEqual(workspace.modules[.chat]!.frame.width, 180 - 0.001)
     }
-    func testToolbarHasNativePresetPopupBesideSettingsAndNoTabs() throws {
+    func testViewsMenuListsEveryPresetAndNoTabs() throws {
         let (store, defaults, name) = isolatedStore(); defer { defaults.removePersistentDomain(forName: name) }
-        let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
-        let coordinator = ModuleToolbar.Coordinator(store: store, viewModel: DashboardViewModel())
-        coordinator.install(on: window)
-        let bar = try XCTUnwrap(window.toolbar)
-        let items = bar.items
-        XCTAssertEqual(items.suffix(2).map(\.label), ["Layout", "Settings"])
-        XCTAssertTrue(items.first(where: { $0.label == "Layout" })?.view is NSPopUpButton)
-        let menu = try XCTUnwrap((items.first(where: { $0.label == "Layout" })?.view as? NSPopUpButton)?.menu)
-        (menu.delegate as? ModuleMenu)?.menuNeedsUpdate(menu)
-        XCTAssertEqual(menu.items.prefix(ModulePreset.allCases.count + 1).map(\.title), ["Default"] + ModulePreset.allCases.map(\.rawValue))
-        XCTAssertFalse(window.isVisible)
+        let menu = NSMenu(title: "Layout popup"), actions = ModuleMenu(store: store)
+        actions.populate(menu); actions.menuNeedsUpdate(menu)
+        XCTAssertEqual(menu.items.prefix(ModulePreset.allCases.count).map(\.title), ModulePreset.allCases.map(\.title))
     }
     func testFrameControlsUseMinimumTargetsAndFiveFaceSizes() {
         XCTAssertEqual(DesignTokens.FaceSize.all, [16, 24, 32, 56, 120])

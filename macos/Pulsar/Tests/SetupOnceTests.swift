@@ -55,16 +55,11 @@ final class SetupOnceTests: XCTestCase {
         SetupRecord.restore(defaults: defaults, home: home)
         XCTAssertFalse(defaults.bool(forKey: "onboarding.complete"))
     }
-    func testTheToolbarShowsOnlyTheNameDuringSetup() throws {
+    func testSetupWindowHasNoToolbarRow() throws {
         _ = NSApplication.shared
         let window = OffscreenTestWindow(contentRect: CGRect(x: 0, y: 0, width: 1400, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
-        let coordinator = ModuleToolbar.Coordinator(store: ModuleLayoutStore(defaults: fresh()), viewModel: DashboardViewModel())
-        coordinator.install(on: window)
-        let normal = try XCTUnwrap(window.toolbar?.items.map(\.itemIdentifier.rawValue))
-        coordinator.show(setup: true)
-        XCTAssertEqual(window.toolbar?.items.map(\.itemIdentifier.rawValue), ["Pulsar.mark"])
-        coordinator.show(setup: false)
-        XCTAssertEqual(window.toolbar?.items.map(\.itemIdentifier.rawValue), normal)
-        XCTAssertTrue(window.toolbar!.items.contains { $0.view is ModuleToggleBar })
+        defer { window.close() }
+        CommandCentreWindowController.applyChrome(window)
+        XCTAssertNil(window.toolbar, "setup and the workspace share the full-window chrome")
     }
 }
