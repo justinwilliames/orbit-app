@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "about": "First tasks offered at the end of setup, one per drone. Each button drafts a message to the Orchestrator and never sends it. Every first task only reads. Generic on purpose: nothing here names a person, employer or customer.",
+  "readOnlyLine": "Read only: do not change files, send or publish anything.",
+  "tasks": {
+    "pulsar": "Read my context and tell me which drones to brief first. Read only: do not change files, send or publish anything.",
+    "iris": "Audit one lifecycle program and list its three biggest gaps. Read only: do not change files, send or publish anything.",
+    "echo": "Rewrite my one-line product description three ways. Read only: do not change files, send or publish anything.",
+    "vector": "Turn this month's plan into a one-page spec. Read only: do not change files, send or publish anything."
+  }
+}

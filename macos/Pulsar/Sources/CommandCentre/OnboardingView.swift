@@ -147,6 +147,7 @@ struct OnboardingView: View {
     var finish: () -> Void = {}
     private var kokoro: KokoroModelManager { .shared }
     @StateObject private var model = OnboardingModel()
+    @StateObject private var team = OnboardingTeamModel()
 
     private func done(_ step: OnboardingStep) -> Bool {
         switch step {
@@ -170,12 +171,15 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 14) {
             if !settings {
                 Text("Set up " + AppName.name).font(.system(size: DesignTokens.TypeSize.heading, weight: .semibold))
-                Text("Step \(model.current.rawValue + 1) of \(OnboardingStep.allCases.count)").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
+                Text("Step \(team.step.map { OnboardingStep.allCases.count + $0.rawValue + 1 } ?? model.current.rawValue + 1) of \(OnboardingStep.allCases.count + TeamStep.allCases.count)").font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.textSecondary)
             }
-            ForEach(settings ? OnboardingStep.allCases : [model.current]) { step in
+            ForEach(settings ? OnboardingStep.allCases : team.step == nil ? [model.current] : []) { step in
                 card(step)
             }
-            if !settings {
+            if !settings && team.step != nil {
+                OnboardingTeamStepsView(team: team, openPulsarTeam: openPulsarTeam, canFinish: complete,
+                                        requiredLine: requiredLine, finish: finishSetup)
+            } else if !settings {
                 HStack {
                     EventButton(id: "OnboardingView.back", surface: "setup", "Back") { model.current = OnboardingStep(rawValue: model.current.rawValue - 1) ?? .welcome }
                         .disabled(model.current == .welcome)
@@ -189,14 +193,15 @@ struct OnboardingView: View {
                     } else {
                         EventButton(id: "OnboardingView.open_live_work", surface: "setup", "Open live work") {
                             guard complete else { return }
-                            SetupRecord.finish(defaults: UISnapshotMode.defaults, home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser)
-                            finish()
-                        }.buttonStyle(PrimaryButtonStyle()).disabled(!complete)
+                            finishSetup()
+                        }.disabled(!complete)
+                        EventButton(id: "OnboardingView.set_up_drones", surface: "setup", "Set up your drones") { team.start() }
+                            .buttonStyle(PrimaryButtonStyle())
                     }
                 }
                 .padding(.top, model.current == .slack ? 20 : 0)
                 if model.current == .slack && !complete {
-                    Text("Required: " + OnboardingStep.allCases.filter { !$0.optional && !done($0) }.map(\.title).joined(separator: ", "))
+                    Text(requiredLine)
                         .font(.caption).foregroundStyle(DesignTokens.textSecondary)
                 }
             }
@@ -256,6 +261,16 @@ struct OnboardingView: View {
         .padding(DesignTokens.Space.md)
         .background(DesignTokens.raised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous).strokeBorder(DesignTokens.border))
+    }
+
+    private var requiredLine: String {
+        "Required: " + OnboardingStep.allCases.filter { !$0.optional && !done($0) }.map(\.title).joined(separator: ", ")
+    }
+
+    private func finishSetup() {
+        team.finished()
+        SetupRecord.finish(defaults: UISnapshotMode.defaults, home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser)
+        finish()
     }
 
     private func failure(_ step: OnboardingStep) -> String? {
