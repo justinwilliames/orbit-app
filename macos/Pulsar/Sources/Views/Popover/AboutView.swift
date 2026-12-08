@@ -57,6 +57,8 @@ struct AboutView: View {
                 }
             }
 
+            SupportDevelopmentSection(placement: .about)
+
             Divider()
 
             Text(copyrightLabel)
