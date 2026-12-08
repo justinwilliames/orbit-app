@@ -108,7 +108,6 @@ final class NeedsHotfixTests: XCTestCase {
         if UISnapshotMode.enabled { inbox.installUISnapshot(await inbox.outbox.load()) }
         else { await inbox.refresh() }
         let node = AgentNode(id: "fixture", title: hostile, depth: 0, role: .program, region: nil, state: .running, detail: hostile, openPRs: 0, lastActivityAt: 0, children: [])
-        let item = WorkloadCardItem(node: node)
         var request = SessionLaunchRequest(id: "fixture", title: hostile, brief: hostile, cwd: home.path, worktree: false, requested_by: hostile)
         request.parent = "fixture"
         let entry = SessionLaunchQueueEntry(request: request, result: .init(status: .queued, reason: hostile), parentTitle: hostile)
@@ -123,7 +122,6 @@ final class NeedsHotfixTests: XCTestCase {
         surfaces.append(AnyView(CommandCentreSessionCard(source: source, status: hostile, size: CGSize(width: 600, height: 240))))
         surfaces.append(AnyView(SessionSourceChip(source: source)))
         surfaces.append(AnyView(FullAnswerPanel(inbox: inbox, ask: asks[0])))
-        surfaces.append(AnyView(WorkloadCard(item: item, selected: true, open: {}) { EmptyView() }))
         surfaces.append(AnyView(LaunchRequestList(entries: [entry], notices: [.init(requestId: "fixture", sessionId: "fixture", title: hostile, startedAt: Date())], approve: { _ in }, dismiss: { _ in })))
         for ask in asks { surfaces.append(AnyView(AnswerInboxView(inbox: inbox, initialAskID: ask.id, previewInitiallyExpanded: true))) }
         let forbidden = try NSRegularExpression(pattern: #"(?i)/Users/|/private/|~/|\.(md|jsonl?|swift)\b|pending tool|brief area|polling|spinning suspected"#)

@@ -320,7 +320,7 @@ final class WorkloadRemovalTests: XCTestCase {
 
     func testRemovalHasNoToastOrUndoWhileDraftFeedbackAndHistoryRemain() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/CommandCentre")
-        for file in ["CommandCentreView.swift", "WorkloadBoard.swift", "ActionActivity.swift", "OrchestratorSender.swift"] {
+        for file in ["CommandCentreView.swift", "ActionActivity.swift", "OrchestratorSender.swift"] {
             let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             for removed in ["ActionToast", "AcceptStatusBanner", "RemovalStatusBanner", "showToast", "Undo", "undoable"] {
                 XCTAssertFalse(text.contains(removed), "\(removed) in \(file)")
@@ -333,10 +333,6 @@ final class WorkloadRemovalTests: XCTestCase {
         let toolbar = try String(contentsOf: sources.appendingPathComponent("ModuleToolbar.swift"), encoding: .utf8)
         XCTAssertTrue(toolbar.contains("add(\"Reload focused panel\", key: \"r\""))
         XCTAssertTrue(view.contains("NSEvent.modifierFlags.contains(.option) { reloadBoth() }"))
-        let board = try String(contentsOf: sources.appendingPathComponent("WorkloadBoard.swift"), encoding: .utf8)
-        XCTAssertFalse(board.contains("phase.notice"))
-        XCTAssertTrue(board.contains(".onKeyPress(.escape) { confirmation.cancel()"))
-        XCTAssertTrue(board.contains(#"EventButton(id: "WorkloadBoard.bring_back", surface: "missions", "Bring back")"#))
         let panel = try String(contentsOf: sources.appendingPathComponent("ChiefOfStaffPanel.swift"), encoding: .utf8)
         // Ask Orchestrator's clipboard fallback needs visible draft feedback.
         // Removal stays silent and keeps its existing history/fallback behavior.

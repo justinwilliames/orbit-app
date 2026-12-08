@@ -15,7 +15,7 @@ final class MissionLinksTests: XCTestCase {
 
     /// Every file that draws or routes a Missions link. A new one belongs here.
     static let missionFiles = ["WorkLogView.swift", "WorkLog.swift", "MissionsView.swift", "Missions.swift",
-                               "AnswerInboxView.swift", "AnswerInbox.swift", "UserWaits.swift", "WorkloadBoard.swift",
+                               "AnswerInboxView.swift", "AnswerInbox.swift", "UserWaits.swift",
                                "MissionLinks.swift"]
 
     /// Calls that hand a URL to the system (default browser, Slack app, Claude app) or to SwiftUI's

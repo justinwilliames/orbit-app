@@ -1,15 +1,6 @@
 import AppKit
 import SwiftUI
 
-extension WorkloadCardItem {
-    static func mission(_ mission: Mission) -> Self {
-        let node = AgentNode(id: mission.id, title: mission.title, depth: 0, role: .program, region: nil,
-            state: mission.column == .active ? .running : mission.column == .waiting ? .waiting : mission.column == .done ? .done : .idle,
-            detail: mission.summary, openPRs: 0, lastActivityAt: mission.latest.updatedAt.timeIntervalSince1970 * 1000, children: [])
-        return WorkloadCardItem(node: node, mission: mission, section: mission.latest.section)
-    }
-}
-
 struct MissionSettingsView: View {
     @AppStorage("missions.asksLog") private var asksLog = "~/.claude/pulsar/asks-log.md"
     var body: some View {
