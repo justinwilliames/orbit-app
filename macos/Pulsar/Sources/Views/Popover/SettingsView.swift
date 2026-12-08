@@ -19,26 +19,21 @@ struct SettingsView: View {
     enum StatusKind { case ok, error, info }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-        Text("Settings").font(.title2.bold())
-        Picker("Section", selection: $windowAction.section) {
-            Text("General").tag(SettingsSection.general)
-            Text("Accounts").tag(SettingsSection.accounts)
-            Text("Models").tag(SettingsSection.providers)
-            Text("Voice").tag(SettingsSection.voice)
-            Text("Dictation").tag(SettingsSection.dictation)
-            Text("Panels").tag(SettingsSection.panels)
-            Text("Setup").tag(SettingsSection.setup)
-            Text("Advanced").tag(SettingsSection.advanced)
-        }.pickerStyle(.segmented).labelsHidden()
-        sectionContent
+        HStack(spacing: 0) {
+            SettingsSidebar(selection: $windowAction.section)
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                Text(windowAction.section.title).font(.title2.bold())
+                sectionContent
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .foregroundStyle(DesignTokens.text)
         .tint(DesignTokens.accentText)
         .background(DesignTokens.surface)
         .font(.system(size: 13))
         .buttonStyle(SecondaryButtonStyle())
-        .padding(16)
         .task { await viewModel.loadSettings() }
     }
 
@@ -47,11 +42,15 @@ struct SettingsView: View {
         case .general:
             Form {
                 identityPreferences
-                ThemePicker()
                 UserPhotoSection()
                 ClaudeConnectionView()
                 CheckForUpdatesView(updater: updater)
                 SupportDevelopmentSection()
+            }.formStyle(.grouped)
+        case .appearance:
+            Form {
+                AppearanceModeSection()
+                ThemePicker()
             }.formStyle(.grouped)
         case .accounts:
             Form {

@@ -4,18 +4,6 @@ import MLX
 import Sparkle
 import SwiftUI
 
-enum AppearanceOverride: String {
-    case light, dark, system
-
-    var appearance: NSAppearance? {
-        switch self {
-        case .light: return NSAppearance(named: .aqua)
-        case .dark: return NSAppearance(named: .darkAqua)
-        case .system: return nil
-        }
-    }
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var httpServer: PulsarHTTPServer?
@@ -69,10 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DiagnosticVitals.shared.start()
         LocalEvents.shared.record("launch.start", surface: "app")
         MainThreadWatchdog.shared.start()
-        // Dev-only screenshot override (unset in normal use); nil leaves appearance
-        // under macOS control. Not DEBUG-gated: screenshots are taken of release builds.
-        NSApp.appearance = (ProcessInfo.processInfo.environment["PULSAR_APPEARANCE"]
-            .flatMap(AppearanceOverride.init(rawValue:)) ?? .system).appearance
+        // Settings > Appearance (System, Light or Dark). The dev-only PULSAR_APPEARANCE
+        // screenshot override wins when set. Not DEBUG-gated: screenshots are taken of release builds.
+        AppearanceStore.apply(AppearanceStore.shared.launchMode())
         // Dev-only live switch for testing (posted by a developer, unused otherwise).
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(debugAppearanceChanged(_:)),

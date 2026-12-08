@@ -2,21 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Capture the action in a SwiftUI-managed scene: the main workspace is hosted by
-/// AppKit, so its environment alone need not carry the app's Settings coordinator.
-enum SettingsSection: Hashable { case general, accounts, voice, dictation, providers, panels, setup, advanced }
-
-@MainActor
-final class SettingsWindowAction: ObservableObject {
-    static let shared = SettingsWindowAction()
-    @Published var section: SettingsSection = .general
-    var handler: (() -> Void)?
-    @discardableResult func open(section: SettingsSection? = nil) -> Bool {
-        if let section { self.section = section }
-        guard let handler else { return false }
-        handler(); return true
-    }
-}
+// SettingsSection and SettingsWindowAction live in Views/Popover/SettingsNavigation.swift.
 
 struct SettingsActionBridge: View {
     @Environment(\.openSettings) private var openSettings

@@ -24,7 +24,7 @@ struct PulsarApp: App {
 
         Settings {
             SettingsView(viewModel: appDelegate.viewModel, updater: appDelegate.updaterController.updater, store: appDelegate.agentStore)
-                .frame(width: 760, height: 680)
+                .frame(width: 940, height: 680)
         }
     }
 }

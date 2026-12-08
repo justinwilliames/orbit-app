@@ -151,16 +151,24 @@ struct ThemeRGB: Hashable {
 
 struct ThemePicker: View {
     @Bindable private var themes = ThemeStore.shared
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        Section("Appearance") {
-            Picker("Colour theme", selection: $themes.selected) {
+        Section("Colour theme") {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 14)], spacing: 14) {
                 ForEach(ColourTheme.allCases) { theme in
-                    Text(theme == .dusk ? "Dusk (Default)" : theme.name).tag(theme)
+                    let name = theme == .dusk ? "Dusk (Default)" : theme.name
+                    SwatchTile(rows: [ThemeSwatch.colours(theme, dark: scheme == .dark)], name: name,
+                               selected: themes.selected == theme,
+                               accessibilityLabel: ThemeSwatch.accessibilityLabel("Colour theme", name, selected: themes.selected == theme),
+                               eventID: "SettingsView.colour_theme.\(theme.rawValue)") {
+                        themes.selected = theme
+                    }
                 }
             }
+            .padding(.vertical, 4)
             .accessibilityIdentifier("settings.colourTheme")
-            Text("Each palette adapts to your Mac’s light or dark appearance.")
-                .foregroundStyle(DesignTokens.textSecondary)
+            Text("Each palette has a light and a dark version. The icons show background, surface and accent.")
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
         }
     }
 }
