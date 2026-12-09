@@ -32,7 +32,6 @@ final class NativeChatModel: ObservableObject {
     static let shared: NativeChatModel = { let model = NativeChatModel(); model.persistsDraft = true; model.draft = ChatComposerDrafts.restore() ?? ""; return model }() // chat-b
     @Published var draft = "" { didSet { if persistsDraft { ChatComposerDrafts.save(draft) } } } // chat-b
     var persistsDraft = false // chat-b
-    var capabilities = ChatProviderCapabilities.claudeCodeCLI // chat-b
     @Published var pendingFiles: [ChatFileAttachment] = [] // chat-b
     @Published var attachmentNotice: String? // chat-b
     private(set) var connectedOptions: ChatLaunchOptions? // chat-b
@@ -68,7 +67,12 @@ final class NativeChatModel: ObservableObject {
     private let claude: ClaudeCodeProvider
     /// The provider-neutral view of the backend: capabilities, interrupt, stop.
     var provider: any ChatProvider { claude }
-    var capabilities: ChatProviderCapabilities { provider.capabilities }
+    /// What the backend can do. The provider decides; tests may override it.
+    var capabilities: ChatProviderCapabilities {
+        get { capabilitiesOverride ?? provider.capabilities }
+        set { capabilitiesOverride = newValue }
+    }
+    private var capabilitiesOverride: ChatProviderCapabilities?
     private var transport: any ChatTransport {
         get { claude.transport }
         set { claude.transport = newValue }
@@ -201,6 +205,11 @@ final class NativeChatModel: ObservableObject {
         let images = pendingImages
         guard !text.isEmpty || !images.isEmpty else { return }
         draft = ""; pendingImages = []
+        // An edited message with no new images branches the conversation at that message.
+        if let editing = editingEntryID {
+            editingEntryID = nil
+            if images.isEmpty, !busy, editAndResend(entryID: editing, text: text) { return }
+        }
         if busy { queued.append(text); queuedVoiceReplies.append(nil); queuedImages.append(images); return }
         submit(text, images: images)
     }
@@ -236,9 +245,12 @@ final class NativeChatModel: ObservableObject {
     /// Puts a sent message back in the composer to change and send again; earlier replies stay. // chat-a
     func edit(_ entryID: String) { // chat-a
         guard let row = entries.first(where: { $0.id == entryID && $0.kind == .user }) else { return } // chat-a
-        restage(row.text, row.images); status = "Editing a sent message. Earlier replies stay in the conversation." // chat-a
+        restage(row.text, row.images); editingEntryID = entryID
+        status = "Editing a sent message. Sending starts a branch from there; the original stays in history."
         focusComposer() // chat-a
     } // chat-a
+    /// The sent message the composer is editing. The next send branches from it (editAndResend).
+    @Published private(set) var editingEntryID: String?
     /// A message that cannot go yet returns to the composer, images included.
     private func restage(_ text: String, _ images: [ChatImage]) {
         if !text.isEmpty { stage(text) }
@@ -622,6 +634,7 @@ final class NativeChatModel: ObservableObject {
         status = "Ready · \(account.label)"
     }
     func newConversation() {
+        editingEntryID = nil
         closeLink()
         pendingFiles = []; attachmentNotice = nil // chat-b
         lastPrompt = nil; overflowHandled = false

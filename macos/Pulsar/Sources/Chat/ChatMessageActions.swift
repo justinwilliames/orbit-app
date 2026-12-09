@@ -24,7 +24,7 @@ enum ChatMessageAction: String, CaseIterable, Identifiable {
         switch self {
         case .copy: "Copy message"
         case .retry: "Retry: send the same prompt again. The earlier reply stays."
-        case .edit: "Edit: put this message back in the composer to change and send again. Earlier replies stay."
+        case .edit: "Edit: put this message back in the composer. Sending it starts a branch from here; the original stays in history."
         }
     }
 }

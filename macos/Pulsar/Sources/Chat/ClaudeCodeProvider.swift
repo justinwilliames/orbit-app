@@ -23,7 +23,7 @@ final class ClaudeCodeProvider: ChatProvider {
     static let resumeAtKey = "claude.resumeAt"
 
     let providerID = ClaudeCodeProvider.id
-    let displayName = "Claude"
+    let displayName = "Claude Code"
     var transport: any ChatTransport
     var launchOptions = ChatLaunchOptions()
     private let resolve: () -> URL?
@@ -44,15 +44,8 @@ final class ClaudeCodeProvider: ChatProvider {
         self.transport = transport; self.cwd = cwd; self.resolve = resolve
     }
 
-    var capabilities: ChatProviderCapabilities {
-        ChatProviderCapabilities(
-            imageTypes: ChatImageAttach.accepted,
-            fileTypes: [],
-            models: [ChatModelOption(id: "opus", label: "Opus"), ChatModelOption(id: "sonnet", label: "Sonnet"),
-                     ChatModelOption(id: "haiku", label: "Haiku")],
-            efforts: ["low", "medium", "high", "xhigh", "max"],
-            canInterrupt: true, canResume: true, canBranch: true, runsTools: true)
-    }
+    /// Images go inline; other files go as a path to a copy in the chat folder (see ChatAttachFiles).
+    var capabilities: ChatProviderCapabilities { .claudeCodeCLI }
 
     // MARK: Resume state (the only place that knows the keys)
 

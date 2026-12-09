@@ -287,6 +287,26 @@ final class ChatHistoryTests: XCTestCase {
         XCTAssertFalse(restart.contains("--resume-session-at"))
     }
 
+    /// The Edit action on a sent message, then Send, branches the conversation instead of appending.
+    func testEditActionThenSendBranchesAtThatMessage() throws {
+        let (store, _) = try makeStore()
+        let (model, transport) = try makeModel(store: store)
+        try turn(model, "Plan the beds", reply: "Peas first.", session: "session-a", uuid: "a-1")
+        try turn(model, "And watering?", reply: "Twice a week.", session: "session-a", uuid: "a-2")
+        let parent = try XCTUnwrap(model.conversationID)
+        let second = try XCTUnwrap(model.entries.last { $0.kind == .user })
+        model.edit(second.id)
+        XCTAssertEqual(model.draft, "And watering?")
+        XCTAssertEqual(model.editingEntryID, second.id)
+        model.draft = "And feeding?"; model.sendDraft()
+        XCTAssertNil(model.editingEntryID)
+        XCTAssertEqual(model.entries.filter { $0.kind != .artifact }.map(\.text), ["Plan the beds", "Peas first.", "And feeding?"])
+        XCTAssertEqual(model.parentConversationID, parent)
+        let args = try XCTUnwrap(transport.starts.last)
+        XCTAssertTrue(args.contains("--fork-session"))
+        XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--resume-session-at")) + 1], "a-1")
+    }
+
     func testEditingTheFirstMessageStartsFreshAndAnUnanchoredMessageIsRefused() throws {
         let (store, _) = try makeStore()
         let (model, transport) = try makeModel(store: store)

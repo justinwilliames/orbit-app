@@ -1832,7 +1832,7 @@ final class UISnapshotHarness: XCTestCase {
         else if surface.hasPrefix("orchestrator") {
             expected = ["orchestrator", "send"]
             if surface.contains("permission") { expected += ["permission", "allow once", "deny"] }
-            else { expected += [surface.contains("empty") ? "start a conversation" : "review the sample plan"] }
+            else { expected += [surface.contains("empty") ? "what can i help with" : "review the sample plan"] }
             if surface == "orchestrator-failed" { expected += ["check your connection"] }
             if surface == "orchestrator-interrupted" { expected += ["interrupted", "resume"] }
         }

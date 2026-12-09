@@ -96,7 +96,7 @@ final class ChatMessageActionsTests: XCTestCase {
         let user = try XCTUnwrap(model.entries.first { $0.kind == .user })
         ChatMessageActions.perform(.edit, on: user, model: model, pasteboard: pasteboard())
         XCTAssertEqual(model.draft, "Write a haiku about rain")
-        XCTAssertTrue(model.status.contains("Earlier replies stay"), model.status)
+        XCTAssertTrue(model.status.contains("starts a branch"), model.status)
         XCTAssertEqual(transport.writes.count, writes, "Edit sends nothing until the person presses Send")
         XCTAssertEqual(model.entries.count, 2, "history is unchanged")
         // A draft already in the composer is kept, with the edited text after it.
