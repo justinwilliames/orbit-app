@@ -194,7 +194,7 @@ struct SetupView: View {
             Section("Session launcher") { SessionLauncherSettings() }
             Section("You") { UserPhotoSection() }
             Section("Voice") { voiceStep }
-            Section("Orchestrator seat") { SeatRotationSettingsView() }
+            Section("Pulsar seat") { SeatRotationSettingsView() }
             Section("Panels") { slackSection }
             }
             Section("Setup") {
