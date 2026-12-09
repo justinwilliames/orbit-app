@@ -561,9 +561,10 @@ final class ChiefOfStaffWebModel: NSObject, ObservableObject, WKNavigationDelega
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    private nonisolated static func readChiefOfStaffSessionId() -> String? {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/command-centre.json")
+    /// The seat the panel shows. Re-read on every config change, so a rotation's atomic
+    /// rewrite of command-centre.json re-points the panel.
+    nonisolated static func readChiefOfStaffSessionId(configURL url: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude/command-centre.json")) -> String? {
         guard let json = readSessionJSON(at: url),
               let id = json["chiefOfStaffSessionId"] as? String,
               id.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil else { return nil }
@@ -1015,7 +1016,11 @@ struct ChiefOfStaffPanel: View {
         }
         .background(DesignTokens.surface)
         .foregroundStyle(DesignTokens.text)
-        .onAppear { model.refreshSeat() }
+        .onAppear {
+            model.refreshSeat()
+            // Daily seat rotation: the first panel open after the day's boundary starts a fresh seat.
+            SeatRotationService.shared.check(.panelOpen)
+        }
         .onDisappear { if NativeChatSettings.enabled() { model.suspendLegacyChat() } }
     }
 }

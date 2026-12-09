@@ -532,6 +532,15 @@ final class OrchestratorSender: ObservableObject {
         return await send(text: removedText(requests, nonce: nonce), kind: "remove", destination: destination, beforeDispatch: { _ in })
     }
 
+    /// Send app-written text (the seat rotation's handover request) to the configured seat,
+    /// through the same guarded composer transaction as Accept and Remove.
+    static func sendToSeat(_ text: String, kind: String) async -> Delivery {
+        do { try await ComposerCoordinator.shared.acquire() } catch { return .notAttempted }
+        defer { ComposerCoordinator.shared.release() }
+        let destination = ChiefOfStaffWebModel.shared.sessionURL
+        return await send(text: text, kind: kind, destination: destination, beforeDispatch: { _ in })
+    }
+
     private static func send(text: String, kind: String, destination expectedDestination: URL,
                              beforeDispatch: (String) throws -> Void) async -> Delivery {
         guard let webView = await ChiefOfStaffWebModel.shared.acceptedWebView(expectedURL: expectedDestination) else {

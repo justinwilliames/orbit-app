@@ -484,6 +484,8 @@ final class CommandCentreWindowController: NSObject, NSWindowDelegate, NSMenuIte
 
     func show(activate: Bool = true) {
         guard activate else { restoreInBackground(); return }
+        // The Orchestrator panel lives in this window: opening it is a rotation trigger too.
+        SeatRotationService.shared.check(.panelOpen)
         if slackShown {
             AppLedger.panel(surface: "slack", visible: true)
         }
