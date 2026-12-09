@@ -348,7 +348,10 @@ final class RedesignFoundationTests: XCTestCase {
         XCTAssertTrue(sender.contains("enqueue(action.context, itemID: action.requestID, hash: action.hash)"))
         XCTAssertEqual(sender.components(separatedBy: "Self.sendAccepted(").count - 1, 1)
         XCTAssertEqual(sender.components(separatedBy: "await performSubmission(").count - 1, 3)
-        XCTAssertEqual(sender.components(separatedBy: "await send(text:").count - 1, 2)
+        // Accept, Remove, and the seat rotation's handover request to the configured seat
+        // (Justin, 10 Dec 2026: the daily rotation asks the old seat for its handover).
+        XCTAssertEqual(sender.components(separatedBy: "await send(text:").count - 1, 3)
+        XCTAssertTrue(sender.contains("static func sendToSeat("))
         XCTAssertTrue(sender.contains("static func sendRemoved("))
         XCTAssertTrue(sender.contains("kind: \"remove\""))
         let chat = try String(contentsOf: sources.appendingPathComponent("CommandCentre/ChiefOfStaffPanel.swift"), encoding: .utf8)

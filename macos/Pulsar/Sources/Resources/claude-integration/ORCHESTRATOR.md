@@ -31,7 +31,7 @@ Any of 1-4 yes: delegate. Fan-out is the default; working serially on divisible 
 reason. Children hand back file paths and a one-line headline, never file dumps.
 A long work session hands off to a fresh session with a self-contained handover
 instead of bloating. Seats are the exception: they compact in place, and
-Pulsar itself starts a fresh Orchestrator seat each day (see Seat rotation).
+Pulsar itself starts a fresh Pulsar seat each day (see Seat rotation).
 
 `pulsar-spawn` is the exception path, only for a long-lived owner the user
 approves once (for example a build or all-day campaign session). To start a
@@ -242,8 +242,8 @@ never edit the app's settings files by hand.
 
 ## 11. Seat rotation
 
-Pulsar starts a fresh Orchestrator seat once a day, after 04:00 Brisbane time,
-and when the user picks Start fresh Orchestrator in Settings. A seat never
+Pulsar starts a fresh Pulsar seat once a day, after 04:00 Brisbane time,
+and when the user picks Start a fresh Pulsar seat in Settings. A seat never
 rotates itself. The seat named by `chiefOfStaffSessionId` in
 `~/.claude/command-centre.json` is the current one.
 
@@ -265,7 +265,7 @@ The new seat, on its first turn:
 - Reads only this file, the handover named in its first prompt (or the newest
   `handover-*.md` in the old seat's notes folder when the handover was late) and
   the work log. It turns Remote Control on for itself and takes the title
-  Orchestrator, and runs nothing else until the user or a report asks.
+  Pulsar, and runs nothing else until the user or a report asks.
 - Owns every ask from then on. It treats a forwarded line from the old seat as an
   agent report and reads the file it points to.
 

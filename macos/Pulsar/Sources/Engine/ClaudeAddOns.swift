@@ -214,7 +214,7 @@ enum ClaudeAddOns {
        file. Only the user's confirmed Replace Pulsar… or Replace Command
        Centre… action in Pulsar Settings may retire a configured seat and clear
        its key for replacement. Pulsar's own daily seat rotation may also replace
-       the Orchestrator seat; the app does that, never a session. Never reuse
+       the Pulsar seat; the app does that, never a session. Never reuse
        `retiredSessionIds` as seats.
        Reuse existing seats; if multiple candidates exist, ask.
     Session titles are plain words, with no emoji or emoji prefixes.
@@ -257,7 +257,7 @@ enum ClaudeAddOns {
        a replacement seat. When context fills, compact in place (auto-summary or
        `/compact`) and keep durable state in handover files under
        `~/.claude/handovers/`. Only Pulsar can retire your seat: a confirmed
-       replacement in Pulsar Settings, or its daily Orchestrator seat rotation
+       replacement in Pulsar Settings, or its daily seat rotation
        (the Seat rotation section of ORCHESTRATOR.md). Every session either seat starts is detached
        from it (the session detach tool) and filed into its work section (the
        sidebar move tool) in the same turn it is started, and reports back

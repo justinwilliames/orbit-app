@@ -106,8 +106,8 @@ enum SeatRotationConfig {
 
         var errorDescription: String? {
             switch self {
-            case .invalidConfig: return "Repair command-centre.json before starting a fresh Orchestrator."
-            case .seatChanged: return "The Orchestrator seat changed while Pulsar was rotating it. Nothing was switched."
+            case .invalidConfig: return "Repair command-centre.json before starting a fresh Pulsar seat."
+            case .seatChanged: return "The Pulsar seat changed while Pulsar was rotating it. Nothing was switched."
             case .sameSeat: return "The new seat is the same session as the old one. Nothing was switched."
             }
         }
@@ -280,7 +280,7 @@ enum SeatRotationPrompts {
     /// Sent to the old seat through the Pulsar panel's composer.
     static func handoverRequest(day: String, handover: URL, workLog: URL, token: String) -> String {
         """
-        Pulsar seat rotation, \(day). Pulsar is starting a fresh Orchestrator seat to keep context small. Do these two things now, and nothing else:
+        Pulsar seat rotation, \(day). Pulsar is starting a fresh Pulsar seat to keep context small. Do these two things now, and nothing else:
         1. Write your handover to \(handover.path). Cover open asks and who owns them, sessions and background agents still running (with their ids), decisions made today, and anything the next seat must not redo. Keep it short.
         2. Refresh \(workLog.path) under the work log rules in ORCHESTRATOR.md.
         After that you are winding down. Once chiefOfStaffSessionId in ~/.claude/command-centre.json no longer names you, you are retired: start no new work. Never archive or stop yourself while any of your background agents is still running, because their reports come only to you. Forward each later report to the seat named there as one line that points to a file. When none of your agents is running, mark this session done in the sidebar. The "Seat rotation" section of ORCHESTRATOR.md has the detail.
@@ -294,11 +294,11 @@ enum SeatRotationPrompts {
         let handoverLine = handover.map { "2. \($0.path)" }
             ?? "2. The old seat did not write its handover in time. Read the newest handover-*.md in \(oldSeatNotes.path), if there is one."
         return """
-        You are the new Pulsar Orchestrator seat, started by Pulsar's daily seat rotation on \(day). Read only these files, in this order:
+        You are the new Pulsar seat, started by Pulsar's daily seat rotation on \(day). Read only these files, in this order:
         1. \(rules.path)
         \(handoverLine)
         3. \(workLog.path)
-        Then turn Remote Control on for this session (set_remote_control on yourself) so Pulsar's panel can show you, and set this session's title to Orchestrator. Run nothing else: start, resume or message no other session until the user or an agent report asks you to. Reply with one line saying you are ready.
+        Then turn Remote Control on for this session (set_remote_control on yourself) so Pulsar's panel can show you, and set this session's title to Pulsar. Run nothing else: start, resume or message no other session until the user or an agent report asks you to. Reply with one line saying you are ready.
         \(tokenLine(token))
         """
     }
@@ -420,7 +420,7 @@ final class SeatRotationService: ObservableObject {
         guard !UISnapshotMode.enabled, !running else { return }
         let home = FileManager.default.homeDirectoryForCurrentUser
         guard let old = SetupStatus.seatIDs(home: home)[SetupStatus.Seat.orchestrator.rawValue] else {
-            if trigger == .manual { status = "There is no Orchestrator seat yet. Set one up first." }
+            if trigger == .manual { status = "There is no Pulsar seat yet. Set one up first." }
             return
         }
         let now = Date(), settings = self.settings
@@ -442,17 +442,17 @@ final class SeatRotationService: ObservableObject {
         }
         defaults.set(now.timeIntervalSince1970, forKey: SeatRotationSettings.lastAttemptKey)
         running = true
-        status = "Asking the Orchestrator for its handover…"
+        status = "Asking the Pulsar seat for its handover…"
         Task { @MainActor in
             let outcome = await SeatRotation.run(oldSeat: old, settings: settings, env: Self.liveEnvironment(home: home))
             running = false
             refreshRetired()
             switch outcome {
             case .rotated(_, let written):
-                status = written ? "Started a fresh Orchestrator. The old seat is winding down."
-                                 : "Started a fresh Orchestrator. The handover was late, so the new seat reads the latest one and the work log."
+                status = written ? "Started a fresh Pulsar seat. The old seat is winding down."
+                                 : "Started a fresh Pulsar seat. The handover was late, so the new seat reads the latest one and the work log."
             case .noNewSeat:
-                status = "The new seat didn't start. Your Orchestrator is unchanged. Try Start fresh Orchestrator again."
+                status = "The new seat didn't start. Your Pulsar seat is unchanged. Try Start a fresh Pulsar seat again."
             case .failed(let message):
                 status = message
             }
@@ -507,7 +507,7 @@ struct SeatRotationSettingsView: View {
     }
 
     @ViewBuilder private var content: some View {
-        Toggle("Start a fresh Orchestrator every day", isOn: binding(\.enabled))
+        Toggle("Start a fresh Pulsar seat every day", isOn: binding(\.enabled))
         Stepper("After \(timeLabel) Brisbane time", value: binding(\.hour), in: 0...23)
             .disabled(!service.settings.enabled)
         Stepper(service.settings.compactionLimit == 0 ? "Also after compactions: off"
@@ -517,7 +517,7 @@ struct SeatRotationSettingsView: View {
             .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
         HStack {
-            EventButton(id: "SeatRotation.start_fresh", surface: "setup", "Start fresh Orchestrator") { service.check(.manual) }
+            EventButton(id: "SeatRotation.start_fresh", surface: "setup", "Start a fresh Pulsar seat") { service.check(.manual) }
                 .disabled(service.running)
             if service.running { ProgressView().controlSize(.small) }
         }
