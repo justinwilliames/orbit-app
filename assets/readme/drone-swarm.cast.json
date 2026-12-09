@@ -10,7 +10,7 @@
   "cast": [
     {
       "name": "Pulsar",
-      "role": "Orchestrator",
+      "role": "Pulsar",
       "colour": [
         67,
         99,
