@@ -15,8 +15,8 @@ struct ChatHistoryHeaderButtons: View {
                 Image(systemName: "square.and.pencil").accessibilityHidden(true)
             }
             .buttonStyle(GhostButtonStyle())
-            .keyboardShortcut("n", modifiers: .command)
             .disabled(model.busy)
+            // ⌘N lives in ChatShortcuts, the one shortcut table.
             .help("New conversation (⌘N)")
             .accessibilityLabel("New conversation")
         }
