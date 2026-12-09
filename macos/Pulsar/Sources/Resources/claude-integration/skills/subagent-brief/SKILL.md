@@ -45,6 +45,9 @@ This template makes inheritance mechanical instead of remembered.
               explicitly, and never pass them further down. Two hard stops in every brief:
               never trigger an admin or permission prompt; stop and report. Never put a
               person's email, phone or name in a browser address or search box.
+              Tools: only what the task needs. Where the spawn takes them (an agent
+              definition's `tools` and `maxTurns`, a workflow agent's options), set
+              both: a reviewer gets no edit tools, every agent gets a `maxTurns` cap.
 
 5. NESTING    Whether it may delegate again. Either "NESTING: none" (do the work yourself)
               or "NESTING: you may start up to N agents, 1 layer below you" with the split
@@ -59,6 +62,7 @@ This template makes inheritance mechanical instead of remembered.
 7. OUTPUT     The deliverable shape: raw data for the orchestrator, not a user-facing
               message. Prefer a file path plus a one-line headline over a dump: long
               findings go into a file, and the final message names it.
+              Never paste a file's contents back.
               EVIDENCE TAGS — every finding or claim opens [instrumented] or
               [judgement]. [instrumented] = it RAN something; name the command and
               quote the real output (a number, a status code, a pass/fail, a count, a
@@ -70,6 +74,19 @@ This template makes inheritance mechanical instead of remembered.
               campaign names, no personal paths or PII, no private-memory references.
               Name the grep gate in VERIFY.
 ```
+
+## Lean agent defaults
+
+Every brief applies these unless the task truly needs otherwise, and says so:
+
+- **Tools and turns.** Only the tools the task needs, plus a `maxTurns` cap sized to the
+  task, wherever the spawn mechanism takes them.
+- **Findings to a file.** Long findings, logs and tables go into a file. The agent's
+  final message is the path plus a one-line headline, never a dump.
+- **Browser economy.** At most one screenshot per check. Prefer `read_page`,
+  `get_page_text` or `find` for text and structure; screenshot only what needs eyes.
+- **Big exports stay out of context.** Write an export or query result to a file, then
+  read slices (`head`, `grep`, a `jq` filter, offset and limit). Never print it whole.
 
 ## Work categories
 
@@ -101,16 +118,5 @@ drones use these categories; rename them freely in your own setup.
 - **Long-running children** hand off to a fresh session with a self-contained handover
   instead of bloating their own context.
 
-## Named failure modes
-
-| Failure mode | What it looks like | Antidote |
-|---|---|---|
-| **Naked brief** | Task text only — no doctrine, no verify, no contract | All eight blocks, every time |
-| **Context assumption** | "Fix the bug we discussed" — the agent has no 'we' | Self-contained TASK block |
-| **Inherited authority** | Agent pushes or deletes because the session could | AUTHORITY block, default read-only |
-| **Missing NESTING line** | A divisible chunk runs serially, or a leaf spawns a swarm | NESTING block, every time |
-| **Adjective reports** | "All synced" with no evidence | VERIFY demands output, not verdicts |
-| **File dumps** | The child pastes whole files back into the parent | OUTPUT asks for a path and a headline |
-| **Literal-instruction damage** | Agent applies a stale string over live truth | DOCTRINE's adapt-and-report rule |
-| **Third-person agent** | "Nova has completed the task" | FIRST PERSON in the persona block |
-| **Silent scope creep** | Agent "helpfully" fixes neighbours | Stay-in-scope rule plus side-findings |
+The table of named failure modes and their antidotes is in
+`reference/failure-modes.md` beside this file: read it when a returned report looks off.

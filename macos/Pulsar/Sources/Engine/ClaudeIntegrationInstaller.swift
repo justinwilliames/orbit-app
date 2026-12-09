@@ -106,6 +106,22 @@ final class ClaudeIntegrationInstaller {
     ]
     private static let rootFiles = ["SKILL.md", "CANON.md", "ORCHESTRATOR.md", "voices.json"]
 
+    /// Markdown files in `<directory>/reference/`. A short core doc (ORCHESTRATOR.md, a
+    /// SKILL.md) names each one and when to read it, so the detail stays out of context
+    /// until it is needed. They install beside the doc that names them.
+    static func referenceFiles(in directory: URL) -> [String] {
+        let folder = directory.appendingPathComponent("reference", isDirectory: true)
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasSuffix(".md") }.sorted()
+    }
+
+    /// (bundled, installed) pairs for every reference file in `source/reference/`.
+    private func referencePairs(from source: URL, to dest: URL) -> [(URL, URL)] {
+        Self.referenceFiles(in: source).map {
+            (source.appendingPathComponent("reference/" + $0), dest.appendingPathComponent("reference/" + $0))
+        }
+    }
+
     /// Built-in skills that ship with the app. Each installs twice: a private copy
     /// at `skills/pulsar/builtin/<name>/` (the only copy the delegation primer reads)
     /// and a discoverable `skills/<name>/` unless the user already has their own
@@ -282,6 +298,11 @@ final class ClaudeIntegrationInstaller {
                                   to: skillDir.appendingPathComponent(name))
             }
 
+            for (source, dest) in referencePairs(from: payloadDir, to: skillDir) {
+                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try copyReplacing(source, to: dest)
+            }
+
             try copyReplacing(PulsarResources.url(forResource: "cast", withExtension: "json")!,
                               to: skillDir.appendingPathComponent("cast.json"))
 
@@ -322,6 +343,11 @@ final class ClaudeIntegrationInstaller {
                 let policy = source.appendingPathComponent("policy.json")
                 if fm.fileExists(atPath: policy.path) {
                     try copyReplacing(policy, to: dest.appendingPathComponent("policy.json"))
+                }
+                // Reference files always come from the bundle: an approved delegation copy has none.
+                for (reference, target) in referencePairs(from: payloadDir.appendingPathComponent("skills/" + name), to: dest) {
+                    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try copyReplacing(reference, to: target)
                 }
                 let sourceScripts = source.appendingPathComponent("scripts")
                 for file in (try? fm.contentsOfDirectory(atPath: sourceScripts.path)) ?? [] where file.hasSuffix(".sh") {
@@ -409,11 +435,15 @@ final class ClaudeIntegrationInstaller {
         for name in Self.builtInSkills {
             let source = payloadDir.appendingPathComponent("skills/\(name)/SKILL.md")
             guard fm.fileExists(atPath: source.path) else { continue }
-            pairs.append((source, skillDir.appendingPathComponent("builtin/\(name)/SKILL.md")))
+            let bundled = source.deletingLastPathComponent()
+            let builtin = skillDir.appendingPathComponent("builtin/\(name)", isDirectory: true)
+            pairs.append((source, builtin.appendingPathComponent("SKILL.md")))
+            pairs += referencePairs(from: bundled, to: builtin)
             let visible = skillDir.deletingLastPathComponent().appendingPathComponent("\(name)/SKILL.md")
             let existing = (try? String(contentsOf: visible, encoding: .utf8)) ?? ""
             if !fm.fileExists(atPath: visible.deletingLastPathComponent().path) || existing.contains(Self.builtInMarker) {
                 pairs.append((source, visible))
+                pairs += referencePairs(from: bundled, to: visible.deletingLastPathComponent())
             }
         }
         return pairs
@@ -1260,6 +1290,7 @@ extension ClaudeIntegrationInstaller {
     private func payloadDifferences(payloadDir: URL, skillDir: URL, scriptsDir: URL) -> Int {
         let fm = FileManager.default
         var pairs = Self.rootFiles.map { (payloadDir.appendingPathComponent($0), skillDir.appendingPathComponent($0)) }
+        pairs += referencePairs(from: payloadDir, to: skillDir)
         pairs += Self.scriptNames.map { (payloadDir.appendingPathComponent("scripts/\($0)"), scriptsDir.appendingPathComponent($0)) }
         pairs.append((PulsarResources.url(forResource: "cast", withExtension: "json")!, skillDir.appendingPathComponent("cast.json")))
         for name in Self.siblingSkills {
@@ -1274,6 +1305,8 @@ extension ClaudeIntegrationInstaller {
                 if fm.fileExists(atPath: policy.path) {
                     pairs.append((policy, dest.deletingLastPathComponent().appendingPathComponent("policy.json")))
                 }
+                pairs += referencePairs(from: payloadDir.appendingPathComponent("skills/" + name),
+                                        to: dest.deletingLastPathComponent())
             }
         }
         pairs += builtInSkillPairs(payloadDir: payloadDir, skillDir: skillDir)

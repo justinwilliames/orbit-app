@@ -37,8 +37,15 @@ cp "$REPO_ROOT/skills/pulsar/SKILL.md" "$DEST/skills/pulsar/SKILL.md"
 cp "$REPO_ROOT/orbit-team/SKILL.md" "$DEST/skills/orbit-team/SKILL.md"
 cp "$REPO_ROOT/orbit-team/scripts/drone-liveness.sh" \
   "$DEST/skills/orbit-team/scripts/drone-liveness.sh"
+# Reference files the short orbit-team core reads on demand.
+mkdir -p "$DEST/skills/orbit-team/reference"
+cp "$REPO_ROOT/orbit-team/reference/"*.md "$DEST/skills/orbit-team/reference/"
 mkdir -p "$DEST/skills/orbit-delegation"
 cp "$REPO_ROOT/skills/orbit-delegation/"* "$DEST/skills/orbit-delegation/"
+# Its reference files live only in the app payload (the repo copy stays flat).
+mkdir -p "$DEST/skills/orbit-delegation/reference"
+cp "$REPO_ROOT/macos/Pulsar/Sources/Resources/claude-integration/skills/orbit-delegation/reference/"*.md \
+  "$DEST/skills/orbit-delegation/reference/"
 cp "$REPO_ROOT/CANON.md" "$DEST/CANON.md"
 cp "$REPO_ROOT/voices.json" "$DEST/voices.json"
 cp "$REPO_ROOT/macos/Pulsar/Sources/Resources/cast.json" "$DEST/cast.json"
