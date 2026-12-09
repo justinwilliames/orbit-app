@@ -744,6 +744,6 @@ extension NativeChatModel {
         } catch { status = "Couldn’t move this conversation to the Trash." }
     }
 
-    /// The saved record, or the conversation on screen when it has not been saved yet.
+    /// The saved record for export; nil when the conversation was never saved.
     func exportRecord(_ id: String) -> ChatConversationRecord? { conversations?.load(id) }
 }

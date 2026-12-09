@@ -30,33 +30,39 @@ struct ChatHistoryHost: ViewModifier {
     static let sidebarWidth: CGFloat = 260
     static let sidebarMinimumChatWidth: CGFloat = 420
 
+    /// Measured from a background reader, so the chat itself keeps its own layout and
+    /// identity whether the list is open or not (no GeometryReader around the transcript).
+    @State private var width: CGFloat = 0
+
     func body(content: Content) -> some View {
-        GeometryReader { geometry in
-            let wide = geometry.size.width >= Self.sidebarWidth + Self.sidebarMinimumChatWidth
-            if let store = model.conversations, model.historyVisible {
-                if wide {
-                    HStack(spacing: 0) {
-                        ChatHistoryPanel(model: model, store: store)
-                            .frame(width: Self.sidebarWidth)
-                        Divider()
-                        content
-                    }
-                } else {
-                    content
+        let store = model.historyVisible ? model.conversations : nil
+        let wide = width >= Self.sidebarWidth + Self.sidebarMinimumChatWidth
+        HStack(spacing: 0) {
+            if let store, wide {
+                ChatHistoryPanel(model: model, store: store).frame(width: Self.sidebarWidth)
+                Divider()
+            }
+            content
+                .accessibilityHidden(store != nil && !wide)
+        }
+        .overlay(alignment: .leading) {
+            if let store, !wide {
+                ZStack(alignment: .leading) {
+                    DesignTokens.shadow.opacity(0.18).contentShape(Rectangle())
+                        .onTapGesture { model.historyVisible = false }
                         .accessibilityHidden(true)
-                        .overlay(alignment: .leading) {
-                            ZStack(alignment: .leading) {
-                                DesignTokens.shadow.opacity(0.18).contentShape(Rectangle())
-                                    .onTapGesture { model.historyVisible = false }
-                                    .accessibilityHidden(true)
-                                ChatHistoryPanel(model: model, store: store)
-                                    .frame(width: min(geometry.size.width - 40, 320))
-                                    .shadow(color: DesignTokens.shadow.opacity(0.25), radius: 12)
-                            }
-                        }
+                    ChatHistoryPanel(model: model, store: store)
+                        .frame(width: max(0, min(width - 40, 320)))
+                        .compositingGroup() // one shadow for the panel, not one per row
+                        .shadow(color: DesignTokens.shadow.opacity(0.25), radius: 12)
                 }
-            } else {
-                content
+            }
+        }
+        .background {
+            GeometryReader { geometry in
+                Color.clear
+                    .onAppear { width = geometry.size.width }
+                    .onChange(of: geometry.size.width) { _, new in width = new }
             }
         }
     }
@@ -156,7 +162,11 @@ struct ChatHistoryPanel: View {
             EventButton(id: "ChatHistory.open_result", surface: "chat", action: { open(hit.conversationID, at: hit.messageID) }) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(hit.title).font(.system(size: 13, weight: .medium)).foregroundStyle(DesignTokens.text).lineLimit(1)
-                    highlighted(hit.snippet).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                    if hit.messageID == nil {
+                        Text("Matches the title").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                    } else {
+                        highlighted(hit.snippet).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary).lineLimit(2)
+                    }
                     Text(relative(hit.updatedAt)).font(.system(size: 10)).foregroundStyle(DesignTokens.textTertiary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 6)

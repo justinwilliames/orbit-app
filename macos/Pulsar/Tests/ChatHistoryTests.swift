@@ -153,7 +153,7 @@ final class ChatHistoryTests: XCTestCase {
     func testSearchRanksTitleMatchesFirstNeedsEveryWordAndPointsAtTheMessage() {
         let now = Date()
         let records = [
-            record("body-new", title: "Garden notes", updated: now, messages: [(.user, "What about watering?"), (.assistant, "Water the greenhouse daily in summer.")]),
+            record("body-new", title: "Garden notes", updated: now, messages: [(.user, "What about watering?"), (.assistant, "Water the greenhouse daily in summer; early watering is best.")]),
             record("title", title: "Greenhouse watering plan", updated: now.addingTimeInterval(-86_400 * 3), messages: [(.user, "Greenhouse watering plan"), (.assistant, "Twice a week.")]),
             record("body-old", title: "Misc", updated: now.addingTimeInterval(-86_400 * 9), messages: [(.user, "The GREENHOUSE needs watering checks"), (.assistant, "Noted.")]),
             record("one-word", title: "Other", updated: now, messages: [(.user, "Greenhouse only"), (.assistant, "Fine.")]),
