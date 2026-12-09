@@ -19,6 +19,7 @@ struct NativeChatView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
+                    ChatHistoryHeaderButtons(model: model) // chat-c
                     if model.usesPhoneTransport {
                         if !embedded { Text("CLI chat").font(.system(size: 13, weight: .semibold)) }
                         AccountNameTag(name: model.account.name)
@@ -76,11 +77,13 @@ struct NativeChatView: View {
                     .onChange(of: model.activity) { _, _ in
                         if model.openedLink == nil { scroll.scrollTo("chat-bottom", anchor: .bottom) }
                     }
+                    .onChange(of: model.scrollRequest) { _, request in ChatHistoryScroll.apply(request, scroll) } // chat-c
                 }
                 Divider()
                 ChatComposerBar(model: model, visible: visible, closeLink: closeLink, pickImages: pickImages)
             }
         }
+        .modifier(ChatHistoryHost(model: model)) // chat-c
         .font(.system(size: 13))
         .background(DesignTokens.surface)
         .overlay {
