@@ -32,7 +32,7 @@ final class ChatRenderingCaptureTests: XCTestCase {
                 let model = NativeChatModel(transport: CaptureTransport(), cwd: home, accounts: ClaudeAccounts(home: home),
                                             permissions: PermissionCenter(home: home), resolve: { nil })
                 model.installUISnapshot(Self.entries)
-                // The chat as it appears: the bottom of the transcript, actions shown as on hover.
+                // The chat shell as it appears (top of the transcript), actions shown as on hover.
                 let chat = try await mount(NativeChatView(model: model, embedded: true, previews: ChatArtifactPreviews(permitsLoading: false))
                     .environment(\.chatMessageActionsPinned, true), size: CGSize(width: width, height: 700))
                 try await capture(chat, "render-01-chat", label)
