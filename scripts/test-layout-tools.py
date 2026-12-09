@@ -81,8 +81,10 @@ def main():
     assert refused["isError"] is True and "0.80" in json.loads(refused["content"][0]["text"])["error"], refused
     assert replies[7]["result"]["isError"] is True
     posts = [body for method, _, _, body in seen if method == "POST"]
-    assert posts[2] == {"actions": [{"op": "preset", "name": "Map focus"}]}, posts
-    assert posts[3] == {"actions": [{"op": "save_view", "name": "Focus"}]}, posts
+    # Tool calls run on their own threads, so the daemon may see them in any order.
+    assert {"actions": [{"op": "preset", "name": "Map focus"}]} in posts, posts
+    assert {"actions": [{"op": "save_view", "name": "Focus"}]} in posts, posts
+    assert len(posts) == 4, posts
     assert all(path == "/layout" and token == TOKEN for _, path, token, _ in seen), seen
 
     # The CLI: exit 0 on success, 1 with the daemon's error on a refusal.
