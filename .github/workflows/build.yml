@@ -114,6 +114,8 @@ jobs:
         run: ./scripts/run-tests.sh
       - name: Claude/Codex integration parity
         run: ./scripts/test-integration-parity.sh
+      - name: Hook context budget (SessionStart, compact, per prompt)
+        run: bash scripts/test-hook-budget.sh
       - name: SubagentStart routing
         run: python3 scripts/test-subagent-routing.py
       - name: Seat layout tools (MCP and pulsar-layout)
