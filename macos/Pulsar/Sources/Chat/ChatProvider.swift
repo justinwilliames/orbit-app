@@ -88,8 +88,9 @@ protocol ChatProvider: AnyObject {
     /// Sends one user message and streams the reply. The stream ends after
     /// `.turnFinished` or `.failed`.
     func send(_ message: ChatOutgoingMessage, resume: [String: String]) throws -> AsyncStream<ChatProviderEvent>
-    /// Stops the reply in progress, keeping the conversation.
-    func interrupt()
+    /// Stops the reply in progress, keeping the conversation. Throws when the request could
+    /// not reach the backend (for example a closed pipe); the caller then ends the turn.
+    func interrupt() throws
     /// Answers a `.permissionRequested` event.
     func answerPermission(id: String, allow: Bool)
     /// Ends the connection. The next `send` starts or resumes one.
@@ -110,6 +111,8 @@ struct ChatConversationRecord: Identifiable, Equatable, Codable, Sendable {
     var messages: [ChatMessageRecord]
     /// Opaque to everything except the provider that wrote it.
     var providerState: [String: String] = [:]
+    /// The conversation this one branched from (edit and resend); nil for a fresh one.
+    var parentID: String?
 }
 
 /// One stored message. Roles mirror `ChatEntry.Kind` without any provider types.
