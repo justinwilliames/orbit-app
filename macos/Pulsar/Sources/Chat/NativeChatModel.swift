@@ -57,6 +57,10 @@ final class NativeChatModel: ObservableObject {
     /// What the reply is doing right now (Sending, Thinking, a tool in plain words).
     /// Nil while reply text streams and when idle. The chat shows it in the reply bubble.
     @Published private(set) var activity: String?
+    @Published private(set) var currentModel: String? // chat-d: the model the CLI reported at start, for the header
+    @Published private(set) var setupProblem: String? // chat-d: why a send could not start (CLI missing, account unreadable)
+    var onTurnFinished: ((String, Bool) -> Void)? // chat-d: reply text and whether the turn ended in error
+    var providerName: String { "Claude Code" } // chat-d: the header names the provider; a ChatProvider conformance takes this over
     private var transport: any ChatTransport
     /// The owned working folder of the CLI chat; nil when a test injects a transport.
     private var workspace: ChatWorkspace?
@@ -197,9 +201,10 @@ final class NativeChatModel: ObservableObject {
                 let selected = try accounts.orchestrator()
                 if selected != account { changeAccount(selected) }
                 try prepareProcess()
-            } catch { status = "Check the workspace account in Settings."; restage(text, images); return }
+            } catch { status = "Check the workspace account in Settings."; setupProblem = status; restage(text, images); return } // chat-d
         }
-        guard let executable = resolve() else { status = "Install Claude Code in Settings."; restage(text, images); return }
+        guard let executable = resolve() else { status = "Install Claude Code in Settings."; setupProblem = status; restage(text, images); return } // chat-d
+        setupProblem = nil // chat-d
         self.voiceReply = voiceReply; turnStart = entries.count
         pendingUser = text; lastPrompt = text; lastImages = images; overflowHandled = false
         failedPrompt = nil; failedImages = []
@@ -356,6 +361,7 @@ final class NativeChatModel: ObservableObject {
         if type == "system", object["subtype"] as? String == "init" {
             sessionID = object["session_id"] as? String ?? sessionID
             tools = object["tools"] as? [String] ?? []
+            currentModel = object["model"] as? String ?? currentModel // chat-d
             if busy { activity = "Thinking" }
         }
         if type == "stream_event", let event = object["event"] as? [String: Any] {
@@ -408,6 +414,7 @@ final class NativeChatModel: ObservableObject {
             let completion = voiceReply; voiceReply = nil
             busy = false; activity = nil
             if object["is_error"] as? Bool != true, !completedReply.isEmpty { completion?(completedReply) }
+            onTurnFinished?(completedReply, object["is_error"] as? Bool == true) // chat-d
             status = object["is_error"] as? Bool == true ? "Claude ended the turn with an error." : "Ready"
             assistantIndex = nil
             if !queued.isEmpty {

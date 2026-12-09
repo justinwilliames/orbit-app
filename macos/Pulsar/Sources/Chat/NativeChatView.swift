@@ -10,73 +10,32 @@ struct NativeChatView: View {
     @State private var actions = false
     @State private var bookmark = ChatScrollBookmark()
     @State private var dropTargeted = false
+    @State private var follow = ChatScrollFollow()
+    @State private var copiedAt: Date?
+    @AppStorage(ChatReplyNotifier.enabledKey) private var notifyOnReply = true
     var embedded = false
     var previews: ChatArtifactPreviews = .shared
     var makeLinkWebView: (() -> WKWebView)? = nil
+    var notifier: ChatReplyNotifier = .shared
+    @ObservedObject var network: ChatNetworkStatus = .shared
     @Environment(\.webPanelVisible) private var visible
+
+    /// The header's title: the conversation's first message, as other chat apps name a thread.
+    static func title(for entries: [ChatEntry]) -> String {
+        guard let first = entries.first(where: { $0.kind == .user })?.text
+            .split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces), !first.isEmpty
+        else { return "New conversation" }
+        return first.count > 60 ? String(first.prefix(59)) + "…" : first
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                HStack {
-                    if model.usesPhoneTransport {
-                        if !embedded { Text("CLI chat").font(.system(size: 13, weight: .semibold)) }
-                        AccountNameTag(name: model.account.name)
-                        if let url = model.phoneURL {
-                            Link("On your phone", destination: url).font(.system(size: 11))
-                        } else {
-                            Text(model.headerLine).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
-                        }
-                    } else {
-                        // The process chat has no phone link; errors stay in the footer and the Not sent bubble.
-                        Text(model.headerLine).font(.system(size: 13, weight: .semibold))
-                    }
-                    Spacer()
-                    EventButton(id: "NativeChatView.actions_k", surface: "chat", "Actions ⌘K") { actions.toggle() }.keyboardShortcut("k", modifiers: .command)
-                }.padding(12)
-                if actions {
-                    HStack {
-                        EventButton(id: "NativeChatView.new_conversation", surface: "chat", "New conversation") { model.newConversation(); actions = false }
-                        EventButton(id: "NativeChatView.interrupt", surface: "chat", "Interrupt") { model.interrupt(); actions = false }.disabled(!model.busy)
-                        Spacer()
-                    }.padding(.horizontal, 12).padding(.bottom, 8)
-                }
+                header
+                if actions { actionsPanel }
                 Divider()
                 PermissionSummary()
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            if model.entries.isEmpty {
-                                Text("Start a conversation").foregroundStyle(DesignTokens.textSecondary).padding(.vertical, 12)
-                            }
-                            ForEach(model.entries) { entry in
-                                ChatMessageRow(entry: entry, model: model, previews: previews, expanded: $expanded, openLink: openLink).background(ChatScrollAnchor(id: entry.id, bookmark: bookmark)).id(entry.id)
-                            }
-                            if model.busy, let activity = model.activity {
-                                ChatReplyBubble { ChatTypingStatus(text: activity) }.id("chat-activity")
-                            }
-                            if model.failedPrompt != nil {
-                                ChatReplyBubble {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: "exclamationmark.circle").foregroundStyle(DesignTokens.warning).accessibilityHidden(true)
-                                            Text("Not sent").fontWeight(.medium)
-                                            EventButton(id: "NativeChatView.retry", surface: "chat", "Retry") { model.retry() }.buttonStyle(GhostButtonStyle())
-                                        }
-                                        Text(UserFacingText.line(model.status)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
-                                    }
-                                }.accessibilityElement(children: .combine)
-                            }
-                            Color.clear.frame(height: 1).id("chat-bottom")
-                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .onChange(of: model.entries.filter { $0.kind == .user || $0.kind == .assistant }.last) { _, _ in
-                        if model.openedLink == nil { scroll.scrollTo("chat-bottom", anchor: .bottom) }
-                    }
-                    .onChange(of: model.activity) { _, _ in
-                        if model.openedLink == nil { scroll.scrollTo("chat-bottom", anchor: .bottom) }
-                    }
-                }
+                transcript
                 Divider()
                 ChatComposerBar(model: model, visible: visible, closeLink: closeLink, pickImages: pickImages)
             }
@@ -89,7 +48,17 @@ struct NativeChatView: View {
             }
         }
         .onDrop(of: Self.dropTypes, isTargeted: $dropTargeted) { Self.drop($0, into: model) }
-        .task { model.warm() }
+        .task {
+            model.warm()
+            let notifier = self.notifier
+            model.onTurnFinished = { reply, isError in
+                ChatAnnouncer.replyFinished(isError: isError)
+                Task { await notifier.turnFinished(reply: reply, isError: isError) }
+            }
+        }
+        .onAppear { notifier.chatVisible = visible }
+        .onChange(of: visible) { _, now in notifier.chatVisible = now }
+        .onDisappear { notifier.chatVisible = false }
         .disabled(model.openedLink != nil)
         .overlay {
             if let link = model.openedLink {
@@ -104,8 +73,174 @@ struct NativeChatView: View {
         .environment(\.openURL, OpenURLAction { url in openLink(url, title: "Link"); return .handled })
         .onExitCommand {
             if model.openedLink != nil { closeLink() }
+            else if actions && !model.busy { actions = false }
             else { model.interrupt(); actions = false }
         }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            if model.usesPhoneTransport {
+                if !embedded { Text("CLI chat").font(.system(size: 13, weight: .semibold)) }
+                AccountNameTag(name: model.account.name)
+                if let url = model.phoneURL {
+                    Link("On your phone", destination: url).font(.system(size: 11))
+                } else {
+                    Text(model.headerLine).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                }
+            } else {
+                // The process chat has no phone link; errors stay in the footer and the Not sent bubble.
+                // The title gives way first, so the account and model stay readable when narrow.
+                Text(Self.title(for: model.entries)).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                    .frame(minWidth: 90, alignment: .leading).layoutPriority(-2)
+                    .accessibilityAddTraits(.isHeader)
+                ChatHeaderTag(text: model.account.label, systemImage: "person.crop.circle", spoken: "Account").fixedSize()
+                // The provider's display name, and the model once the provider reports it.
+                ChatHeaderTag(text: ([model.providerName] + [model.currentModel ?? model.launchOptions.model].compactMap { $0 }).joined(separator: " · "),
+                              systemImage: "cpu", spoken: "Model")
+            }
+            Spacer(minLength: 8)
+            if copiedAt != nil {
+                Text("Copied").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                    .accessibilityLabel("Last reply copied")
+            }
+            EventButton(id: "NativeChatView.actions_k", surface: "chat", "Actions ⌘K") { actions.toggle() }
+                .keyboardShortcut("k", modifiers: .command)
+                .accessibilityHint("Shows conversation actions, settings and keyboard shortcuts")
+        }
+        .padding(12)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Chat header")
+    }
+
+    private var actionsPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                EventButton(id: "NativeChatView.new_conversation", surface: "chat", "New conversation") { startNew(); actions = false }
+                    .help("New conversation (⌘N)")
+                EventButton(id: "NativeChatView.interrupt", surface: "chat", "Interrupt") { model.interrupt(); actions = false }.disabled(!model.busy)
+                    .help("Stop the reply (Esc)")
+                EventButton(id: "NativeChatView.copy_last_reply", surface: "chat", "Copy last reply") { copyLastReply() }
+                    .disabled(ChatShortcuts.lastReply(in: model.entries) == nil)
+                    .help("Copy the last reply (⌘⇧C)")
+                Spacer(minLength: 0)
+            }
+            Toggle("Notify me when a reply lands while I'm elsewhere", isOn: $notifyOnReply)
+                .toggleStyle(.checkbox).font(.system(size: 12))
+            ChatShortcutList()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DesignTokens.surfaceAlt, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.border))
+        .padding(.horizontal, 12).padding(.bottom, 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Chat actions")
+    }
+
+    // MARK: Transcript
+
+    private var transcript: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if let problem = model.setupProblem {
+                        ChatStateBanner(kind: .setup(problem), openSettings: Self.openSettings, retry: { model.sendDraft() })
+                    } else if !network.online {
+                        ChatStateBanner(kind: .offline, openSettings: Self.openSettings, retry: nil)
+                    }
+                    if model.entries.isEmpty && model.failedPrompt == nil {
+                        GeometryReader { proxy in
+                            ChatEmptyState(compact: proxy.size.width < 480) { prompt in
+                                model.draft = prompt.text; model.focusComposer()
+                            }
+                        }.frame(minHeight: 260)
+                    }
+                    ForEach(model.entries) { entry in
+                        ChatMessageRow(entry: entry, model: model, previews: previews, expanded: $expanded, openLink: openLink).background(ChatScrollAnchor(id: entry.id, bookmark: bookmark)).id(entry.id)
+                    }
+                    if model.busy, let activity = model.activity {
+                        ChatReplyBubble { ChatTypingStatus(text: activity) }.id("chat-activity")
+                    }
+                    if model.failedPrompt != nil {
+                        ChatReplyBubble {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.circle").foregroundStyle(DesignTokens.warning).accessibilityHidden(true)
+                                    Text("Not sent").fontWeight(.medium)
+                                    EventButton(id: "NativeChatView.retry", surface: "chat", "Retry") { model.retry() }.buttonStyle(GhostButtonStyle())
+                                }
+                                Text(UserFacingText.line(model.status)).font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+                            }
+                        }.accessibilityElement(children: .combine)
+                    }
+                    Color.clear.frame(height: 1).id("chat-bottom")
+                }
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(ChatScrollObserver { distance, byReader in
+                    var next = follow
+                    next.scrolled(distanceFromBottom: distance, byReader: byReader)
+                    if next != follow { follow = next }
+                })
+            }
+            .overlay(alignment: .bottom) {
+                if !follow.isFollowing && !model.entries.isEmpty {
+                    ChatJumpToLatestPill(follow: follow) { jumpToLatest(scroll) }.padding(.bottom, 10)
+                }
+            }
+            .background(ChatShortcutKeys(composerHasText: !model.draft.isEmpty) { perform($0, scroll) })
+            .onAppear {
+                // A conversation opens at its latest message. Lazy rows settle their heights over
+                // the next pass, so the jump is repeated once they have.
+                scrollToBottom(scroll)
+                DispatchQueue.main.async { if follow.isFollowing { scrollToBottom(scroll) } }
+            }
+            .onChange(of: model.entries.count) { old, new in
+                guard new > old else { follow.jumpToLatest(); return }
+                let added = model.entries.suffix(new - old).map(\.kind)
+                if follow.entriesAdded(added) { scrollToBottom(scroll) }
+            }
+            .onChange(of: model.entries.last?.text) { _, _ in if follow.followsGrowth { scrollToBottom(scroll) } }
+            .onChange(of: model.activity) { _, _ in if follow.followsGrowth { scrollToBottom(scroll) } }
+        }
+    }
+
+    private func scrollToBottom(_ scroll: ScrollViewProxy) {
+        if model.openedLink == nil { scroll.scrollTo("chat-bottom", anchor: .bottom) }
+    }
+    private func jumpToLatest(_ scroll: ScrollViewProxy) {
+        follow.jumpToLatest()
+        scroll.scrollTo("chat-bottom", anchor: .bottom)
+    }
+    private func perform(_ action: ChatShortcut.Action, _ scroll: ScrollViewProxy) {
+        guard model.openedLink == nil else { return }
+        switch action {
+        case .actions: actions.toggle()
+        case .newConversation: startNew()
+        case .focusComposer: model.focusComposer()
+        case .stop: model.interrupt()
+        case .copyLastReply: copyLastReply()
+        case .jumpToTop:
+            guard let first = model.entries.first else { return }
+            follow.stopFollowing()
+            scroll.scrollTo(first.id, anchor: .top)
+        case .jumpToLatest: jumpToLatest(scroll)
+        }
+    }
+    private func startNew() {
+        model.newConversation(); follow.jumpToLatest(); model.focusComposer()
+    }
+    private func copyLastReply() {
+        guard let reply = ChatShortcuts.lastReply(in: model.entries) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(reply, forType: .string)
+        let stamp = Date(); copiedAt = stamp
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copiedAt == stamp { copiedAt = nil } }
+    }
+    static func openSettings() {
+        NotificationCenter.default.post(name: CommandCentreView.navigate, object: "Settings")
     }
 
     private func openLink(_ url: URL, title: String) {
@@ -151,6 +286,26 @@ struct NativeChatView: View {
             }
         }
         return accepted
+    }
+}
+
+/// A quiet capsule in the chat header: the account, the model.
+struct ChatHeaderTag: View {
+    let text: String
+    let systemImage: String
+    let spoken: String
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemImage).font(.system(size: 10)).accessibilityHidden(true)
+            Text(text).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
+        }
+        .foregroundStyle(DesignTokens.textSecondary)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(DesignTokens.fill, in: Capsule())
+        .frame(minWidth: 64)
+        .layoutPriority(-1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken + ": " + text)
     }
 }
 
