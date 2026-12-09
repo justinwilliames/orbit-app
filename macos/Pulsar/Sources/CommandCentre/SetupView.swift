@@ -13,6 +13,8 @@ final class SetupModel: ObservableObject {
     @Published var pluginInstalled = false
     @Published var workspaceSkillInstalled = false
     @Published var replacementSeat: SetupStatus.Seat?
+    /// MEMORY.md files Claude Code only partly loads. Read-only: Orbit never edits them.
+    @Published private(set) var oversizedMemory: [MemoryHygiene.Finding] = []
 
     @Published var options = SetupOptions.recommended { didSet { touchedOptions = true } }
     private var touchedOptions = false
@@ -55,6 +57,8 @@ final class SetupModel: ObservableObject {
         pluginInstalled = status.plugin == .installed
         pluginSourceReachable = status.plugin != .unavailable
         if !pluginSourceReachable { includePlugin = false; preview = nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        oversizedMemory = await Task.detached(priority: .utility) { MemoryHygiene.oversized(home: home) }.value
 
         return status
     }
@@ -218,6 +222,10 @@ struct SetupView: View {
                 DisclosureGroup("Installation options", isExpanded: $installationOptionsExpanded) { integrationStep }
                 if let m = model.message { note(m, icon: .circleCheck, tint: DesignTokens.done) }
                 if let e = model.error { note(e, icon: .triangleAlert, tint: DesignTokens.danger) }
+                ForEach(model.oversizedMemory) { finding in
+                    note(finding.message(home: FileManager.default.homeDirectoryForCurrentUser),
+                         icon: .triangleAlert, tint: DesignTokens.warning)
+                }
             }
             Section("About") {
                 LabeledContent("Orbit", value: PulsarAppInfo.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")
