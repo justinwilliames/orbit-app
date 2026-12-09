@@ -456,6 +456,26 @@ final class ModuleLayoutStore: ObservableObject {
         guard let saved = savedViews.first(where: { $0.name == name }) else { return }
         switchTo(preset: nil, saved: saved, cause: cause)
     }
+    /// The layout a view would show, with a built-in view's remembered widths and grid, without switching.
+    func viewLayout(_ key: String) -> ModuleLayout? {
+        if let saved = savedViews.first(where: { $0.name == key }) { return saved.layout }
+        guard let preset = ModulePreset(rawValue: key) else { return nil }
+        var value = ModuleLayout.preset(preset)
+        if let widths = presetWidths[preset.rawValue] {
+            var candidate = value; candidate.widths = widths
+            if candidate.isValid { value = candidate }
+        }
+        if let grid = presetGrids[preset.rawValue] { value.grid = grid.normalized(hidden: value.hidden) }
+        return value
+    }
+    /// A whole arrangement checked elsewhere (LayoutRemote), applied and saved as one change.
+    func replaceLayout(_ next: ModuleLayout, cause: String = "orchestrator") {
+        guard next.isValid, next != layout else { return }
+        cancelMove()
+        expanded = nil
+        update { $0 = next }
+        events.record("layout.remote", surface: "layout", target: currentViewKey ?? "custom", props: ["cause": cause])
+    }
     func applyView(_ name: String, cause: String = "app") {
         if let preset = ModulePreset(rawValue: name) { apply(preset, cause: cause) }
         else if savedViews.contains(where: { $0.name == name }) { applySaved(name, cause: cause) }

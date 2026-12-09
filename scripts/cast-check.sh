@@ -62,7 +62,8 @@ if not m:
 else:
     section1 = m.group(1)
 
-headings = re.findall(r"^### 1\.\d+\s+(\S+)\s+—", section1, re.M)
+# The seat's heading has no role after its name: "### 1.8 Pulsar (blue · the conductor)".
+headings = re.findall(r"^### 1\.\d+\s+(\S+)\s+[—(]", section1, re.M)
 skill_names = {h.lower() for h in headings}
 cast = json.loads((pathlib.Path(resources_dir) / "cast.json").read_text())["drones"]
 EXPECTED_CAST = set(cast)

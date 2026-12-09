@@ -58,7 +58,7 @@ mkdir -p "$CLAUDE_STAGE/skills/orbit-spawn"
 cp "$REPO_ROOT/orbit-spawn/SKILL.md" "$CLAUDE_STAGE/skills/orbit-spawn/SKILL.md"
 mkdir -p "$CLAUDE_STAGE/skills/orbit-delegation"
 cp "$REPO_ROOT/skills/orbit-delegation/"* "$CLAUDE_STAGE/skills/orbit-delegation/"
-for f in pulsar-events pulsar-events.py pulsar-needs pulsar-permissions pulsar-permissions.py pulsar-routing.py pulsar-worker.py codex_bridge.sh pulsar-spawn spawn-guard.sh say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh statusline.sh usage-record.sh statusline-usage.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
+for f in pulsar-events pulsar-events.py pulsar-needs pulsar-permissions pulsar-permissions.py pulsar-layout pulsar-layout.py pulsar-routing.py pulsar-worker.py codex_bridge.sh pulsar-spawn spawn-guard.sh say.sh session-start-voice.sh stop-hook.sh live-hook.sh codex.sh chime.sh turn-start.sh statusline.sh usage-record.sh statusline-usage.sh subagent-start.sh subagent-stop.sh session-ref.sh runtime-python.sh install-hooks.sh uninstall-hooks.sh; do
   cp "$REPO_ROOT/scripts/$f" "$CLAUDE_STAGE/scripts/$f"
 done
 

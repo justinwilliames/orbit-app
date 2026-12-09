@@ -250,6 +250,8 @@ final class PermissionCenter: ObservableObject {
 /// Per-process config only. The stdio helper Claude calls before a tool runs.
 enum PermissionBridge {
     static let tool = "mcp__pulsar_permissions__approve"
+    /// The window-layout tools the same server offers the Pulsar seat (scripts/pulsar-layout.py).
+    static let layoutTools = ["layout_get", "layout_apply", "layout_preset", "layout_save_view"].map { "mcp__pulsar_permissions__" + $0 }
     private static let script = "pulsar-permissions"
 
     /// The main Claude config folder: CLAUDE_CONFIG_DIR, unless it points at one of Orbit's
@@ -274,12 +276,15 @@ enum PermissionBridge {
 
     /// No helper means no flags: a config naming a missing command makes Claude exit 1 at
     /// the first tool call, while without the flags Claude only denies that tool.
+    /// `layoutTools` adds the window-layout tools; only the Pulsar seat asks for them.
     static func arguments(session: String, name: String, cwd: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
                           environment: [String: String] = ProcessInfo.processInfo.environment,
-                          bundled: URL? = Bundle.main.resourceURL) -> [String] {
+                          bundled: URL? = Bundle.main.resourceURL, layoutTools: Bool = false) -> [String] {
         guard let helper = helper(home: home, environment: environment, bundled: bundled) else { return [] }
-        let config: [String: Any] = ["mcpServers": ["pulsar_permissions": ["command": helper.path,
-            "args": ["--session", session, "--name", name, "--cwd", cwd.path]]]]
+        var server: [String: Any] = ["command": helper.path, "args": ["--session", session, "--name", name, "--cwd", cwd.path]]
+        // An environment switch, not a flag: an older installed helper ignores it instead of failing to start.
+        if layoutTools { server["env"] = ["PULSAR_LAYOUT_TOOLS": "1"] }
+        let config: [String: Any] = ["mcpServers": ["pulsar_permissions": server]]
         guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]) else { return [] }
         return ["--permission-prompt-tool", tool, "--mcp-config", String(decoding: data, as: UTF8.self)]
     }
