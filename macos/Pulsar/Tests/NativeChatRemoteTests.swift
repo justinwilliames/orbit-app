@@ -1000,7 +1000,7 @@ final class ChatImageAttachTests: XCTestCase {
             XCTAssertTrue(text.contains("you sent an image"), text)
             XCTAssertTrue(text.contains("1 image attached"), text)
             XCTAssertTrue(text.contains("blue, fading to orange"), text)
-            XCTAssertTrue(accessible(host).contains { $0.accessibilityLabel?() == "Attach images" })
+            XCTAssertTrue(accessible(host).contains { $0.accessibilityLabel?() == "Attach files" }) // chat-b: the attach button takes any file
             XCTAssertTrue(accessible(host).contains { $0.accessibilityLabel?() == "Remove image" })
             if let directory = ProcessInfo.processInfo.environment["PULSAR_CHAT_PROOF_DIR"], !directory.isEmpty {
                 let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))

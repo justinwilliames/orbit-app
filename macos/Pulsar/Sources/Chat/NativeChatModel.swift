@@ -29,8 +29,13 @@ enum NativeChatSettings {
 
 @MainActor
 final class NativeChatModel: ObservableObject {
-    static let shared = NativeChatModel()
-    @Published var draft = ""
+    static let shared: NativeChatModel = { let model = NativeChatModel(); model.persistsDraft = true; model.draft = ChatComposerDrafts.restore() ?? ""; return model }() // chat-b
+    @Published var draft = "" { didSet { if persistsDraft { ChatComposerDrafts.save(draft) } } } // chat-b
+    var persistsDraft = false // chat-b
+    var capabilities = ChatProviderCapabilities.claudeCodeCLI // chat-b
+    @Published var pendingFiles: [ChatFileAttachment] = [] // chat-b
+    @Published var attachmentNotice: String? // chat-b
+    private(set) var connectedOptions: ChatLaunchOptions? // chat-b
     /// Launch flags owned by the chat's features; they apply when the process next starts.
     @Published var launchOptions = ChatLaunchOptions()
     @Published private(set) var composerFocusRequest = 0
@@ -155,7 +160,7 @@ final class NativeChatModel: ObservableObject {
         return true
     }
     func sendDraft() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let text = takeDraftWithFiles() else { return } // chat-b
         let images = pendingImages
         guard !text.isEmpty || !images.isEmpty else { return }
         draft = ""; pendingImages = []
@@ -169,6 +174,7 @@ final class NativeChatModel: ObservableObject {
         if images.count > room { status = "At most \(ChatImageAttach.maxCount) images per message." }
     }
     func removeImage(_ id: String) { pendingImages.removeAll { $0.id == id } }
+    var attachmentsFolder: URL { (workdir ?? ChatWorkspace(home: accounts.home, account: account).directory).appendingPathComponent("attachments", isDirectory: true) } // chat-b
     func stageVoiceText(_ text: String, reply: @escaping (String) -> Void) {
         VoiceInputLog.event("native composer staged for review")
         stage(text)
@@ -203,6 +209,7 @@ final class NativeChatModel: ObservableObject {
     }
     private func submit(_ text: String, images: [ChatImage] = [], voiceReply: ((String) -> Void)? = nil, echo: Bool = true) {
         guard !waitingForUsageReset else { restage(text, images); return }
+        if connected, connectedOptions != launchOptions { transport.stop(); reader?.cancel(); reader = nil; generation = UUID(); connected = false } // chat-b
         if !connected && !injectedTransport {
             do {
                 let selected = try accounts.orchestrator()
@@ -261,6 +268,7 @@ final class NativeChatModel: ObservableObject {
         let existing = sessionID ?? workspace.flatMap { FileManager.default.fileExists(atPath: $0.transcript(session: processSessionID).path) ? processSessionID : nil }
         let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: existing, session: processSessionID, cwd: directory, options: launchOptions), cwd: directory)
         connected = true
+        connectedOptions = launchOptions // chat-b
         reader = Task { [weak self] in
             for await event in stream {
                 guard !Task.isCancelled, let self, self.generation == token else { return }
@@ -568,6 +576,7 @@ final class NativeChatModel: ObservableObject {
     }
     func newConversation() {
         closeLink()
+        pendingFiles = []; attachmentNotice = nil // chat-b
         lastPrompt = nil; overflowHandled = false
         assistantIndex = nil; blockTools = [:]
         decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines()
