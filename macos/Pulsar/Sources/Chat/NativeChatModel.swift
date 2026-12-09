@@ -185,6 +185,17 @@ final class NativeChatModel: ObservableObject {
         guard let text = failedPrompt, !busy else { return }
         submit(text, images: failedImages, echo: false)
     }
+    /// Sends a sent message's text and images again as a new turn; the earlier reply stays. // chat-a
+    func resend(_ entryID: String) { // chat-a
+        guard !busy, let row = entries.first(where: { $0.id == entryID && $0.kind == .user }) else { return } // chat-a
+        submit(row.text, images: row.images) // chat-a
+    } // chat-a
+    /// Puts a sent message back in the composer to change and send again; earlier replies stay. // chat-a
+    func edit(_ entryID: String) { // chat-a
+        guard let row = entries.first(where: { $0.id == entryID && $0.kind == .user }) else { return } // chat-a
+        restage(row.text, row.images); status = "Editing a sent message. Earlier replies stay in the conversation." // chat-a
+        focusComposer() // chat-a
+    } // chat-a
     /// A message that cannot go yet returns to the composer, images included.
     private func restage(_ text: String, _ images: [ChatImage]) {
         if !text.isEmpty { stage(text) }

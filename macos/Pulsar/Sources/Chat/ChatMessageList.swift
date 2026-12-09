@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Claude's side of the chat: a bubble on the left, leaving room on the right.
+/// The assistant's side of the chat: a bubble on the left, leaving room on the right.
 struct ChatReplyBubble<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
@@ -33,7 +33,7 @@ struct ChatTypingStatus: View {
             Text(text + "…").font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Claude is replying: " + text)
+        .accessibilityLabel("Replying: " + text)
     }
 }
 
@@ -190,12 +190,23 @@ struct ChatMessageRow: View {
     private func toggle(_ id: String) {
         if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
     }
+    @State private var hovering = false
+    /// The reply that is still arriving: the last one while a turn runs.
+    private var streaming: Bool {
+        entry.kind == .assistant && model.busy && model.entries.last(where: { $0.kind == .assistant })?.id == entry.id
+    }
+    private var actions: [ChatMessageAction] { ChatMessageActions.available(for: entry, in: model.entries, busy: model.busy) }
+    private func perform(_ action: ChatMessageAction) { ChatMessageActions.perform(action, on: entry, model: model) }
+    @ViewBuilder private var actionBar: some View {
+        let actions = actions
+        if !actions.isEmpty { ChatMessageActionBar(actions: actions, visible: hovering, perform: perform) }
+    }
     var body: some View {
         switch entry.kind {
         case .user:
             HStack {
                 Spacer(minLength: 60)
-                VStack(alignment: .trailing, spacing: 6) {
+                VStack(alignment: .trailing, spacing: 4) {
                     if !entry.images.isEmpty {
                         HStack(spacing: 6) {
                             ForEach(entry.images) { ChatImageThumbnail(image: $0, side: 96) }
@@ -209,14 +220,25 @@ struct ChatMessageRow: View {
                             .background(DesignTokens.accentTint, in: RoundedRectangle(cornerRadius: 14))
                             .accessibilityLabel("You: " + entry.text)
                     }
+                    actionBar
                 }
             }
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .modifier(ChatRowAccessibility(label: "Your message", actions: actions, perform: perform))
         case .assistant:
             let generation = entry.turn ?? UUID()
-            ChatReplyBubble {
-                ChatMarkdown(text: entry.text, didDraw: { model.didDrawGlyph(generation: generation) }, openLink: { openLink($0, title: "Link") })
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                ChatReplyBubble {
+                    ChatMarkdownView(text: entry.text, streaming: streaming, didDraw: { model.didDrawGlyph(generation: generation) },
+                                     openLink: { openLink($0, title: "Link") })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                actionBar.padding(.leading, 4)
             }
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .modifier(ChatRowAccessibility(label: streaming ? "Reply, still writing" : "Reply", actions: actions, perform: perform))
         case .tool:
             VStack(alignment: .leading, spacing: 6) {
                 EventButton(id: "NativeChatView.toggle", surface: "chat") { toggle(entry.id) } label: {
@@ -228,6 +250,8 @@ struct ChatMessageRow: View {
                 }.buttonStyle(GhostButtonStyle())
                 if expanded.contains(entry.id) { Text(UserFacingText.line(entry.detail)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled) }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Step: " + UserFacingText.line(entry.text, fallback: "Working on your request"))
         case .artifact:
             ChatArtifactCard(entry: entry, previews: previews) {
                 if let url = entry.url { openLink(url, title: entry.text == "Artifact" ? previews.previews[url]?.title ?? entry.text : entry.text) }
@@ -241,7 +265,24 @@ struct ChatMessageRow: View {
                 }
                 Spacer()
             }.padding(8).background(DesignTokens.fill, in: RoundedRectangle(cornerRadius: 6))
-        case .notice: Text(UserFacingText.line(entry.text)).foregroundStyle(DesignTokens.textSecondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Mission: " + entry.text + ", " + UserFacingText.line(entry.detail))
+        case .notice:
+            Text(UserFacingText.line(entry.text)).foregroundStyle(DesignTokens.textSecondary)
+                .accessibilityLabel("Notice: " + UserFacingText.line(entry.text))
+        }
+    }
+}
+
+/// One message as VoiceOver meets it: a named group whose children stay reachable, with the
+/// message actions (Copy, Retry, Edit) offered as named actions.
+struct ChatRowAccessibility: ViewModifier {
+    let label: String
+    let actions: [ChatMessageAction]
+    let perform: (ChatMessageAction) -> Void
+    func body(content: Content) -> some View {
+        actions.reduce(AnyView(content.accessibilityElement(children: .contain).accessibilityLabel(label))) { view, action in
+            AnyView(view.accessibilityAction(named: Text(action.title)) { perform(action) })
         }
     }
 }
