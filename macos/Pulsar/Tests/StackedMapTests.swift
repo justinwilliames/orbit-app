@@ -298,3 +298,222 @@ final class StackedMapTests: XCTestCase {
         XCTAssertTrue(layout.geometry.nodes.allSatisfy { view.contains($0.frame.applying(state.viewport.transform)) })
     }
 }
+
+/// Pictures of the live map with a fixture shaped like Justin's 10 Dec 2026 screenshot: the
+/// Pulsar seat, many Nova agents across five missions, one lead with helpers, some waiting.
+/// Opt-in (set PULSAR_LIVE_MAP_SHOTS to a folder); every window is an OffscreenTestWindow.
+final class LiveMapShotsTests: XCTestCase {
+    static let missions = ["m-bloods": "Bloods pricing", "m-renewal": "Renewal reminders", "m-tokens": "Token efficiency",
+                           "m-landing": "Landing PRs", "m-tests": "Test cleanup"]
+
+    @MainActor static func fixture(now: Date = Date()) -> [LiveSession] {
+        var seat = LiveSession(id: "seat", title: "Orchestrator", startedAt: now.addingTimeInterval(-3600), lastActivityAt: now)
+        seat.recoverySeat = "orchestrator"; seat.isRunning = true; seat.processBusy = true; seat.state = .tool
+        seat.lastAction = "Reading the renewal canvas review"
+        seat.waitingOn = "Waiting on 17 helpers: Nova, Nova +15"
+        enum Wait { case working, ci, you, agents, command }
+        func agent(_ n: Int, parent: String = "seat", _ brief: String, step: String, wait: Wait = .working, mission: String? = nil) -> LiveSession {
+            var row = LiveSession(id: parent + "/agent-\(n)", title: brief, startedAt: now.addingTimeInterval(Double(n)), lastActivityAt: now)
+            row.parentId = parent; row.droneCategory = "nova"; row.taskBrief = brief; row.mission = mission; row.isRunning = true
+            switch wait {
+            case .working:
+                row.state = .tool; row.processBusy = true; row.presenceWorking = true; row.lastAction = step
+            case .ci:
+                row.state = .idle; row.processBusy = false; row.lastActivityAt = now.addingTimeInterval(-300); row.presenceReason = "Waiting on CI"; row.lastAction = step
+            case .command:
+                row.state = .idle; row.processBusy = false; row.lastActivityAt = now.addingTimeInterval(-300); row.presenceReason = "Waiting on tests"; row.lastAction = step
+            case .agents:
+                row.state = .idle; row.processBusy = false; row.lastActivityAt = now.addingTimeInterval(-300); row.presenceReason = "Waiting on 2 helpers: Nova, Nova"
+            case .you:
+                row.state = .waiting_on_user; row.permissionRequested = true; row.presenceReason = "Waiting on you: approve the push"
+            }
+            return row
+        }
+        return [seat,
+                agent(1, "Build renewal canvas reminders for the 90 day window", step: "Rendering the renewal email previews", mission: "m-renewal"),
+                agent(2, "Renewal reminders: wait for suite, list unit failures", step: "Running swift test", wait: .command),
+                agent(3, "Bloods pricing: compare Advanced Bloods $399 and $299 pages", step: "Reading the AU pricing page", mission: "m-bloods"),
+                agent(4, "Bloods pricing copy for the debrief email", step: "Waiting for checks on PR 412", wait: .ci),
+                agent(5, "Token efficiency: trim the session start hooks", step: "Measuring hook output size"),
+                agent(6, "Token efficiency audit of the skills index", step: "Counting tokens per skill", wait: .you),
+                agent(7, "Landing PRs: rebase and merge the map fixes", step: "Waiting on CI for PR 7", wait: .ci, mission: "m-landing"),
+                agent(8, "Landing PRs: release notes for 0.0.10", step: "Drafting the notes"),
+                agent(9, "Test cleanup: remove flaky window tests", step: "Running the window tests", wait: .command, mission: "m-tests"),
+                agent(10, "Test cleanup: lint rule for offscreen windows", step: "Writing the lint"),
+                agent(11, "Renewal canvas QA lead", step: "", wait: .agents, mission: "m-renewal"),
+                agent(12, parent: "seat/agent-11", "Check renewal canvas step delays", step: "Reading the canvas export"),
+                agent(13, parent: "seat/agent-11", "Check renewal email links and UTMs", step: "Following each link"),
+                agent(14, "Summarise the week's lifecycle changes", step: "Reading the asks log"),
+                agent(15, "Bloods page screenshots for the gallery", step: "Capturing the NZ page"),
+                agent(16, "Landing PRs: close stale branches", step: "Listing merged branches"),
+                agent(17, "Token efficiency: cache the brand index", step: "Writing the cache", wait: .ci)]
+    }
+
+    @MainActor func testPicturesOfTheLiveMap() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["PULSAR_LIVE_MAP_SHOTS"] else { throw XCTSkip("Set PULSAR_LIVE_MAP_SHOTS to a folder") }
+        let prefix = ProcessInfo.processInfo.environment["PULSAR_LIVE_MAP_SHOTS_PREFIX"] ?? "map"
+        _ = NSApplication.shared
+        let rows = Self.fixture()
+        let portraits = Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in SharedFaceImageCache.shared.image(named: drone.portraitAsset).map { (drone.category, Image(nsImage: $0)) } })
+        // The map's share of a 1900 x 1150 window, and a small window.
+        for (name, size) in [("large", CGSize(width: 1240, height: 1000)), ("small", CGSize(width: 640, height: 480))] {
+            let window = OffscreenTestWindow(contentRect: CGRect(origin: .zero, size: CGSize(width: size.width, height: size.height + StackedMapView.controlsHeight)), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.simulatedOcclusion = .visible; window.appearance = NSAppearance(named: .aqua)
+            var map = StackedMapView(rows: rows, byID: Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) }), portraits: portraits, size: size, stale: false,
+                                     isSeat: { $0.id == "seat" }, ask: { _ in })
+            map.waiting = Set(rows.filter { $0.permissionRequested == true }.map(\.id))
+            map.missionTitles = Self.missions
+            let host = NSHostingView(rootView: map.background(DesignTokens.surfaceAlt))
+            window.contentView = host; window.orderFront(nil)
+            for _ in 0..<30 { try await SafeSleep.sleep(.milliseconds(40)); host.layoutSubtreeIfNeeded() }
+            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: image)
+            try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(prefix)-\(name).png"))
+            window.orderOut(nil); window.contentView = nil; window.close()
+        }
+    }
+}
+
+/// The 10 Dec 2026 layout changes: mission arcs, labels inside the canvas, helpers fanning out.
+final class LiveMapSectorLayoutTests: XCTestCase {
+    private typealias Job = StackedMapLayout.Job
+    private typealias Sector = StackedMapLayout.Sector
+
+    private func row(_ id: String, _ brief: String, parent: String? = "seat", mission: String? = nil) -> LiveSession {
+        var row = LiveSession(id: id, title: brief, startedAt: Date(), lastActivityAt: Date())
+        row.parentId = parent; row.taskBrief = brief; row.mission = mission
+        return row
+    }
+    private let missions = ["m-renewal": "Renewal reminders", "m-bloods": "Bloods pricing", "m-tokens": "Token efficiency"]
+
+    // MARK: Sector assignment
+
+    func testSectorsComeFromTheMissionTagThenTitleWordsThenASharedWord() {
+        let rows = [row("seat/agent-1", "Wire the canvas delays", mission: "m-renewal"),  // tagged
+                    row("seat/agent-2", "Renewal reminders: list unit failures"),          // two shared words
+                    row("seat/agent-3", "Bloods pricing copy for the debrief"),            // two shared words
+                    row("seat/agent-4", "Fix gallery thumbnails"),                          // shares "gallery"
+                    row("seat/agent-5", "Gallery captions in plain words"),
+                    row("seat/agent-6", "Summarise the week")]                              // alone: Other work
+        let jobs = [Job(id: MapGeometry.pulsarID, agents: rows.map(\.id), headless: true)]
+        let sectors = MapSectors.make(jobs, rows: rows, missions: missions)
+        let byMember = Dictionary(uniqueKeysWithValues: sectors.flatMap { s in s.members.map { ($0, s.title) } })
+        XCTAssertEqual(byMember["seat/agent-1"], "Renewal reminders")
+        XCTAssertEqual(byMember["seat/agent-2"], "Renewal reminders")
+        XCTAssertEqual(byMember["seat/agent-3"], "Bloods pricing")
+        XCTAssertEqual(byMember["seat/agent-4"], "gallery")
+        XCTAssertEqual(byMember["seat/agent-5"], "gallery")
+        XCTAssertEqual(byMember["seat/agent-6"], MapSectors.otherTitle)
+        XCTAssertEqual(sectors.last?.key, MapSectors.otherKey, "Other work goes last")
+    }
+
+    func testALeadsHelpersStayInTheLeadsSectorAndNeedsYouGoesFirst() {
+        let rows = [row("seat/agent-1", "Renewal canvas QA lead", mission: "m-renewal"),
+                    row("seat/agent-1/agent-2", "Check step delays", parent: "seat/agent-1"),
+                    row("seat/agent-3", "Bloods pricing compare pages"),
+                    row("seat/agent-4", "Bloods pricing debrief email")]
+        let jobs = [Job(id: MapGeometry.pulsarID, agents: ["seat/agent-1", "seat/agent-3", "seat/agent-4"],
+                        nested: ["seat/agent-1": ["seat/agent-1/agent-2"]], headless: true)]
+        let sectors = MapSectors.make(jobs, rows: rows, missions: missions, urgent: ["seat/agent-1/agent-2"])
+        XCTAssertEqual(sectors.first?.title, "Renewal reminders", "A helper waiting on the person pulls its lead's arc to the top")
+        XCTAssertEqual(sectors.first?.urgent, true)
+        XCTAssertEqual(sectors.map(\.members.count).reduce(0, +), 3, "Only top-level branches are sector members")
+    }
+
+    func testWaitBadgesReadTheExistingPresenceReason() {
+        var r = row("seat/agent-1", "x")
+        XCTAssertNil(MapWaitBadge.of(r, waitingOnYou: false, working: true))
+        XCTAssertEqual(MapWaitBadge.of(r, waitingOnYou: true, working: true), .you)
+        for (reason, badge) in [("Waiting on CI", MapWaitBadge.ci), ("Waiting on tests", .tests), ("Waiting on a build", .build),
+                                ("Waiting on a command", .command), ("Waiting on 2 helpers: Nova, Nova", .agents),
+                                ("Waiting for your next message", .reply), ("Finished, clearing", .done), ("Waiting on you: approve", .you)] {
+            r.presenceReason = reason
+            XCTAssertEqual(MapWaitBadge.of(r, waitingOnYou: false, working: false), badge, reason)
+        }
+    }
+
+    // MARK: Layout maths
+
+    private func sample(_ n: Int) -> (jobs: [Job], sectors: [Sector]) {
+        let ids = (0..<n).map { "a\($0)" }
+        let nested = ["a0": ["a0/h1", "a0/h2"], "a3": ["a3/h1"]]
+        let titles = ["Bloods pricing", "Renewal reminders", "Token efficiency", "Landing PRs", "Test cleanup"]
+        let sectors = titles.enumerated().map { i, title in
+            Sector(key: "k\(i)", title: title, members: ids.enumerated().filter { $0.offset % titles.count == i }.map(\.element))
+        }.filter { !$0.members.isEmpty }
+        return ([Job(id: MapGeometry.pulsarID, agents: ids, nested: nested, headless: true)], sectors)
+    }
+    private func angle(_ p: CGPoint, _ hub: CGPoint) -> Double { atan2(Double(p.y - hub.y), Double(p.x - hub.x)) }
+
+    func testEachSectorHoldsOneUnbrokenArc() {
+        for n in [5, 9, 17] {
+            let (jobs, sectors) = sample(n)
+            let layout = StackedMapLayout.make(jobs: jobs, size: CGSize(width: 1240, height: 1000), sectors: sectors)
+            let hub = layout.geometry.nodes.first { $0.id == MapGeometry.pulsarID }!.centre
+            let top = layout.items.filter { $0.node.parent == MapGeometry.pulsarID }
+                .sorted { a, b in
+                    // Clockwise from straight up.
+                    func up(_ p: CGPoint) -> Double { var t = angle(p, hub) + Double.pi / 2; while t < 0 { t += 2 * .pi }; return t }
+                    return up(a.node.centre) < up(b.node.centre)
+                }.map(\.id)
+            let sectorOf = Dictionary(uniqueKeysWithValues: sectors.flatMap { s in s.members.map { ($0, s.key) } })
+            var runs: [String] = []
+            for id in top where runs.last != sectorOf[id] { runs.append(sectorOf[id] ?? "") }
+            // The first arc is centred straight up, so it may start just left of up: the circle wraps.
+            if runs.count > 1, runs.first == runs.last { runs.removeLast() }
+            XCTAssertEqual(runs.count, sectors.count, "n=\(n): every sector is one run around the circle: \(runs)")
+            XCTAssertEqual(layout.labels.map(\.title).sorted(), sectors.map(\.title).sorted(), "n=\(n): every titled arc is named")
+        }
+    }
+
+    func testNoLabelOrCardIsClippedByTheCanvas() {
+        for size in [CGSize(width: 1240, height: 1000), CGSize(width: 640, height: 480), CGSize(width: 423, height: 478)] {
+            for n in [3, 9, 17] {
+                let (jobs, sectors) = sample(n)
+                let layout = StackedMapLayout.make(jobs: jobs, size: size, sectors: sectors)
+                let canvas = CGRect(origin: .zero, size: layout.size).insetBy(dx: 4, dy: 4)
+                for item in layout.items {
+                    XCTAssertTrue(canvas.contains(item.node.frame), "\(item.id) card clipped at \(size), n=\(n)")
+                    if !item.words.isEmpty { XCTAssertTrue(canvas.contains(item.words), "\(item.id) words clipped at \(size), n=\(n)") }
+                }
+                for label in layout.labels {
+                    XCTAssertTrue(canvas.contains(label.frame), "\(label.title) clipped at \(size), n=\(n)")
+                    for item in layout.items { XCTAssertFalse(label.frame.intersects(item.node.frame), "\(label.title) over \(item.id)") }
+                }
+                // Fit shows the whole canvas, so nothing on it is cut by the viewport either.
+                let fit = MapZoom.fit(layout.geometry, size: size)
+                let shown = CGRect(x: fit.offset.width, y: fit.offset.height, width: layout.size.width * fit.scale, height: layout.size.height * fit.scale)
+                XCTAssertTrue(CGRect(origin: .zero, size: size).insetBy(dx: -1, dy: -1).contains(shown), "Fit cuts the map at \(size), n=\(n)")
+            }
+        }
+    }
+
+    func testHelpersFanOutwardOffTheirLeadsOwnLine() {
+        for n in [5, 9, 17] {
+            let (jobs, sectors) = sample(n)
+            let layout = StackedMapLayout.make(jobs: jobs, size: CGSize(width: 1240, height: 1000), sectors: sectors)
+            let nodes = Dictionary(uniqueKeysWithValues: layout.geometry.nodes.map { ($0.id, $0) })
+            let hub = nodes[MapGeometry.pulsarID]!.centre
+            for child in layout.geometry.nodes where child.parent != nil && child.parent != MapGeometry.pulsarID {
+                let lead = nodes[child.parent!]!
+                let dLead = hypot(lead.centre.x - hub.x, lead.centre.y - hub.y), dChild = hypot(child.centre.x - hub.x, child.centre.y - hub.y)
+                XCTAssertGreaterThan(dChild, dLead + StackedMapLayout.face, "n=\(n): \(child.id) sits further out than its lead")
+                // Off the lead's own ray from the centre: at least one face width to the side of it.
+                let u = CGVector(dx: (lead.centre.x - hub.x) / dLead, dy: (lead.centre.y - hub.y) / dLead)
+                let side = abs((child.centre.x - hub.x) * u.dy - (child.centre.y - hub.y) * u.dx)
+                XCTAssertGreaterThan(side, StackedMapLayout.face, "n=\(n): \(child.id) sits on its lead's own line")
+                // And never on the lead's line to the centre: that segment stays clear of the helper's card.
+                XCTAssertFalse(StackedMapLayout.segment(hub, lead.centre, meets: child.frame), "n=\(n): \(child.id) on the lead's line")
+            }
+        }
+    }
+
+    func testHubLineSaysWhatPulsarDoesNotTheCount() {
+        var seat = LiveSession(id: "seat", title: "Orchestrator", startedAt: Date(), lastActivityAt: Date())
+        XCTAssertEqual(StackedMapView.hubLine(seat: seat, sectors: ["Bloods pricing", "Renewal reminders", "Landing PRs"]),
+                       "Coordinating Bloods pricing, Renewal reminders and more")
+        seat.lastAction = "Reading the renewal canvas review"
+        XCTAssertEqual(StackedMapView.hubLine(seat: seat, sectors: []), "Reading the renewal canvas review")
+        seat.lastAction = "Waiting on 17 helpers: Nova, Nova +15"
+        XCTAssertFalse(StackedMapView.hubLine(seat: seat, sectors: ["Bloods pricing"])?.contains("17") ?? true)
+    }
+}

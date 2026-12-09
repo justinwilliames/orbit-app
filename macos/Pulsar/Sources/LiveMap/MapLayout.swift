@@ -27,6 +27,22 @@ struct StackedMapLayout: Equatable {
         var panel: CGSize = .zero
     }
     enum Style: Equatable { case pulsar, job, agent, compact, named, small, tiny }
+    /// One mission's arc of the circle (Justin, 10 Dec 2026: "group by mission"). `members` are
+    /// top-level branch ids (a session, or an agent Pulsar started himself), in drawing order.
+    struct Sector: Equatable, Sendable {
+        var key: String
+        var title: String
+        var members: [String]
+        /// Something in it waits on the person: drawn first, at the top of the circle.
+        var urgent = false
+    }
+    /// A sector's name, drawn just beyond its outermost card on the sector's middle angle.
+    struct SectorLabel: Equatable {
+        var key: String
+        var title: String
+        var frame: CGRect
+        var urgent: Bool
+    }
     struct Item: Equatable, Identifiable {
         var node: MapGeometry.Node
         var style: Style
@@ -41,6 +57,7 @@ struct StackedMapLayout: Equatable {
 
     var geometry = MapGeometry()
     var items: [Item] = []
+    var labels: [SectorLabel] = []
     var seats = Seats()
     var bare = false
     var rows = 1
@@ -48,7 +65,13 @@ struct StackedMapLayout: Equatable {
     var solids: [CGRect] { items.map(\.node.frame) }
 
     static let pulsarHeight: CGFloat = 134, pulsarRadius: CGFloat = 32, hubDrop: CGFloat = 40
-    static let face: CGFloat = 36, wordsWidth: CGFloat = 108, wordsHeight: CGFloat = 44
+    /// Words: the task on up to two lines, then the current step (10 Dec 2026: "lead with the task").
+    static let face: CGFloat = 36, wordsWidth: CGFloat = 136, wordsHeight: CGFloat = 48
+    /// Clear space between one mission's arc and the next, in leaf units.
+    static let sectorGap: Double = 0.6
+    static let labelHeight: CGFloat = 18
+    /// A sector label's width for its title: about 6.4 points a character at 11 points semibold.
+    static func labelWidth(_ title: String) -> CGFloat { min(200, CGFloat(title.count) * 6.4 + 16) }
     static let margin: CGFloat = 24
     /// The least clear space between any two cards, and between a line and any card it does not join.
     static let gap: CGFloat = 8
@@ -61,7 +84,9 @@ struct StackedMapLayout: Equatable {
         let id: String
         let kind: MapGeometry.Node.Kind
         var children: [Branch]
-        var leaves: Int { children.isEmpty ? 1 : children.reduce(0) { $0 + $1.leaves } }
+        /// A parent keeps one empty slot of its own between its children, so none of them sits
+        /// on the parent's own line out from Pulsar: they fan to either side of it.
+        var leaves: Int { children.isEmpty ? 1 : children.reduce(0) { $0 + $1.leaves } + 1 }
     }
     private static func tree(_ jobs: [Job]) -> [Branch] {
         func agent(_ id: String, _ job: Job) -> Branch { Branch(id: id, kind: .agent, children: (job.nested[id] ?? []).map { agent($0, job) }) }
@@ -112,10 +137,10 @@ struct StackedMapLayout: Equatable {
     /// `scale` is the interface size: the layout is worked out at the design size for a panel
     /// `1 / scale` as large, then every position and size is multiplied by `scale`, so cards,
     /// faces, gaps and lines all shrink together and nothing new can touch.
-    static func make(jobs: [Job], size: CGSize, seats: Seats = Seats(), scale: Double = 1) -> Self {
+    static func make(jobs: [Job], size: CGSize, seats: Seats = Seats(), scale: Double = 1, sectors: [Sector] = []) -> Self {
         let s = CGFloat(InterfaceScale.clamp(scale))
-        guard s != 1 else { return make(jobs: jobs, designSize: size) }
-        var result = make(jobs: jobs, designSize: CGSize(width: size.width / s, height: size.height / s)).scaled(by: s, panel: size)
+        guard s != 1 else { return make(jobs: jobs, designSize: size, sectors: sectors) }
+        var result = make(jobs: jobs, designSize: CGSize(width: size.width / s, height: size.height / s), sectors: sectors).scaled(by: s, panel: size)
         result.seats = Seats(panel: size)
         return result
     }
@@ -127,6 +152,7 @@ struct StackedMapLayout: Equatable {
             var n = n; n.centre = n.centre.applying(t); n.radius *= s; n.frame = n.frame.applying(t); return n
         }
         out.items = items.map { item in var item = item; item.node = node(item.node); item.words = item.words.applying(t); return item }
+        out.labels = labels.map { label in var label = label; label.frame = label.frame.applying(t); return label }
         out.geometry.nodes = geometry.nodes.map(node)
         out.geometry.edges = geometry.edges.map { edge in var edge = edge; edge.path = edge.path.copy(using: &t) ?? edge.path; return edge }
         out.geometry.size = CGSize(width: max(panel.width, (geometry.size.width * s).rounded(.up)),
@@ -134,28 +160,47 @@ struct StackedMapLayout: Equatable {
         return out
     }
 
-    private static func make(jobs: [Job], designSize size: CGSize) -> Self {
-        let top = tree(jobs)
+    private static func make(jobs: [Job], designSize size: CGSize, sectors: [Sector]) -> Self {
+        let (top, groups) = ordered(tree(jobs), sectors: sectors)
         // Widen until nothing touches and no line crosses another; the canvas grows to suit.
         // Families move apart first; a family's own fan opens wider only now and then.
         // Big steps out until it is clear, then halve back towards the tightest clear spacing.
         func scales(_ t: Double) -> (CGFloat, CGFloat) { (CGFloat(pow(1.2, t)), CGFloat(pow(1.07, t))) }
-        var best = build(top, ring: 1, fan: 1, panel: size)
+        var best = build(top, groups: groups, ring: 1, fan: 1, panel: size)
         if !best.clear {
             var low = 0.0, high = 0.0
             repeat {
                 low = high; high += 1
                 let (ring, fan) = scales(high)
-                best = build(top, ring: ring, fan: fan, panel: size)
+                best = build(top, groups: groups, ring: ring, fan: fan, panel: size)
             } while !best.clear && high < 40
             for _ in 0..<4 where best.clear {
-                let middle = (low + high) / 2, (ring, fan) = scales(middle), next = build(top, ring: ring, fan: fan, panel: size)
+                let middle = (low + high) / 2, (ring, fan) = scales(middle), next = build(top, groups: groups, ring: ring, fan: fan, panel: size)
                 if next.clear { best = next; high = middle } else { low = middle }
             }
         }
         var result = best.layout
         result.seats = Seats(panel: size)
         return result
+    }
+
+    /// Top-level branches in sector order, and each sector's run of them. Branches no sector names
+    /// go last, in one untitled run. Without sectors the order is the jobs' own, as before.
+    private struct Group { var key: String; var title: String; var urgent: Bool; var range: Range<Int> }
+    private static func ordered(_ top: [Branch], sectors: [Sector]) -> ([Branch], [Group]) {
+        guard !sectors.isEmpty else { return (top, []) }
+        let byID = Dictionary(top.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var out: [Branch] = [], groups: [Group] = [], used: Set<String> = []
+        for sector in sectors {
+            let members = sector.members.compactMap { id in used.contains(id) ? nil : byID[id] }
+            guard !members.isEmpty else { continue }
+            members.forEach { used.insert($0.id) }
+            groups.append(Group(key: sector.key, title: sector.title, urgent: sector.urgent, range: out.count..<(out.count + members.count)))
+            out += members
+        }
+        let rest = top.filter { !used.contains($0.id) }
+        if !rest.isEmpty { groups.append(Group(key: "", title: "", urgent: false, range: out.count..<(out.count + rest.count))); out += rest }
+        return (out, groups)
     }
 
     private struct Card {
@@ -166,7 +211,7 @@ struct StackedMapLayout: Equatable {
     /// The least angle between neighbours that keeps cards `apart` clear at distance `r`.
     private static func spacing(_ r: CGFloat, apart: CGFloat) -> Double { 2 * asin(min(1, Double(apart / (2 * r)))) }
 
-    private static func build(_ top: [Branch], ring ringScale: CGFloat, fan fanScale: CGFloat, panel: CGSize) -> (layout: Self, clear: Bool) {
+    private static func build(_ top: [Branch], groups: [Group], ring ringScale: CGFloat, fan fanScale: CGFloat, panel: CGSize) -> (layout: Self, clear: Bool) {
         let apart: CGFloat = 120
         var cards: [Card] = [Card(id: MapGeometry.pulsarID, parent: nil, kind: .pulsar, face: .zero, radius: pulsarRadius, frame: hubFrame,
                                   words: CGRect(x: -70, y: 42, width: 140, height: pulsarHeight - 82), out: .zero, axis: CGVector(dx: 0, dy: 1), side: .down, depth: 0, angle: 0)]
@@ -177,19 +222,40 @@ struct StackedMapLayout: Equatable {
         struct Slot { let branch: Branch; let parent: String; let depth: Int; let angle: Double }
         var slots: [Slot] = []
         func allot(_ branches: [Branch], parent: String, depth: Int, from a0: Double, to a1: Double) {
-            let total = Double(branches.reduce(0) { $0 + $1.leaves })
+            // Below Pulsar a parent's middle slot stays empty: its own line runs on through it.
+            let reserve = parent != MapGeometry.pulsarID && !branches.isEmpty, hole = branches.count / 2
+            let total = Double(branches.reduce(0) { $0 + $1.leaves } + (reserve ? 1 : 0))
+            let unit = (a1 - a0) / max(1, total)
             var at = a0
-            for branch in branches {
-                let share = (a1 - a0) * Double(branch.leaves) / max(1, total)
+            for (index, branch) in branches.enumerated() {
+                if reserve && index == hole { at += unit }
+                let share = unit * Double(branch.leaves)
                 let mid = at + share / 2
                 slots.append(Slot(branch: branch, parent: parent, depth: depth, angle: mid))
                 allot(branch.children, parent: branch.id, depth: depth + 1, from: at, to: at + share)
                 at += share
             }
         }
-        // The first family straight up, the rest clockwise.
-        let firstShare = top.isEmpty ? 0 : 2 * Double.pi * Double(top[0].leaves) / Double(max(1, top.reduce(0) { $0 + $1.leaves }))
-        allot(top, parent: MapGeometry.pulsarID, depth: 1, from: -Double.pi / 2 - firstShare / 2, to: 1.5 * Double.pi - firstShare / 2)
+        // Each mission keeps one arc, with a little clear sky between arcs. The first arc (the one
+        // that needs the person, when any does) sits straight up, the rest clockwise.
+        var arcs: [(group: Group, from: Double, to: Double)] = []
+        if groups.count > 1 {
+            let units = Double(top.reduce(0) { $0 + $1.leaves }) + sectorGap * Double(groups.count)
+            let unit = 2 * Double.pi / units
+            let first = Double(top[groups[0].range].reduce(0) { $0 + $1.leaves })
+            var at = -Double.pi / 2 - first * unit / 2
+            for group in groups {
+                let span = Double(top[group.range].reduce(0) { $0 + $1.leaves }) * unit
+                allot(Array(top[group.range]), parent: MapGeometry.pulsarID, depth: 1, from: at, to: at + span)
+                arcs.append((group, at, at + span))
+                at += span + sectorGap * unit
+            }
+        } else {
+            // The first family straight up, the rest clockwise.
+            let firstShare = top.isEmpty ? 0 : 2 * Double.pi * Double(top[0].leaves) / Double(max(1, top.reduce(0) { $0 + $1.leaves }))
+            allot(top, parent: MapGeometry.pulsarID, depth: 1, from: -Double.pi / 2 - firstShare / 2, to: 1.5 * Double.pi - firstShare / 2)
+            if let only = groups.first { arcs.append((only, -Double.pi / 2 - firstShare / 2, 1.5 * Double.pi - firstShare / 2)) }
+        }
         let deepest = slots.map(\.depth).max() ?? 0
         /// Words sit on the far side of the face from Pulsar, so lines run on past them.
         func placeSide(_ slot: Slot) -> Side { side(slot.angle) }
@@ -313,6 +379,34 @@ struct StackedMapLayout: Equatable {
                           control2: CGPoint(x: end.x - u.dx * reach + normal.dx, y: end.y - u.dy * reach + normal.dy))
             lines.append((edge.from, edge.to, path, MapLayoutPath.points(path, 40), edge.hub))
         }
+        // Each titled arc's name on the arc's middle angle, as near Pulsar as it can sit past the arc's
+        // first ring of cards while touching no card, no line and no other name. It steps outward
+        // until clear, so a name never widens the map's rings: only the canvas grows to hold it.
+        var labels: [SectorLabel] = []
+        if groups.count > 1 || groups.first.map({ !$0.title.isEmpty }) == true {
+            var familyOf: [String: String] = [:]
+            for group in arcs.map(\.group) where !group.title.isEmpty {
+                func mark(_ branch: Branch) { familyOf[branch.id] = group.key; branch.children.forEach(mark) }
+                top[group.range].forEach(mark)
+            }
+            for arc in arcs where !arc.group.title.isEmpty {
+                let mid = (arc.from + arc.to) / 2, u = CGVector(dx: cos(mid), dy: sin(mid))
+                let first = cards.filter { familyOf[$0.id] == arc.group.key && $0.depth == 1 }
+                let near = first.map { reach($0.frame, from: .zero, along: u) }.max() ?? (hubRing + 64)
+                let w = labelWidth(arc.group.title), h = labelHeight
+                let half = w / 2 * abs(u.dx) + h / 2 * abs(u.dy)
+                var d = near + gap + 4 + half, frame = CGRect.zero
+                for _ in 0..<400 {
+                    frame = CGRect(x: d * u.dx - w / 2, y: d * u.dy - h / 2, width: w, height: h)
+                    let box = frame.insetBy(dx: -gap / 2, dy: -gap / 2)
+                    let blocked = cards.contains { box.intersects($0.frame) } || labels.contains { box.intersects($0.frame) }
+                        || lines.contains { box.intersects($0.path.boundingBoxOfPath) && hits($0.points, box) }
+                    if !blocked { break }
+                    d += 8
+                }
+                labels.append(SectorLabel(key: arc.group.key, title: arc.group.title, frame: frame, urgent: arc.group.urgent))
+            }
+        }
         // Nothing touches: cards apart, lines clear of every card but their own ends' faces, no line crosses another.
         var clear = true
         check: do {
@@ -342,6 +436,7 @@ struct StackedMapLayout: Equatable {
         // The canvas: Pulsar in its middle, everyone inside with a margin, never smaller than the panel.
         var bounds = cards.reduce(CGRect.null) { $0.union($1.frame) }
         for line in lines { bounds = bounds.union(line.path.boundingBoxOfPath) }
+        for label in labels { bounds = bounds.union(label.frame) }
         let halfW = max(abs(bounds.minX), abs(bounds.maxX)) + margin, halfH = max(abs(bounds.minY), abs(bounds.maxY)) + margin
         let canvas = CGSize(width: max(panel.width, 2 * halfW).rounded(.up), height: max(panel.height, 2 * halfH).rounded(.up))
         var shift = CGAffineTransform(translationX: canvas.width / 2, y: canvas.height / 2)
@@ -353,6 +448,7 @@ struct StackedMapLayout: Equatable {
             out.items.append(Item(node: node, style: style, words: card.words.applying(shift), place: "\(card.depth)/\(card.side)", above: card.side == .up))
         }
         out.geometry.nodes = out.items.map(\.node)
+        out.labels = labels.map { var label = $0; label.frame = label.frame.applying(shift); return label }
         for line in lines {
             out.geometry.edges.append(.init(id: MapGeometry.edgeID(line.from, line.to), from: line.from, to: line.to, path: line.path.copy(using: &shift) ?? line.path))
         }
