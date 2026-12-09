@@ -108,7 +108,7 @@ final class NativeChatModel: ObservableObject {
         self.accounts = accounts; self.overflowRouter = overflowRouter
         self.injectedTransport = transport != nil
         self.permissions = permissions ?? .shared
-        self.permissionTimeout = permissionTimeout; self.resolve = Self.cliResolver(snapshot: UISnapshotMode.enabled, resolve)
+        self.permissionTimeout = permissionTimeout; self.resolve = transport != nil ? resolve : Self.cliResolver(snapshot: UISnapshotMode.enabled, resolve) // chat-d: an injected transport launches nothing
         if transport == nil { self.account = (try? accounts.orchestrator()) ?? .default }
     }
 

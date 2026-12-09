@@ -70,7 +70,8 @@ final class ChatDesignReviewCaptureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         log = ["# Chat design review capture", "",
                "Offline: replay transport (no CLI), local HTML fixtures (no network), OffscreenTestWindow only.",
-               "Embedded = true, as in Command Centre > Orchestrator in CLI-chat mode.", ""]
+               "Embedded = true, as in Command Centre > Orchestrator in CLI-chat mode.",
+               "Sends go to the replay transport with a fixture resolver, so busy, queued and multi-turn states are real.", ""]
         defer { writeLog() }
 
         for isDark in [false, true] {
