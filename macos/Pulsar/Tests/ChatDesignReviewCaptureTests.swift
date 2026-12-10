@@ -70,7 +70,8 @@ final class ChatDesignReviewCaptureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         log = ["# Chat design review capture", "",
                "Offline: replay transport (no CLI), local HTML fixtures (no network), OffscreenTestWindow only.",
-               "Embedded = true, as in Command Centre > Orchestrator in CLI-chat mode.", ""]
+               "Embedded = true, as in Command Centre > Orchestrator in CLI-chat mode.",
+               "Sends go to the replay transport with a fixture resolver, so busy, queued and multi-turn states are real.", ""]
         defer { writeLog() }
 
         for isDark in [false, true] {
@@ -88,10 +89,10 @@ final class ChatDesignReviewCaptureTests: XCTestCase {
 
     // MARK: Chat states
 
-    private func makeModel() -> (NativeChatModel, ReviewChatTransport) {
+    private func makeModel(installed: Bool = true) -> (NativeChatModel, ReviewChatTransport) {
         let transport = ReviewChatTransport()
         let model = NativeChatModel(transport: transport, cwd: home, accounts: ClaudeAccounts(home: home),
-                                    permissions: PermissionCenter(home: home), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+                                    permissions: PermissionCenter(home: home), resolve: { installed ? URL(fileURLWithPath: "/fixture/claude") : nil })
         return (model, transport)
     }
 
@@ -271,6 +272,78 @@ final class ChatDesignReviewCaptureTests: XCTestCase {
             try await capture(window, "chat-13-account-label", label)
             dispose(window)
         }
+        // 14 long conversation (42 entries), opened at the latest message
+        do {
+            let model = try longModel()
+            let window = try await mount(model: model, size: size)
+            if wide && !dark { note("Long conversation: entries=\(model.entries.count)") }
+            try await capture(window, "chat-14-long", label, axDump: wide)
+            dispose(window)
+        }
+        // 15 streaming mid-reply: deltas arrived, no result yet
+        do {
+            let (model, _) = makeModel()
+            try sendTurn(model, prompt: "Help me plan the spring beds", answer: Self.markdownTwo)
+            model.draft = "Now the north bed in detail"; model.sendDraft()
+            model.receive(try lines([["type": "system", "subtype": "init", "model": "fixture-model-large"],
+                ["type": "stream_event", "event": ["type": "message_start"]],
+                ["type": "stream_event", "event": ["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta",
+                    "text": "## North bed\n\nStart by clearing last year's stems, then spread two barrows of compost and"]]]]))
+            let window = try await mount(model: model, size: size)
+            if wide && !dark { note("Streaming: busy=\(model.busy) currentModel=\(model.currentModel ?? "none")") }
+            try await capture(window, "chat-15-streaming", label, axDump: wide)
+            dispose(window)
+        }
+        // 16 scrolled up: the reader left the bottom, two replies landed, the pill counts them
+        do {
+            let model = try longModel()
+            let window = try await mount(model: model, size: size)
+            // Lazy rows above re-measure as they come into view; scroll again once they have.
+            scrollTranscript(window, toTop: true); try await settle(window)
+            scrollTranscript(window, toTop: true)
+            if let scroll = transcriptScroll(window) { NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll) }
+            try await settle(window)
+            model.receive(try lines([["type": "stream_event", "event": ["type": "message_start"]], reply("A reply that lands while you read further up.")]))
+            model.receive(try lines([["type": "stream_event", "event": ["type": "message_start"]], reply("And a second one.")]))
+            try await settle(window)
+            if wide && !dark { note("Scrolled up: pill buttons=" + axButtons(window).filter { $0.hasPrefix("Jump") }.joined(separator: " | ")) }
+            // No full accessibility dump here: reading the label of the selectable user bubble at
+            // the top of a scrolled-up transcript recurses inside SwiftUI and crashes the runner
+            // (ChatMessageList, reported as a side finding). The pill's buttons are noted above.
+            try await capture(window, "chat-16-scrolled-up", label)
+            dispose(window)
+        }
+        // 17 the command-line app is not installed: the send stays in the box, the banner says what to do
+        do {
+            let (model, _) = makeModel(installed: false)
+            model.draft = "Plan the spring beds"; model.sendDraft()
+            let window = try await mount(model: model, size: size)
+            if wide && !dark { note("Not installed: setupProblem=\"\(model.setupProblem ?? "none")\" draft=\"\(model.draft)\"") }
+            try await capture(window, "chat-17-not-installed", label, axDump: wide)
+            dispose(window)
+        }
+        // 18 offline
+        do {
+            let (model, _) = makeModel()
+            let network = ChatNetworkStatus(monitor: false); network.online = false
+            let window = try await mount(model: model, size: size, network: network)
+            try await capture(window, "chat-18-offline", label, axDump: wide)
+            dispose(window)
+        }
+    }
+
+    private func longModel() throws -> NativeChatModel {
+        let (model, _) = makeModel()
+        for index in 1...21 {
+            try sendTurn(model, prompt: "Question \(index): what goes in bed \(index)?",
+                         answer: "Bed \(index) takes peas along the fence and lettuce in the shade. Water it twice a week.")
+        }
+        return model
+    }
+
+    private func transcriptScroll(_ window: NSWindow) -> NSScrollView? {
+        descendants(window.contentView!).compactMap { $0 as? NSScrollView }
+            .max(by: { ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0) })
     }
 
     // MARK: Preview pane states
@@ -467,7 +540,8 @@ final class ChatDesignReviewCaptureTests: XCTestCase {
             return 0.2126 * ch(c.redComponent) + 0.7152 * ch(c.greenComponent) + 0.0722 * ch(c.blueComponent)
         }
         let pairs: [(ThemePalette.Token, ThemePalette.Token)] = [(.text, .surface), (.textSecondary, .surface), (.textSecondary, .surfaceAlt),
-            (.text, .accentTint), (.accentText, .surfaceAlt), (.textTertiary, .surface), (.border, .surface)]
+            (.text, .accentTint), (.accentText, .surfaceAlt), (.textTertiary, .surface), (.border, .surface),
+            (.text, .raised), (.textSecondary, .raised), (.textSecondary, .fill), (.text, .warningTint), (.textSecondary, .warningTint)]
         for isDark in [false, true] {
             for (fg, bg) in pairs {
                 let a = lum(rgb(fg, dark: isDark)), b = lum(rgb(bg, dark: isDark))
@@ -479,9 +553,10 @@ final class ChatDesignReviewCaptureTests: XCTestCase {
     // MARK: Mount / capture helpers
 
     private func mount(model: NativeChatModel, size: CGSize, titled: Bool = false, previews: ChatArtifactPreviews? = nil,
-                       web: (() -> WKWebView)? = nil) async throws -> OffscreenTestWindow {
+                       web: (() -> WKWebView)? = nil, network: ChatNetworkStatus? = nil) async throws -> OffscreenTestWindow {
         let cards = previews ?? ChatArtifactPreviews(permitsLoading: false)
-        return try await mount(NativeChatView(model: model, embedded: true, previews: cards, makeLinkWebView: web), size: size, titled: titled)
+        return try await mount(NativeChatView(model: model, embedded: true, previews: cards, makeLinkWebView: web,
+                                              network: network ?? ChatNetworkStatus(monitor: false)), size: size, titled: titled)
     }
 
     private func mount<V: View>(_ view: V, size: CGSize, titled: Bool = false) async throws -> OffscreenTestWindow {

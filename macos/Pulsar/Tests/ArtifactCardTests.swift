@@ -108,15 +108,15 @@ final class ArtifactCardTests: XCTestCase {
         XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("legacy fallback fixture"), "claude.ai chat is the default")
         defaults.set(false, forKey: NativeChatSettings.fallbackKey)
         try await settle(host)
-        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("start a conversation"), "opting in mounts the CLI chat")
+        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("what can i help with"), "opting in mounts the CLI chat")
         defaults.set(true, forKey: NativeChatSettings.fallbackKey)
         try await settle(host)
         XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("legacy fallback fixture"))
-        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("start a conversation"))
+        XCTAssertFalse(UISnapshotHarness.visibleText(in: window).contains("what can i help with"))
         defaults.set(false, forKey: NativeChatSettings.fallbackKey)
         let deadline = Date().addingTimeInterval(3)
-        while !UISnapshotHarness.visibleText(in: window).contains("start a conversation") && Date() < deadline { try await settle(host) }
-        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("start a conversation"), UISnapshotHarness.visibleText(in: window))
+        while !UISnapshotHarness.visibleText(in: window).contains("what can i help with") && Date() < deadline { try await settle(host) }
+        XCTAssertTrue(UISnapshotHarness.visibleText(in: window).contains("what can i help with"), UISnapshotHarness.visibleText(in: window))
         XCTAssertTrue(descendants(host).compactMap { $0 as? WKWebView }.isEmpty)
         XCTAssertFalse(window.isOnAnyScreen)
     }
