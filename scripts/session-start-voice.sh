@@ -10,8 +10,15 @@
 # so composing a line adds no latency and no API key — it rides the user's
 # existing Claude Code session.
 #
-# App-gated: when the daemon is down (or muted), this injects NOTHING. Fast and
-# silent on failure so it can't slow session start.
+# App-gated: when the daemon is down (or muted), this injects no voice directive
+# (the seat and sub-agent-first notes still go out). Fast and silent on failure
+# so it can't slow session start.
+#
+# CONTEXT BUDGET: this text rides in every session, so it stays a short core.
+# Cast personality blocks are never injected here: the session runs
+# cast-data.py <drone> on demand (its own speaker once, each drone before a
+# spawn). On source=compact only a short re-prime goes out.
+# scripts/test-hook-budget.sh fails if the output grows past its budget.
 
 set -e
 input=$(cat 2>/dev/null)
@@ -50,7 +57,13 @@ SAY="$SCRIPT_DIR/say.sh"
 # session named in ~/.claude/command-centre.json (chiefOfStaffSessionId), or any
 # session started with PULSAR_SEAT=orchestrator (for example a headless CLI seat).
 ORCH_FILE="$(cd "$SCRIPT_DIR/.." && pwd)/ORCHESTRATOR.md"
-ORCH_NOTE="Sub-agent-first: the Pulsar seat delegates by default as its own sub-agents with the Agent tool; use worktree isolation when work ends in a branch or PR. Pulsar-spawn is only for a long-lived owner the user approves once (a build or all-day campaign). To start a session, always use pulsar-spawn (~/.claude/skills/pulsar/scripts/pulsar-spawn). Never start_session over Remote Control, never a raw claude -p. Never tell the user to go to another session to type, approve or check anything; bring previews, questions and results back into the Pulsar chat. Live outward steps (sends, CRM writes) happen in the Pulsar seat's own session on the user direct ask there."
+CAST="$SCRIPT_DIR/cast-data.py"
+SOURCE="$(printf '%s' "$input" | /usr/bin/jq -r '.source // "startup"' 2>/dev/null || echo startup)"
+if [ "$SOURCE" = "compact" ]; then
+  ORCH_NOTE="Context compacted; these rules still hold. Sub-agent-first: delegate with the Agent tool, worktree isolation for branch or PR work. pulsar-spawn only for a long-lived owner the user approved. Never start_session over Remote Control, never a raw claude -p. Live outward steps only in the Pulsar seat on the user's direct ask."
+else
+  ORCH_NOTE="Sub-agent-first: the Pulsar seat delegates by default as its own sub-agents with the Agent tool; use worktree isolation when work ends in a branch or PR. Pulsar-spawn is only for a long-lived owner the user approves once (a build or all-day campaign). To start a session, always use pulsar-spawn (~/.claude/skills/pulsar/scripts/pulsar-spawn). Never start_session over Remote Control, never a raw claude -p. Never tell the user to go to another session to type, approve or check anything; bring previews, questions and results back into the Pulsar chat. Live outward steps (sends, CRM writes) happen in the Pulsar seat's own session on the user direct ask there."
+fi
 if [ -r "$ORCH_FILE" ]; then
   _seat="$(/usr/bin/jq -r '.chiefOfStaffSessionId // ""' "$HOME/.claude/command-centre.json" 2>/dev/null || true)"
   _seat="${_seat#local_}"
@@ -58,7 +71,11 @@ if [ -r "$ORCH_FILE" ]; then
   _ref="${_ref#local_}"
   if [ "${PULSAR_SEAT:-}" = "orchestrator" ] || { [ -n "$_seat" ] && [ "$_seat" = "$_ref" ]; }; then
     _version="$(grep -m1 '^Version:' "$ORCH_FILE" 2>/dev/null | sed 's/^Version: *//' || true)"
-    ORCH_NOTE="$ORCH_NOTE You are the Pulsar seat. Read ${ORCH_FILE} (version ${_version:-unknown}) now, and again after every compaction, and follow it. Its rules override your defaults; the user's explicit instructions override it."
+    if [ "$SOURCE" = "compact" ]; then
+      ORCH_NOTE="$ORCH_NOTE You are the Pulsar seat: re-read ${ORCH_FILE} now and follow it."
+    else
+      ORCH_NOTE="$ORCH_NOTE You are the Pulsar seat. Read ${ORCH_FILE} (version ${_version:-unknown}) now, and again after every compaction, and follow it. Its rules override your defaults; the user's explicit instructions override it."
+    fi
   fi
 fi
 # Emit the collected context (seat note, then any voice directive) and stop.
@@ -106,20 +123,17 @@ else
   REGISTER_NOTE="POLITE: no profanity; keep the speaker's cast personality."
 fi
 
-CAST_PERSONALITIES=$(PULSAR_SETTINGS_JSON="$SETTINGS" python3 "$SCRIPT_DIR/cast-data.py" --all) || emit
+# The cast must be readable, or no voice directive goes out (as before).
+PULSAR_SETTINGS_JSON="$SETTINGS" python3 "$CAST" --names >/dev/null 2>&1 || emit
 
-PERSONAS=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .personas_enabled == false then "false" else "true" end')
-if [ "$PERSONAS" = "false" ]; then
-  DIRECTIVE="Voice is active this session. At the end of an eligible turn, compose one factual line about the current work and call:
-  ${SAY} \"<fresh factual update>\"
-Use plain role titles only. Do not use character names, persona voices, jokes, references or catchphrases. Include the role instructions below in every spawn prompt. Category ids in --agent are routing metadata only; never say them aloud. The daemon uses the default voice for every role. Subtitles must match the spoken line. Respect mute and enqueue instead of talking over a playing line. Stay silent if say.sh fails.
-${CAST_PERSONALITIES}"
+PERSONAS=$(printf '%s' "$SETTINGS" | /usr/bin/jq -r 'if .personas_enabled == false then "false" else "true" end' 2>/dev/null || echo "true")
+if [ "$SOURCE" = "compact" ]; then
+  # Re-prime only: one line plus the cast pointer.
+  DIRECTIVE="Voice still active: end eligible turns with ${SAY} \"<line>\" (200-character cap; ${REGISTER_NOTE%%:*}). Briefs: cast-data.py <drone> in the same folder, verbatim in spawn prompts."
+elif [ "$PERSONAS" = "false" ]; then
+  DIRECTIVE="Voice is active this session. Pulsar scripts: ${SCRIPT_DIR}/ (run by full path). At the end of an eligible turn, compose one factual line about the current work and run say.sh \"<fresh factual update>\". say.sh hard-caps a line at 200 characters. Use plain role titles only. Do not use character names, persona voices, jokes, references or catchphrases. Before each spawn, run python3 cast-data.py <drone> (list: --names) and include its role block verbatim in the spawn prompt. Category ids in --agent are routing metadata only; never say them aloud. The daemon uses the default voice for every role. Subtitles must match the spoken line. Respect mute and enqueue instead of talking over a playing line. Stay silent if say.sh fails."
 else
-DIRECTIVE="Voice is ACTIVE this session — the Pulsar app is running. At the end of each eligible assistant turn, compose a line about what actually happened and call:
-  ${SAY} \"<fresh line about current work>\"
-Every spoken line is freshly written by the agent about its current work, with no canned pools or stock fallback. There is no length cap beyond say.sh's existing 200-character hard cap, which the agent bar relies on. Seats are never announced; never speak a seat title or a title followed by a completion announcement. Voices follow the user’s Pulsar setting: All sessions by default, Pulsar only, or Mute. No seat is special-cased for playback. Session titles are plain words: no emoji or emoji prefixes. Each drone speaks in its own register. Write in first person about the work, never introduce yourself. Pulsar is warm, encouraging and lightly funny. Each drone uses the cast personality below: preamble, bio, talk, humour and examples. Include the matching block verbatim in every drone seat/spawn prompt.
-${CAST_PERSONALITIES} No drone borrows another's register. Make a reference only when this work earns it; most lines make none. Never reuse a joke from earlier in the session. ${REGISTER_NOTE} Do not talk over a playing line. Respect mute, and stay silent if say.sh fails."
-
+DIRECTIVE="Voice is ACTIVE this session (Pulsar app running). Pulsar scripts: ${SCRIPT_DIR}/ (run by full path). At the end of each eligible turn, write one fresh first-person line about what happened and run say.sh \"<line>\" [--agent <drone>]. say.sh hard-caps a line at 200 characters; the agent bar relies on it. No canned lines. Never introduce yourself, announce a seat or speak a seat title. Session titles are plain words, no emoji. Your speaker is pulsar unless your brief names a drone. Before your first spoken line, run python3 cast-data.py <your drone> once and speak in that cast personality. Before each drone spawn, run python3 cast-data.py <drone> (list: --names) and include its block verbatim in the spawn prompt. No drone borrows another's register. Make a reference only when the work earns it; never reuse a joke. ${REGISTER_NOTE} Do not talk over a playing line. Respect mute, and stay silent if say.sh fails."
 fi
 
 # Emit as SessionStart additionalContext (JSON on stdout). emit() passes the text

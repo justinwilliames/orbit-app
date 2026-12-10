@@ -1,54 +1,47 @@
 #!/bin/bash
 # intelligent-delegation-primer — SessionStart hook (startup, resume, clear, compact).
-# Injects the triage protocol from Orbit's built-in intelligent-delegation skill
-# into every new session, so the session runs under the delegation triage from
-# turn 1 without waiting for a Skill invocation.
+# Puts a short core of the delegation triage from Orbit's built-in
+# intelligent-delegation skill into every new session, so the session runs
+# under the triage from turn 1. The full protocol loads on demand through
+# Skill(intelligent-delegation).
 #
 # Reads ONLY the built-in copy that Orbit installs beside this script
 # (<claude dir>/skills/pulsar/builtin/intelligent-delegation/SKILL.md), never a
 # user's own skill of the same name. Fails open: any problem -> exit 0 with no
 # output, and the session starts normally.
 #
-# SIZE BUDGET: Claude Code caps hook additionalContext at 10,000 chars; over the
-# cap the model sees only a short preview. Extract only the questions, the
-# decision rule and the re-triage trigger names, and hard-cap at MAX chars.
+# CONTEXT BUDGET: this text rides in every session. Startup carries the question
+# titles (read from the built-in skill), a one-paragraph rule and a pointer;
+# source=compact carries one line. scripts/test-hook-budget.sh enforces both.
 # Set ORBIT_PRIMER_TRACE=1 to print the path read to stderr.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL="$SCRIPT_DIR/../builtin/intelligent-delegation/SKILL.md"
-MAX=8000
+MAX=1500
 [ -r "$SKILL" ] || exit 0
 command -v jq >/dev/null || exit 0
 [ "${ORBIT_PRIMER_TRACE:-}" = "1" ] && echo "intelligent-delegation-primer: read $SKILL" >&2
+input=$(cat 2>/dev/null)
+source=$(printf '%s' "$input" | jq -r '.source // "startup"' 2>/dev/null)
 
-# The seven questions, verbatim from the built-in skill.
-questions=$(awk '/^\*\*The seven questions:\*\*/{f=1; next} f && /^\*\*The decision rule:\*\*/{exit} f' "$SKILL" | sed '/^$/d' | head -n 14)
-[ -n "$questions" ] || exit 0
-
-# The decision rule, verbatim.
-rule=$(awk '/^\*\*The decision rule:\*\*/{f=1; next} f && /^\*\*/{exit} f' "$SKILL" | sed '/^$/d' | head -n 12)
-[ -n "$rule" ] || exit 0
-
-# Re-triage trigger names only: first column of the table.
-triggers=$(awk '/^## Re-triage triggers/{f=1} f && /^## /&&!/^## Re-triage/{exit} f' "$SKILL" \
-  | awk -F'|' '/^\| / && $2 !~ /Trigger|---/ {gsub(/^ +| +$/,"",$2); print "- " $2}' | head -n 14)
-
-ctx="[intelligent-delegation — ACTIVE for this entire session]
-Standing order: run this triage on the FIRST non-trivial request and on EVERY scope-adding follow-up, BEFORE reading files or implementing. State the call in ONE line, e.g. \`Delegation triage: in-session — single-file fix, reasoning needed here.\` or \`Delegation triage: fan-out — 3 independent chunks.\` This line is exempt from any terse-output style.
-
-The seven questions:
-$questions
-
-Default is FAN-OUT, not serial. If 2+ parts can run independently, run them at the same time. Working serially on divisible work needs a stated reason. This holds in side sessions and in sessions started by another session, not only the top seat.
-
-Decision rule:
-$rule
-Skip triage ONLY for: conversation, single-line edits, one-read lookups, status questions. Unsure → triage.
-
+if [ "$source" = "compact" ]; then
+  ctx="[intelligent-delegation] Context just compressed: re-triage pending work now and fan out divisible work. Full protocol: Skill(intelligent-delegation)."
+else
+  # The seven question titles, from the built-in skill's own list.
+  questions=$(awk '/^\*\*The seven questions:\*\*/{f=1; next} f && /^\*\*The decision rule:\*\*/{exit} f' "$SKILL" \
+    | grep -oE '^[0-9]\. \*\*[^*]+\*\*' | tr '\n' ' ' | sed 's/ $//')
+  [ -n "$questions" ] || exit 0
+  ctx="[intelligent-delegation — ACTIVE for this entire session]
+Triage the first non-trivial request and every added scope BEFORE reading files. State the call in one line (exempt from terse styles): \`Delegation triage: fan-out — 3 chunks.\`
+The seven questions: $questions
+Decision rule: Any of 1–4 yes → delegate, siblings in ONE message; divisible chunk → NESTING grant. 5 yes → fresh large-context delegate. 1–5 no → lighter-tier sub-agent, or stay in-session if deep reasoning is needed.
+Default is FAN-OUT, not serial. Working serially on divisible work needs a stated reason. Skip only for chat, one-line edits, one-read lookups, status.
 Re-triage when:
-${triggers:-- scope added, topic pivot, replicated work, surprise surface, context compressed, about to read a 3rd file}
-
-When triage says DELEGATE, invoke Skill(skill=\"intelligent-delegation\") for the full protocol. Brief every sub-agent with the subagent-brief skill, with a NESTING line in every brief. Children hand back a file path and a one-line headline, not dumps. Past ~75% context, hand off to a fresh session instead of bloating this one."
+- scope added, topic pivot
+- Context just compressed
+- about to read a 3rd file
+Full protocol: Skill(intelligent-delegation). Every sub-agent brief carries a NESTING line."
+fi
 
 # Hard cap, belt and braces.
 ctx=${ctx:0:$MAX}

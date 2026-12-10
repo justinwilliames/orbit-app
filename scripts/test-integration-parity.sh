@@ -27,6 +27,12 @@ for payload in "$CLAUDE_PAYLOAD" "$CODEX_PAYLOAD"; do
   cmp "$REPO_ROOT/orbit-team/SKILL.md" "$payload/skills/orbit-team/SKILL.md"
   cmp "$REPO_ROOT/skills/orbit-delegation/SKILL.md" "$payload/skills/orbit-delegation/SKILL.md"
   cmp "$REPO_ROOT/skills/orbit-delegation/policy.json" "$payload/skills/orbit-delegation/policy.json"
+  for ref in "$REPO_ROOT"/orbit-team/reference/*.md; do
+    cmp "$ref" "$payload/skills/orbit-team/reference/$(basename "$ref")"
+  done
+  for ref in "$CLAUDE_PAYLOAD"/skills/orbit-delegation/reference/*.md; do
+    cmp "$ref" "$payload/skills/orbit-delegation/reference/$(basename "$ref")"
+  done
   test -x "$payload/skills/orbit-team/scripts/drone-liveness.sh"
 done
 test -s "$CLAUDE_PAYLOAD/SKILL.md"
@@ -45,6 +51,12 @@ done
 # Orchestrator rules: the shipped copy must match the repo copy, and the
 # installer must copy it beside the skill.
 cmp "$REPO_ROOT/ORCHESTRATOR.md" "$CLAUDE_PAYLOAD/ORCHESTRATOR.md"
+# Reference files the short ORCHESTRATOR.md and SKILL.md cores read on demand.
+for ref in "$REPO_ROOT"/reference/*.md; do
+  cmp "$ref" "$CLAUDE_PAYLOAD/reference/$(basename "$ref")"
+done
+test "$(ls "$REPO_ROOT"/reference/*.md | wc -l)" -eq "$(ls "$CLAUDE_PAYLOAD"/reference/*.md | wc -l)"
+grep -q 'referencePairs' "$installer"
 grep -q '^Version: ' "$REPO_ROOT/ORCHESTRATOR.md"
 grep -q '"ORCHESTRATOR.md"' "$installer"
 grep -q 'ORCHESTRATOR.md' "$CLAUDE_PAYLOAD/scripts/session-start-voice.sh"
@@ -57,6 +69,9 @@ for name in pulsar-events pulsar-events.py pulsar-needs pulsar-spawn spawn-guard
   grep -q "\"$name\"" "$installer"
 done
 cmp "$REPO_ROOT/orbit-spawn/SKILL.md" "$CLAUDE_PAYLOAD/skills/orbit-spawn/SKILL.md"
+for ref in "$REPO_ROOT"/orbit-spawn/reference/*.md; do
+  cmp "$ref" "$CLAUDE_PAYLOAD/skills/orbit-spawn/reference/$(basename "$ref")"
+done
 grep -Eq '^Version: [0-9]+ ' "$REPO_ROOT/ORCHESTRATOR.md"
 grep -q 'lsregister -f' "$REPO_ROOT/scripts/install-pulsar-app.sh"
 
