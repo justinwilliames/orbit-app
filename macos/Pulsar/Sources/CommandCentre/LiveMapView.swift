@@ -116,7 +116,8 @@ struct LiveMapView: View {
                             return find ? key(event, size: proxy.size) : false
                         }, reading: reading, voice: viewModel,
                         talking: visible ? viewModel.flatMap { SpeakingFace.id($0.playback, rows: current, isSeat: isSeat) }.map { id in current.contains { $0.id == id && isSeat($0) } ? MapGeometry.pulsarID : id } : nil,
-                        metadata: metadata, flow: flow, waiting: waits.sessionIDs)
+                        metadata: metadata, flow: flow, waiting: waits.sessionIDs,
+                        missionTitles: Dictionary(missions.missions.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }))
                         .equatable()
                         .frame(width: proxy.size.width, alignment: .top)
                         .padding(.top, top)

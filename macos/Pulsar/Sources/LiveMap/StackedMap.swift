@@ -28,6 +28,8 @@ struct StackedMapView: View, Equatable {
     var metadata = AgentMapSnapshot()
     var flow = RoutingFlowSnapshot()
     var waiting: Set<String> = []
+    /// Mission id to title, from the Missions board: names the arcs the map groups work into.
+    var missionTitles: [String: String] = [:]
     /// Pictures only: where the map is dragged to once it has settled. Zero in the app.
     var startPan: CGSize = .zero
     private let theme = ThemeStore.shared.selected
@@ -49,15 +51,15 @@ struct StackedMapView: View, Equatable {
     /// Recomputed only when the set of work or the panel's size changes. It also remembers who
     /// sits where, so one coming or going moves nobody else.
     final class Cache {
-        private var key: ([StackedMapLayout.Job], CGSize, Double)?
+        private var key: ([StackedMapLayout.Job], CGSize, Double, [StackedMapLayout.Sector])?
         private var value = StackedMapLayout()
         private(set) var computations = 0
         /// Each line's points, worked out with the layout.
         private(set) var lines: [String: [CGPoint]] = [:]
-        func layout(_ jobs: [StackedMapLayout.Job], _ size: CGSize, scale: Double = 1) -> StackedMapLayout {
-            if let key, key.0 == jobs, key.1 == size, key.2 == scale { return value }
-            key = (jobs, size, scale); computations += 1
-            value = .make(jobs: jobs, size: size, seats: value.seats, scale: scale)
+        func layout(_ jobs: [StackedMapLayout.Job], _ size: CGSize, scale: Double = 1, sectors: [StackedMapLayout.Sector] = []) -> StackedMapLayout {
+            if let key, key.0 == jobs, key.1 == size, key.2 == scale, key.3 == sectors { return value }
+            key = (jobs, size, scale, sectors); computations += 1
+            value = .make(jobs: jobs, size: size, seats: value.seats, scale: scale, sectors: sectors)
             lines = Dictionary(value.geometry.edges.map { ($0.id, MapLayoutPath.points($0.path, MapLayoutCurve.samples)) }, uniquingKeysWith: { first, _ in first })
             return value
         }
@@ -66,7 +68,8 @@ struct StackedMapView: View, Equatable {
     private func identity(_ item: StackedMapLayout.Item, _ layout: StackedMapLayout) -> String { reduceMotion ? "\(item.id)@\(item.place)/\(layout.rows)\(layout.bare)" : item.id }
 
     var body: some View {
-        let jobs = StackedMapLayout.jobs(rows, isSeat: isSeat, working: busy), layout = cache.layout(jobs, size, scale: interfaceScale)
+        let jobs = StackedMapLayout.jobs(rows, isSeat: isSeat, working: busy)
+        let layout = cache.layout(jobs, size, scale: interfaceScale, sectors: sectors(jobs))
         VStack(spacing: 0) {
             MapZoomStage(model: zoom, geometry: layout.geometry, enabled: interactive, controls: false,
                 focused: { _ in selected = nil },
@@ -114,7 +117,12 @@ struct StackedMapView: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.moment == b.moment && a.reading == b.reading && a.size == b.size && a.stale == b.stale && a.interactive == b.interactive
             && a.speaker == b.speaker && a.talking == b.talking && a.theme == b.theme && a.personas == b.personas && a.portraits.count == b.portraits.count
-            && a.rows == b.rows && a.waiting == b.waiting && a.flow == b.flow && a.metadata == b.metadata
+            && a.rows == b.rows && a.waiting == b.waiting && a.missionTitles == b.missionTitles && a.flow == b.flow && a.metadata == b.metadata
+    }
+    /// Who waits on the person: an open question, or the inbox's own list.
+    private var urgent: Set<String> { Set(rows.filter { $0.hasOpenQuestion || waiting.contains($0.id) }.map(\.id)) }
+    private func sectors(_ jobs: [StackedMapLayout.Job]) -> [StackedMapLayout.Sector] {
+        MapSectors.make(jobs, rows: rows, missions: missionTitles, urgent: urgent)
     }
     private func drawing(_ layout: StackedMapLayout, jobs: [StackedMapLayout.Job]) -> some View {
         let places = Dictionary(layout.items.map { ($0.id, $0.place) }, uniquingKeysWith: { first, _ in first })
@@ -126,21 +134,22 @@ struct StackedMapView: View, Equatable {
                 stroke(edge, still: quiet.contains(edge.to), nested: edge.from != MapGeometry.pulsarID, colour: colour(of: edge.to))
                     .id(reduceMotion ? "\(edge.id)@\(places[edge.from] ?? "")>\(places[edge.to] ?? "")/\(layout.rows)\(layout.bare)" : edge.id).transition(.opacity)
             }
+            ForEach(layout.labels, id: \.key) { label in sectorLabel(label) }
             ForEach(layout.items, id: \.id) { item in
-                node(item, jobs).id(identity(item, layout)).transition(.opacity)
+                node(item, jobs, layout).id(identity(item, layout)).transition(.opacity)
             }
         }
         .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
         // Ease only when the work changes; a resize follows the pointer.
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .easeInOut(duration: 0.45), value: jobs)
     }
-    @ViewBuilder private func node(_ item: StackedMapLayout.Item, _ jobs: [StackedMapLayout.Job]) -> some View {
+    @ViewBuilder private func node(_ item: StackedMapLayout.Item, _ jobs: [StackedMapLayout.Job], _ layout: StackedMapLayout) -> some View {
         switch item.style {
         case .pulsar:
             // His own seat is him: its work is his line, and it is not counted beside him.
             let seat = rows.first(where: isSeat)
-            pulsar(item.node.frame, count: AgentBreakdown(rows: rows.filter { !isSeat($0) }).countLabel,
-                   activity: seat.flatMap { busy($0) ? words($0) : nil })
+            // What he is doing, never the count: the count shows top right (10 Dec 2026).
+            pulsar(item.node.frame, count: nil, activity: Self.hubLine(seat: seat, sectors: layout.labels.map(\.title)))
         case .job: if let row = byID[item.id] { box(row, item) }
         case .agent, .compact, .named, .small, .tiny: if let row = byID[item.id] { agent(row, item) }
         }
@@ -162,7 +171,8 @@ struct StackedMapView: View, Equatable {
         let dim = (still ? 0.6 : 1) * (nested ? 0.8 : 1)
         return ZStack(alignment: .topLeading) {
             if !still { shape.stroke(tint.opacity((dark ? 0.10 : 0.08) * dim), style: StrokeStyle(lineWidth: 5, lineCap: .round)) }
-            shape.stroke(line.opacity(dim), style: StrokeStyle(lineWidth: nested ? 1.1 : 1.4, lineCap: .round))
+            // A lead's own helpers hang off it on a thinner, dashed line (10 Dec 2026: "clear nesting").
+            shape.stroke(line.opacity(dim), style: StrokeStyle(lineWidth: nested ? 1 : 1.4, lineCap: .round, dash: nested ? [3, 3] : []))
             if !still { shape.stroke(tint.opacity((nested ? 0.38 : 0.28) * dim), style: StrokeStyle(lineWidth: 1, lineCap: .round)) }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -192,7 +202,7 @@ struct StackedMapView: View, Equatable {
             // His lines leave from his ring, so the ones heading down pass under these words.
             VStack(spacing: 2) {
                 Text(AgentPresentation.shared.personasEnabled ? "Pulsar" : DroneRegistry.role(for: "pulsar")).font(.system(size: pt(13), weight: .semibold)).lineLimit(1)
-                if let activity { Text(UserFacingText.line(activity)).font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail) }
+                if let activity { Text(UserFacingText.line(activity)).font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.center) }
                 if let count { Text(count).font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary).lineLimit(1) }
                 else if rows.isEmpty { Text("Idle").font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary) }
             }
@@ -200,6 +210,23 @@ struct StackedMapView: View, Equatable {
             .background(DesignTokens.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: pt(6), style: .continuous))
         }.frame(width: frame.width, height: frame.height, alignment: .top)
             .padding(.leading, frame.minX).padding(.top, frame.minY)
+    }
+    /// Pulsar's line: his own seat's last action, else the missions he is coordinating.
+    static func hubLine(seat: LiveSession?, sectors: [String]) -> String? {
+        if let action = seat?.lastAction?.trimmingCharacters(in: .whitespacesAndNewlines), !action.isEmpty,
+           !action.lowercased().hasPrefix("waiting on") { return action }
+        let names = sectors.filter { !$0.isEmpty && $0 != MapSectors.otherTitle }
+        guard !names.isEmpty else { return seat == nil ? nil : "Coordinating" }
+        return "Coordinating " + names.prefix(2).joined(separator: ", ") + (names.count > 2 ? " and more" : "")
+    }
+    private func sectorLabel(_ label: StackedMapLayout.SectorLabel) -> some View {
+        Text(label.title).font(.system(size: pt(11), weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            .foregroundStyle(label.urgent ? DesignTokens.warning : DesignTokens.textSecondary)
+            .frame(width: label.frame.width, height: label.frame.height)
+            .background(DesignTokens.surface.opacity(0.85), in: Capsule())
+            .overlay(Capsule().strokeBorder((label.urgent ? DesignTokens.warning : DesignTokens.border).opacity(0.6), lineWidth: 0.5))
+            .offset(x: label.frame.minX, y: label.frame.minY)
+            .accessibilityLabel("Mission: " + label.title)
     }
     private func words(_ row: LiveSession) -> String {
         row.activityLine(state(row), now: Date())
@@ -217,6 +244,8 @@ struct StackedMapView: View, Equatable {
         return ZStack(alignment: .topLeading) {
             face(Self.drone(row), CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r), ring: ring(row), dim: dim, talks: talking == row.id)
                 .overlay(alignment: .topTrailing) { waitingDot(row, size: 2 * r) }
+                // Under the face, or over it when the words hang below, so the badge never sits on them.
+                .overlay(alignment: Self.alignment(item).1 == .top ? .top : .bottom) { badge(row).offset(y: Self.alignment(item).1 == .top ? -pt(7) : pt(7)) }
                 .offset(x: item.node.centre.x - r - frame.minX, y: item.node.centre.y - r - frame.minY)
             words().opacity(dim).frame(width: item.words.width, height: item.words.height, alignment: Self.alignment(item).1)
                 .offset(x: item.words.minX - frame.minX, y: item.words.minY - frame.minY)
@@ -256,6 +285,18 @@ struct StackedMapView: View, Equatable {
     private func colour(of id: String) -> Color {
         id == MapGeometry.pulsarID ? droneColor(for: "pulsar") : byID[id].map(ring) ?? tint
     }
+    /// What a node that is not working waits on, in a word under its face, so waiting never reads as
+    /// switched off. "needs you" is warning-coloured and keeps the node at full strength.
+    @ViewBuilder private func badge(_ row: LiveSession) -> some View {
+        if let badge = MapWaitBadge.of(row, waitingOnYou: waiting.contains(row.id), working: busy(row)) {
+            Text(badge.rawValue).font(.system(size: pt(8.5), weight: .semibold)).lineLimit(1).fixedSize()
+                .foregroundStyle(badge == .you ? DesignTokens.surface : DesignTokens.textSecondary)
+                .padding(.horizontal, pt(4)).padding(.vertical, pt(1))
+                .background(badge == .you ? DesignTokens.warning : DesignTokens.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(badge == .you ? Color.clear : DesignTokens.border, lineWidth: 0.5))
+                .accessibilityLabel("Waiting on: " + badge.rawValue)
+        }
+    }
     /// Waiting on the user: a small warning dot beside the face, apart from the cast ring.
     @ViewBuilder private func waitingDot(_ row: LiveSession, size: CGFloat) -> some View {
         if row.hasOpenQuestion {
@@ -278,15 +319,17 @@ struct StackedMapView: View, Equatable {
     }
     private func spoken(_ row: LiveSession) -> String { Self.agentLabel(row, activity: state(row)).spoken }
     private func agent(_ row: LiveSession, _ item: StackedMapLayout.Item) -> some View {
-        let dim = busy(row) ? 1.0 : 0.55, label = Self.agentLabel(row, activity: state(row)), align = Self.alignment(item).0
-        // Name on one line, task on the next, what it is doing on the last; hover for the whole of it.
+        let needsYou = waiting.contains(row.id) || row.hasOpenQuestion
+        let dim = busy(row) || needsYou ? 1.0 : 0.55, label = Self.agentLabel(row, activity: state(row)), align = Self.alignment(item).0
+        // The task first, on up to two lines; then what it is doing now, smaller. The drone's name is
+        // in the tooltip: its face and colour already say who it is (10 Dec 2026: "lead with the task").
         return EventButton(id: "StackedMap.agent", surface: "map") { selected = row.id } label: {
             card(row, item, dim: dim) {
                 VStack(alignment: align, spacing: 1) {
-                    Text(label.role).font(.system(size: pt(11), weight: .semibold)).lineLimit(1)
-                    Text(label.title).font(.system(size: pt(11))).lineLimit(1).truncationMode(.tail)
-                    Text(label.activity).font(.system(size: pt(11))).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
-                }
+                    Text(Self.mapTask(row)).font(.system(size: pt(11), weight: .medium)).lineLimit(2).truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(label.activity).font(.system(size: pt(10))).foregroundStyle(DesignTokens.textSecondary).lineLimit(1).truncationMode(.tail)
+                }.multilineTextAlignment(align == .trailing ? .trailing : align == .center ? .center : .leading)
             }
         }.buttonStyle(StackedNodeStyle()).help(spoken(row)).accessibilityLabel(spoken(row))
             .popover(isPresented: shows(row.id)) { detail(row) }
@@ -302,6 +345,12 @@ struct StackedMapView: View, Equatable {
         return minutes < 120 ? "running \(minutes) min" : "running \(minutes / 60) h \(minutes % 60) min"
     }
     /// The whole task, never cut short: only the small label on the map is truncated.
+    /// The task as the map shows it: whole words, up to two lines' worth.
+    static func mapTask(_ row: LiveSession) -> String {
+        let task = row.isAgent ? (row.taskBrief ?? row.title) : row.displayTitle
+        let text = DroneRegistry.strippingName(UserFacingText.task(task.split(whereSeparator: \.isWhitespace).joined(separator: " ")))
+        return SessionStatusSentence.shortened(text, limit: 46)
+    }
     static func fullTask(_ row: LiveSession) -> String {
         let task = row.isAgent ? (row.taskBrief ?? row.title) : row.displayTitle
         return DroneRegistry.strippingName(UserFacingText.task(task))
