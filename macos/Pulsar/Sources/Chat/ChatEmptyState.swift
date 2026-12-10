@@ -44,7 +44,7 @@ struct ChatEmptyState: View {
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.border))
                         .contentShape(RoundedRectangle(cornerRadius: 10))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ChatQuietButtonStyle())
                     .accessibilityLabel("Starter prompt: " + prompt.title)
                     .accessibilityHint("Puts the prompt in the message box without sending it")
                 }

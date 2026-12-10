@@ -127,7 +127,7 @@ struct ChatJumpToLatestPill: View {
             .shadow(color: DesignTokens.shadow.opacity(0.18), radius: 6, y: 2)
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChatQuietButtonStyle())
         .help("Jump to latest (⌘↓)")
         .accessibilityLabel(follow.pillAccessibilityLabel)
         .accessibilityHint("Scrolls to the newest message and follows new replies again")

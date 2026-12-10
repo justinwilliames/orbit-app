@@ -105,7 +105,7 @@ struct ChatMessageActionBar: View {
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ChatQuietButtonStyle())
                 .focused($focused, equals: action)
                 .help(action.help)
                 .accessibilityLabel(action == .copy && copied ? "Copied" : action.help)

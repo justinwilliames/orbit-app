@@ -116,7 +116,7 @@ struct ChatModelPickerPanel: View {
             .background(selected ? DesignTokens.accentTint : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChatQuietButtonStyle())
         .accessibilityLabel("Model: " + title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

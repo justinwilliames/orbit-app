@@ -995,7 +995,7 @@ final class ChatImageAttachTests: XCTestCase {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             try await settle(host)
             let text = UISnapshotHarness.visibleText(in: window)
-            XCTAssertTrue(text.contains("cli chat · main"), text)
+            XCTAssertTrue(text.contains("account: main"), text) // the header shows the account as a tag
             XCTAssertFalse(text.contains("phone access"), text)
             XCTAssertTrue(text.contains("you sent an image"), text)
             XCTAssertTrue(text.contains("1 image attached"), text)

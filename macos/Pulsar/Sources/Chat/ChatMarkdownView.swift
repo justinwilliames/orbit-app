@@ -80,7 +80,7 @@ struct ChatCodeBlockView: View {
                     .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     .padding(.horizontal, 6).padding(.vertical, 2).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ChatQuietButtonStyle())
                 .help("Copy code")
                 .accessibilityLabel(copied ? "Copied" : "Copy code")
             }

@@ -48,9 +48,11 @@ struct ChatHistoryHost: ViewModifier {
         .overlay(alignment: .leading) {
             if let store, !wide {
                 ZStack(alignment: .leading) {
-                    DesignTokens.shadow.opacity(0.18).contentShape(Rectangle())
-                        .onTapGesture { model.historyVisible = false }
-                        .accessibilityHidden(true)
+                    EventButton(id: "ChatHistory.scrim_close", surface: "chat", action: { model.historyVisible = false }) {
+                        DesignTokens.shadow.opacity(0.18).contentShape(Rectangle())
+                    }
+                    .buttonStyle(ChatQuietButtonStyle(radius: 0))
+                    .accessibilityHidden(true) // Esc and the sidebar button close it for VoiceOver
                     ChatHistoryPanel(model: model, store: store)
                         .frame(width: max(0, min(width - 40, 320)))
                         .compositingGroup() // one shadow for the panel, not one per row
@@ -105,7 +107,7 @@ struct ChatHistoryPanel: View {
                 if searching {
                     EventButton(id: "ChatHistory.clear_search", surface: "chat", action: { model.historySearch = "" }) {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(DesignTokens.textTertiary).accessibilityHidden(true)
-                    }.buttonStyle(.plain).accessibilityLabel("Clear search")
+                    }.buttonStyle(ChatQuietButtonStyle()).accessibilityLabel("Clear search")
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
@@ -173,7 +175,7 @@ struct ChatHistoryPanel: View {
                 .background(hit.id == found.first?.id ? DesignTokens.fill : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ChatQuietButtonStyle())
             .disabled(model.busy)
             .accessibilityLabel("Open " + hit.title + ": " + hit.snippet)
         }
@@ -225,7 +227,7 @@ struct ChatHistoryPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 5)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ChatQuietButtonStyle())
                 .disabled(model.busy && !isCurrent(summary.id))
                 .accessibilityLabel("Open " + summary.title + (isCurrent(summary.id) ? ", open now" : "") + (summary.parentID != nil ? ", edited copy" : ""))
                 Menu {

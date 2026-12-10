@@ -79,6 +79,32 @@ final class ChatScrollBookmark {
     }
 }
 
+/// The chat's quiet control style: the label keeps its own layout, and every control gets
+/// the app's hover tint, press feedback and focus ring (the shared hover rule).
+struct ChatQuietButtonStyle: ButtonStyle {
+    var radius: CGFloat = DesignTokens.Radius.medium
+    func makeBody(configuration: Configuration) -> some View { QuietLabel(configuration: configuration, radius: radius) }
+    private struct QuietLabel: View {
+        let configuration: ButtonStyle.Configuration
+        let radius: CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovered = false
+        var body: some View {
+            configuration.label
+                .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(DesignTokens.text.opacity(configuration.isPressed ? 0.12 : hovered && enabled ? 0.06 : 0))
+                        .allowsHitTesting(false)
+                }
+                .onHover { hovered = $0 }
+                .opacity(enabled ? 1 : 0.5)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+        }
+    }
+}
+
 struct ChatScrollAnchor: NSViewRepresentable {
     let id: String
     let bookmark: ChatScrollBookmark
