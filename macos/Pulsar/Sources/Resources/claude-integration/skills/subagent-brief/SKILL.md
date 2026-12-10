@@ -26,6 +26,12 @@ This template makes inheritance mechanical instead of remembered.
               A brief with no PERSONA line gets a warning at spawn.
               Speak FIRST PERSON always ("I found", never "<Role> found").
               On completion: a short first-person done-line naming the headline result.
+              VOICE (when the Pulsar app is running): "Run ~/.claude/skills/pulsar/scripts/say.sh
+              --agent <category> \"<fresh line>\" when you accept the task, at each real
+              milestone or surprise (about every few minutes on long jobs) and when you
+              finish. First person, under 200 characters, only facts you observed, no
+              member or client data. If it fails, carry on." The SubagentStart hook also
+              injects this; the brief line names the drone.
 
 2. TASK       The work, self-contained. The agent has NO session context — include paths,
               names, and enough background to act cold. Exact punch lists beat vibes.

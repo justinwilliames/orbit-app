@@ -6,7 +6,15 @@
 #
 # It does NOT speak a canned acceptance line — agents self-announce their real
 # task bespoke (handled by how they're spawned), so a generic "<Name> here…"
-# would just double up. This hook only registers drone PRESENCE.
+# would just double up. This hook registers drone PRESENCE, and tells the
+# sub-agent when to speak.
+#
+# VOICE DIRECTIVE: sub-agents never see SessionStart hooks, so before this they
+# only spoke when the spawning brief happened to carry a say.sh line (measured
+# 10 Dec 2026: 26 of 121 sub-agents in a day had one, and the other 95 made 8
+# say.sh calls between them). When the app is up, not muted, and the voice scope
+# lets this session speak, the hook returns a short directive as SubagentStart
+# additionalContext: speak on accept, at real milestones, and on finish.
 #
 # HOW THE CATEGORY IS RESOLVED (verified live 2026-07-21):
 # The hook payload carries NO task text — only {session_id, transcript_path,
@@ -292,6 +300,46 @@ AGENT_ID=$(extract "$PARSED" agent_id)
 # Register the drone (orbit/swarm presence). NO say.sh call — the agent speaks
 # for itself.
 post_registration "$PARSED"
+
+# Voice directive for the sub-agent (see header). Printed to stdout as the
+# hook's JSON; everything above sends its output elsewhere. Silent when the app
+# is down, muted, or the voice scope would drop this session's lines anyway.
+emit_voice_directive() {
+  local settings muted scope personas expl cat say seat ref note
+  settings=$(pulsar_curl -sf --connect-timeout 1 --max-time 1 "$DAEMON/settings" 2>/dev/null) || return 0
+  [ -n "$settings" ] || return 0
+  muted=$(printf '%s' "$settings" | /usr/bin/jq -r 'if .muted then "true" else "false" end' 2>/dev/null || echo true)
+  [ "$muted" = "true" ] && return 0
+  scope=$(printf '%s' "$settings" | /usr/bin/jq -r '.voices // "all"' 2>/dev/null || echo all)
+  [ "$scope" = "mute" ] && return 0
+  if [ "$scope" = "orchestrator" ]; then
+    seat="$(/usr/bin/jq -r '.chiefOfStaffSessionId // ""' "$HOME/.claude/command-centre.json" 2>/dev/null || true)"
+    seat="${seat#local_}"
+    ref="$(pulsar_session_ref "$input")"
+    ref="${ref#local_}"
+    [ -n "$seat" ] && [ "$seat" != "$ref" ] && return 0
+  fi
+  personas=$(printf '%s' "$settings" | /usr/bin/jq -r 'if .personas_enabled == false then "false" else "true" end' 2>/dev/null || echo true)
+  expl=$(printf '%s' "$settings" | /usr/bin/jq -r 'if .expletives_enabled then "true" else "false" end' 2>/dev/null || echo false)
+  cat=$(extract "$PARSED" category)
+  case "$cat" in ""|unknown) cat="atlas" ;; esac
+  say="$SCRIPT_DIR/say.sh"
+  if [ "$personas" = "false" ]; then
+    note="Plain role title only: no character voice, jokes or catchphrases."
+  elif [ "$expl" = "true" ]; then
+    note="Speak in your drone's cast personality (python3 $SCRIPT_DIR/cast-data.py <drone>). Uncensored register allowed."
+  else
+    note="Speak in your drone's cast personality (python3 $SCRIPT_DIR/cast-data.py <drone>). Polite: no profanity."
+  fi
+  printf '%s' "[Pulsar voice — sub-agent]
+The Pulsar app is running: speak out loud as you work. Run:
+  $say --agent $cat \"<line>\"
+(use the drone your brief names in place of $cat, if it names one).
+Speak: when you accept the task (what you are about to do); at each real milestone or surprise, about every few minutes on long jobs; and when you finish (the headline result).
+Each line: fresh, first person, under 200 characters, only facts you observed. No member, client or personal data, no secrets, no seat titles. $note If say.sh fails, carry on." \
+    | /usr/bin/jq -Rsc '{hookSpecificOutput: {hookEventName: "SubagentStart", additionalContext: .}}'
+}
+emit_voice_directive || true
 
 # If the fast pass resolved only a generic label, hand off to the detached
 # upgrader — the per-agent task text usually lands within a second or two.
