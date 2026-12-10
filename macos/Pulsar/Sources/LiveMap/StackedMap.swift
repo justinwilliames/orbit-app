@@ -290,7 +290,7 @@ struct StackedMapView: View, Equatable {
     @ViewBuilder private func badge(_ row: LiveSession) -> some View {
         if let badge = MapWaitBadge.of(row, waitingOnYou: waiting.contains(row.id), working: busy(row)) {
             Text(badge.rawValue).font(.system(size: pt(8.5), weight: .semibold)).lineLimit(1).fixedSize()
-                .foregroundStyle(badge == .you ? Color.white : DesignTokens.textSecondary)
+                .foregroundStyle(badge == .you ? DesignTokens.surface : DesignTokens.textSecondary)
                 .padding(.horizontal, pt(4)).padding(.vertical, pt(1))
                 .background(badge == .you ? DesignTokens.warning : DesignTokens.surface, in: Capsule())
                 .overlay(Capsule().strokeBorder(badge == .you ? Color.clear : DesignTokens.border, lineWidth: 0.5))
@@ -349,7 +349,7 @@ struct StackedMapView: View, Equatable {
     static func mapTask(_ row: LiveSession) -> String {
         let task = row.isAgent ? (row.taskBrief ?? row.title) : row.displayTitle
         let text = DroneRegistry.strippingName(UserFacingText.task(task.split(whereSeparator: \.isWhitespace).joined(separator: " ")))
-        return SessionStatusSentence.shortened(text, limit: 52)
+        return SessionStatusSentence.shortened(text, limit: 46)
     }
     static func fullTask(_ row: LiveSession) -> String {
         let task = row.isAgent ? (row.taskBrief ?? row.title) : row.displayTitle

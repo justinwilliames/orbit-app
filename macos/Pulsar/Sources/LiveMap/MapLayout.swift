@@ -66,7 +66,7 @@ struct StackedMapLayout: Equatable {
 
     static let pulsarHeight: CGFloat = 134, pulsarRadius: CGFloat = 32, hubDrop: CGFloat = 40
     /// Words: the task on up to two lines, then the current step (10 Dec 2026: "lead with the task").
-    static let face: CGFloat = 36, wordsWidth: CGFloat = 136, wordsHeight: CGFloat = 48
+    static let face: CGFloat = 36, wordsWidth: CGFloat = 108, wordsHeight: CGFloat = 48
     /// Clear space between one mission's arc and the next, in leaf units.
     static let sectorGap: Double = 0.6
     static let labelHeight: CGFloat = 18
@@ -84,9 +84,11 @@ struct StackedMapLayout: Equatable {
         let id: String
         let kind: MapGeometry.Node.Kind
         var children: [Branch]
-        /// A parent keeps one empty slot of its own between its children, so none of them sits
-        /// on the parent's own line out from Pulsar: they fan to either side of it.
-        var leaves: Int { children.isEmpty ? 1 : children.reduce(0) { $0 + $1.leaves } + 1 }
+        var leaves: Int { children.isEmpty ? 1 : children.reduce(0) { $0 + $1.leaves } }
+        /// Share of the circle. A parent with an odd number of children keeps half a slot empty in
+        /// the middle, so no child sits on the parent's own line out from Pulsar: they fan to
+        /// either side of it. An even family already straddles that line.
+        var weight: Double { children.isEmpty ? 1 : children.reduce(0) { $0 + $1.weight } + (kind == .agent && children.count % 2 == 1 ? 0.5 : 0) }
     }
     private static func tree(_ jobs: [Job]) -> [Branch] {
         func agent(_ id: String, _ job: Job) -> Branch { Branch(id: id, kind: .agent, children: (job.nested[id] ?? []).map { agent($0, job) }) }
@@ -166,19 +168,21 @@ struct StackedMapLayout: Equatable {
         // Families move apart first; a family's own fan opens wider only now and then.
         // Big steps out until it is clear, then halve back towards the tightest clear spacing.
         func scales(_ t: Double) -> (CGFloat, CGFloat) { (CGFloat(pow(1.2, t)), CGFloat(pow(1.07, t))) }
-        var best = build(top, groups: groups, ring: 1, fan: 1, panel: size)
+        var best = build(top, groups: groups, ring: 1, fan: 1, panel: size), chosen: (CGFloat, CGFloat) = (1, 1)
         if !best.clear {
             var low = 0.0, high = 0.0
             repeat {
                 low = high; high += 1
                 let (ring, fan) = scales(high)
-                best = build(top, groups: groups, ring: ring, fan: fan, panel: size)
+                best = build(top, groups: groups, ring: ring, fan: fan, panel: size); chosen = (ring, fan)
             } while !best.clear && high < 40
             for _ in 0..<4 where best.clear {
                 let middle = (low + high) / 2, (ring, fan) = scales(middle), next = build(top, groups: groups, ring: ring, fan: fan, panel: size)
-                if next.clear { best = next; high = middle } else { low = middle }
+                if next.clear { best = next; high = middle; chosen = (ring, fan) } else { low = middle }
             }
         }
+        // Arc names are placed once, on the spacing chosen: they never change it.
+        if !groups.isEmpty { best = build(top, groups: groups, ring: chosen.0, fan: chosen.1, panel: size, named: true) }
         var result = best.layout
         result.seats = Seats(panel: size)
         return result
@@ -211,7 +215,7 @@ struct StackedMapLayout: Equatable {
     /// The least angle between neighbours that keeps cards `apart` clear at distance `r`.
     private static func spacing(_ r: CGFloat, apart: CGFloat) -> Double { 2 * asin(min(1, Double(apart / (2 * r)))) }
 
-    private static func build(_ top: [Branch], groups: [Group], ring ringScale: CGFloat, fan fanScale: CGFloat, panel: CGSize) -> (layout: Self, clear: Bool) {
+    private static func build(_ top: [Branch], groups: [Group], ring ringScale: CGFloat, fan fanScale: CGFloat, panel: CGSize, named: Bool = false) -> (layout: Self, clear: Bool) {
         let apart: CGFloat = 120
         var cards: [Card] = [Card(id: MapGeometry.pulsarID, parent: nil, kind: .pulsar, face: .zero, radius: pulsarRadius, frame: hubFrame,
                                   words: CGRect(x: -70, y: 42, width: 140, height: pulsarHeight - 82), out: .zero, axis: CGVector(dx: 0, dy: 1), side: .down, depth: 0, angle: 0)]
@@ -221,18 +225,18 @@ struct StackedMapLayout: Equatable {
         // cards. Rings are as small as the cards on them allow, so the map stays tight.
         struct Slot { let branch: Branch; let parent: String; let depth: Int; let angle: Double }
         var slots: [Slot] = []
-        func allot(_ branches: [Branch], parent: String, depth: Int, from a0: Double, to a1: Double) {
-            // Below Pulsar a parent's middle slot stays empty: its own line runs on through it.
-            let reserve = parent != MapGeometry.pulsarID && !branches.isEmpty, hole = branches.count / 2
-            let total = Double(branches.reduce(0) { $0 + $1.leaves } + (reserve ? 1 : 0))
-            let unit = (a1 - a0) / max(1, total)
+        func allot(_ branches: [Branch], parent: String, lead: Bool = false, depth: Int, from a0: Double, to a1: Double) {
+            // A lead agent with an odd number of helpers keeps half a slot empty in the middle: its own line runs on through it.
+            let reserve = lead && branches.count % 2 == 1, hole = branches.count / 2
+            let total = branches.reduce(0) { $0 + $1.weight } + (reserve ? 0.5 : 0)
+            let unit = (a1 - a0) / max(0.5, total)
             var at = a0
             for (index, branch) in branches.enumerated() {
-                if reserve && index == hole { at += unit }
-                let share = unit * Double(branch.leaves)
+                if reserve && index == hole { at += unit * 0.5 }
+                let share = unit * branch.weight
                 let mid = at + share / 2
                 slots.append(Slot(branch: branch, parent: parent, depth: depth, angle: mid))
-                allot(branch.children, parent: branch.id, depth: depth + 1, from: at, to: at + share)
+                allot(branch.children, parent: branch.id, lead: branch.kind == .agent, depth: depth + 1, from: at, to: at + share)
                 at += share
             }
         }
@@ -240,19 +244,19 @@ struct StackedMapLayout: Equatable {
         // that needs the person, when any does) sits straight up, the rest clockwise.
         var arcs: [(group: Group, from: Double, to: Double)] = []
         if groups.count > 1 {
-            let units = Double(top.reduce(0) { $0 + $1.leaves }) + sectorGap * Double(groups.count)
+            let units = top.reduce(0) { $0 + $1.weight } + sectorGap * Double(groups.count)
             let unit = 2 * Double.pi / units
-            let first = Double(top[groups[0].range].reduce(0) { $0 + $1.leaves })
+            let first = top[groups[0].range].reduce(0) { $0 + $1.weight }
             var at = -Double.pi / 2 - first * unit / 2
             for group in groups {
-                let span = Double(top[group.range].reduce(0) { $0 + $1.leaves }) * unit
+                let span = top[group.range].reduce(0) { $0 + $1.weight } * unit
                 allot(Array(top[group.range]), parent: MapGeometry.pulsarID, depth: 1, from: at, to: at + span)
                 arcs.append((group, at, at + span))
                 at += span + sectorGap * unit
             }
         } else {
             // The first family straight up, the rest clockwise.
-            let firstShare = top.isEmpty ? 0 : 2 * Double.pi * Double(top[0].leaves) / Double(max(1, top.reduce(0) { $0 + $1.leaves }))
+            let firstShare = top.isEmpty ? 0 : 2 * Double.pi * top[0].weight / max(1, top.reduce(0) { $0 + $1.weight })
             allot(top, parent: MapGeometry.pulsarID, depth: 1, from: -Double.pi / 2 - firstShare / 2, to: 1.5 * Double.pi - firstShare / 2)
             if let only = groups.first { arcs.append((only, -Double.pi / 2 - firstShare / 2, 1.5 * Double.pi - firstShare / 2)) }
         }
@@ -373,17 +377,28 @@ struct StackedMapLayout: Equatable {
                 // Positive bend pushes along the left normal; match the sign to the side the centre lies on.
                 bend = abs(bend) * (towards >= 0 ? 1 : -1)
             }
-            let normal = CGVector(dx: -chord.dy * bend, dy: chord.dx * bend)
-            let path = CGMutablePath(); path.move(to: edge.start)
-            path.addCurve(to: end, control1: CGPoint(x: edge.start.x + edge.axis.dx * reach + normal.dx, y: edge.start.y + edge.axis.dy * reach + normal.dy),
-                          control2: CGPoint(x: end.x - u.dx * reach + normal.dx, y: end.y - u.dy * reach + normal.dy))
+            func curve(_ bend: CGFloat) -> CGMutablePath {
+                let normal = CGVector(dx: -chord.dy * bend, dy: chord.dx * bend)
+                let path = CGMutablePath(); path.move(to: edge.start)
+                path.addCurve(to: end, control1: CGPoint(x: edge.start.x + edge.axis.dx * reach + normal.dx, y: edge.start.y + edge.axis.dy * reach + normal.dy),
+                              control2: CGPoint(x: end.x - u.dx * reach + normal.dx, y: end.y - u.dy * reach + normal.dy))
+                return path
+            }
+            /// How far the drawn curve strays from its chord at most.
+            func strays(_ path: CGPath) -> CGFloat {
+                MapLayoutPath.points(path, 24).map { p in abs((end.x - edge.start.x) * (edge.start.y - p.y) - (edge.start.x - p.x) * (end.y - edge.start.y)) / max(length, 1) }.max() ?? 0
+            }
+            // A helper off its lead's own line can have the lead's axis cancel the bow: bow harder
+            // until the line reads as a curve, never a spoke.
+            var path = curve(bend)
+            for _ in 0..<3 where strays(path) <= max(3.5, length * 0.045) { bend *= 2; path = curve(bend) }
             lines.append((edge.from, edge.to, path, MapLayoutPath.points(path, 40), edge.hub))
         }
         // Each titled arc's name on the arc's middle angle, as near Pulsar as it can sit past the arc's
         // first ring of cards while touching no card, no line and no other name. It steps outward
         // until clear, so a name never widens the map's rings: only the canvas grows to hold it.
         var labels: [SectorLabel] = []
-        if groups.count > 1 || groups.first.map({ !$0.title.isEmpty }) == true {
+        if named, groups.count > 1 || groups.first.map({ !$0.title.isEmpty }) == true {
             var familyOf: [String: String] = [:]
             for group in arcs.map(\.group) where !group.title.isEmpty {
                 func mark(_ branch: Branch) { familyOf[branch.id] = group.key; branch.children.forEach(mark) }
