@@ -106,6 +106,30 @@ has "daemon down: seat note kept" "$down" "after every compaction"
 for v in "$seat" "$prim" "$pm" "$off"; do under "hook under 10,000" "$(bytes "$v")" 10000; done
 sub=$(run subagent-delegation-primer.sh '{"hook_event_name":"SubagentStart","session_id":"seat-1"}')
 under "SubagentStart primer" "$(bytes "$sub")" 1000
+# SubagentStart voice directive (subagent-start.sh). Sub-agents never see
+# SessionStart, so this is the only way they learn to speak. It must reach them
+# when voice is on, and stay silent when muted, scoped out or the app is down.
+sin() { printf '{"hook_event_name":"SubagentStart","session_id":"%s","agent_id":"a-%s","agent_type":"%s"}' "$1" "$1" "$2"; }
+sv=$(run subagent-start.sh "$(sin other-9 Explore)")
+for s in "say.sh --agent voyager" "accept the task" "milestone or surprise" "every few minutes" "when you finish" \
+         "200 characters" "No member, client or personal data" "Polite" "If say.sh fails, carry on"; do
+  has "subagent voice: $s" "$sv" "$s"
+done
+under "subagent voice size" "$(bytes "$sv")" 1000
+sg=$(run subagent-start.sh "$(sin other-9 general-purpose)")
+has "subagent voice: generic agent speaks as atlas" "$sg" "--agent atlas"
+sm=$(FAKE_SETTINGS='{"muted":true}' run subagent-start.sh "$(sin other-9 Explore)")
+hasnt "subagent muted: no voice directive" "$sm" "say.sh"
+sx=$(FAKE_SETTINGS='{"voices":"mute"}' run subagent-start.sh "$(sin other-9 Explore)")
+hasnt "subagent scope mute: no voice directive" "$sx" "say.sh"
+so=$(FAKE_SETTINGS='{"voices":"orchestrator"}' run subagent-start.sh "$(sin other-9 Explore)")
+hasnt "subagent scope Pulsar-only, other session: no directive" "$so" "say.sh"
+ss=$(FAKE_SETTINGS='{"voices":"orchestrator"}' run subagent-start.sh "$(sin seat-1 Explore)")
+has "subagent scope Pulsar-only, seat's own sub-agent: directive" "$ss" "say.sh --agent voyager"
+sd=$(FAKE_DAEMON=down run subagent-start.sh "$(sin other-9 Explore)")
+hasnt "subagent daemon down: no voice directive" "$sd" "say.sh"
+sp=$(FAKE_SETTINGS='{"personas_enabled":false}' run subagent-start.sh "$(sin other-9 Explore)")
+has "subagent personas off: plain role" "$sp" "Plain role title only"
 for i in 1 2; do
   u=$(printf '{"hook_event_name":"UserPromptSubmit","session_id":"seat-1","prompt":"hi"}' \
       | env -i PATH="$TMP/bin:/usr/bin:/bin" HOME="$H" bash "$P/scripts/turn-start.sh" 2>/dev/null | wc -c | tr -d ' ')
@@ -113,7 +137,7 @@ for i in 1 2; do
 done
 
 # The source and payload copies must match, or the budget measured here is not what ships.
-for f in session-start-voice.sh intelligent-delegation-primer.sh subagent-delegation-primer.sh turn-start.sh; do
+for f in session-start-voice.sh intelligent-delegation-primer.sh subagent-delegation-primer.sh turn-start.sh subagent-start.sh; do
   cmp -s "$ROOT/scripts/$f" "$RES/claude-integration/scripts/$f" && pass "payload copy: $f" || bad "payload copy differs: $f"
 done
 
