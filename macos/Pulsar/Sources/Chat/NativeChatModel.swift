@@ -29,8 +29,12 @@ enum NativeChatSettings {
 
 @MainActor
 final class NativeChatModel: ObservableObject {
-    static let shared = NativeChatModel()
-    @Published var draft = ""
+    static let shared: NativeChatModel = { let model = NativeChatModel(); model.persistsDraft = true; model.draft = ChatComposerDrafts.restore() ?? ""; return model }() // chat-b
+    @Published var draft = "" { didSet { if persistsDraft { ChatComposerDrafts.save(draft) } } } // chat-b
+    var persistsDraft = false // chat-b
+    @Published var pendingFiles: [ChatFileAttachment] = [] // chat-b
+    @Published var attachmentNotice: String? // chat-b
+    private(set) var connectedOptions: ChatLaunchOptions? // chat-b
     /// Launch flags owned by the chat's features; they apply when the process next starts.
     @Published var launchOptions = ChatLaunchOptions()
     @Published private(set) var composerFocusRequest = 0
@@ -57,7 +61,47 @@ final class NativeChatModel: ObservableObject {
     /// What the reply is doing right now (Sending, Thinking, a tool in plain words).
     /// Nil while reply text streams and when idle. The chat shows it in the reply bubble.
     @Published private(set) var activity: String?
-    private var transport: any ChatTransport
+    // MARK: History and provider (worker c)
+    /// The Claude Code adapter. It owns the transport; the model still reads the transport's
+    /// raw events for rendering (see ClaudeCodeProvider.swift).
+    private let claude: ClaudeCodeProvider
+    /// The provider-neutral view of the backend: capabilities, interrupt, stop.
+    var provider: any ChatProvider { claude }
+    /// What the backend can do. The provider decides; tests may override it.
+    var capabilities: ChatProviderCapabilities {
+        get { capabilitiesOverride ?? provider.capabilities }
+        set { capabilitiesOverride = newValue }
+    }
+    private var capabilitiesOverride: ChatProviderCapabilities?
+    private var transport: any ChatTransport {
+        get { claude.transport }
+        set { claude.transport = newValue }
+    }
+    /// Saved conversations; nil turns persistence off.
+    let conversations: ChatConversationStore?
+    /// The saved conversation on screen; nil until the first completed turn saves it.
+    @Published private(set) var conversationID: String?
+    /// The conversation this one branched from (edit and resend).
+    @Published private(set) var parentConversationID: String?
+    /// The history list is open (an overlay when narrow, a sidebar when wide).
+    @Published var historyVisible = false
+    /// The text in the history search field; kept while the list closes and opens.
+    @Published var historySearch = ""
+    /// Asks the transcript to scroll to one message (a search result).
+    @Published private(set) var scrollRequest: ChatScrollRequest?
+    private var conversationCreatedAt: Date?
+    private var messageDates: [String: Date] = [:]
+    /// The newest assistant message id the CLI reported: the fork point for the next message.
+    private var lastAssistantUUID: String?
+    /// Per user message: the assistant message id it followed (for edit and resend).
+    private var branchAnchors: [String: String] = [:]
+    /// While a branch is pending: keep the resumed session only up to this message.
+    private var resumeAt: String?
+    // MARK: End history and provider
+    @Published private(set) var currentModel: String? // chat-d: the model the CLI reported at start, for the header
+    @Published private(set) var setupProblem: String? // chat-d: why a send could not start (CLI missing, account unreadable)
+    var onTurnFinished: ((String, Bool) -> Void)? // chat-d: reply text and whether the turn ended in error
+    var providerName: String { provider.displayName } // chat-d: the header names the provider
     /// The owned working folder of the CLI chat; nil when a test injects a transport.
     private var workspace: ChatWorkspace?
     private var workdir: URL?
@@ -103,12 +147,14 @@ final class NativeChatModel: ObservableObject {
 
     init(transport: (any ChatTransport)? = nil, cwd: URL = FileManager.default.homeDirectoryForCurrentUser,
          accounts: ClaudeAccounts = ClaudeAccounts(home: UISnapshotMode.enabled ? UISnapshotMode.isolatedHome : FileManager.default.homeDirectoryForCurrentUser), overflowRouter: OverflowRouter = OverflowRouter(),
-         permissionTimeout: UInt64 = 600_000_000_000, permissions: PermissionCenter? = nil, resolve: @escaping () -> URL? = { ClaudeCLIResolver().resolveBundled() ?? ClaudeCLIResolver().resolve() }) {
-        self.transport = transport ?? ChatRemoteTransport(); self.cwd = cwd
+         permissionTimeout: UInt64 = 600_000_000_000, permissions: PermissionCenter? = nil, conversations: ChatConversationStore? = nil,
+         resolve: @escaping () -> URL? = { ClaudeCLIResolver().resolveBundled() ?? ClaudeCLIResolver().resolve() }) {
+        self.claude = ClaudeCodeProvider(transport: transport ?? ChatRemoteTransport(), cwd: cwd, resolve: resolve); self.cwd = cwd
+        self.conversations = conversations ?? ChatConversationStore.makeDefault()
         self.accounts = accounts; self.overflowRouter = overflowRouter
         self.injectedTransport = transport != nil
         self.permissions = permissions ?? .shared
-        self.permissionTimeout = permissionTimeout; self.resolve = Self.cliResolver(snapshot: UISnapshotMode.enabled, resolve)
+        self.permissionTimeout = permissionTimeout; self.resolve = transport != nil ? resolve : Self.cliResolver(snapshot: UISnapshotMode.enabled, resolve) // chat-d: an injected transport launches nothing
         if transport == nil { self.account = (try? accounts.orchestrator()) ?? .default }
     }
 
@@ -155,10 +201,15 @@ final class NativeChatModel: ObservableObject {
         return true
     }
     func sendDraft() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let text = takeDraftWithFiles() else { return } // chat-b
         let images = pendingImages
         guard !text.isEmpty || !images.isEmpty else { return }
         draft = ""; pendingImages = []
+        // An edited message with no new images branches the conversation at that message.
+        if let editing = editingEntryID {
+            editingEntryID = nil
+            if images.isEmpty, !busy, editAndResend(entryID: editing, text: text) { return }
+        }
         if busy { queued.append(text); queuedVoiceReplies.append(nil); queuedImages.append(images); return }
         submit(text, images: images)
     }
@@ -169,6 +220,7 @@ final class NativeChatModel: ObservableObject {
         if images.count > room { status = "At most \(ChatImageAttach.maxCount) images per message." }
     }
     func removeImage(_ id: String) { pendingImages.removeAll { $0.id == id } }
+    var attachmentsFolder: URL { (workdir ?? ChatWorkspace(home: accounts.home, account: account).directory).appendingPathComponent("attachments", isDirectory: true) } // chat-b
     func stageVoiceText(_ text: String, reply: @escaping (String) -> Void) {
         VoiceInputLog.event("native composer staged for review")
         stage(text)
@@ -185,6 +237,20 @@ final class NativeChatModel: ObservableObject {
         guard let text = failedPrompt, !busy else { return }
         submit(text, images: failedImages, echo: false)
     }
+    /// Sends a sent message's text and images again as a new turn; the earlier reply stays. // chat-a
+    func resend(_ entryID: String) { // chat-a
+        guard !busy, let row = entries.first(where: { $0.id == entryID && $0.kind == .user }) else { return } // chat-a
+        submit(row.text, images: row.images) // chat-a
+    } // chat-a
+    /// Puts a sent message back in the composer to change and send again; earlier replies stay. // chat-a
+    func edit(_ entryID: String) { // chat-a
+        guard let row = entries.first(where: { $0.id == entryID && $0.kind == .user }) else { return } // chat-a
+        restage(row.text, row.images); editingEntryID = entryID
+        status = "Editing a sent message. Sending starts a branch from there; the original stays in history."
+        focusComposer() // chat-a
+    } // chat-a
+    /// The sent message the composer is editing. The next send branches from it (editAndResend).
+    @Published private(set) var editingEntryID: String?
     /// A message that cannot go yet returns to the composer, images included.
     private func restage(_ text: String, _ images: [ChatImage]) {
         if !text.isEmpty { stage(text) }
@@ -192,14 +258,16 @@ final class NativeChatModel: ObservableObject {
     }
     private func submit(_ text: String, images: [ChatImage] = [], voiceReply: ((String) -> Void)? = nil, echo: Bool = true) {
         guard !waitingForUsageReset else { restage(text, images); return }
+        if connected, connectedOptions != launchOptions { transport.stop(); reader?.cancel(); reader = nil; generation = UUID(); connected = false } // chat-b
         if !connected && !injectedTransport {
             do {
                 let selected = try accounts.orchestrator()
                 if selected != account { changeAccount(selected) }
                 try prepareProcess()
-            } catch { status = "Check the workspace account in Settings."; restage(text, images); return }
+            } catch { status = "Check the workspace account in Settings."; setupProblem = status; restage(text, images); return } // chat-d
         }
-        guard let executable = resolve() else { status = "Install Claude Code in Settings."; restage(text, images); return }
+        guard let executable = resolve() else { status = "Install Claude Code in Settings."; setupProblem = status; restage(text, images); return } // chat-d
+        setupProblem = nil // chat-d
         self.voiceReply = voiceReply; turnStart = entries.count
         pendingUser = text; lastPrompt = text; lastImages = images; overflowHandled = false
         failedPrompt = nil; failedImages = []
@@ -207,6 +275,7 @@ final class NativeChatModel: ObservableObject {
         if echo {
             let row = ChatEntry(kind: .user, text: text, images: images)
             optimisticUserID = row.id
+            if let anchor = lastAssistantUUID { branchAnchors[row.id] = anchor } // history: fork point
             entries.append(row)
             addArtifacts(text)
         }
@@ -248,8 +317,10 @@ final class NativeChatModel: ObservableObject {
         let directory = workdir ?? cwd
         // A session the CLI already created must be resumed: reusing --session-id exits 1.
         let existing = sessionID ?? workspace.flatMap { FileManager.default.fileExists(atPath: $0.transcript(session: processSessionID).path) ? processSessionID : nil }
-        let stream = try transport.start(executable: executable, arguments: ChatWire.arguments(resume: existing, session: processSessionID, cwd: directory, options: launchOptions), cwd: directory)
+        let arguments = ClaudeCodeProvider.arguments(resume: existing, session: processSessionID, cwd: directory, options: launchOptions, resumeAt: resumeAt)
+        let stream = try transport.start(executable: executable, arguments: arguments, cwd: directory)
         connected = true
+        connectedOptions = launchOptions // chat-b
         reader = Task { [weak self] in
             for await event in stream {
                 guard !Task.isCancelled, let self, self.generation == token else { return }
@@ -307,6 +378,7 @@ final class NativeChatModel: ObservableObject {
                            Self.same(entries[index].text, text) {
                             // The CLI's record of the message already on screen: one row, now with the CLI's id.
                             entries[index].id = uuid; optimisticUserID = nil
+                            if let anchor = branchAnchors.removeValue(forKey: id) { branchAnchors[uuid] = anchor } // history
                         } else {
                             entries.append(ChatEntry(id: uuid, kind: .user, text: text))
                             addArtifacts(text)
@@ -316,7 +388,7 @@ final class NativeChatModel: ObservableObject {
                     }
                     for block in blocks where block["type"] as? String == "tool_result" { toolResult(block) }
                 } else if type == "assistant" {
-                    assistantIndex = nil
+                    assistantIndex = nil; lastAssistantUUID = uuid // history: fork point
                     if !text.isEmpty {
                         activity = nil
                         firstEvent()
@@ -355,7 +427,10 @@ final class NativeChatModel: ObservableObject {
         let type = object["type"] as? String
         if type == "system", object["subtype"] as? String == "init" {
             sessionID = object["session_id"] as? String ?? sessionID
+            // History: a branch has forked once the CLI names its session; a restart resumes the fork.
+            if launchOptions.forkSession { launchOptions.forkSession = false; resumeAt = nil }
             tools = object["tools"] as? [String] ?? []
+            currentModel = object["model"] as? String ?? currentModel // chat-d
             if busy { activity = "Thinking" }
         }
         if type == "stream_event", let event = object["event"] as? [String: Any] {
@@ -380,6 +455,7 @@ final class NativeChatModel: ObservableObject {
             default: break
             }
         } else if type == "assistant", let message = object["message"] as? [String: Any] {
+            if let uuid = object["uuid"] as? String { lastAssistantUUID = uuid } // history: fork point
             let blocks = message["content"] as? [[String: Any]] ?? []
             let text = message["content"] as? String ?? blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
             if !text.isEmpty {
@@ -408,8 +484,10 @@ final class NativeChatModel: ObservableObject {
             let completion = voiceReply; voiceReply = nil
             busy = false; activity = nil
             if object["is_error"] as? Bool != true, !completedReply.isEmpty { completion?(completedReply) }
+            onTurnFinished?(completedReply, object["is_error"] as? Bool == true) // chat-d
             status = object["is_error"] as? Bool == true ? "Claude ended the turn with an error." : "Ready"
             assistantIndex = nil
+            persistConversation() // history: saved after each completed turn, never per token
             if !queued.isEmpty {
                 submit(queued.removeFirst(), images: queuedImages.isEmpty ? [] : queuedImages.removeFirst(), voiceReply: queuedVoiceReplies.removeFirst())
             }
@@ -506,11 +584,11 @@ final class NativeChatModel: ObservableObject {
     func interrupt() {
         guard busy else { return }
         queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; withdrawPending()
-        do { try transport.interrupt(); status = "Interrupt requested" }
+        do { try provider.interrupt(); status = "Interrupt requested" }
         catch { fail("Claude was stopped. Send a message to resume.") }
     }
     func disconnect() {
-        withdrawPending(); transport.stop(); reader?.cancel(); reader = nil
+        withdrawPending(); provider.stop(); reader?.cancel(); reader = nil
         generation = UUID(); connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; status = "Paused · send to resume"
         phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from Pulsar" : "Phone access paused"
     }
@@ -556,11 +634,15 @@ final class NativeChatModel: ObservableObject {
         status = "Ready · \(account.label)"
     }
     func newConversation() {
+        editingEntryID = nil
         closeLink()
+        pendingFiles = []; attachmentNotice = nil // chat-b
         lastPrompt = nil; overflowHandled = false
         assistantIndex = nil; blockTools = [:]
         decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines()
         pendingUser = nil; turnStart = 0; optimisticUserID = nil; failedPrompt = nil; failedImages = []; lastImages = []; pendingImages = []
+        conversationID = nil; parentConversationID = nil; conversationCreatedAt = nil; messageDates = [:] // history
+        lastAssistantUUID = nil; branchAnchors = [:]; resumeAt = nil; launchOptions.forkSession = false; scrollRequest = nil
         disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }
     private func exited(_ code: Int32) {
@@ -593,8 +675,115 @@ final class NativeChatModel: ObservableObject {
         if busy || pendingUser != nil, let lastPrompt { failedPrompt = lastPrompt; failedImages = lastImages }
         // Closing the pipe denies any unanswered request; never retry an approval.
         for id in Array(permissionIDs.keys) { cancelPermission(id) }
-        transport.stop(); reader?.cancel(); reader = nil; generation = UUID()
+        provider.stop(); reader?.cancel(); reader = nil; generation = UUID()
         connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; status = message
         phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from Pulsar" : "Phone access stopped"
     }
+}
+
+/// One request to scroll the transcript to a message; the token makes a repeat request new.
+struct ChatScrollRequest: Equatable {
+    let entryID: String
+    var token = UUID()
+}
+
+// MARK: - History: save, open, branch (worker c)
+// Provider-neutral except for the resume state, which ClaudeCodeProvider encodes and decodes.
+extension NativeChatModel {
+    /// Saves the conversation on screen as a ChatConversationRecord. Called after each
+    /// completed turn; a conversation with no user message is never saved.
+    func persistConversation() {
+        guard let store = conversations, entries.contains(where: { $0.kind == .user }) else { return }
+        let now = Date()
+        if conversationID == nil { conversationID = UUID().uuidString; conversationCreatedAt = now }
+        guard let id = conversationID else { return }
+        let previous = store.load(id)
+        let previousDates = Dictionary((previous?.messages ?? []).map { ($0.id, $0.createdAt) }, uniquingKeysWith: { a, _ in a })
+        let messages = entries.map { entry -> ChatMessageRecord in
+            let date = messageDates[entry.id] ?? previousDates[entry.id] ?? now
+            messageDates[entry.id] = date
+            return ChatMessageRecord(entry, at: date)
+        }
+        let ids = Set(entries.map(\.id))
+        let state = ClaudeResumeState(session: sessionID, account: account.name, lastAssistant: lastAssistantUUID,
+                                      anchors: branchAnchors.filter { ids.contains($0.key) }).encoded
+        let record = ChatConversationRecord(id: id, title: previous?.title ?? ChatHistory.title(for: messages),
+                                            providerID: provider.providerID, model: launchOptions.model,
+                                            createdAt: previous?.createdAt ?? conversationCreatedAt ?? now, updatedAt: now,
+                                            messages: messages, providerState: state, parentID: parentConversationID)
+        do { try store.save(record) } catch { status = "Couldn’t save this conversation to history." }
+    }
+
+    /// Opens a saved conversation: its transcript comes back from the record and the next
+    /// send resumes the provider's session (`--resume <id>` for Claude Code).
+    @discardableResult
+    func openConversation(_ id: String, scrollTo messageID: String? = nil) -> Bool {
+        guard !busy, let store = conversations, let record = store.load(id) else { return false }
+        if id != conversationID {
+            newConversation()
+            entries = record.messages.map(\.entry)
+            messageDates = Dictionary(record.messages.map { ($0.id, $0.createdAt) }, uniquingKeysWith: { a, _ in a })
+            conversationID = record.id; parentConversationID = record.parentID; conversationCreatedAt = record.createdAt
+            let state = ClaudeResumeState(record.providerState)
+            branchAnchors = state.anchors; lastAssistantUUID = state.lastAssistant
+            if record.providerID == provider.providerID, state.account == nil || state.account == account.name {
+                sessionID = state.session
+                status = "Ready"
+            } else {
+                // A session from another account or provider cannot be resumed here; say so.
+                sessionID = nil; branchAnchors = [:]; lastAssistantUUID = nil
+                status = "Saved under another account. Your next message starts a new session."
+            }
+        }
+        historyVisible = false
+        if let target = messageID ?? entries.last?.id { scrollRequest = ChatScrollRequest(entryID: target) }
+        return true
+    }
+
+    /// Edit and resend: keeps the transcript before the user message `entryID`, sends `text`
+    /// in its place and stores the result as a new conversation that names its parent. The
+    /// CLI resumes the parent session with `--fork-session` and `--resume-session-at`, so the
+    /// branch keeps the earlier turns and drops the edited one and everything after it.
+    @discardableResult
+    func editAndResend(entryID: String, text: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !busy, !waitingForUsageReset, pendingPermissionCount == 0,
+              let index = entries.firstIndex(where: { $0.id == entryID && $0.kind == .user }) else { return false }
+        let isFirst = !entries[..<index].contains { $0.kind == .user }
+        let anchor = branchAnchors[entryID]
+        guard isFirst || (sessionID != nil && anchor != nil) else {
+            status = "This message can’t be edited: Claude didn’t report where it sits in the session."
+            return false
+        }
+        persistConversation()
+        let parent = conversationID, parentSession = sessionID
+        let kept = Array(entries[..<index])
+        let keptIDs = Set(kept.map(\.id))
+        let keptAnchors = branchAnchors.filter { keptIDs.contains($0.key) }
+        let keptDates = messageDates.filter { keptIDs.contains($0.key) }
+        newConversation()
+        entries = kept; branchAnchors = keptAnchors; messageDates = keptDates
+        parentConversationID = parent; conversationID = UUID().uuidString; conversationCreatedAt = Date()
+        if !isFirst, let parentSession, let anchor {
+            sessionID = parentSession; launchOptions.forkSession = true; resumeAt = anchor; lastAssistantUUID = anchor
+        }
+        submit(text)
+        return true
+    }
+
+    func renameConversation(_ id: String, to title: String) {
+        do { try conversations?.rename(id, to: title) } catch { status = "Couldn’t rename this conversation." }
+    }
+
+    /// Moves the saved conversation to the Trash. The one on screen becomes a new conversation.
+    func trashConversation(_ id: String) {
+        guard !(busy && id == conversationID) else { return }
+        do {
+            try conversations?.moveToTrash(id)
+            if id == conversationID { newConversation() }
+        } catch { status = "Couldn’t move this conversation to the Trash." }
+    }
+
+    /// The saved record for export; nil when the conversation was never saved.
+    func exportRecord(_ id: String) -> ChatConversationRecord? { conversations?.load(id) }
 }
