@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Reinstall the shipped skills once per app build; changed files are backed up first.
         if !UISnapshotMode.enabled { try? ClaudeIntegrationInstaller().refreshSkillsAfterUpdate() }
         WorkLogStore.shared.start()
+        SeatRotationService.shared.start() // Daily Orchestrator seat rotation, checked on wake.
         dockBadge = UserWaits.badge(workLog: .shared, sessions: .shared)
             .sink { NSApp.dockTile.badgeLabel = $0 }
         ClaudeConnection.shared.start()
