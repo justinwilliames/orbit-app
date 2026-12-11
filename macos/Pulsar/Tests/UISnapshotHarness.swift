@@ -1111,6 +1111,40 @@ final class UISnapshotHarness: XCTestCase {
         dispose(window)
     }
 
+    /// Opt-in pictures of the live map's lined-up lines: PULSAR_EDGE_SHOTS=1 PULSAR_UI_SNAPSHOTS=<folder>.
+    /// Fixture 8x3 puts sessions straight above and below Pulsar. Map expanded, at 1280 and 480.
+    func testStraightEdgeShots() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["PULSAR_EDGE_SHOTS"] == "1", let path = env["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else { throw XCTSkip("opt-in") }
+        destination = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
+        defer {
+            ModuleLayoutStore.shared.expand(nil)
+            ModuleLayoutStore.shared.apply(.default)
+            defaults.removePersistentDomain(forName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")
+            try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
+        }
+        _ = NSApplication.shared
+        defaults.set(true, forKey: "onboarding.complete")
+        defaults.set(true, forKey: "orchestrator.sidebarHintDismissed")
+        SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
+        let vm = DashboardViewModel()
+        let store = try makeStore(fixture: "8x3", missions: true)
+        let slack = SlackWebModel(), setup = SetupModel()
+        let modules = ModuleLayoutStore.shared
+        for size in [CGSize(width: 1280, height: 800), CGSize(width: 480, height: 800)] {
+            modules.apply(.mapFocus)
+            modules.hide(.slack)
+            modules.expand(.map)
+            let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+            try await settle(window)
+            try await capture(window, surface: "edges-map", size: size, fixture: "Straight edges; fixture 8x3; map expanded")
+            dispose(window)
+        }
+    }
+
     func testCompactMapHotfixProof() async throws {
         guard UISnapshotMode.enabled, let path = ProcessInfo.processInfo.environment["PULSAR_COMPACT_MAP_PROOF"] else {
             throw XCTSkip("Opt-in compact map screenshots")

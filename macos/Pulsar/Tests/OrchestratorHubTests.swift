@@ -218,6 +218,43 @@ final class OrchestratorHubTests: XCTestCase {
         XCTAssertEqual(state.stepped(by: 1 / MapZoom.step).viewport.scale, state.fitScale, accuracy: 0.0001)
     }
 
+    private func maxOff(_ path: CGPath) -> CGFloat {
+        let points = MapLayoutPath.points(path, 60)
+        guard let a = points.first, let b = points.last else { return 0 }
+        let length = max(1, hypot(b.x - a.x, b.y - a.y))
+        return points.map { p in abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / length }.max() ?? 0
+    }
+
+    /// 0, 90, 180 and 270 degrees draw straight, even when the ends leave at an angle.
+    func testLinedUpEndsDrawAStraightLineAndDiagonalsKeepTheirCurve() {
+        let start = CGPoint(x: 100, y: 100), slanted = CGVector(dx: 0.6, dy: 0.8)
+        for end in [CGPoint(x: 100, y: 260), CGPoint(x: 260, y: 100), CGPoint(x: 100, y: -60), CGPoint(x: -60, y: 100), CGPoint(x: 101.2, y: 260)] {
+            let curvature = MapEdgeCurve.curvature(from: start, to: end)
+            XCTAssertEqual(curvature, 0, "\(end)")
+            let path = MapEdgeCurve.path(from: start, to: end, leaving: slanted, arriving: slanted, reach: 56, bend: 14, curvature: curvature)
+            XCTAssertLessThan(maxOff(path), 0.01, "\(end) is lined up")
+        }
+        let diagonal = CGPoint(x: 220, y: 230)
+        let curvature = MapEdgeCurve.curvature(from: start, to: diagonal)
+        XCTAssertEqual(curvature, 1)
+        let path = MapEdgeCurve.path(from: start, to: diagonal, leaving: slanted, arriving: slanted, reach: 60, bend: 14, curvature: curvature)
+        XCTAssertGreaterThan(maxOff(path), 3, "a diagonal keeps its bow")
+    }
+
+    /// The bow grows with the offset from the axis, with no jump where it starts.
+    func testTheBowFadesInAsTheEndsMoveOffTheAxis() {
+        let start = CGPoint.zero
+        var last: CGFloat = 0
+        for off in stride(from: CGFloat(0), through: 40, by: 2) {
+            let end = CGPoint(x: off, y: 160), c = MapEdgeCurve.curvature(from: start, to: end)
+            let bow = maxOff(MapEdgeCurve.path(from: start, to: end, leaving: CGVector(dx: 0, dy: 1), arriving: CGVector(dx: 0, dy: 1), reach: 56, bend: 14, curvature: c))
+            XCTAssertGreaterThanOrEqual(bow + 0.01, last, "offset \(off)")
+            XCTAssertLessThan(bow - last, 3, "no jump at offset \(off)")
+            last = bow
+        }
+        XCTAssertGreaterThan(last, 3)
+    }
+
     func testEveryLineIsACurveAndAFamilyNeverMeetsInOnePoint() {
         for n in [5, 12, 20] {
             let layout = StackedMapLayout.make(jobs: agents(n), size: panel)
@@ -232,7 +269,12 @@ final class OrchestratorHubTests: XCTestCase {
                     return abs(cross) / max(length, 1)
                 }
                 let bow = points.map(off).max() ?? 0
-                XCTAssertGreaterThan(bow, max(3, length * 0.04), "\(n): \(edge.id) is straight")
+                // Lined-up ends draw straight; a line fully off the axis bows.
+                switch MapEdgeCurve.curvature(from: a, to: b) {
+                case 0: XCTAssertLessThan(bow, 0.5, "\(n): \(edge.id) is lined up but bows")
+                case 1: XCTAssertGreaterThan(bow, max(3, length * 0.04), "\(n): \(edge.id) is straight")
+                default: break
+                }
                 starts[edge.from, default: []].append(a)
             }
             for (parent, points) in starts where points.count > 1 {

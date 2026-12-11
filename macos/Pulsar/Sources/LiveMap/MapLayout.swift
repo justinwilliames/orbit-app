@@ -366,8 +366,7 @@ struct StackedMapLayout: Equatable {
             // Out of the parent along its own axis, into the face from Pulsar's side.
             let end = CGPoint(x: child.face.x - child.radius * u.dx, y: child.face.y - child.radius * u.dy)
             let length = hypot(end.x - edge.start.x, end.y - edge.start.y), reach = length * 0.35
-            // Never straight: each line bows to one side by its own amount, like a nerve, not a spoke.
-            let chord = length > 0 ? CGVector(dx: (end.x - edge.start.x) / length, dy: (end.y - edge.start.y) / length) : CGVector(dx: 1, dy: 0)
+            // Each line bows to one side by its own amount, like a nerve, not a spoke, unless its ends line up.
             var bend = length * (edge.hub ? bow(edge.to) : 0.065 + abs(bow(edge.to)) * 0.1)
             // Inside a family, lines bow towards the family's middle, away from the neighbours' cards.
             if !edge.hub, let parent = byID[edge.from] {
@@ -377,21 +376,20 @@ struct StackedMapLayout: Equatable {
                 // Positive bend pushes along the left normal; match the sign to the side the centre lies on.
                 bend = abs(bend) * (towards >= 0 ? 1 : -1)
             }
+            // Lines between cards that sit exactly above, below or beside each other run straight;
+            // the bow fades in as the two ends move off that line.
+            let curvature = MapEdgeCurve.curvature(from: edge.start, to: end)
             func curve(_ bend: CGFloat) -> CGMutablePath {
-                let normal = CGVector(dx: -chord.dy * bend, dy: chord.dx * bend)
-                let path = CGMutablePath(); path.move(to: edge.start)
-                path.addCurve(to: end, control1: CGPoint(x: edge.start.x + edge.axis.dx * reach + normal.dx, y: edge.start.y + edge.axis.dy * reach + normal.dy),
-                              control2: CGPoint(x: end.x - u.dx * reach + normal.dx, y: end.y - u.dy * reach + normal.dy))
-                return path
+                MapEdgeCurve.path(from: edge.start, to: end, leaving: edge.axis, arriving: u, reach: reach, bend: bend, curvature: curvature)
             }
             /// How far the drawn curve strays from its chord at most.
             func strays(_ path: CGPath) -> CGFloat {
                 MapLayoutPath.points(path, 24).map { p in abs((end.x - edge.start.x) * (edge.start.y - p.y) - (edge.start.x - p.x) * (end.y - edge.start.y)) / max(length, 1) }.max() ?? 0
             }
             // A helper off its lead's own line can have the lead's axis cancel the bow: bow harder
-            // until the line reads as a curve, never a spoke.
+            // until the line reads as a curve. Only a fully off-axis line is pushed this way.
             var path = curve(bend)
-            for _ in 0..<3 where strays(path) <= max(3.5, length * 0.045) { bend *= 2; path = curve(bend) }
+            for _ in 0..<3 where curvature >= 1 && strays(path) <= max(3.5, length * 0.045) { bend *= 2; path = curve(bend) }
             lines.append((edge.from, edge.to, path, MapLayoutPath.points(path, 40), edge.hub))
         }
         // Each titled arc's name on the arc's middle angle, as near Pulsar as it can sit past the arc's
@@ -544,6 +542,35 @@ struct StackedMapLayout: Equatable {
         let own = direct[LiveMapGraph.centreID] ?? []
         return (own.isEmpty ? [] : [Job(id: LiveMapGraph.centreID, agents: own, nested: nested[LiveMapGraph.centreID] ?? [:], headless: true)])
             + order.map { Job(id: $0, agents: direct[$0] ?? [], nested: nested[$0] ?? [:]) }
+    }
+}
+
+/// One map line's curve. A line whose ends sit at 0, 90, 180 or 270 degrees from each other is
+/// straight; off that, its bow and its leave and arrive angles fade in over `fadeDistance`.
+enum MapEdgeCurve {
+    /// Ends this close to one axis count as lined up.
+    static let alignedTolerance: CGFloat = 1.5
+    /// How far off the axis a line must be before it bows fully.
+    static let fadeDistance: CGFloat = 24
+    /// 0 for a lined-up pair, rising to 1 once the shorter of the two offsets passes the fade.
+    static func curvature(from a: CGPoint, to b: CGPoint) -> CGFloat {
+        let off = min(abs(b.x - a.x), abs(b.y - a.y))
+        guard off > alignedTolerance else { return 0 }
+        return min(1, (off - alignedTolerance) / fadeDistance)
+    }
+    static func path(from start: CGPoint, to end: CGPoint, leaving: CGVector, arriving: CGVector,
+                     reach: CGFloat, bend: CGFloat, curvature: CGFloat) -> CGMutablePath {
+        let path = CGMutablePath(); path.move(to: start)
+        let length = hypot(end.x - start.x, end.y - start.y)
+        guard curvature > 0, length > 0 else { path.addLine(to: end); return path }
+        let chord = CGVector(dx: (end.x - start.x) / length, dy: (end.y - start.y) / length)
+        // Each handle turns from the chord towards its own direction as the ends move off the axis.
+        func blend(_ v: CGVector) -> CGVector { CGVector(dx: chord.dx + (v.dx - chord.dx) * curvature, dy: chord.dy + (v.dy - chord.dy) * curvature) }
+        let out = blend(leaving), into = blend(arriving), b = bend * curvature
+        let normal = CGVector(dx: -chord.dy * b, dy: chord.dx * b)
+        path.addCurve(to: end, control1: CGPoint(x: start.x + out.dx * reach + normal.dx, y: start.y + out.dy * reach + normal.dy),
+                      control2: CGPoint(x: end.x - into.dx * reach + normal.dx, y: end.y - into.dy * reach + normal.dy))
+        return path
     }
 }
 
