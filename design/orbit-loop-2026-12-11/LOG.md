@@ -53,3 +53,14 @@ The matrix row on past Codex sessions is closed by #23. Of the other seven, none
 - The status line depends on an experimental Codex setting.
 - Codex workspace sessions wait on the security pull request (#15), which owns SessionLauncher and SeatRotation.
 - Choosing Codex in chat is in progress.
+
+## Direction
+
+Justin, 11 December: "at some point I think we make CLI the only option so that we can route better to the right logged-in CLIs."
+
+This is a future decision, not current scope. Both chat modules stay for now. The claude.ai chat is removed only when all four of these hold:
+
+- The Orchestrator (Pulsar) chat passes the full scenario list in `CHAT-BUGS.md` on both Claude Code and Codex.
+- The Orchestrator seat runs in the background, with no Claude Desktop prompt (the `atlas/seat-background` pull request).
+- A phone or remote path replaces what claude.ai gives today.
+- Account routing exists: a picker or rules that send a chat to the right signed-in CLI, for each Claude account and for Codex.
