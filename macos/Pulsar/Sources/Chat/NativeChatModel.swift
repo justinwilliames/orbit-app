@@ -53,6 +53,13 @@ final class NativeChatModel: ObservableObject {
     @Published private(set) var remoteControlStatus = "Connecting phone access…"
     @Published private(set) var sessionID: String?
     @Published private(set) var tools: [String] = []
+    /// Tokens in the context window at the latest reply, and the window size once a result
+    /// reports it. Both are nil until Claude Code reports usage for this conversation.
+    @Published private(set) var contextTokens: Int?
+    @Published private(set) var contextWindow: Int?
+    private func noteUsage(_ usage: Any?) {
+        if let tokens = ChatContextMeter.tokens(usage) { contextTokens = tokens }
+    }
     @Published private(set) var firstEventMilliseconds: Double?
     @Published private(set) var firstGlyphMilliseconds: Double?
     @Published private(set) var renderGeneration = UUID()
@@ -389,6 +396,7 @@ final class NativeChatModel: ObservableObject {
                     for block in blocks where block["type"] as? String == "tool_result" { toolResult(block) }
                 } else if type == "assistant" {
                     assistantIndex = nil; lastAssistantUUID = uuid // history: fork point
+                    noteUsage(message["usage"])
                     if !text.isEmpty {
                         activity = nil
                         firstEvent()
@@ -437,7 +445,9 @@ final class NativeChatModel: ObservableObject {
             firstEvent()
             let index = event["index"] as? Int ?? 0
             switch event["type"] as? String {
-            case "message_start": assistantIndex = nil; blockTools = [:]; if busy { activity = "Thinking" }
+            case "message_start":
+                assistantIndex = nil; blockTools = [:]; if busy { activity = "Thinking" }
+                noteUsage((event["message"] as? [String: Any])?["usage"])
             case "content_block_start":
                 if let block = event["content_block"] as? [String: Any], block["type"] as? String == "tool_use" {
                     tool(block); blockTools[index] = block["id"] as? String
@@ -456,6 +466,7 @@ final class NativeChatModel: ObservableObject {
             }
         } else if type == "assistant", let message = object["message"] as? [String: Any] {
             if let uuid = object["uuid"] as? String { lastAssistantUUID = uuid } // history: fork point
+            if object["parent_tool_use_id"] as? String == nil { noteUsage(message["usage"]) }
             let blocks = message["content"] as? [[String: Any]] ?? []
             let text = message["content"] as? String ?? blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
             if !text.isEmpty {
@@ -475,6 +486,7 @@ final class NativeChatModel: ObservableObject {
             cancelPermission(id)
         } else if type == "result" {
             if let text = object["result"] as? String { addArtifacts(text) }
+            if let window = ChatContextMeter.window(object["modelUsage"], model: currentModel) { contextWindow = window }
             sessionID = object["session_id"] as? String ?? sessionID
             // PTY permissions are withdrawn by the transport only when transcript
             // progress follows the menu. Replayed earlier turns cannot cancel a card.
@@ -635,6 +647,7 @@ final class NativeChatModel: ObservableObject {
     }
     func newConversation() {
         editingEntryID = nil
+        contextTokens = nil
         closeLink()
         pendingFiles = []; attachmentNotice = nil // chat-b
         lastPrompt = nil; overflowHandled = false

@@ -245,6 +245,15 @@ struct ChatComposerBar: View {
                     .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     .lineLimit(2)
                 Spacer()
+                if let context = ChatContextMeter.line(tokens: model.contextTokens, window: model.contextWindow) {
+                    let warns = ChatContextMeter.warns(tokens: model.contextTokens, window: model.contextWindow)
+                    Text(context)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(warns ? DesignTokens.warning : DesignTokens.textSecondary)
+                        .lineLimit(1).fixedSize()
+                        .help(ChatContextMeter.explanation(tokens: model.contextTokens, window: model.contextWindow))
+                        .accessibilityLabel(ChatContextMeter.explanation(tokens: model.contextTokens, window: model.contextWindow))
+                }
                 if model.waitingForUsageReset {
                     EventButton(id: "NativeChatView.use_overflow", surface: "chat", "Use overflow", action: model.useOverflow).disabled(model.busy)
                 }
