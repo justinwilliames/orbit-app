@@ -242,6 +242,22 @@ for f in us_gold us_silver gb_gold gb_silver; do
 done
 echo "Copied Misaki lexicon bundle to Contents/Resources."
 
+# Every SwiftPM resource bundle ships whole in Contents/Resources, the main one
+# (Pulsar_Pulsar.bundle) included. PulsarResources finds it there; Bundle.module
+# would only find it on this machine's .build path. Fatal if the main one is
+# absent: v0.0.9 to v0.0.11 shipped without it and crashed on every other Mac.
+if [ ! -d "$PRODUCTS_DIR/Pulsar_Pulsar.bundle" ]; then
+  echo "Error: Pulsar_Pulsar.bundle not found in $PRODUCTS_DIR — the app would crash on launch." >&2
+  exit 1
+fi
+for b in "$PRODUCTS_DIR"/*.bundle; do
+  [ -d "$b" ] || continue
+  rm -rf "$APP_BUNDLE/Contents/Resources/$(basename "$b")"
+  cp -R "$b" "$APP_BUNDLE/Contents/Resources/$(basename "$b")"
+  echo "Copied $(basename "$b") to Contents/Resources."
+done
+"$SCRIPT_DIR/check-app-resources.sh" "$APP_BUNDLE" "$PRODUCTS_DIR"
+
 # Embed Sparkle.framework. The binary loads @rpath/Sparkle.framework/... and
 # carries an @executable_path/../Frameworks rpath (set in Package.swift), so
 # the framework must live at Contents/Frameworks. The 0.2.0 attempt linked

@@ -12,8 +12,7 @@ struct BrandMark: View {
     static func image(dark: Bool) -> NSImage? { originalImage }
 
     private static func load(_ name: String) -> NSImage? {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Brand")
-            ?? Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Brand") else { return nil }
+        guard let url = PulsarResources.url(forResource: name, withExtension: "png", subdirectory: "Brand") else { return nil }
         return NSImage(contentsOf: url)
     }
 

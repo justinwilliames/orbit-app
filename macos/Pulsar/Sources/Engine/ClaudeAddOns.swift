@@ -51,7 +51,7 @@ enum ClaudeAddOns {
     static let pluginRef = "pulsar-chief-of-staff@pulsar-chief-of-staff"
 
     static var bundledPlugin: URL? {
-        let roots = [Bundle.main.resourceURL, Bundle.module.resourceURL].compactMap { $0 }
+        let roots = [Bundle.main.resourceURL, PulsarResources.resourceURL].compactMap { $0 }
         return roots.map { $0.appendingPathComponent("claude-integration/plugin", isDirectory: true) }
             .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent(".claude-plugin/marketplace.json").path) }
     }

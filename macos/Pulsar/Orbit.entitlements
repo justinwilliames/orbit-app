@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements for Orbit.app (Contents/MacOS/Pulsar).
+  Each one matches a usage description in Info.plist. Without them the
+  hardened runtime silently denies the device or the Apple Event.
+-->
+<plist version="1.0">
+<dict>
+	<!-- Push-to-talk, Orbit Dictation, hands-free prompting, Slack huddles. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- Slack huddles in the Command Centre. -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
+	<!-- Open in Terminal to sign in to Claude Code. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<!-- Calendar meeting detection. -->
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
+</dict>
+</plist>
