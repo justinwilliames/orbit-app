@@ -1,22 +1,30 @@
-# Pulsar — Privacy Posture
+# Orbit — Privacy Posture
 
 One page, written to be checked rather than trusted. Every claim below is verifiable
 against the source in this repository.
 
-## What Pulsar does with your data
+## What Orbit sends, compared with using Claude on its own
 
-- **Voice synthesis is 100% local.** Every spoken line is generated on your machine
-  by Kokoro-82M through MLX. No account, API key, or speech service receives the
-  text. The model is downloaded once, on the user's request, from Hugging Face.
-- **No telemetry.** Pulsar collects no analytics and sends no usage data. There is
-  no tracking code to opt out of because there is none at all.
-- **Updates are manual.** The Settings link opens the repository's public GitHub
-  Releases page. The build still sets `PulsarPrivateDistribution` in
-  `macos/Pulsar/Info.plist`, which keeps Sparkle's background checker off; a later
-  build can clear that flag to use the signed Sparkle appcast now that the
-  repository is public.
-- **No conversation is uploaded by Pulsar.** Network activity is limited to the
-  one-time model download and the user-opened update page described above.
+Orbit runs on your Mac. It is largely a visual layer over the Claude Code and claude.ai you already use, with built-in agents that install locally. Orbit has no login of its own and runs no server, so it holds none of your data anywhere else.
+
+It uses your own Claude account and that account's terms. It does not change what Anthropic receives, and it sends no new kind of data, to no new company.
+
+It does make some Claude calls for you, built from the same sessions:
+- short spoken status summaries, made with Claude Haiku
+- sessions it starts from tasks you've queued
+- a daily handover note when it rotates your claude.ai session
+
+Voice is generated on your Mac. If you open the Slack panel, it loads Slack's own site with your Slack sign-in. The only other network calls are a one-time voice model download from Hugging Face, and update checks, which are off in private builds. There is no analytics or tracking.
+
+## What Orbit does on its own
+
+- **Queued sessions wait for you.** A session requested through the queue waits in
+  Needs you until you start it. You can turn "Ask before starting new sessions" off in
+  Settings. Started sessions use Claude Code's default permission mode, so file edits
+  ask first. "Let started sessions edit files without asking" is a separate setting,
+  off by default.
+- **Daily seat rotation is off by default.** Turn it on in Setup to start a fresh
+  claude.ai seat each day.
 
 ## What stays on your machine
 
@@ -25,15 +33,14 @@ against the source in this repository.
   transmitted. It rotates at 5 MB to `~/.pulsar/speech.jsonl.1`, keeping two
   generations (~10 MB ceiling); older lines are discarded, not archived
   elsewhere. Delete either file any time — nothing depends on it.
+- **Session logs** in `~/.claude/pulsar` (`permission-feed.jsonl`,
+  `pulsar-events.jsonl`, `health-alerts.jsonl`) are readable only by you (`0600`). Each
+  rotates at 5 MB to `.1`, keeping two older files; anything older is deleted.
 - **The local daemon** (`127.0.0.1:7865`) binds to loopback only and requires a
   per-install token (`~/.pulsar/daemon-token`, created `0600`) on every route except
-  `GET /health`. Requests with a non-local `Host` header are rejected. Your own
-  hooks and scripts read the token file; nothing off your machine can.
-
-## What Pulsar never has
-
-No credentials, no message content from your conversations beyond the lines you route
-to it for speech, no contacts, no files, no cloud copy of anything.
+  `GET /health`. Without the token, `/health` answers only `{"status":"ok"}`. Requests
+  with a non-local `Host` header are rejected. Your own hooks and scripts read the token
+  file; nothing off your machine can.
 
 *Questions or a claim that doesn't hold? Open an issue — a privacy claim that can't
 survive an issue tracker isn't one.*
