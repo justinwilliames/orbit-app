@@ -40,6 +40,19 @@ struct SetupVerification: Equatable, Identifiable {
             return Check.allCases.firstIndex(of: $0.id)! < Check.allCases.firstIndex(of: $1.id)!
         }
     }
+    /// What the Codex row checks: the CLI is on this Mac (including the copy inside the
+    /// ChatGPT app), it is signed in, and Orbit's Codex plugin is installed. The detail names
+    /// the first missing step so a Codex-only Mac knows what to do next.
+    struct CodexState: Equatable {
+        var cliFound: Bool, loggedIn: Bool, pluginInstalled: Bool
+        var ready: Bool { cliFound && loggedIn && pluginInstalled }
+        var detail: String {
+            if !cliFound { return "Codex CLI not found. Install Codex, then Re-check." }
+            if !loggedIn { return "Codex is installed but not signed in. Run codex login in Terminal, then Re-check." }
+            if !pluginInstalled { return "Codex is signed in. Install the Codex integration for voice, hooks and skills." }
+            return "Verified on this Mac: Codex CLI signed in, integration installed."
+        }
+    }
     static func count(_ rows: [Self], at now: Date) -> String { "Setup · \(rows.filter { $0.isDone(at: now) }.count) of \(rows.count) done" }
 }
 
@@ -131,7 +144,12 @@ struct SetupVerificationView: View {
         let status = await setup.recheck(slack: slack)
         let fixture = UISnapshotMode.enabled
         let voice = fixture ? false : KokoroVoiceClient.isInstalled()
-        let codex = fixture ? false : CodexIntegrationInstaller.isInstalled()
+        let codexPlugin = fixture ? false : CodexIntegrationInstaller.isInstalled()
+        // The same login probe the routing settings use; its output is never kept or shown.
+        let codexHealth = fixture ? nil : await ProviderDiscovery().codexHealth()
+        let codexState = SetupVerification.CodexState(cliFound: codexHealth?.executable != nil,
+                                                      loggedIn: codexHealth?.available == true, pluginInstalled: codexPlugin)
+        let codex = codexState.ready
         let daemon: Bool
         if fixture { daemon = true }
         else {
@@ -147,8 +165,9 @@ struct SetupVerificationView: View {
             .notifications: status.notificationsGranted, .microphone: status.microphoneGranted, .team: status.teamSignedIn, .slack: status.slackSignedIn]
         rows = SetupVerification.Check.allCases.map { id in
             let passed = values[id] == true
-            return SetupVerification(id: id, result: .init(passed: passed, checkedAt: checkedAt,
-                detail: passed ? "Verified on this Mac." : "Complete this check, then Re-check."))
+            let detail = id == .codex ? codexState.detail
+                : passed ? "Verified on this Mac." : "Complete this check, then Re-check."
+            return SetupVerification(id: id, result: .init(passed: passed, checkedAt: checkedAt, detail: detail))
         }
     }
 }

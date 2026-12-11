@@ -245,24 +245,15 @@ struct CodexIntegrationInstaller {
             return override
         }
 
-        var candidates: [URL] = []
-        if let path = ProcessInfo.processInfo.environment["PATH"] {
-            candidates += path.split(separator: ":").map {
-                URL(fileURLWithPath: String($0), isDirectory: true)
-                    .appendingPathComponent("codex")
-            }
-        }
-        candidates += [
-            homeDirectory.appendingPathComponent(".local/bin/codex"),
-            URL(fileURLWithPath: "/usr/local/bin/codex"),
-            URL(fileURLWithPath: "/opt/homebrew/bin/codex"),
+        // PATH first, then the install folders a Finder-launched app cannot see on its own,
+        // including the CLI inside the ChatGPT app (Contents/Resources/codex-cli/bin/codex).
+        let path = CodexCLI.searchPath(ProcessInfo.processInfo.environment["PATH"] ?? "", home: homeDirectory)
+        if let match = CodexCLI.locate(path: path) { return match }
+        let legacy = [
             URL(fileURLWithPath: "/Applications/ChatGPT.app/Contents/Resources/codex"),
             URL(fileURLWithPath: "/Applications/Codex.app/Contents/Resources/codex"),
         ]
-
-        if let match = candidates.first(where: {
-            FileManager.default.isExecutableFile(atPath: $0.path)
-        }) {
+        if let match = legacy.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
             return match
         }
 
