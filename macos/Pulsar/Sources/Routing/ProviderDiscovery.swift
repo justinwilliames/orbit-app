@@ -31,7 +31,9 @@ protocol RoutingProviderDiscovering: Sendable {
 
 struct ProviderDiscovery: RoutingProviderDiscovering {
     var home = FileManager.default.homeDirectoryForCurrentUser
-    var path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+    /// The app's PATH plus the folders Codex installs into: a Finder-launched app only gets
+    /// launchd's PATH, which holds none of them. Tests pass their own path.
+    var path = CodexCLI.searchPath(ProcessInfo.processInfo.environment["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
     var runner: any ClaudeCLIRunning = ClaudeProcessRunner()
     var http: any RoutingHTTPReading = LoopbackModelReader()
     /// Explicit non-secret configuration; Pulsar never reads either tool's auth store.
