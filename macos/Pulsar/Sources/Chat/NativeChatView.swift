@@ -113,8 +113,15 @@ struct NativeChatView: View {
                 Text("Copied").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     .accessibilityLabel("Last reply copied")
             }
-            EventButton(id: "NativeChatView.actions_k", surface: "chat", "Actions ⌘K") { actions.toggle() }
+            // When narrow the button drops its shortcut hint rather than truncating the word.
+            EventButton(id: "NativeChatView.actions_k", surface: "chat", action: { actions.toggle() }) {
+                ViewThatFits(in: .horizontal) {
+                    Text("Actions ⌘K").fixedSize()
+                    Text("Actions").fixedSize()
+                }
+            }
                 .keyboardShortcut("k", modifiers: .command)
+                .layoutPriority(1)
                 .accessibilityHint("Shows conversation actions, settings and keyboard shortcuts")
         }
         .padding(12)
@@ -309,22 +316,32 @@ struct ChatProviderMenu: View {
             Divider()
             Text("Switching starts a new conversation")
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "cpu").font(.system(size: 10)).accessibilityHidden(true)
-                Text(text).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
+            // When narrow the label keeps the provider's name and drops the model first.
+            ViewThatFits(in: .horizontal) {
+                label(text)
+                label(model.providerName)
+                label(nil)
             }
             .foregroundStyle(DesignTokens.textSecondary)
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(DesignTokens.fill, in: Capsule())
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(model.busy)
         .help("Choose who answers: Claude Code or Codex")
         .accessibilityLabel("Chat provider: " + text)
         .accessibilityHint("Switching starts a new conversation")
     }
-    @ViewBuilder private func item(_ choice: ChatProviderChoice) -> some View {
+    /// nil shows the icon and chevron only; the accessibility label still names the provider.
+    private func label(_ text: String?) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "cpu").font(.system(size: 10)).accessibilityHidden(true)
+            if let text { Text(text).font(.system(size: 11)).lineLimit(1).fixedSize() }
+            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
+        }
+    }
+        @ViewBuilder private func item(_ choice: ChatProviderChoice) -> some View {
         if choice == model.providerChoice { Label(choice.label, systemImage: "checkmark") } else { Text(choice.label) }
     }
 }
