@@ -771,6 +771,40 @@ final class UISnapshotHarness: XCTestCase {
         XCTAssertEqual(rows.count, 3 * (ModulePreset.allCases.count * 3 + (baseline ? 1 : 2)))
     }
 
+    /// Opt-in before/after pictures of the Command Centre window: PULSAR_LOOP_SHOTS=1 PULSAR_UI_SNAPSHOTS=<folder>.
+    /// Default and Map focus presets at 1280 and at the 480 minimum window width.
+    func testLoopShots() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["PULSAR_LOOP_SHOTS"] == "1", let path = env["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else { throw XCTSkip("opt-in") }
+        destination = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
+        defer {
+            ModuleLayoutStore.shared.apply(.default)
+            defaults.removePersistentDomain(forName: "Pulsar.UISnapshots.\(ProcessInfo.processInfo.processIdentifier)")
+            try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
+        }
+        _ = NSApplication.shared
+        defaults.set(true, forKey: "onboarding.complete")
+        defaults.set(true, forKey: "orchestrator.sidebarHintDismissed")
+        SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
+        let vm = DashboardViewModel()
+        let store = try makeStore(fixture: "8x3", missions: true)
+        let slack = SlackWebModel(), setup = SetupModel()
+        let modules = ModuleLayoutStore.shared
+        for size in [CGSize(width: 1280, height: 800), CGSize(width: 480, height: 800)] {
+            for preset in [ModulePreset.default, .mapFocus] {
+                modules.apply(preset)
+                modules.hide(.slack)
+                let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+                try await settle(window)
+                try await capture(window, surface: "loop-" + slug(preset.rawValue), size: size, fixture: "Loop review; fixture 8x3; Slack hidden")
+                dispose(window)
+            }
+        }
+    }
+
     func testNativeModuleWorkspace() async throws {
         if ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOT_SURFACE"] == "map" { throw XCTSkip("Map-only native review requested") }
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {

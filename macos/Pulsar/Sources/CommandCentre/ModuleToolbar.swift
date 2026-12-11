@@ -308,8 +308,11 @@ struct ModuleToolbar: NSViewRepresentable {
 /// contrast and transparency settings. A segment is selected while its module is shown.
 @MainActor
 final class ModuleToggleBar: NSSegmentedControl {
-    /// Below this window width only symbols fit beside the other toolbar items.
-    static let labelWidth: CGFloat = 1380
+    /// Below this window width only symbols fit beside the other toolbar items. It equals the
+    /// default window width, so a new window names its modules. Measured on 11 Dec 2026: at
+    /// 1280 the labelled control leaves 31 pt before Voice with Default picked and 12 pt with
+    /// Map focus (the longest built-in view name); at 1260 that falls to 8 pt.
+    static let labelWidth: CGFloat = 1280
     let store: ModuleLayoutStore
     private var layoutChange: AnyCancellable?
     private var showsLabels: Bool?
