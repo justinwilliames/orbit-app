@@ -42,11 +42,11 @@ final class ChatComposerCaptureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         for isDark in [false, true] {
             dark = isDark
-            for (label, size) in [("normal", CGSize(width: 900, height: 700)), ("narrow", CGSize(width: 420, height: 700))] {
+            for (label, size) in [("wide", CGSize(width: 1280, height: 700)), ("normal", CGSize(width: 900, height: 700)), ("narrow", CGSize(width: 420, height: 700))] {
                 try await states(label, size)
             }
         }
-        XCTAssertEqual(files.count, 24, files.joined(separator: ", "))
+        XCTAssertEqual(files.count, 48, files.joined(separator: ", "))
     }
 
     private func makeModel() -> NativeChatModel {
@@ -82,6 +82,18 @@ final class ChatComposerCaptureTests: XCTestCase {
             let window = try await mount(model, size)
             try await capture(window, "b-04-slash-menu", width); dispose(window)
         }
+        do { // Codex installed: the provider tag is a menu, here with Codex chosen
+            let model = makeModel()
+            Self.chooseCodex(model)
+            let window = try await mount(model, size)
+            try await capture(window, "b-07-codex-picker", width); dispose(window)
+        }
+        do { // Codex installed, Claude Code chosen: the same menu
+            let model = makeModel()
+            Self.offerCodex(model)
+            let window = try await mount(model, size)
+            try await capture(window, "b-08-codex-offered", width); dispose(window)
+        }
         do { // picker open, reached by typing /model and Return
             let model = makeModel()
             model.chooseModel("sonnet"); model.chooseEffort("high")
@@ -104,6 +116,14 @@ final class ChatComposerCaptureTests: XCTestCase {
         }
     }
 
+    // CODEX-PICKER-HOOKS
+    private static func offerCodex(_ model: NativeChatModel) {
+        model.choiceDefaults = TestDefaults.suite("composer-capture-codex-" + UUID().uuidString)!
+        model.locateCodex = { URL(fileURLWithPath: "/fixture/codex") }
+        model.refreshProviderChoice()
+    }
+    private static func chooseCodex(_ model: NativeChatModel) { offerCodex(model); model.chooseProvider(.codex) }
+    // END-CODEX-PICKER-HOOKS
     private static func line(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object) + Data([0x0a]) }
     private static func png() -> Data {
         let context = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8, bytesPerRow: 0,

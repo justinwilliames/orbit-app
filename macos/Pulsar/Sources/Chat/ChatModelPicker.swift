@@ -25,8 +25,10 @@ enum ChatModelPickerText {
         default: return level.prefix(1).uppercased() + level.dropFirst()
         }
     }
-    /// The composer button: "Opus · High", "Default model".
+    /// The composer button: "Opus · High", "Default model". A provider with efforts but no
+    /// model list (Codex) names the effort only: "Effort · High".
     static func button(_ options: ChatLaunchOptions, _ capabilities: ChatProviderCapabilities) -> String {
+        if capabilities.models.isEmpty, !capabilities.efforts.isEmpty { return "Effort · " + effort(options.effort) }
         let name = model(options.model, in: capabilities)
         guard let effort = options.effort, !effort.isEmpty, !capabilities.efforts.isEmpty else { return name }
         return name + " · " + self.effort(effort)
