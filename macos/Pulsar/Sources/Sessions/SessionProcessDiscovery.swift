@@ -117,6 +117,8 @@ actor SessionProcessProbe {
     private let registryRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
     private var registryCache: [Int: (identity: String, stamp: RegistryStamp, process: SessionProcess)] = [:]
     private var transcriptCache: [Int: (identity: String, at: Date, paths: [String])] = [:]
+    /// Codex thread ids read from open rollouts, per process identity (nil: none or several open).
+    private var rolloutCache: [Int: (identity: String, at: Date, thread: String?)] = [:]
     private var liveAndVisible = false
     private let candidates: @Sendable () -> [ProcessReading]?
     private let readArguments: @Sendable (Int32) -> ([String], [String: String])?
@@ -207,6 +209,7 @@ actor SessionProcessProbe {
         let current = Set(listing.map(\.pid))
         argumentCache = argumentCache.filter { current.contains($0.key) }
         transcriptCache = transcriptCache.filter { current.contains($0.key) }
+        rolloutCache = rolloutCache.filter { current.contains($0.key) }
         registryCache = registryCache.filter { current.contains($0.key) }
         cached = listing.compactMap { reading in
             let pid = reading.pid
@@ -250,6 +253,16 @@ actor SessionProcessProbe {
                 }
                 if process.transcriptPaths.count == 1 {
                     process.sessionID = URL(fileURLWithPath: process.transcriptPaths[0]).deletingPathExtension().lastPathComponent
+                }
+            }
+            // A Codex process with no thread id in its arguments (interactive `codex`, a fresh
+            // `codex exec`) holds its own rollout open; that file names the thread.
+            if process.kind == .codex, process.sessionID == nil {
+                if let hit = rolloutCache[pid], hit.identity == reading.identity, Date().timeIntervalSince(hit.at) < 10 {
+                    process.sessionID = hit.thread
+                } else {
+                    process.sessionID = CodexCLI.threadID(pid: Int32(pid))
+                    rolloutCache[pid] = (reading.identity, Date(), process.sessionID)
                 }
             }
             return process
