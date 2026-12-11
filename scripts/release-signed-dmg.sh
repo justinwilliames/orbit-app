@@ -10,6 +10,8 @@
 #   NOTARY_PROFILE  notarytool keychain profile (default: orbit-notary)
 #   SKIP_BUILD=1    reuse macos/Pulsar/build/Orbit.app instead of rebuilding
 #   SKIP_NOTARY=1   sign only (for a quick local check; the .dmg is NOT shippable)
+#   NOTARY_ID=<id>  resume: skip build, signing and upload, and wait on this earlier
+#                   submission of dist/release-<version>/Orbit-<version>.dmg
 #   SPARKLE_KEY_FILE  Sparkle EdDSA private key file for the appcast entry. Without
 #                   it, sign_update tries the key in the login keychain; when neither
 #                   works no appcast is written and the script says so.
@@ -50,11 +52,15 @@ if ! security find-identity -v -p codesigning | grep -qF "\"$SIGN_IDENTITY\""; t
 fi
 
 # 1. Build (unsigned beyond ad-hoc; resource-bundle release check runs inside).
-if [ "${SKIP_BUILD:-0}" != "1" ]; then
+if [ -n "${NOTARY_ID:-}" ]; then
+  [ -f "$DMG" ] || { echo "Error: NOTARY_ID set but $DMG does not exist." >&2; exit 1; }
+  echo "Resuming notarisation $NOTARY_ID for $DMG."
+elif [ "${SKIP_BUILD:-0}" != "1" ]; then
   "$SCRIPT_DIR/build-pulsar-app.sh"
 fi
-[ -d "$APP_DIR/build/Orbit.app" ] || { echo "Error: $APP_DIR/build/Orbit.app not found." >&2; exit 1; }
+[ -n "${NOTARY_ID:-}" ] || [ -d "$APP_DIR/build/Orbit.app" ] || { echo "Error: $APP_DIR/build/Orbit.app not found." >&2; exit 1; }
 
+if [ -z "${NOTARY_ID:-}" ]; then
 rm -rf "$OUT"
 mkdir -p "$OUT"
 ditto "$APP_DIR/build/Orbit.app" "$APP"
@@ -111,6 +117,7 @@ rm -rf "$STAGE"
 codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
 codesign --verify --verbose=2 "$DMG"
 echo "Built and signed $DMG."
+fi
 
 if [ "${SKIP_NOTARY:-0}" = "1" ]; then
   echo "SKIP_NOTARY=1: not notarised. Do not ship this .dmg."
@@ -118,11 +125,26 @@ if [ "${SKIP_NOTARY:-0}" = "1" ]; then
 fi
 
 # 5. Notarise, then staple the ticket to the DMG.
-SUBMIT_LOG="$OUT/notary-submit.txt"
-xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait | tee "$SUBMIT_LOG"
-if ! grep -q 'status: Accepted' "$SUBMIT_LOG"; then
-  ID="$(awk '/^ *id:/ { print $2; exit }' "$SUBMIT_LOG")"
-  [ -n "$ID" ] && xcrun notarytool log "$ID" --keychain-profile "$NOTARY_PROFILE" "$OUT/notary-log.json" || true
+# notarytool's own --wait dies on a single network drop, so upload without it and
+# poll the status, tolerating transient errors.
+ID="${NOTARY_ID:-}"
+if [ -z "$ID" ]; then
+  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" | tee "$OUT/notary-submit.txt"
+  ID="$(awk '/^ *id:/ { print $2; exit }' "$OUT/notary-submit.txt")"
+  [ -n "$ID" ] || { echo "Error: no submission id from notarytool." >&2; exit 1; }
+fi
+echo "Notarisation submission: $ID (resume with NOTARY_ID=$ID if interrupted)."
+STATUS=""
+while :; do
+  STATUS="$(xcrun notarytool info "$ID" --keychain-profile "$NOTARY_PROFILE" 2>/dev/null | awk -F': ' '/^ *status:/ { print $2; exit }' || true)"
+  case "$STATUS" in
+    "In Progress"|"") sleep 30 ;;
+    *) break ;;
+  esac
+done
+echo "Notarisation status: $STATUS"
+if [ "$STATUS" != "Accepted" ]; then
+  xcrun notarytool log "$ID" --keychain-profile "$NOTARY_PROFILE" "$OUT/notary-log.json" || true
   echo "Error: notarisation was not accepted. Log: $OUT/notary-log.json" >&2
   exit 1
 fi
@@ -131,8 +153,10 @@ xcrun stapler validate "$DMG"
 
 # 6. Appcast entry, signed with the Sparkle EdDSA key, when one is available here.
 SIGN_UPDATE="$(command -v sign_update || true)"
+# The EdDSA tool ships in Sparkle's binary artifact. Never the DSA script in
+# old_dsa_scripts/, which has the same name and signs with the retired format.
 if [ -z "$SIGN_UPDATE" ]; then
-  SIGN_UPDATE="$(find "$APP_DIR/.build" -type f -name sign_update -perm -u+x 2>/dev/null | head -n 1 || true)"
+  SIGN_UPDATE="$(find "$APP_DIR/.build/artifacts" -type f -name sign_update -path '*/Sparkle/bin/*' -not -path '*old_dsa*' -perm -u+x 2>/dev/null | head -n 1 || true)"
 fi
 SIG_OUTPUT=""
 if [ -n "$SIGN_UPDATE" ]; then
