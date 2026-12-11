@@ -29,7 +29,7 @@ enum NativeChatSettings {
 
 @MainActor
 final class NativeChatModel: ObservableObject {
-    static let shared: NativeChatModel = { let model = NativeChatModel(); model.persistsDraft = true; model.draft = ChatComposerDrafts.restore() ?? ""; return model }() // chat-b
+    static let shared: NativeChatModel = { let model = NativeChatModel(); model.persistsDraft = true; model.draft = ChatComposerDrafts.restore() ?? ""; model.refreshProviderChoice(); return model }() // chat-b
     @Published var draft = "" { didSet { if persistsDraft { ChatComposerDrafts.save(draft) } } } // chat-b
     var persistsDraft = false // chat-b
     @Published var pendingFiles: [ChatFileAttachment] = [] // chat-b
@@ -66,7 +66,29 @@ final class NativeChatModel: ObservableObject {
     /// raw events for rendering (see ClaudeCodeProvider.swift).
     private let claude: ClaudeCodeProvider
     /// The provider-neutral view of the backend: capabilities, interrupt, stop.
-    var provider: any ChatProvider { claude }
+    var provider: any ChatProvider { providerChoice == .codex ? codexProvider : claude }
+    // MARK: Provider choice (Codex)
+    /// Claude Code or Codex. Codex is only offered when `codexAvailable`.
+    @Published private(set) var providerChoice: ChatProviderChoice = .claudeCode
+    /// The Codex CLI was found. Rechecked when the choice is offered.
+    @Published private(set) var codexAvailable = false
+    /// Where the Codex CLI is looked for; tests replace it.
+    var locateCodex: () -> URL? = { UISnapshotMode.enabled ? nil : CodexExecProvider.locate() }
+    /// Makes the Codex provider on first use; tests replace it with a fake process.
+    var makeCodex: () -> CodexExecProvider = {
+        CodexExecProvider(cwd: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Pulsar/codex-chat", isDirectory: true))
+    }
+    var choiceDefaults: UserDefaults = UISnapshotMode.defaults
+    private var codexInstance: CodexExecProvider?
+    private var codexProvider: CodexExecProvider {
+        if let codexInstance { return codexInstance }
+        let made = makeCodex(); codexInstance = made; return made
+    }
+    /// The Codex thread of the conversation on screen; the next send resumes it.
+    private(set) var codexThread: String?
+    private var codexReader: Task<Void, Never>?
+    // MARK: End provider choice
     /// What the backend can do. The provider decides; tests may override it.
     var capabilities: ChatProviderCapabilities {
         get { capabilitiesOverride ?? provider.capabilities }
@@ -257,6 +279,7 @@ final class NativeChatModel: ObservableObject {
         pendingImages = images + pendingImages.filter { pending in !images.contains(pending) }
     }
     private func submit(_ text: String, images: [ChatImage] = [], voiceReply: ((String) -> Void)? = nil, echo: Bool = true) {
+        if providerChoice == .codex { submitToCodex(text, images: images, voiceReply: voiceReply, echo: echo); return }
         guard !waitingForUsageReset else { restage(text, images); return }
         if connected, connectedOptions != launchOptions { transport.stop(); reader?.cancel(); reader = nil; generation = UUID(); connected = false } // chat-b
         if !connected && !injectedTransport {
@@ -304,7 +327,7 @@ final class NativeChatModel: ObservableObject {
 
     /// Starts the CLI before the first send, so a message only waits for Claude, not start-up.
     func warm() {
-        guard !connected, !injectedTransport, !busy, !waitingForUsageReset, NativeChatSettings.enabled() else { return }
+        guard providerChoice == .claudeCode, !connected, !injectedTransport, !busy, !waitingForUsageReset, NativeChatSettings.enabled() else { return }
         guard (try? prepareProcess()) != nil, let executable = resolve() else { return }
         do { try connect(executable) } catch { disconnect() }
     }
@@ -643,6 +666,7 @@ final class NativeChatModel: ObservableObject {
         pendingUser = nil; turnStart = 0; optimisticUserID = nil; failedPrompt = nil; failedImages = []; lastImages = []; pendingImages = []
         conversationID = nil; parentConversationID = nil; conversationCreatedAt = nil; messageDates = [:] // history
         lastAssistantUUID = nil; branchAnchors = [:]; resumeAt = nil; launchOptions.forkSession = false; scrollRequest = nil
+        codexReader?.cancel(); codexReader = nil; codexThread = nil
         disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }
     private func exited(_ code: Int32) {
@@ -670,6 +694,77 @@ final class NativeChatModel: ObservableObject {
     private static func same(_ a: String, _ b: String) -> Bool {
         a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    // MARK: Codex
+
+    /// Rechecks whether the Codex CLI is installed. A saved Codex choice whose CLI has gone
+    /// falls back to Claude Code.
+    func refreshProviderChoice() {
+        codexAvailable = locateCodex() != nil
+        let saved = ChatProviderChoice.saved(in: choiceDefaults, codexAvailable: codexAvailable)
+        if saved != providerChoice, !busy { switchProvider(to: saved) }
+    }
+
+    /// Switches the chat between Claude Code and Codex. Saved, and it starts a new conversation:
+    /// a conversation belongs to one provider. Ignored while a reply is on its way.
+    func chooseProvider(_ choice: ChatProviderChoice) {
+        guard choice != providerChoice, !busy, choice == .claudeCode || codexAvailable else { return }
+        ChatProviderChoice.save(choice, in: choiceDefaults)
+        switchProvider(to: choice)
+    }
+
+    private func switchProvider(to choice: ChatProviderChoice) {
+        newConversation()
+        claude.stop(); codexInstance?.stop()
+        providerChoice = choice
+        // The model picker lists one provider's models; Codex reads its own config.
+        launchOptions.model = nil
+        if let effort = launchOptions.effort, !capabilities.efforts.contains(effort) { launchOptions.effort = nil }
+        currentModel = nil
+        status = "Ready"
+    }
+
+    private func submitToCodex(_ text: String, images: [ChatImage], voiceReply: ((String) -> Void)?, echo: Bool) {
+        setupProblem = nil
+        self.voiceReply = voiceReply; turnStart = entries.count
+        lastPrompt = text; lastImages = images; failedPrompt = nil; failedImages = []
+        if echo { entries.append(ChatEntry(kind: .user, text: text, images: images)) }
+        busy = true; status = "Working · Esc to interrupt"; activity = "Sending"
+        assistantIndex = nil; renderGeneration = UUID()
+        let message = ChatOutgoingMessage(text: text,
+                                          attachments: images.map { ChatAttachment(id: $0.id, name: "image", mediaType: $0.mediaType, data: $0.data) },
+                                          model: nil, effort: launchOptions.effort)
+        let stream: AsyncStream<ChatProviderEvent>
+        do { stream = try codexProvider.send(message, resume: CodexExecProvider.resumeState(thread: codexThread)) }
+        catch {
+            let line = (error as? ChatProviderError)?.message ?? "Couldn’t start Codex."
+            setupProblem = line; fail(line); return
+        }
+        codexReader?.cancel()
+        codexReader = Task { [weak self] in
+            for await event in stream {
+                guard !Task.isCancelled, let self else { return }
+                self.codexEvent(event)
+            }
+        }
+    }
+
+    /// One Codex event into the same rows and turn bookkeeping the Claude path uses.
+    func codexEvent(_ event: ChatProviderEvent) {
+        switch event {
+        case .textDelta(let text): appendText(text)
+        case .activity(let line): if busy { activity = line }
+        case .toolStarted(let id, let summary):
+            entries.append(ChatEntry(id: id, kind: .tool, text: summary)); assistantIndex = nil
+            if busy { activity = summary }
+        case .toolFinished(let id, let detail):
+            if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].detail = detail }
+        case .permissionRequested: break // codex exec never asks
+        case .resumeState(let state): codexThread = CodexExecProvider.thread(from: state) ?? codexThread
+        case .turnFinished: consume(["type": "result"])
+        case .failed(let message): fail(message)
+        }
+    }
+
     private func fail(_ message: String) {
         // The message stays on screen; Retry sends it again.
         if busy || pendingUser != nil, let lastPrompt { failedPrompt = lastPrompt; failedImages = lastImages }
@@ -705,8 +800,9 @@ extension NativeChatModel {
             return ChatMessageRecord(entry, at: date)
         }
         let ids = Set(entries.map(\.id))
-        let state = ClaudeResumeState(session: sessionID, account: account.name, lastAssistant: lastAssistantUUID,
-                                      anchors: branchAnchors.filter { ids.contains($0.key) }).encoded
+        let state = providerChoice == .codex ? CodexExecProvider.resumeState(thread: codexThread)
+            : ClaudeResumeState(session: sessionID, account: account.name, lastAssistant: lastAssistantUUID,
+                                anchors: branchAnchors.filter { ids.contains($0.key) }).encoded
         let record = ChatConversationRecord(id: id, title: previous?.title ?? ChatHistory.title(for: messages),
                                             providerID: provider.providerID, model: launchOptions.model,
                                             createdAt: previous?.createdAt ?? conversationCreatedAt ?? now, updatedAt: now,
@@ -726,13 +822,18 @@ extension NativeChatModel {
             conversationID = record.id; parentConversationID = record.parentID; conversationCreatedAt = record.createdAt
             let state = ClaudeResumeState(record.providerState)
             branchAnchors = state.anchors; lastAssistantUUID = state.lastAssistant
-            if record.providerID == provider.providerID, state.account == nil || state.account == account.name {
+            if record.providerID == CodexExecProvider.id, providerChoice == .codex {
+                sessionID = nil; branchAnchors = [:]; lastAssistantUUID = nil
+                codexThread = CodexExecProvider.thread(from: record.providerState)
+                status = "Ready"
+            } else if record.providerID == provider.providerID, state.account == nil || state.account == account.name {
                 sessionID = state.session
                 status = "Ready"
             } else {
                 // A session from another account or provider cannot be resumed here; say so.
                 sessionID = nil; branchAnchors = [:]; lastAssistantUUID = nil
-                status = "Saved under another account. Your next message starts a new session."
+                status = record.providerID == provider.providerID ? "Saved under another account. Your next message starts a new session."
+                    : "Saved with another provider. Your next message starts a new session."
             }
         }
         historyVisible = false

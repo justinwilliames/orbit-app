@@ -99,17 +99,29 @@ struct NativeChatView: View {
                     .frame(minWidth: 90, alignment: .leading).layoutPriority(-2)
                     .accessibilityAddTraits(.isHeader)
                 ChatHeaderTag(text: model.account.label, systemImage: "person.crop.circle", spoken: "Account").fixedSize()
-                // The provider's display name, and the model once the provider reports it.
-                ChatHeaderTag(text: ([model.providerName] + [model.currentModel ?? model.launchOptions.model].compactMap { $0 }).joined(separator: " · "),
-                              systemImage: "cpu", spoken: "Model")
+                // The provider's display name, and the model once the provider reports it. When Codex
+                // is installed the tag is a menu that switches the chat between the two.
+                let providerText = ([model.providerName] + [model.currentModel ?? model.launchOptions.model].compactMap { $0 }).joined(separator: " · ")
+                if model.codexAvailable {
+                    ChatProviderMenu(model: model, text: providerText)
+                } else {
+                    ChatHeaderTag(text: providerText, systemImage: "cpu", spoken: "Model")
+                }
             }
             Spacer(minLength: 8)
             if copiedAt != nil {
                 Text("Copied").font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
                     .accessibilityLabel("Last reply copied")
             }
-            EventButton(id: "NativeChatView.actions_k", surface: "chat", "Actions ⌘K") { actions.toggle() }
+            // When narrow the button drops its shortcut hint rather than truncating the word.
+            EventButton(id: "NativeChatView.actions_k", surface: "chat", action: { actions.toggle() }) {
+                ViewThatFits(in: .horizontal) {
+                    Text("Actions ⌘K").fixedSize()
+                    Text("Actions").fixedSize()
+                }
+            }
                 .keyboardShortcut("k", modifiers: .command)
+                .layoutPriority(1)
                 .accessibilityHint("Shows conversation actions, settings and keyboard shortcuts")
         }
         .padding(12)
@@ -289,6 +301,48 @@ struct NativeChatView: View {
             }
         }
         return accepted
+    }
+}
+
+/// The provider tag as a menu: Claude Code or Codex. Choosing the other starts a new
+/// conversation; the menu is disabled while a reply is on its way.
+struct ChatProviderMenu: View {
+    @ObservedObject var model: NativeChatModel
+    let text: String
+    var body: some View {
+        Menu {
+            EventButton(id: "ChatProviderMenu.claude_code", surface: "chat", action: { model.chooseProvider(.claudeCode) }) { item(.claudeCode) }
+            EventButton(id: "ChatProviderMenu.codex", surface: "chat", action: { model.chooseProvider(.codex) }) { item(.codex) }
+            Divider()
+            Text("Switching starts a new conversation")
+        } label: {
+            // When narrow the label keeps the provider's name and drops the model first.
+            ViewThatFits(in: .horizontal) {
+                label(text)
+                label(model.providerName)
+                label(nil)
+            }
+            .foregroundStyle(DesignTokens.textSecondary)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(DesignTokens.fill, in: Capsule())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(model.busy)
+        .help("Choose who answers: Claude Code or Codex")
+        .accessibilityLabel("Chat provider: " + text)
+        .accessibilityHint("Switching starts a new conversation")
+    }
+    /// nil shows the icon and chevron only; the accessibility label still names the provider.
+    private func label(_ text: String?) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "cpu").font(.system(size: 10)).accessibilityHidden(true)
+            if let text { Text(text).font(.system(size: 11)).lineLimit(1).fixedSize() }
+            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
+        }
+    }
+        @ViewBuilder private func item(_ choice: ChatProviderChoice) -> some View {
+        if choice == model.providerChoice { Label(choice.label, systemImage: "checkmark") } else { Text(choice.label) }
     }
 }
 

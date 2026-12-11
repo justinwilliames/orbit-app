@@ -136,3 +136,126 @@ final class ChatProviderTests: XCTestCase {
         XCTAssertNil(transport.continuation, "Stop reaches the transport through the provider")
     }
 }
+
+// MARK: Choosing Codex
+
+@MainActor
+private final class PickerCodexProcess: CodexExecRunning {
+    var runs: [[String]] = []
+    let output: Data
+    init(output: Data) { self.output = output }
+    func start(executable: URL, arguments: [String], cwd: URL) throws -> AsyncStream<ChatTransportEvent> {
+        runs.append(arguments)
+        let (stream, continuation) = AsyncStream<ChatTransportEvent>.makeStream()
+        continuation.yield(.bytes(output)); continuation.yield(.exited(0)); continuation.finish()
+        return stream
+    }
+    func interrupt() throws {}
+    func stop() {}
+}
+
+extension ChatProviderTests {
+    private func pickerModel(codexInstalled: Bool, defaults: UserDefaults, store: ChatConversationStore? = nil) throws -> (NativeChatModel, PickerCodexProcess) {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/codex-exec-ready.jsonl")
+        let process = PickerCodexProcess(output: try Data(contentsOf: fixture))
+        let model = NativeChatModel(transport: HistoryReplayTransport(), conversations: store ?? ChatConversationStore(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-codex-picker-" + UUID().uuidString)), resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        model.choiceDefaults = defaults
+        model.locateCodex = { codexInstalled ? URL(fileURLWithPath: "/fixture/codex") : nil }
+        model.makeCodex = { CodexExecProvider(process: process, cwd: FileManager.default.temporaryDirectory, resolve: { URL(fileURLWithPath: "/fixture/codex") }) }
+        model.refreshProviderChoice()
+        return (model, process)
+    }
+
+    func testCodexIsOfferedOnlyWhenInstalledAndASavedChoiceFallsBack() throws {
+        let defaults = TestDefaults.suite("chat-codex-picker-" + UUID().uuidString)!
+        let (missing, _) = try pickerModel(codexInstalled: false, defaults: defaults)
+        XCTAssertFalse(missing.codexAvailable)
+        missing.chooseProvider(.codex)
+        XCTAssertEqual(missing.providerChoice, .claudeCode, "Codex can't be chosen when its CLI is missing")
+        XCTAssertNil(defaults.string(forKey: ChatProviderChoice.key))
+
+        ChatProviderChoice.save(.codex, in: defaults)
+        let (removed, _) = try pickerModel(codexInstalled: false, defaults: defaults)
+        XCTAssertEqual(removed.providerChoice, .claudeCode, "a saved Codex choice falls back when the CLI is gone")
+        let (installed, _) = try pickerModel(codexInstalled: true, defaults: defaults)
+        XCTAssertTrue(installed.codexAvailable)
+        XCTAssertEqual(installed.providerChoice, .codex, "the saved choice comes back")
+        XCTAssertEqual(installed.provider.providerID, CodexExecProvider.id)
+        XCTAssertEqual(installed.providerName, "Codex")
+        XCTAssertTrue(installed.capabilities.models.isEmpty, "the model picker is hidden for Codex")
+        XCTAssertEqual(ChatModelPickerText.button(ChatLaunchOptions(), installed.capabilities), "Effort · Default")
+        XCTAssertEqual(ChatModelPickerText.button(ChatLaunchOptions(effort: "xhigh"), installed.capabilities), "Effort · Extra high")
+    }
+
+    func testSwitchingIsSavedStartsANewConversationAndResetsTheModel() throws {
+        let defaults = TestDefaults.suite("chat-codex-picker-" + UUID().uuidString)!
+        let (model, _) = try pickerModel(codexInstalled: true, defaults: defaults)
+        XCTAssertEqual(model.providerChoice, .claudeCode)
+        model.chooseModel("opus"); model.chooseEffort("max")
+        model.draft = "Hello"; model.sendDraft()
+        XCTAssertTrue(model.busy)
+        model.chooseProvider(.codex)
+        XCTAssertEqual(model.providerChoice, .claudeCode, "no switch while a reply is on its way")
+        model.disconnect()
+        model.chooseProvider(.codex)
+        XCTAssertEqual(model.providerChoice, .codex)
+        XCTAssertEqual(defaults.string(forKey: ChatProviderChoice.key), "codex-exec")
+        XCTAssertTrue(model.entries.isEmpty, "a new conversation")
+        XCTAssertNil(model.launchOptions.model)
+        XCTAssertNil(model.launchOptions.effort, "max is not a Codex effort")
+        model.chooseProvider(.claudeCode)
+        XCTAssertEqual(defaults.string(forKey: ChatProviderChoice.key), "claude-code")
+    }
+
+    func testCodexTurnsRenderResumeTheThreadAndSaveIt() async throws {
+        let defaults = TestDefaults.suite("chat-codex-picker-" + UUID().uuidString)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("chat-codex-picker-" + UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = ChatConversationStore(directory: directory)
+        let (model, process) = try pickerModel(codexInstalled: true, defaults: defaults, store: store)
+        model.chooseProvider(.codex)
+        model.chooseEffort("high")
+        model.draft = "Reply READY"; model.sendDraft()
+        for _ in 0..<200 where model.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(model.busy)
+        XCTAssertEqual(model.entries.map(\.kind), [.user, .assistant])
+        XCTAssertEqual(model.entries.last?.text.trimmingCharacters(in: .whitespacesAndNewlines), "READY")
+        XCTAssertEqual(model.codexThread, "01a262d1-3e13-7b41-bcbe-65bc007fba5f")
+        XCTAssertEqual(process.runs.first?.prefix(2).map { $0 }, ["exec", "--json"])
+        XCTAssertTrue(process.runs.first?.contains("model_reasoning_effort=\"high\"") == true)
+        let saved = try XCTUnwrap(store.load(try XCTUnwrap(model.conversationID)))
+        XCTAssertEqual(saved.providerID, CodexExecProvider.id)
+        XCTAssertEqual(saved.providerState, [CodexExecProvider.threadKey: "01a262d1-3e13-7b41-bcbe-65bc007fba5f"])
+
+        model.draft = "Again"; model.sendDraft()
+        for _ in 0..<200 where model.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+        let second = try XCTUnwrap(process.runs.last)
+        XCTAssertEqual(Array(second.prefix(2)), ["exec", "resume"])
+        XCTAssertEqual(Array(second.suffix(2)), ["01a262d1-3e13-7b41-bcbe-65bc007fba5f", "Again"])
+
+        // Reopening it from history resumes the same thread.
+        let id = try XCTUnwrap(model.conversationID)
+        model.newConversation()
+        XCTAssertNil(model.codexThread)
+        XCTAssertTrue(model.openConversation(id))
+        XCTAssertEqual(model.codexThread, "01a262d1-3e13-7b41-bcbe-65bc007fba5f")
+        // A Claude Code chat can't resume a Codex thread.
+        model.chooseProvider(.claudeCode)
+        XCTAssertTrue(model.openConversation(id))
+        XCTAssertNil(model.codexThread)
+        XCTAssertEqual(model.status, "Saved with another provider. Your next message starts a new session.")
+    }
+
+    func testAMissingCodexCLIFailsWithASetupLineAndKeepsTheMessage() throws {
+        let defaults = TestDefaults.suite("chat-codex-picker-" + UUID().uuidString)!
+        ChatProviderChoice.save(.codex, in: defaults)
+        let (fresh, _) = try pickerModel(codexInstalled: true, defaults: defaults)
+        XCTAssertEqual(fresh.providerChoice, .codex)
+        fresh.makeCodex = { CodexExecProvider(process: PickerCodexProcess(output: Data()), resolve: { nil }) }
+        fresh.draft = "Hi"; fresh.sendDraft()
+        XCTAssertFalse(fresh.busy)
+        XCTAssertEqual(fresh.status, "Install the Codex CLI, then run codex login.")
+        XCTAssertEqual(fresh.failedPrompt, "Hi")
+    }
+}
