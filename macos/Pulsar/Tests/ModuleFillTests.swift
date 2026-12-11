@@ -237,7 +237,9 @@ final class ModuleFillTests: XCTestCase {
     func testHeaderToggleForEveryModuleShowsAndHidesItInOneClick() throws {
         XCTAssertEqual(Set(ModuleID.toggleOrder), Set(ModuleID.allCases))
         XCTAssertEqual(ModuleID.toggleOrder.count, ModuleID.allCases.count)
-        for width in [480.0, 900, 1600] {
+        // A new window opens at the default width, where the modules are named, not only drawn.
+        XCTAssertGreaterThanOrEqual(DesignTokens.Layout.windowWidth, ModuleToggleBar.labelWidth)
+        for width in [480.0, 900, 1280, 1600] {
             store { store, defaults in
                 let (window, bar) = bar(store, width: width); defer { window.close() }
                 for (segment, id) in ModuleID.toggleOrder.enumerated() {
