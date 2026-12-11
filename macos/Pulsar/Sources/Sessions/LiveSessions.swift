@@ -792,6 +792,9 @@ actor LiveSessions {
     private let processProvider: @Sendable () async -> [SessionProcess]
     private var processTitles: [String: String] = [:]
     private var processSessionTitles: [String: String] = [:]
+    /// Titles, working folders and last activity for a person's own Codex sessions, read from
+    /// their rollouts (bounded; see CodexRollouts). Workers owned by another session are skipped.
+    private let codexRollouts = CodexRollouts()
     private var processHeadless: [String: Bool] = [:]
     private var agentOwners: [String: String] = [:]
     private var directoryAgentIDs = Set<String>()
@@ -1699,13 +1702,22 @@ actor LiveSessions {
                 let id = processID(process)
                 managedProcessIDs.insert(id)
                 processHeadless[id] = process.headless
-                processSessionTitles[id] = process.sessionTitle
+                // A headless worker never takes its title from prompt text, so only a Codex session
+                // nobody else owns reads its rollout.
+                let ownCodex = process.kind == .codex && process.ownerPID == nil && process.workerID == nil
+                let rollout = ownCodex ? process.sessionID.flatMap { codexRollouts.summary(thread: $0) } : nil
+                processSessionTitles[id] = process.sessionTitle ?? rollout?.title
                 if let name = process.name, SessionTitle.isMeaningful(name) { processTitles[id] = SessionTitle.plain(name) }
                 var row = sessions[id] ?? LiveSession(id: id, cliSessionId: ref,
                     title: title(for: id), startedAt: now, lastActivityAt: now)
                 row.title = knownTitle(for: id, prompt: false) ?? (process.kind == .codex ? "Codex exec" : "Claude CLI")
                 row.isRunning = true; row.processGone = nil
                 row.cliPID = process.pid
+                if let rollout {
+                    // A new row starts at the rollout's last write, not at the moment it was found.
+                    row.lastActivityAt = sessions[id] == nil ? rollout.lastActivityAt : max(row.lastActivityAt, rollout.lastActivityAt)
+                    if row.cwd == nil { row.cwd = rollout.cwd }
+                }
                 row.processBusy = process.busy; row.runsCommand = process.runsCommand ? true : nil
                 row.recoverySeat = process.seat ?? row.recoverySeat
                 row.remoteControl = row.remoteControl || process.remoteControl
