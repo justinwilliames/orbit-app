@@ -208,7 +208,13 @@ describe("Contract suite — every tool meets the MCP response contract", () => 
         // A handler that threw and got absorbed by withToolErrorHandling
         // looks identical to a working one at the transport layer. This
         // is the check that tells them apart.
-        if (!CRASH_CHECK_EXEMPT.has(tool.name)) {
+        // orbit_check_version makes a live, unauthenticated call to the GitHub API.
+        // GitHub-hosted runners share IP addresses and often get HTTP 403 from its rate
+        // limit. A shaped "version_check_failed" is the tool's documented answer when the
+        // source is unreachable, not a crash. Every other error status still fails here.
+        const networkUnreachable = tool.name === "orbit_check_version"
+          && res.kind === "response" && parsed?.code === "version_check_failed";
+        if (!CRASH_CHECK_EXEMPT.has(tool.name) && !networkUnreachable) {
           assertNotHandlerCrash(res, tool.name);
         }
 
