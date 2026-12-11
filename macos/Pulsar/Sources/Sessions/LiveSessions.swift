@@ -842,7 +842,7 @@ actor LiveSessions {
                 lastActivityAt: record.startedAt, isHeadless: true)
         }
         if (record.modelRoute == nil || record.modelRoute?.provider == .claude), sessions[record.sessionId]?.recoveryEvidence == nil {
-            var evidence = SessionRecoveryEvidence(); evidence.permissionMode = record.permissionMode ?? "acceptEdits"
+            var evidence = SessionRecoveryEvidence(); evidence.permissionMode = record.permissionMode ?? "default"
             sessions[record.sessionId]?.recoveryEvidence = evidence
         }
         let resolvedTitle = title(for: record.sessionId)

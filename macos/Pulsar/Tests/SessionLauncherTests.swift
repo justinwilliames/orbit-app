@@ -130,14 +130,14 @@ final class SessionLauncherTests: XCTestCase {
         XCTAssertEqual(call.cwd?.path, home.path)
         XCTAssertEqual(call.environment["PULSAR_SPAWN_INTERNAL"], "1")
         let args = call.arguments
-        XCTAssertEqual(Array(args.prefix(9)), ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", "Repair launcher", "--permission-mode", "acceptEdits", "--session-id"])
+        XCTAssertEqual(Array(args.prefix(9)), ["-p", "Reply with exactly: READY", "--output-format", "json", "--name", "Repair launcher", "--permission-mode", "default", "--session-id"])
         XCTAssertNotNil(UUID(uuidString: args[9]))
         XCTAssertEqual(args[10], "-w"); XCTAssertTrue(args[11].hasPrefix("repair-launcher-"))
         XCTAssertEqual(Array(args[12..<14]), ["--model", "sonnet"])
         XCTAssertEqual(Array(args.suffix(4).prefix(3)), ["--permission-prompt-tool", "mcp__pulsar_permissions__approve", "--mcp-config"])
         let deliveries = await fake.calls.filter { $0.arguments.contains("--resume") }
         XCTAssertEqual(deliveries.count, 1)
-        XCTAssertEqual(deliveries.first?.arguments, ["-p", "--resume", printed, "--permission-mode", "acceptEdits"] + PermissionBridge.arguments(session: printed, name: "🛠 Repair launcher", cwd: home, home: home) + ["--model", "sonnet", "--", "Repair the launcher and verify the result."])
+        XCTAssertEqual(deliveries.first?.arguments, ["-p", "--resume", printed, "--permission-mode", "default"] + PermissionBridge.arguments(session: printed, name: "🛠 Repair launcher", cwd: home, home: home) + ["--model", "sonnet", "--", "Repair the launcher and verify the result."])
         let allCalls = await fake.calls
         XCTAssertFalse(allCalls.contains { $0.path.path == "/usr/bin/open" || $0.arguments.contains("--desktop") })
         for forbidden in ["--bg", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions"] { XCTAssertFalse(args.contains(forbidden)) }
@@ -208,7 +208,7 @@ final class SessionLauncherTests: XCTestCase {
     }
 
     @MainActor
-    func testAskBeforeStartingWaitsForTapAndDefaultStartsWithoutAction() async throws {
+    func testAskBeforeStartingIsTheDefaultAndWaitsForTap() async throws {
         let home = try home(), fake = FakeClaudeRunner()
         let cli = try client(home, runner: fake)
         let launcher = SessionLauncher(home: home, cli: cli)
@@ -217,9 +217,12 @@ final class SessionLauncherTests: XCTestCase {
         XCTAssertEqual(try result(home).status, .queued)
         let calls = await fake.launches(); XCTAssertTrue(calls.isEmpty)
         let defaults = TestDefaults.suite(UUID().uuidString)!
-        XCTAssertTrue(SessionLauncherService.automaticStarts(defaults: defaults))
+        // Unset means ask: a fresh install never starts a queued session without a click.
+        XCTAssertFalse(SessionLauncherService.automaticStarts(defaults: defaults))
         defaults.set(true, forKey: SessionLauncherService.approvalSetting)
         XCTAssertFalse(SessionLauncherService.automaticStarts(defaults: defaults))
+        defaults.set(false, forKey: SessionLauncherService.approvalSetting)
+        XCTAssertTrue(SessionLauncherService.automaticStarts(defaults: defaults))
         await launcher.processPending(enabled: false, approvedRequestID: "request-one")
         XCTAssertEqual(try result(home).status, .started)
         let secondHome = try self.home(), secondFake = FakeClaudeRunner()
@@ -227,6 +230,52 @@ final class SessionLauncherTests: XCTestCase {
         _ = try request(secondHome)
         await SessionLauncher(home: secondHome, cli: secondCLI).processPending()
         XCTAssertEqual(try result(secondHome).status, .started)
+    }
+
+    @MainActor
+    func testAcceptEditsRequestStartsInDefaultModeUnlessOptedIn() async throws {
+        let defaults = TestDefaults.suite(UUID().uuidString)!
+        XCTAssertFalse(SessionLauncherService.allowAcceptEdits(defaults: defaults))
+        XCTAssertEqual(SessionLauncher.effectivePermissionMode(nil, allowAcceptEdits: false), "default")
+        XCTAssertEqual(SessionLauncher.effectivePermissionMode("plan", allowAcceptEdits: false), "plan")
+        for optIn in [false, true] {
+            let home = try home(), fake = FakeClaudeRunner()
+            let cli = try client(home, runner: fake)
+            let printed = UUID().uuidString.lowercased()
+            await fake.configure(printedID: printed)
+            let path = try request(home)
+            var value = try JSONDecoder().decode(SessionLaunchRequest.self, from: Data(contentsOf: path))
+            value.permissionMode = "acceptEdits"
+            try JSONEncoder().encode(value).write(to: path)
+            await SessionLauncher(home: home, cli: cli).processPending(enabled: true, allowAcceptEdits: optIn)
+            XCTAssertEqual(try result(home).status, .started)
+            let expected = optIn ? "acceptEdits" : "default"
+            let calls = await fake.calls.filter { $0.arguments.contains("--permission-mode") }
+            XCTAssertEqual(calls.count, 2)
+            for call in calls {
+                let index = try XCTUnwrap(call.arguments.firstIndex(of: "--permission-mode"))
+                XCTAssertEqual(call.arguments[index + 1], expected)
+            }
+            let stored = try JSONDecoder().decode(SessionLaunchRequest.self, from: Data(contentsOf: path))
+            XCTAssertEqual(stored.permissionMode, expected)
+        }
+    }
+
+    func testRequestFolderIs0700AndWrittenFilesAre0600() async throws {
+        let home = try home(), fake = FakeClaudeRunner()
+        let cli = try client(home, runner: fake)
+        await fake.configure(printedID: UUID().uuidString.lowercased())
+        let path = try request(home)
+        let directory = path.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        await SessionLauncher(home: home, cli: cli).processPending(enabled: true)
+        func mode(_ url: URL) throws -> Int {
+            (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        }
+        XCTAssertEqual(try mode(directory), 0o700)
+        for name in ["request-one.json", "request-one.result.json", "launches.json", "log.jsonl"] {
+            XCTAssertEqual(try mode(directory.appendingPathComponent(name)), 0o600, name)
+        }
     }
 
     @MainActor

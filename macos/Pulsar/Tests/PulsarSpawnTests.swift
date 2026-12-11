@@ -12,7 +12,8 @@ final class PulsarSpawnTests: XCTestCase {
         var cli: URL { home.appendingPathComponent("bin/claude") }
         var queue: URL { home.appendingPathComponent(".claude/pulsar/session-requests") }
     }
-    private func fixture(enabled: Bool = true, resumeFails: Bool = false, account: String? = nil, limited: Bool = false, authMethod: String = "oauth", resumeLimited: Bool = false) throws -> Fixture {
+    private func fixture(enabled: Bool = true, resumeFails: Bool = false, account: String? = nil, limited: Bool = false, authMethod: String = "oauth", resumeLimited: Bool = false,
+                         allowAcceptEdits: Bool = false) throws -> Fixture {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let home = directory.resolvingSymlinksInPath()
@@ -25,7 +26,8 @@ final class PulsarSpawnTests: XCTestCase {
             let store = ClaudeAccounts(home: home)
             try store.select(store.add(account))
         }
-        let prefs: [String: Any] = ["sessionLauncher.askBeforeStarting": !enabled, "sessionLauncher.hourlyCap": 5]
+        let prefs: [String: Any] = ["sessionLauncher.askBeforeStarting": !enabled, "sessionLauncher.hourlyCap": 5,
+                                    "sessionLauncher.allowAcceptEdits": allowAcceptEdits]
         try PropertyListSerialization.data(fromPropertyList: prefs, format: .xml, options: 0)
             .write(to: home.appendingPathComponent("Library/Preferences/team.yourorbit.Pulsar.plist"))
         try Data("Repair routing. Verify tests. report back to the from= address on this message".utf8)
@@ -225,7 +227,7 @@ final class PulsarSpawnTests: XCTestCase {
         for call in try calls(fixture) {
             XCTAssertFalse(call.contains("--bg"))
             let mode = try XCTUnwrap(call.firstIndex(of: "--permission-mode"))
-            XCTAssertEqual(call[mode + 1], "acceptEdits")
+            XCTAssertEqual(call[mode + 1], "default")
             XCTAssertFalse(call.contains("bypassPermissions"))
             XCTAssertFalse(call.contains("--dangerously-skip-permissions"))
             XCTAssertFalse(call.contains("--desktop"))
@@ -252,8 +254,10 @@ final class PulsarSpawnTests: XCTestCase {
     }
     func testPermissionModeAndProjectAllowlistReachBothConsumersAndBothCLIInvocations() async throws {
         for appUp in [false, true] {
-            for mode in ["default", "acceptEdits", "plan"] {
-                let fixture = try fixture()
+            // acceptEdits applies only with the Settings opt-in; without it the session starts in default mode.
+            for (mode, optIn) in [("default", false), ("acceptEdits", false), ("acceptEdits", true), ("plan", false)] {
+                let expected = mode == "acceptEdits" && !optIn ? "default" : mode
+                let fixture = try fixture(allowAcceptEdits: optIn)
                 let allow = fixture.home.appendingPathComponent(".claude/pulsar-allow.json")
                 // Permission flags are added only when a helper exists (no helper, no flags).
                 let helper = fixture.home.appendingPathComponent(".claude/skills/pulsar/scripts/pulsar-permissions")
@@ -279,7 +283,7 @@ final class PulsarSpawnTests: XCTestCase {
                         try await SafeSleep.sleep(.milliseconds(10))
                     }
                     let cli = ClaudeCLI(resolver: ClaudeCLIResolver(home: fixture.home, path: fixture.cli.deletingLastPathComponent().path))
-                    await SessionLauncher(home: fixture.home, cli: cli).processPending(enabled: true)
+                    await SessionLauncher(home: fixture.home, cli: cli).processPending(enabled: true, allowAcceptEdits: optIn)
                 }
                 _ = try await response(running)
                 let calls = try calls(fixture)
@@ -297,7 +301,7 @@ final class PulsarSpawnTests: XCTestCase {
                     XCTAssertEqual(context.first, "--session")
                     XCTAssertEqual(URL(fileURLWithPath: try XCTUnwrap(context.last)).resolvingSymlinksInPath(), fixture.home.resolvingSymlinksInPath())
                     let index = try XCTUnwrap(call.firstIndex(of: "--permission-mode"))
-                    XCTAssertEqual(call[index + 1], mode)
+                    XCTAssertEqual(call[index + 1], expected)
                     let toolsIndex = try XCTUnwrap(call.firstIndex(of: "--allowedTools"))
                     XCTAssertEqual(Array(call[(toolsIndex + 1)...].prefix(rules.count)), rules)
                     XCTAssertFalse(call.contains("bypassPermissions"))
@@ -305,7 +309,7 @@ final class PulsarSpawnTests: XCTestCase {
                 }
                 let savedRequest = try XCTUnwrap(requestURL(fixture))
                 let request = try json(savedRequest)
-                XCTAssertEqual(request["permissionMode"] as? String, mode,
+                XCTAssertEqual(request["permissionMode"] as? String, expected,
                     "appUp=\(appUp), request=\(savedRequest.lastPathComponent), contents=\(request)")
             }
         }

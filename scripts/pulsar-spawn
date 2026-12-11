@@ -313,7 +313,8 @@ def offline_launch():
         aliases = {'opus': 'claude-opus-5-5', 'sonnet': 'claude-sonnet-5-5', 'haiku': 'claude-haiku-5-5', 'fable': 'claude-fable-5-2', 'opus[1m]': 'claude-opus-5-5', 'sonnet[1m]': 'claude-sonnet-5-5'}
         if args.model in aliases and aliases[args.model] == selected_model:
             selected_model = args.model
-        if prefs.get('sessionLauncher.askBeforeStarting', False) is True:
+        # Asking is the default; only an explicit "off" in Settings starts without a click.
+        if prefs.get('sessionLauncher.askBeforeStarting', True) is not False:
             result = dict(status='queued', reason='Waiting for one-click approval in Missions.')
             audit('outcome', result)
             atomic(result_path, result)
@@ -463,7 +464,7 @@ try:
         parser.add_argument('--' + flag, required=True)
     parser.add_argument('--worktree', choices=['yes', 'no'], required=True)
     parser.add_argument('--model')
-    parser.add_argument('--permission-mode', choices=['default', 'acceptEdits', 'plan'], default='acceptEdits')
+    parser.add_argument('--permission-mode', choices=['default', 'acceptEdits', 'plan'], default='default')
     parser.add_argument('--task-kind', choices=sorted(routing.policy()['tasks']), default='reasoning')
     parser.add_argument('--outward', action='store_true', help='Force Claude for any live or connector work')
     parser.add_argument('--read-tokens', type=int, default=0)
@@ -492,6 +493,9 @@ try:
             any(not isinstance(rule, str) or not rule.strip() or rule.startswith('-') or
                 any(ord(c) < 32 for c in rule) for rule in allowed_tools)):
         raise ValueError('pulsar-allow.json must contain an allowedTools array of nonempty tool rules')
+    # acceptEdits is an opt-in in Settings (off by default). Without it, start in default mode.
+    if args.permission_mode == 'acceptEdits' and preferences().get('sessionLauncher.allowAcceptEdits', False) is not True:
+        args.permission_mode = 'default'
     permission_args = ['--permission-mode', args.permission_mode]
     if allowed_tools:
         permission_args += ['--allowedTools'] + allowed_tools

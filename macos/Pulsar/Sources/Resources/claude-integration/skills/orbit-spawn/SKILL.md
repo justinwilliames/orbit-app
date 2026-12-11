@@ -43,8 +43,12 @@ Run the installed canonical script:
   --brief-file "/absolute/brief.txt" --parent "<your spawning session id>" --task-kind coding
 ```
 
-Every seed and resume uses `--permission-mode acceptEdits` by default. Choose
-`--permission-mode default|acceptEdits|plan` when needed. `bypassPermissions` and
+Every seed and resume uses Claude Code's `default` permission mode by default.
+Choose `--permission-mode default|acceptEdits|plan` when needed. `acceptEdits` only
+takes effect when the user has turned on "Let started sessions edit files without
+asking" in Orbit Settings (off by default); otherwise the session starts in
+`default` mode. New requests wait for the user's click in Needs you unless they
+turned "Ask before starting new sessions" off. `bypassPermissions` and
 `--dangerously-skip-permissions` are rejected; never use them.
 
 The target cwd may contain `.claude/pulsar-allow.json`:

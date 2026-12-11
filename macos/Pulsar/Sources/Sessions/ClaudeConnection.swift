@@ -135,13 +135,17 @@ struct ClaudeConnectionGate<Content: View>: View {
 
 struct SessionLauncherSettings: View {
     @ObservedObject private var service = SessionLauncherService.shared
-    @AppStorage("sessionLauncher.askBeforeStarting") private var askBeforeStarting = false
+    @AppStorage("sessionLauncher.askBeforeStarting") private var askBeforeStarting = true
+    @AppStorage("sessionLauncher.allowAcceptEdits") private var allowAcceptEdits = false
     @AppStorage("sessionLauncher.hourlyCap") private var cap = 5
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             StallRecoverySettings()
             Toggle("Ask before starting new sessions", isOn: $askBeforeStarting)
-            Text("Off by default. Approved long-lived owners start immediately; provider, permission and session-cap guards always apply. When on, each new request waits in Needs you.")
+            Text("On by default. Each new request waits in Needs you until you start it. Turn this off to start requested sessions automatically; provider, permission and session-cap guards always apply.")
+                .font(.caption).foregroundStyle(DesignTokens.textSecondary)
+            Toggle("Let started sessions edit files without asking", isOn: $allowAcceptEdits)
+            Text("Off by default. Started sessions use Claude Code's default permission mode, so file edits ask first. When on, a request that asks for acceptEdits gets it.")
                 .font(.caption).foregroundStyle(DesignTokens.textSecondary)
             if let error = service.error { Text(UserFacingText.line(error)).font(.caption).textSelection(.enabled) }
             Stepper("Session starts per rolling hour: \(cap)", value: $cap, in: 1...100)
