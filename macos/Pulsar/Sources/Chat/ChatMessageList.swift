@@ -213,9 +213,6 @@ struct ChatMessageRow: View {
     @Binding var expanded: Set<String>
     var openLink: (URL, String) -> Void
     private func openLink(_ url: URL, title: String) { openLink(url, title) }
-    private func toggle(_ id: String) {
-        if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
-    }
     @State private var hovering = false
     /// The reply that is still arriving: the last one while a turn runs.
     private var streaming: Bool {
@@ -266,18 +263,11 @@ struct ChatMessageRow: View {
             .onHover { hovering = $0 }
             .modifier(ChatRowAccessibility(label: streaming ? "Reply, still writing" : "Reply", actions: actions, perform: perform))
         case .tool:
-            VStack(alignment: .leading, spacing: 6) {
-                EventButton(id: "NativeChatView.toggle", surface: "chat") { toggle(entry.id) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: expanded.contains(entry.id) ? "chevron.down" : "chevron.right")
-                        Text(UserFacingText.line(entry.text, fallback: "Working on your request")).lineLimit(1)
-                        Spacer()
-                    }.font(.system(size: 12)).foregroundStyle(DesignTokens.textSecondary)
-                }.buttonStyle(GhostButtonStyle())
-                if expanded.contains(entry.id) { Text(UserFacingText.line(entry.detail)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled) }
+            // A helper agent's own calls are drawn inside that agent's card.
+            if entry.parentToolUseID == nil || !model.entries.contains(where: { $0.id == entry.parentToolUseID }) {
+                ChatToolCard(entry: entry, children: model.entries.filter { $0.kind == .tool && $0.parentToolUseID == entry.id },
+                             active: model.busy, expanded: $expanded)
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Step: " + UserFacingText.line(entry.text, fallback: "Working on your request"))
         case .artifact:
             ChatArtifactCard(entry: entry, previews: previews) {
                 if let url = entry.url { openLink(url, title: entry.text == "Artifact" ? previews.previews[url]?.title ?? entry.text : entry.text) }

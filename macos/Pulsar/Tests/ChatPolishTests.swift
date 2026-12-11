@@ -361,3 +361,129 @@ final class ChatPolishTests: XCTestCase {
         }
     }
 }
+
+// MARK: Tool cards
+
+extension ChatPolishTests {
+    private func toolUse(_ id: String, _ name: String, _ input: [String: Any], parent: String? = nil) -> [String: Any] {
+        var object: [String: Any] = ["type": "assistant", "message": ["content": [["type": "tool_use", "id": id, "name": name, "input": input]]]]
+        if let parent { object["parent_tool_use_id"] = parent }
+        return object
+    }
+    private func toolResult(_ id: String, _ text: String, error: Bool = false, parent: String? = nil) -> [String: Any] {
+        var object: [String: Any] = ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": id, "content": text, "is_error": error]]]]
+        if let parent { object["parent_tool_use_id"] = parent }
+        return object
+    }
+
+    func testToolCardWordsSayWhatEachToolDoes() {
+        let cases: [(String, [String: Any], String, String)] = [
+            ("Bash", ["command": "cd macos/Pulsar && bash scripts/build.sh --release"], "Running build.sh", "terminal"),
+            ("Bash", ["command": "swift test --filter ChatPolishTests"], "Running swift test", "terminal"),
+            ("Bash", ["command": "uv run scripts/esp_build.py spec.json"], "Running esp_build.py", "terminal"),
+            ("Read", ["file_path": "/repo/Sources/LiveMap/AgentMapStore.swift"], "Reading AgentMapStore.swift", "doc.text"),
+            ("Edit", ["file_path": "/repo/Sources/Chat/NativeChatModel.swift"], "Editing NativeChatModel.swift", "pencil"),
+            ("Write", ["file_path": "/repo/notes.txt"], "Writing notes.txt", "square.and.pencil"),
+            ("Grep", ["pattern": "foo"], "Searching for “foo”", "magnifyingglass"),
+            ("Glob", ["pattern": "**/*.swift"], "Finding files matching **/*.swift", "folder"),
+            ("WebFetch", ["url": "https://example.com/a"], "Reading example.com", "globe"),
+            ("WebSearch", ["query": "swiftui timeline"], "Searching the web for “swiftui timeline”", "safari"),
+            ("Task", ["prompt": "Look", "description": ""], "Starting a helper agent", "person.2"),
+            ("mcp__server__do_thing", [:], "Using Server", "puzzlepiece.extension"),
+            ("Mystery", [:], "Using Mystery", "wrench.and.screwdriver"),
+        ]
+        for (name, input, action, symbol) in cases {
+            XCTAssertEqual(ChatToolActivity.describe(name: name, input: input), action, name)
+            XCTAssertEqual(ChatToolActivity.symbol(for: name), symbol, name)
+        }
+        XCTAssertEqual(ChatToolActivity.target(name: "Read", input: ["file_path": "/repo/macos/Pulsar/Sources/Chat/ChatToolCard.swift"]), "…/Sources/Chat/ChatToolCard.swift")
+        XCTAssertEqual(ChatToolActivity.target(name: "Bash", input: ["command": "make test\nmake lint"]), "make test", "Only the first line of a command")
+        let masked = ChatToolActivity.target(name: "Bash", input: ["command": "API_KEY=fixture-secret curl -H 'Authorization: Bearer abc.def' https://user:pw@host/x --token t0k"]) ?? ""
+        for secret in ["fixture-secret", "abc.def", "user:pw", "t0k"] { XCTAssertFalse(masked.contains(secret), masked) }
+        XCTAssertTrue(masked.contains("curl"), masked)
+        XCTAssertLessThanOrEqual(ChatToolActivity.target(name: "Bash", input: ["command": String(repeating: "x", count: 500)])?.count ?? 0, 160)
+    }
+
+    func testToolCardGoesFromRunningToDoneOrFailedWithItsDuration() throws {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        defer { ChatToolClock.now = { Date() } }
+        let (model, _) = makeModel()
+        model.draft = "Check it"; model.sendDraft()
+        ChatToolClock.now = { start }
+        model.receive(try lines([toolUse("r1", "Read", ["file_path": "/a/b/c/d.swift"]), toolUse("b1", "Bash", ["command": "swift test"])]))
+        var read = ChatToolStep(entry: try XCTUnwrap(model.entries.first { $0.id == "r1" }))
+        XCTAssertEqual(read.state, .running); XCTAssertNil(read.duration); XCTAssertEqual(read.stateLine, "Running")
+        XCTAssertEqual(read.accessibilityLabel, "Reading d.swift, running")
+        ChatToolClock.now = { start.addingTimeInterval(2.5) }
+        model.receive(try lines([toolResult("r1", "line one\nline two")]))
+        ChatToolClock.now = { start.addingTimeInterval(75) }
+        model.receive(try lines([toolResult("b1", "error: 1 test failed", error: true)]))
+        read = ChatToolStep(entry: try XCTUnwrap(model.entries.first { $0.id == "r1" }))
+        XCTAssertEqual(read.state, .done); XCTAssertEqual(read.duration ?? 0, 2.5, accuracy: 0.001)
+        XCTAssertEqual(read.stateLine, "Done · 2.5s"); XCTAssertEqual(read.output, "line one\nline two")
+        XCTAssertEqual(read.accessibilityLabel, "Reading d.swift, done in 2.5 seconds")
+        let bash = ChatToolStep(entry: try XCTUnwrap(model.entries.first { $0.id == "b1" }))
+        XCTAssertEqual(bash.state, .failed); XCTAssertEqual(bash.stateLine, "Failed · 1m 15s")
+        XCTAssertEqual(bash.accessibilityLabel, "Running swift test, failed after 1 minutes 15 seconds")
+        XCTAssertEqual(model.entries.first { $0.id == "b1" }?.text, "Bash · failed", "Saved history keeps its wording")
+
+        // A call that never reported back once the turn ended reads as stopped, not running.
+        model.receive(try lines([toolUse("g1", "Grep", ["pattern": "x"])]))
+        XCTAssertEqual(ChatToolStep(entry: try XCTUnwrap(model.entries.first { $0.id == "g1" }), active: false).state, .stopped)
+        // A reopened conversation has no times: the state and output come from the saved row.
+        let saved = ChatToolStep(entry: ChatEntry(id: "s", kind: .tool, text: "Read · done", detail: "{\"file_path\":\"/x/notes.md\"}\nhello"))
+        XCTAssertEqual(saved.state, .done); XCTAssertEqual(saved.name, "Read"); XCTAssertEqual(saved.output, "hello")
+        XCTAssertEqual(saved.action, "Reading notes.md")
+    }
+
+    func testSubAgentCardFollowsItsOwnToolCallsByParentToolUseID() throws {
+        let (model, _) = makeModel()
+        model.draft = "Check the map"; model.sendDraft()
+        model.receive(try lines([toolUse("task", "Task", ["description": "Nova: check the map labels", "subagent_type": "general-purpose", "prompt": "Check labels"])]))
+        func agent() throws -> ChatToolAgent {
+            let call = try XCTUnwrap(model.entries.first { $0.id == "task" })
+            return ChatToolAgent(call: ChatToolStep(entry: call), children: model.entries.filter { $0.parentToolUseID == "task" }, active: model.busy)
+        }
+        var helper = try agent()
+        XCTAssertEqual(helper.category, "nova", "A brief that names its agent gets that face")
+        XCTAssertEqual(helper.task, "Check the map labels"); XCTAssertEqual(helper.kind, "general-purpose")
+        XCTAssertNotNil(SharedFaceImageCache.shared.image(named: DroneRegistry.speaker(for: helper.category).portraitAsset))
+        XCTAssertNil(helper.current)
+
+        model.receive(try lines([toolUse("g", "Grep", ["pattern": "portraitAsset"], parent: "task")]))
+        helper = try agent()
+        XCTAssertEqual(helper.current?.action, "Searching for “portraitAsset”"); XCTAssertEqual(helper.current?.state, .running)
+        model.receive(try lines([toolResult("g", "LiveMapView.swift:79", parent: "task"),
+                                 ["type": "assistant", "parent_tool_use_id": "task", "message": ["content": [["type": "text", "text": "Found it, reading on."]]]],
+                                 toolUse("r", "Read", ["file_path": "/repo/Sources/CommandCentre/LiveMapView.swift"], parent: "task")]))
+        helper = try agent()
+        XCTAssertEqual(helper.current?.action, "Reading LiveMapView.swift", "The current step moves on as the agent's calls arrive")
+        XCTAssertEqual(helper.steps.count, 2); XCTAssertEqual(helper.finishedCount, 1)
+        XCTAssertFalse(model.entries.contains { $0.kind == .assistant && $0.text.contains("Found it") }, "The helper's own words are not the reply")
+        XCTAssertEqual(model.entries.first { $0.id == "r" }?.parentToolUseID, "task")
+        XCTAssertNil(model.entries.first { $0.id == "task" }?.parentToolUseID)
+
+        model.receive(try lines([toolResult("r", "file text", parent: "task"), toolResult("task", "All labels match.")]))
+        let call = ChatToolStep(entry: try XCTUnwrap(model.entries.first { $0.id == "task" }))
+        XCTAssertEqual(call.state, .done); XCTAssertEqual(call.output, "All labels match.")
+        XCTAssertEqual(try agent().finishedCount, 2)
+    }
+
+    func testToolOutputIsCappedWithShowMore() {
+        let long = (1...40).map { "line \($0)" }.joined(separator: "\n")
+        let collapsed = ChatToolStep.capped(long, showAll: false)
+        XCTAssertTrue(collapsed.truncated)
+        XCTAssertEqual(collapsed.text.split(separator: "\n").count, ChatToolStep.collapsedLines)
+        XCTAssertTrue(collapsed.text.hasPrefix("line 1\n"))
+        let tail = ChatToolStep.capped(long, showAll: false, tail: true)
+        XCTAssertTrue(tail.text.hasSuffix("line 40"), "A failed step shows where it failed: the end")
+        XCTAssertTrue(tail.text.hasPrefix("…\n"))
+        XCTAssertEqual(ChatToolStep.capped(long, showAll: true).text, long)
+        XCTAssertFalse(ChatToolStep.capped("short", showAll: false).truncated)
+        let wide = String(repeating: "x", count: 5_000)
+        XCTAssertEqual(ChatToolStep.capped(wide, showAll: false).text.count, ChatToolStep.collapsedCharacters)
+        let huge = String(repeating: "y", count: 50_000)
+        let all = ChatToolStep.capped(huge, showAll: true)
+        XCTAssertTrue(all.truncated); XCTAssertLessThan(all.text.count, 20_010)
+    }
+}
