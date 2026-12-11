@@ -232,7 +232,7 @@ struct ChatComposerBar: View {
 
     private var capabilities: ChatProviderCapabilities { model.capabilities }
     private var slashCommands: [ChatSlashCommand] {
-        slashDismissed == model.draft ? [] : ChatSlashCommand.matches(model.draft, in: capabilities)
+        slashDismissed == model.draft ? [] : ChatSlashCommand.matches(model.draft, in: capabilities, cli: model.cliSlashCommands)
     }
 
     var body: some View {
@@ -292,7 +292,7 @@ struct ChatComposerBar: View {
         if !commands.isEmpty {
             ChatSlashMenu(commands: commands, selection: min(slashSelection, commands.count - 1), choose: run)
         } else if helpOpen {
-            ChatComposerHelp(commands: ChatSlashCommand.available(capabilities), close: { helpOpen = false })
+            ChatComposerHelp(commands: ChatSlashCommand.available(capabilities), cliCount: model.cliSlashCommands.count, close: { helpOpen = false })
         } else if pickerOpen {
             ChatModelPickerPanel(model: model, close: { pickerOpen = false })
         }
@@ -352,6 +352,7 @@ struct ChatComposerBar: View {
     }
 
     private func run(_ command: ChatSlashCommand) {
+        if command.action == .cli { helpOpen = false; pickerOpen = false; Self.choose(command, on: model); return }
         Self.perform(command.action, on: model)
         helpOpen = command.action == .help
         pickerOpen = command.action == .model || command.action == .effort
@@ -362,7 +363,15 @@ struct ChatComposerBar: View {
         switch action {
         case .newConversation: model.newConversation()
         case .model, .effort, .clear, .help: model.draft = ""
+        case .cli: break
         }
+    }
+
+    /// A Claude Code command goes into the draft with a space, ready for arguments;
+    /// Return then sends it as the message, which Claude Code runs as the command.
+    static func choose(_ command: ChatSlashCommand, on model: NativeChatModel) {
+        guard command.action == .cli else { perform(command.action, on: model); return }
+        model.draft = command.name + " "
     }
 
     private func pickFiles() {

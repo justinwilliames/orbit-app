@@ -377,3 +377,92 @@ final class ChatComposerTests: XCTestCase {
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 }
+
+// MARK: Claude Code's own slash commands
+
+extension ChatComposerTests {
+    func testSlashMenuOffersClaudeCodeCommandsAfterTheAppsOwn() {
+        let caps = ChatProviderCapabilities.claudeCodeCLI
+        let cli = ChatSlashCommand.cli(["compact", "context", "clear", "model", "caveman:caveman", "", "compact", "bad name"],
+                                       skills: ["caveman:caveman"])
+        XCTAssertEqual(cli.map(\.name), ["/compact", "/context", "/caveman:caveman"], "app-owned, blank, duplicate and spaced names are dropped")
+        XCTAssertEqual(cli.map(\.action), [.cli, .cli, .cli])
+        XCTAssertEqual(cli.last?.detail, "Skill")
+        XCTAssertEqual(ChatSlashCommand.matches("/", in: caps, cli: cli).map(\.name),
+                       ["/new", "/model", "/effort", "/clear", "/help", "/compact", "/context", "/caveman:caveman"])
+        XCTAssertEqual(ChatSlashCommand.matches("/co", in: caps, cli: cli).map(\.name), ["/compact", "/context"])
+        XCTAssertEqual(ChatSlashCommand.matches("/cav", in: caps, cli: cli).map(\.name), ["/caveman:caveman"], "a plugin skill matches on its own name")
+        XCTAssertEqual(ChatSlashCommand.matches("/compact now", in: caps, cli: cli).map(\.name), [], "arguments close the menu")
+        let many = ChatSlashCommand.cli((1...40).map { "skill-\($0)" })
+        XCTAssertEqual(ChatSlashCommand.matches("/s", in: caps, cli: many).count, ChatSlashCommand.menuLimit)
+    }
+
+    func testInitReportsCommandsWithoutTerminalOnlyOnes() throws {
+        let home = try ComposerFixture.home(self)
+        let model = ComposerFixture.model(ComposerFakeTransport(), home: home)
+        XCTAssertEqual(model.cliSlashCommands.map(\.name), ["/compact", "/context", "/usage", "/mcp"], "known commands before the CLI reports")
+        model.receive(try ComposerFixture.line(["type": "system", "subtype": "init", "session_id": "s1",
+                                               "slash_commands": ["compact", "doctor", "model", "review", "writing-craft"],
+                                               "terminal_slash_commands": ["doctor"], "skills": ["writing-craft"]]))
+        XCTAssertEqual(model.cliSlashCommands.map(\.name), ["/compact", "/review", "/writing-craft"])
+        XCTAssertEqual(model.cliSlashCommands.map(\.detail), ["Summarise to free up context", "Review a pull request", "Skill"])
+    }
+
+    func testChoosingAClaudeCodeCommandFillsTheDraftThenSendsItAsTheMessage() throws {
+        let home = try ComposerFixture.home(self)
+        let transport = ComposerFakeTransport(), model = ComposerFixture.model(transport, home: home)
+        let compact = try XCTUnwrap(model.cliSlashCommands.first { $0.name == "/compact" })
+        model.draft = "/comp"
+        ChatComposerBar.choose(compact, on: model)
+        XCTAssertEqual(model.draft, "/compact ")
+        XCTAssertTrue(transport.writes.isEmpty, "choosing only fills the draft")
+        model.draft += "keep the decisions"
+        model.sendDraft()
+        XCTAssertEqual(transport.writes.count, 1)
+        let message = try XCTUnwrap(transport.writes.first?["message"] as? [String: Any])
+        let content = message["content"] as? String ?? (message["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? ""
+        XCTAssertTrue(content.hasPrefix("/compact keep the decisions"), content)
+    }
+
+    func testTranscriptShowsALocalCommandAndItsOutputThenEndsTheTurn() throws {
+        let home = try ComposerFixture.home(self)
+        let model = ComposerFixture.model(ComposerFakeTransport(), home: home)
+        model.receiveTranscript(try ComposerFixture.line(["type": "user", "uuid": "c0", "isMeta": true,
+                                                         "message": ["role": "user", "content": "<local-command-caveat>Caveat</local-command-caveat>"]]))
+        model.receiveTranscript(try ComposerFixture.line(["type": "user", "uuid": "c1", "message": ["role": "user", "content":
+            "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>sonnet</command-args>"]]))
+        XCTAssertTrue(model.busy)
+        model.receiveTranscript(try ComposerFixture.line(["type": "user", "uuid": "c2", "message": ["role": "user", "content":
+            "<local-command-stdout>Set model to `sonnet`</local-command-stdout>"]]))
+        XCTAssertEqual(model.entries.map(\.kind), [.user, .assistant])
+        XCTAssertEqual(model.entries.map(\.text), ["/model sonnet", "Set model to `sonnet`"])
+        XCTAssertFalse(model.busy, "a local command has no end_turn record; its output ends the turn")
+        // Replays add nothing.
+        model.receiveTranscript(try ComposerFixture.line(["type": "user", "uuid": "c2", "message": ["role": "user", "content":
+            "<local-command-stdout>Set model to `sonnet`</local-command-stdout>"]]))
+        XCTAssertEqual(model.entries.count, 2)
+    }
+
+    func testCompactionIsOneQuietLineAndTheSummaryIsHidden() throws {
+        let home = try ComposerFixture.home(self)
+        let model = ComposerFixture.model(ComposerFakeTransport(), home: home)
+        model.receiveTranscript(try ComposerFixture.line(["type": "user", "uuid": "k1", "message": ["role": "user", "content":
+            "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"]]))
+        XCTAssertTrue(model.busy)
+        model.receiveTranscript(try ComposerFixture.line(["type": "system", "subtype": "compact_boundary", "uuid": "k2",
+                                                         "content": "Conversation compacted", "compactMetadata": ["trigger": "manual"]]))
+        model.receiveTranscript(try ComposerFixture.line(["type": "user", "uuid": "k3", "isCompactSummary": true,
+                                                         "message": ["role": "user", "content": "This session is being continued from a previous conversation…"]]))
+        XCTAssertEqual(model.entries.map(\.text), ["/compact", NativeChatModel.compactedNotice])
+        XCTAssertEqual(model.entries.last?.kind, .notice)
+        XCTAssertFalse(model.busy, "a manual compaction ends the turn")
+        // An automatic compaction mid-turn leaves the turn running.
+        model.receiveTranscript(try ComposerFixture.line(["type": "user", "uuid": "k4", "message": ["role": "user", "content": "Keep going"]]))
+        model.receiveTranscript(try ComposerFixture.line(["type": "system", "subtype": "compact_boundary", "uuid": "k5", "compactMetadata": ["trigger": "auto"]]))
+        XCTAssertTrue(model.busy)
+        // The stream-json path shows the same line.
+        let other = ComposerFixture.model(ComposerFakeTransport(), home: home)
+        other.receive(try ComposerFixture.line(["type": "system", "subtype": "compact_boundary", "compact_metadata": ["trigger": "manual"]]))
+        XCTAssertEqual(other.entries.map(\.text), [NativeChatModel.compactedNotice])
+    }
+}

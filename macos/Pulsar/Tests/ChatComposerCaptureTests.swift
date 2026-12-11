@@ -42,11 +42,11 @@ final class ChatComposerCaptureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         for isDark in [false, true] {
             dark = isDark
-            for (label, size) in [("normal", CGSize(width: 900, height: 700)), ("narrow", CGSize(width: 420, height: 700))] {
+            for (label, size) in [("wide", CGSize(width: 1280, height: 700)), ("normal", CGSize(width: 900, height: 700)), ("narrow", CGSize(width: 420, height: 700))] {
                 try await states(label, size)
             }
         }
-        XCTAssertEqual(files.count, 24, files.joined(separator: ", "))
+        XCTAssertEqual(files.count, 42, files.joined(separator: ", "))
     }
 
     private func makeModel() -> NativeChatModel {
@@ -81,6 +81,15 @@ final class ChatComposerCaptureTests: XCTestCase {
             model.draft = "/"
             let window = try await mount(model, size)
             try await capture(window, "b-04-slash-menu", width); dispose(window)
+        }
+        do { // Claude Code's own commands, found by typing their start
+            let model = makeModel()
+            model.receive(try Self.line(["type": "system", "subtype": "init", "session_id": "capture",
+                                         "slash_commands": ["compact", "context", "usage", "mcp", "code-review", "caveman:caveman-commit"],
+                                         "skills": ["caveman:caveman-commit"]]))
+            model.draft = "/co"
+            let window = try await mount(model, size)
+            try await capture(window, "b-07-cli-commands", width); dispose(window)
         }
         do { // picker open, reached by typing /model and Return
             let model = makeModel()
