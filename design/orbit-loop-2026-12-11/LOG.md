@@ -14,7 +14,7 @@ release pull request (#16) lands.
 | The narrow window follows the chosen view | B | #20 | ready |
 | Chat: Claude Code's slash commands and skills, command output, compaction line | C | #21 | ready |
 | Chat: context window meter in the composer | C | #22 | ready |
-| Read Codex session files for titles and last activity (stacked on #18) | A | #23 | draft |
+| Read Codex session files for titles and last activity (stacked on #18) | A | #23 | ready |
 | Live map: straight edges when two nodes line up | B | pending | in progress |
 | Chat: choose Codex as the chat provider (stacked on #17) | C | pending | in progress |
 
@@ -40,3 +40,13 @@ The full gap list is in `CHAT-PARITY.md`: 20 gaps, and 12 more features already 
 #21 and #22 close three of them. The biggest gaps left are plan mode and permission modes,
 choosing Codex in chat (now in progress), answering `AskUserQuestion`, and a cost readout.
 #21 and #22 both edit the same lines of `ChatComposerCaptureTests`. Whichever merges second needs a one-line rename.
+
+## Codex gaps after #23
+
+The matrix row on past Codex sessions is closed by #23. Of the other seven, none can be fixed by code in this repo today:
+
+- The Pulsar plugin install for Codex is one press in Setup.
+- Hook trust and Codex approval alerts need a live Codex session with the plugin trusted, in Justin's own Codex setup. That would change his Codex config, so it was not done without him.
+- The status line depends on an experimental Codex setting.
+- Codex workspace sessions wait on the security pull request (#15), which owns SessionLauncher and SeatRotation.
+- Choosing Codex in chat is in progress.
