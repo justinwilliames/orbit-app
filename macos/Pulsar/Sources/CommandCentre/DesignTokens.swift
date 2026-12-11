@@ -171,5 +171,41 @@ enum DesignTokens {
         static let droneFill = 0.08
         static let droneSpeaking = 0.12
     }
+    /// The live map's agent states (11 Dec 2026: grey is for an idle or dead agent only).
+    /// Times are seconds; sizes are points before the interface size is applied.
+    enum MapStatus {
+        /// Written this recently: thinking or writing.
+        static let thinkingWindow: TimeInterval = 90
+        /// A turn left open with nothing written, no command and no helpers, this long: stalled.
+        static let stalledAfter: TimeInterval = 600
+        /// A finished agent keeps its colour this long, then greys.
+        static let doneDim: TimeInterval = 60
+        /// Failed tool calls in a row before the node turns red.
+        static let errorFailures = 2
+        /// Most helper dots drawn around one ring.
+        static let helperDotCap = 5
+        /// Opacity of the only grey states: idle, stopped and done after `doneDim`.
+        static let greyOpacity = 0.55
+        /// The status ring sits this far outside the portrait keyline, at this weight.
+        static let ringGap: CGFloat = 3
+        static let ringWidth: CGFloat = 2
+        /// Dashes of the stalled ring.
+        static let stalledDash: [CGFloat] = [3, 3]
+        /// Share of the ring the running-command arc covers.
+        static let arcLength: CGFloat = 0.28
+        /// Corner badge, its glyph, and a helper dot.
+        static let badge: CGFloat = 14
+        static let badgeGlyph: CGFloat = 8
+        static let helperDot: CGFloat = 4
+        /// Breathing glow while thinking: lowest and highest strength.
+        static let breathLow = 0.15
+        static let breathHigh = 0.55
+        /// Loop lengths for the animated states.
+        static let breathPeriod: TimeInterval = 2.4
+        static let arcPeriod: TimeInterval = 1.6
+        static let orbitPeriod: TimeInterval = 6
+        static let tickPeriod: TimeInterval = 2
+        static let edgePulsePeriod: TimeInterval = 1.8
+    }
 
 }

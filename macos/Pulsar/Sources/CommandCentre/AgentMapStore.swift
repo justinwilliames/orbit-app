@@ -223,21 +223,26 @@ struct AgentMapSnapshot: Equatable, Sendable {
 
     func applyingLive(_ live: LiveSessionsSnapshot) -> AgentMapSnapshot {
         let active = Dictionary(uniqueKeysWithValues: live.live.map { ($0.id, $0) })
+        let now = Date()
         func fill(_ value: AgentNode) -> AgentNode {
             var node = value
-            if let row = active[node.id] {
-                node.title = row.displayTitle
-                switch row.state {
-                case .waiting_on_user: node.state = row.hasOpenQuestion ? .waiting : row.waitingOn == nil ? .idle : .running
-                case .thinking, .tool: node.state = .running
-                case .idle:
-                    if node.state == .running || node.state == .stalled { node.state = .idle }
-                case .ended: node.state = .done
-                }
-            } else if node.state == .running { node.state = .idle }
             node.children = node.children.map(fill)
             node.olderRuns = node.olderRuns.map(fill)
-            return node
+            if let row = active[node.id] {
+                node.title = row.displayTitle
+                // A command, a background job or its agents carry the turn on, however quiet the
+                // transcript is: working, never grey (11 Dec 2026).
+                let working = row.activity(now: now) == .working || live.presence[row.id].map { ![.finished, .waitingForMessage, .waitingOnYou].contains($0) } == true
+                switch row.state {
+                case .waiting_on_user: node.state = row.hasOpenQuestion ? .waiting : working ? .running : .idle
+                case .thinking, .tool: node.state = .running
+                case .idle:
+                    if working { node.state = .running }
+                    else if node.state == .running || node.state == .stalled { node.state = .idle }
+                case .ended: node.state = working ? .running : .done
+                }
+            } else if node.state == .running { node.state = .idle }
+            return Self.carriedByChildren(node)
         }
         var out = self
         out.liveAgentParents = Dictionary(grouping: live.sessions.filter { $0.id.contains("/agent-") && $0.parentId != nil }, by: {
@@ -246,6 +251,14 @@ struct AgentMapSnapshot: Equatable, Sendable {
         out.workloadNodes = workloadNodes.map(fill)
         out.sections = sections.map { AgentSection(id: $0.id, name: $0.name, roots: $0.roots.map(fill), color: $0.color) }
         out.chiefOfStaff = chiefOfStaff.map(fill)
+        return out
+    }
+
+    /// A session whose child sessions still work is waiting on them: never idle or stalled.
+    static func carriedByChildren(_ node: AgentNode) -> AgentNode {
+        guard node.state == .idle || node.state == .stalled, node.children.contains(where: { $0.state == .running }) else { return node }
+        var out = node
+        out.state = .running
         return out
     }
 
@@ -279,7 +292,7 @@ struct CommandCentreConfig: Sendable {
     var regions: [String] = []
     var drones: [String: String] = [:]
     /// Minutes without activity mid-turn before a session counts as stalled.
-    var stalledAfterMinutes: Double = 10
+    var stalledAfterMinutes: Double = DesignTokens.MapStatus.stalledAfter / 60
     /// Optional links from a program's session id to the user's own tracker
     /// (Linear, Notion, Jira…). Shown on the Missions board; nothing is synced.
     var programLinks: [String: String] = [:]
@@ -303,7 +316,7 @@ struct CommandCentreConfig: Sendable {
         }
         c.regions = (raw["regions"] as? [String] ?? []).filter { !$0.isEmpty }
         c.drones = raw["drones"] as? [String: String] ?? [:]
-        c.stalledAfterMinutes = (raw["stalledAfterMinutes"] as? NSNumber)?.doubleValue ?? 10
+        c.stalledAfterMinutes = (raw["stalledAfterMinutes"] as? NSNumber)?.doubleValue ?? DesignTokens.MapStatus.stalledAfter / 60
         c.programLinks = raw["programLinks"] as? [String: String] ?? [:]
         return (c, raw)
     }
@@ -354,7 +367,7 @@ final class AgentMapReader: @unchecked Sendable {
     }
 
     /// A session counts as running when the app wrote its record this recently.
-    static let runningWindowMs: Double = 90_000
+    static let runningWindowMs: Double = DesignTokens.MapStatus.thinkingWindow * 1000
 
     private let appDir: URL
     private let configURL: URL
@@ -544,13 +557,13 @@ final class AgentMapReader: @unchecked Sendable {
             let children = (kids[id] ?? [])
                 .sorted { (S[$0]?.createdAt ?? 0) < (S[$1]?.createdAt ?? 0) }
                 .compactMap { node($0, depth: depth + 1) }
-            return AgentNode(
+            return AgentMapSnapshot.carriedByChildren(AgentNode(
                 id: id, title: s.title, depth: depth,
                 role: depth == 0 ? .orchestrator : (region != nil ? .region : .program),
                 region: region, state: state(s), detail: s.detail, sourceReport: s.sourceReport, statusDetail: s.statusDetail, openPRs: s.openPRs,
                 prs: s.prs, proposals: s.proposals,
                 lastActivityAt: s.lastActivityAt, scheduledTaskId: s.scheduledTaskId,
-                reviewReady: s.category == "review_ready", cliIds: s.cliIds, workingDirectories: s.workingDirectories, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: children)
+                reviewReady: s.category == "review_ready", cliIds: s.cliIds, workingDirectories: s.workingDirectories, remoteControl: s.remoteControl, bridgeSessionId: s.bridgeSessionId, children: children))
         }
 
         var snap = AgentMapSnapshot(sessionFileCount: S.count, error: partial ? "Some session records could not be read. Showing last known work." : nil)

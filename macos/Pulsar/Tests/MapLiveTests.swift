@@ -327,3 +327,126 @@ final class MapLiveTests: XCTestCase {
         }
     }
 }
+
+/// 11 Dec 2026: grey is for an idle or dead agent only. Every state, and which one wins.
+final class AgentMapStatusTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private typealias T = DesignTokens.MapStatus
+    private func row(_ state: LiveSession.State, quiet: TimeInterval = 0) -> LiveSession {
+        var row = LiveSession(id: "local_s", title: "Sample", startedAt: now.addingTimeInterval(-3600), lastActivityAt: now.addingTimeInterval(-quiet))
+        row.state = state; row.isRunning = true; row.live = true
+        return row
+    }
+    private func status(_ row: LiveSession, helpers: Int = 0, needsYou: Bool = false, blocked: Bool = false, speaking: Bool = false) -> AgentMapStatus {
+        AgentMapStatus.of(row, helpers: helpers, needsYou: needsYou, blocked: blocked, speaking: speaking, now: now)
+    }
+    private func bash(_ command: String, quiet: TimeInterval) -> LiveSession {
+        var r = row(.tool, quiet: quiet)
+        r.tool = "Bash"; r.pendingToolCall = LiveSession.ToolCall(tool: "Bash", input: ["command": command])
+        return r
+    }
+
+    func testBackgroundBuildQuietForTenMinutesIsRunningACommandNotGrey() {
+        let r = bash("cd /work/app && CLANG_MODULE_CACHE_PATH=x bash scripts/build.sh --release", quiet: 600)
+        let s = status(r)
+        XCTAssertEqual(s, .runningCommand("build.sh", since: r.lastActivityAt))
+        XCTAssertEqual(s.label(now: now), "build.sh · 10m")
+        XCTAssertFalse(s.isGrey(now: now))
+        XCTAssertTrue(s.isActive)
+    }
+    func testTestRunReadsAsRunningACommand() {
+        let s = status(bash("swift test --build-system native --disable-sandbox", quiet: 180))
+        XCTAssertEqual(s.kind, "running-command")
+        XCTAssertEqual(s.label(now: now), "swift test · 3m")
+        XCTAssertFalse(s.isGrey(now: now))
+    }
+    func testCommandProgressingAfterTheTurnIsRunningACommand() {
+        var r = row(.waiting_on_user, quiet: 900); r.runsCommand = true; r.lastAction = "npm test"
+        XCTAssertEqual(status(r).label(now: now), "npm test · 15m")
+    }
+    func testProgramNamesKeepNoArguments() {
+        XCTAssertEqual(AgentMapStatus.program("python3 /a/b/check_fonts.py --token=abc"), "check_fonts.py")
+        XCTAssertEqual(AgentMapStatus.program("TOKEN=secret gh pr view 12"), "gh pr")
+        XCTAssertEqual(AgentMapStatus.program("curl -H 'Authorization: x' https://example.com/a"), "curl", "Only the program, never its arguments")
+        XCTAssertNil(AgentMapStatus.program("./a-very-long-script-name-that-is-too-long.sh"))
+        XCTAssertEqual(status(bash("curl https://example.com/a?b=c&d", quiet: 0)).kind, "running-command", "Unsafe words fall back to the tool name")
+    }
+    func testEveryState() {
+        XCTAssertEqual(status(row(.thinking, quiet: 30)), .thinking, "written in the last 90 s")
+        XCTAssertEqual(status(row(.thinking, quiet: 300)), .thinking, "mid-turn and not yet quiet long enough to stall")
+        XCTAssertEqual(status(row(.idle, quiet: 30)), .thinking, "written in the last 90 s with no turn marker")
+        var busy = row(.thinking, quiet: 3600); busy.processBusy = true
+        XCTAssertEqual(status(busy), .thinking, "the process says it is mid-turn")
+        XCTAssertEqual(status(row(.idle, quiet: 600), helpers: 3), .waitingOnHelpers(3))
+        var monitor = row(.tool, quiet: 1200); monitor.tool = "Monitor"; monitor.pendingToolCall = .init(tool: "Monitor")
+        XCTAssertEqual(status(monitor), .waitingOutside("monitor"))
+        XCTAssertEqual(status(monitor).label(now: now), "waiting · monitor")
+        XCTAssertEqual(status(bash("sleep 160", quiet: 60)), .waitingOutside("sleep"))
+        var armed = row(.waiting_on_user, quiet: 1200); armed.recoveryEvidence = SessionRecoveryEvidence(toolNames: ["Monitor": "Monitor"])
+        XCTAssertEqual(status(armed), .waitingOutside("monitor"), "a monitor left armed when the turn ended")
+        XCTAssertEqual(status(row(.idle), speaking: true), .speaking)
+        XCTAssertEqual(status(row(.idle, quiet: 600), needsYou: true), .needsYou)
+        XCTAssertEqual(status(row(.idle, quiet: 600), blocked: true), .error)
+        var stalled = row(.thinking, quiet: T.stalledAfter + 120); stalled.processBusy = false
+        XCTAssertEqual(status(stalled), .stalled(since: stalled.lastActivityAt))
+        XCTAssertEqual(status(stalled).label(now: now), "stalled · 12m")
+        var done = row(.ended, quiet: 10); done.lastTurnEndedAt = now.addingTimeInterval(-10)
+        XCTAssertEqual(status(done), .done(at: now.addingTimeInterval(-10)))
+        XCTAssertFalse(status(done).isGrey(now: now), "done keeps its colour for a minute")
+        XCTAssertTrue(status(done).isGrey(now: now.addingTimeInterval(T.doneDim)), "then greys")
+        var stopped = row(.idle, quiet: 600); stopped.recoveryEvidence = SessionRecoveryEvidence(intentionallyStopped: true)
+        XCTAssertEqual(status(stopped), .stopped)
+        XCTAssertEqual(status(row(.idle, quiet: 600)), .idle)
+        XCTAssertEqual(status(row(.waiting_on_user, quiet: 600)), .idle, "at its prompt with nothing running")
+    }
+    func testOnlyIdleStoppedAndLongDoneAreGrey() {
+        let all: [AgentMapStatus] = [.needsYou, .error, .speaking, .runningCommand("x", since: now), .waitingOnHelpers(1), .waitingOutside(nil),
+                                     .thinking, .stalled(since: now), .done(at: now), .stopped, .idle]
+        XCTAssertEqual(all.map(\.rank), Array(0..<all.count), "listed in precedence order")
+        XCTAssertEqual(all.filter { $0.isGrey(now: now) }, [.stopped, .idle])
+    }
+    func testPrecedence() {
+        let base = AgentMapStatus.Signals(lastWrite: now.addingTimeInterval(-T.stalledAfter - 1))
+        var s = base
+        s.cancelled = true; XCTAssertEqual(AgentMapStatus.resolve(s, now: now), .stopped)
+        s.endedAt = now; XCTAssertEqual(AgentMapStatus.resolve(s, now: now), .done(at: now), "done over stopped")
+        s.turnOpen = true; XCTAssertEqual(AgentMapStatus.resolve(s, now: now).kind, "stalled", "stalled over done")
+        s.processAlive = true; XCTAssertEqual(AgentMapStatus.resolve(s, now: now), .thinking, "thinking over stalled")
+        s.outsideArmed = true; s.outside = "CI"; XCTAssertEqual(AgentMapStatus.resolve(s, now: now), .waitingOutside("CI"), "outside over thinking")
+        s.helpers = 2; XCTAssertEqual(AgentMapStatus.resolve(s, now: now), .waitingOnHelpers(2), "helpers over outside")
+        s.command = "make"; XCTAssertEqual(AgentMapStatus.resolve(s, now: now).kind, "running-command", "command over helpers")
+        s.speaking = true; XCTAssertEqual(AgentMapStatus.resolve(s, now: now), .speaking, "speaking over command")
+        s.failures = T.errorFailures; XCTAssertEqual(AgentMapStatus.resolve(s, now: now), .error, "error over speaking")
+        s.needsYou = true; XCTAssertEqual(AgentMapStatus.resolve(s, now: now), .needsYou, "needs you over everything")
+        var one = base; one.failures = 1
+        XCTAssertEqual(AgentMapStatus.resolve(one, now: now), .idle, "one failure is not an error")
+        var denied = base; denied.permissionDenied = true
+        XCTAssertEqual(AgentMapStatus.resolve(denied, now: now), .error)
+    }
+    func testHelpersCountLiveDescendantsOnly() {
+        var lead = row(.idle, quiet: 600); lead.id = "lead"
+        var a = row(.thinking); a.id = "lead/agent-a"; a.parentId = "lead"
+        var b = row(.thinking); b.id = "lead/agent-a/agent-b"; b.parentId = "lead/agent-a"
+        var gone = row(.ended, quiet: 3600); gone.id = "lead/agent-c"; gone.parentId = "lead"
+        let helpers = AgentMapStatus.liveHelpers([lead, a, b, gone], now: now)
+        XCTAssertEqual(helpers["lead"], 2)
+        XCTAssertEqual(helpers["lead/agent-a"], 1)
+        XCTAssertEqual(status(lead, helpers: helpers["lead"] ?? 0), .waitingOnHelpers(2))
+    }
+    /// The Missions board: a live command or a working child session keeps a node out of grey.
+    func testBoardKeepsWorkingSessionsOutOfIdle() {
+        func node(_ id: String, _ state: AgentNode.State, children: [AgentNode] = []) -> AgentNode {
+            AgentNode(id: id, title: id, depth: 0, role: .orchestrator, region: nil, state: state, detail: "", openPRs: 0,
+                      lastActivityAt: now.timeIntervalSince1970 * 1000, children: children)
+        }
+        XCTAssertEqual(AgentMapSnapshot.carriedByChildren(node("p", .idle, children: [node("c", .running)])).state, .running)
+        XCTAssertEqual(AgentMapSnapshot.carriedByChildren(node("p", .stalled, children: [node("c", .running)])).state, .running)
+        XCTAssertEqual(AgentMapSnapshot.carriedByChildren(node("p", .idle, children: [node("c", .idle)])).state, .idle)
+        var live = row(.idle, quiet: 900); live.id = "local_p"; live.runsCommand = true
+        let snapshot = AgentMapSnapshot(sections: [AgentSection(id: "s", name: "S", roots: [node("local_p", .running)])])
+        XCTAssertEqual(snapshot.applyingLive(LiveSessionsSnapshot(sessions: [live])).sections[0].roots[0].state, .running,
+                       "A command running behind a quiet transcript is not idle")
+        var resting = live; resting.runsCommand = nil; resting.isRunning = false
+        XCTAssertEqual(snapshot.applyingLive(LiveSessionsSnapshot(sessions: [resting])).sections[0].roots[0].state, .idle)
+    }
+}
