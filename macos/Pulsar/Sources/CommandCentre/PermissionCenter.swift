@@ -208,20 +208,14 @@ final class PermissionCenter: ObservableObject {
     }
 
     private func feed(_ prompt: PermissionPrompt, state: String, by: String? = nil) throws {
-        let directory = home.appendingPathComponent(".claude/pulsar")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let file = directory.appendingPathComponent("permission-feed.jsonl")
-        let fd = open(file.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else { throw CocoaError(.fileWriteNoPermission) }
+        let file = home.appendingPathComponent(".claude/pulsar/permission-feed.jsonl")
         var row = ["at": ISO8601DateFormatter().string(from: Date()),
             "session": prompt.session, "tool": prompt.tool, "command": prompt.command, "state": state]
         if state != "waiting", let by { row["by"] = by }
         var line = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
-        line.append(10); try handle.write(contentsOf: line)
+        line.append(10)
+        // Full commands and paths: 0600, rotated at 5 MB keeping two old generations.
+        do { try PrivateLog.append(line, to: file) } catch { throw CocoaError(.fileWriteNoPermission) }
     }
     private func persist(_ prompt: PermissionPrompt) throws {
         guard let rule = prompt.exactRule else { throw CocoaError(.fileWriteInvalidFileName) }

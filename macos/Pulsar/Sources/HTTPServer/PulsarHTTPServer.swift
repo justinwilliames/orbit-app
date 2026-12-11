@@ -195,9 +195,13 @@ final class PulsarHTTPServer: @unchecked Sendable {
         audioQueue: AudioQueueActor,
         sseBroadcaster: SSEBroadcaster
     ) {
-        // GET /health — parity with Python daemon
-        router.get("/health") { _, _ -> Response in
+        // GET /health — open liveness probe. Without the token it answers only
+        // {"status":"ok"}; the build, git commit and process id need the token.
+        router.get("/health") { request, _ -> Response in
             await MainActor.run { DaemonHealth.shared.failure = nil }
+            guard DaemonAuth.isAuthorized(request) else {
+                return try Self.json(["status": "ok"])
+            }
             return try Self.json(HealthResponse(
                 status: "ok",
                 version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "swift-2.0",

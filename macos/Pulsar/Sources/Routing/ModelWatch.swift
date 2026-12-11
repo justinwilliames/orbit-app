@@ -162,7 +162,7 @@ enum RoutingLearning {
         defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG,
-              flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+              fchmod(fd, 0o600) == 0, flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileWriteNoPermission) }
         defer { flock(fd, LOCK_UN) }
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         var data = try encoder.encode(outcome); data.append(0x0a)

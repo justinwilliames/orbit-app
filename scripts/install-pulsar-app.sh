@@ -132,7 +132,9 @@ HEALTH_CODE=000
 HEALTH_GIT=unknown
 DEADLINE=$(($(date +%s) + 30))
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-  HEALTH_CODE="$(curl -s -m 1 -o "$HEALTH_BODY" -w '%{http_code}' "$HEALTH_URL")" || true
+  # /health shows the git commit only with the daemon token (minted on first launch).
+  TOKEN="$(cat "$HOME/.pulsar/daemon-token" 2>/dev/null)" || TOKEN=
+  HEALTH_CODE="$(curl -s -m 1 -H "X-Pulsar-Token: $TOKEN" -o "$HEALTH_BODY" -w '%{http_code}' "$HEALTH_URL")" || true
   HEALTH_GIT="$(plutil -extract git raw -o - "$HEALTH_BODY" 2>/dev/null)" || HEALTH_GIT=unknown
   if [ "$HEALTH_CODE" = 200 ] && [ "$HEALTH_GIT" = "$GIT_HEAD" ]; then
     break
