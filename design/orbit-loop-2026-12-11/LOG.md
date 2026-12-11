@@ -12,6 +12,11 @@ release pull request (#16) lands.
 | Find Codex from a Finder-launched app, name Codex sessions, Codex setup steps | A | #18 | ready |
 | Name the module toggles at 1280 wide, plus the lean UX review | B | #19 | ready |
 | The narrow window follows the chosen view | B | #20 | ready |
+| Chat: Claude Code's slash commands and skills, command output, compaction line | C | #21 | ready |
+| Chat: context window meter in the composer | C | #22 | ready |
+| Read Codex session files for titles and last activity (stacked on #18) | A | #23 | draft |
+| Live map: straight edges when two nodes line up | B | pending | in progress |
+| Chat: choose Codex as the chat provider (stacked on #17) | C | pending | in progress |
 
 ## Codex parity
 
@@ -28,3 +33,10 @@ Eight are left:
 ## Dissent
 
 - The left nav rail in #2 is wrong as the default. It takes about 13% of the width at 480 points, and `design/navigation-research.md` argues against a rail. See `ux/SYNTHESIS.md` in #19.
+
+## Chat parity
+
+The full gap list is in `CHAT-PARITY.md`: 20 gaps, and 12 more features already at parity.
+#21 and #22 close three of them. The biggest gaps left are plan mode and permission modes,
+choosing Codex in chat (now in progress), answering `AskUserQuestion`, and a cost readout.
+#21 and #22 both edit the same lines of `ChatComposerCaptureTests`. Whichever merges second needs a one-line rename.
