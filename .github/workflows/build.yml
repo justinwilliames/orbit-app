@@ -28,15 +28,12 @@ jobs:
     # 2 Dec 2026: the macos-26 label went unassigned twice ("not acquired by Runner of type
     # hosted"), so the gate ran nothing. macos-latest is assigned reliably; the precheck below
     # still fails the job on anything older than macOS 26, so this is not a soft fallback.
-    # 8 Dec 2026: hosted jobs stopped starting (account billing lock), so this job runs on
-    # the self-hosted runner on Justin's Mac (~/actions-runner-pulsar, label orbit-local).
-    # The macOS 26 precheck still applies there.
-    runs-on: [self-hosted, macOS, orbit-local]
-    # Fork pull requests never run on the self-hosted runner: it is a personal Mac, and a
-    # fork's code would run there with its user's access. Only pushes, manual runs and pull
-    # requests from branches of this repository run.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # One runner: a newer push to the same branch or PR replaces the queued or running job.
+    # 11 Dec 2026 (security review): back on GitHub-hosted runners. From 8 Dec this ran on a
+    # self-hosted runner on the maintainer's work Mac, which put a public repository's CI on
+    # a machine holding work credentials. Hosted runners are throwaway VMs, so pull requests
+    # from forks run here safely with the read-only token and no secrets.
+    runs-on: macos-latest
+    # A newer push to the same branch or PR replaces the queued or running job.
     concurrency:
       group: build-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -60,32 +57,27 @@ jobs:
             exit 1
           fi
 
-      - name: Python toolchain (private venv)
-        # The hosted image had a Homebrew python3 3.10+. The Mac's /usr/bin/python3 is 3.9
-        # and must not get packages installed into it, so the job uses its own venv, kept in
-        # the runner's tool cache between runs, first on PATH for every later step.
-        run: |
-          VENV="$RUNNER_TOOL_CACHE/pulsar-ci-venv"
-          if [ ! -x "$VENV/bin/python3" ]; then
-            uv venv --seed --python 3.12 "$VENV"
-          fi
-          echo "$VENV/bin" >> "$GITHUB_PATH"
-          "$VENV/bin/python3" --version
+      - name: Python toolchain
+        # A pinned Python 3.12 from actions/setup-python, first on PATH for every later step.
+        # Packages install into it, never into a system Python.
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Cache SwiftPM build
         uses: actions/cache@v5
         with:
           path: macos/Pulsar/.build
-          # Keyed per self-hosted runner: caches saved on hosted runners hold absolute
-          # /Users/runner/... paths, and restoring one broke the Sparkle XCFramework lookup.
-          key: swiftpm-${{ runner.name }}-${{ hashFiles('macos/Pulsar/Package.swift', 'macos/Pulsar/Sources/**/*.swift') }}
+          # Hosted runners only. The "hosted" prefix keeps these apart from caches the old
+          # self-hosted runner saved (its absolute paths broke the Sparkle XCFramework lookup).
+          key: swiftpm-hosted-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/Pulsar/Package.swift', 'macos/Pulsar/Sources/**/*.swift') }}
           restore-keys: |
-            swiftpm-${{ runner.name }}-
+            swiftpm-hosted-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Pick the SwiftPM build system
         # Same rule as scripts/build-pulsar-app.sh: the default build system compiles MLX's
-        # .metal kernels, which needs Xcode's optional Metal Toolchain. The hosted image had
-        # it; the self-hosted Mac may not. Without it, use the native build system, which
+        # .metal kernels, which needs Xcode's optional Metal Toolchain. The hosted image has
+        # had it; a local Mac may not. Without it, use the native build system, which
         # skips .metal sources (the app ships a prebuilt mlx.metallib instead).
         run: |
           if xcrun metal --version >/dev/null 2>&1; then
@@ -128,8 +120,8 @@ jobs:
           ./scripts/test-toolkits-swift.sh
       - name: Orbit engine (mcp/) checks and tests
         working-directory: mcp
-        # Self-hosted: headless Chrome gets a throwaway profile and a mock keychain, so the
-        # rect tests never touch the maintainer's own Chrome data (scripts/local-ci-chrome.sh).
+        # Headless Chrome gets a throwaway profile and a mock keychain (scripts/local-ci-chrome.sh).
+        # Harmless on a hosted image; it keeps a local run off the maintainer's Chrome data.
         env:
           CHROME_PATH: ${{ github.workspace }}/scripts/local-ci-chrome.sh
         run: |
@@ -140,8 +132,7 @@ jobs:
         run: ./scripts/stage-mcp-engine.sh "$RUNNER_TEMP/engine-stage"
 
       - name: Install Pillow + numpy (cast-check design-surface assertions)
-        # Installs into the job's venv (see "Python toolchain"), not a system Python.
-        # On the hosted image this needed --break-system-packages (PEP 668); a venv does not.
+        # Installs into the setup-python interpreter (see "Python toolchain"), not a system Python.
         run: python3 -m pip install --quiet Pillow==12.3.0 numpy
 
       - name: Cast-consistency check
