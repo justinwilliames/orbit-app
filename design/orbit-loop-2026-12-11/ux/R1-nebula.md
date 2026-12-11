@@ -30,7 +30,7 @@ The default window is 1280 x 800 (`DesignTokens.Layout.windowWidth`). The minimu
 
 ## Top findings (design)
 
-1. **Module toggles are unnamed at the default size.** Six glyphs with no labels at 1280, where every new window opens. Spec principle 5 says labels over icons. The labelled control fits at 1280 with 27 pt to spare before Voice (measured with the Map focus view picked, the longest built-in name).
+1. **Module toggles are unnamed at the default size.** Six glyphs with no labels at 1280, where every new window opens. Spec principle 5 says labels over icons. The labelled control fits at 1280 with 12 pt to spare before Voice with Map focus picked (the longest built-in name) and 31 pt with Default, measured by a pixel scan of the toolbar row.
 2. **The narrow window ignores the view.** Map focus at 480 shows Missions first and the map collapsed below the fold. A person who picks Map focus on a small window gets Default.
 3. **The narrow toolbar hides Voice and Settings.** Both go to the overflow at 480. Folding the six toggles into one Modules menu below 900 would keep them on the bar.
 4. **The Agents slot is empty most of the time.** About 250 px of blank panel in the top-left slot of Default.
