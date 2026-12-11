@@ -1,32 +1,33 @@
 import XCTest
 @testable import Pulsar
 
-/// Lean defaults for new installs (Justin, 10 Dec 2026): daily seat rotation is on with no
-/// stored preference, and Setup warns about MEMORY.md files Claude Code only partly loads.
+/// Lean defaults for new installs: daily seat rotation is off with no stored preference
+/// (security review, 11 Dec 2026; it was on from 10 Dec), and Setup warns about MEMORY.md
+/// files Claude Code only partly loads.
 @MainActor
 final class LeanSetupTests: XCTestCase {
     // MARK: Seat rotation default
 
-    func testFreshInstallLoadsRotationOnWithoutWritingAnything() {
+    func testFreshInstallLoadsRotationOffWithoutWritingAnything() {
         let name = "PulsarTests.leanSetup." + UUID().uuidString, defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         XCTAssertNil(defaults.object(forKey: SeatRotationSettings.enabledKey))
         let service = SeatRotationService(defaults: defaults)
-        XCTAssertTrue(service.settings.enabled)
+        XCTAssertFalse(service.settings.enabled)
         // Reading the settings must not store a value: the default stays the code default.
         XCTAssertNil(defaults.object(forKey: SeatRotationSettings.enabledKey))
-        XCTAssertTrue(SeatRotationClock.isDue(now: Date(timeIntervalSince1970: 1_765_389_600), // 2025-12-10T18:00Z, 04:00 Brisbane
+        XCTAssertFalse(SeatRotationClock.isDue(now: Date(timeIntervalSince1970: 1_765_389_600), // 2025-12-10T18:00Z, 04:00 Brisbane
                                               seatCreatedAt: Date(timeIntervalSince1970: 0),
                                               lastAttemptAt: nil, settings: service.settings))
     }
 
-    func testChangingAnotherRotationSettingKeepsRotationOn() {
+    func testChangingAnotherRotationSettingKeepsRotationOff() {
         let name = "PulsarTests.leanSetup." + UUID().uuidString, defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let service = SeatRotationService(defaults: defaults)
         var s = service.settings; s.hour = 6; service.settings = s
-        XCTAssertEqual(defaults.object(forKey: SeatRotationSettings.enabledKey) as? Bool, true)
-        XCTAssertTrue(SeatRotationSettings.load(defaults).enabled)
+        XCTAssertEqual(defaults.object(forKey: SeatRotationSettings.enabledKey) as? Bool, false)
+        XCTAssertFalse(SeatRotationSettings.load(defaults).enabled)
     }
 
     func testOnlyTheSettingsTypeWritesTheRotationSwitch() throws {

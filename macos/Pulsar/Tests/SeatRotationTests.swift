@@ -56,7 +56,7 @@ final class SeatRotationTests: XCTestCase {
     }
 
     func testDueExactlyAtTheBoundaryAndOnlyForASeatCreatedBeforeIt() {
-        let s = SeatRotationSettings()
+        var s = SeatRotationSettings(); s.enabled = true
         let boundary = utc("2026-12-09T18:00:00Z") // 04:00 on 10 Dec in Brisbane
         let oldSeat = utc("2026-12-09T08:00:00Z")
         XCTAssertFalse(SeatRotationClock.isDue(now: boundary.addingTimeInterval(-1), seatCreatedAt: oldSeat, lastAttemptAt: nil, settings: s))
@@ -87,12 +87,12 @@ final class SeatRotationTests: XCTestCase {
         XCTAssertFalse(SeatRotationClock.compactionDue(compactions: 3, now: now, lastAttemptAt: now.addingTimeInterval(-600), settings: s))
     }
 
-    func testSettingsDefaultOnAtFourAndRoundTrip() {
+    func testSettingsDefaultOffAtFourAndRoundTrip() {
         let name = "PulsarTests.seatRotation." + UUID().uuidString, defaults = TestDefaults.suite(name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let fresh = SeatRotationSettings.load(defaults)
-        XCTAssertTrue(fresh.enabled); XCTAssertEqual(fresh.hour, 4); XCTAssertEqual(fresh.minute, 0); XCTAssertEqual(fresh.compactionLimit, 0)
-        var changed = fresh; changed.enabled = false; changed.hour = 5; changed.compactionLimit = 4
+        XCTAssertFalse(fresh.enabled); XCTAssertEqual(fresh.hour, 4); XCTAssertEqual(fresh.minute, 0); XCTAssertEqual(fresh.compactionLimit, 0)
+        var changed = fresh; changed.enabled = true; changed.hour = 5; changed.compactionLimit = 4
         changed.save(defaults)
         XCTAssertEqual(SeatRotationSettings.load(defaults), changed)
     }
