@@ -58,6 +58,14 @@ struct ModuleNarrowLayout: Codable, Equatable {
     static let standard = Self(order: [.missions, .chat, .map, .cast, .slack, .systemHealth],
                                collapsed: [.map, .cast, .slack, .systemHealth],
                                minimumHeights: [.missions: 420, .chat: 440])
+    /// Comms opens the conversation and Slack first in a narrow window.
+    static let comms = Self(order: [.chat, .slack, .missions, .cast, .map, .systemHealth],
+                            collapsed: [.missions, .cast, .map, .systemHealth],
+                            minimumHeights: [.chat: 440, .slack: 440])
+    /// Map focus opens the live map first in a narrow window, with Missions below it.
+    static let mapFocus = Self(order: [.map, .missions, .chat, .cast, .slack, .systemHealth],
+                               collapsed: [.chat, .cast, .slack, .systemHealth],
+                               minimumHeights: [.map: 440, .missions: 320])
 }
 
 struct ModuleLayout: Codable, Equatable {
@@ -87,10 +95,10 @@ struct ModuleLayout: Codable, Equatable {
             // When Usage ships, append it below System Health on the right, collapsed.
             return Self(columns: [[.cast, .missions], [.chat], [.map, .systemHealth, .slack]], widths: [0.24, 0.48, 0.28], hidden: [.slack], narrow: .standard, grid: .preset(.default))
         case .comms:
-            return Self(columns: [[.cast, .missions], [.chat], [.slack, .map, .systemHealth]], widths: [0.24, 0.48, 0.28], hidden: [.missions, .map, .systemHealth], narrow: .standard, grid: .preset(.comms))
+            return Self(columns: [[.cast, .missions], [.chat], [.slack, .map, .systemHealth]], widths: [0.24, 0.48, 0.28], hidden: [.missions, .map, .systemHealth], narrow: .comms, grid: .preset(.comms))
         case .mapFocus:
             // Slack starts hidden here: the grid gives the map most of the window.
-            return Self(columns: [[.missions], [.map], [.chat, .cast, .slack, .systemHealth]], widths: [0.28, 0.44, 0.28], collapsed: [.cast, .slack, .systemHealth], hidden: [.slack], narrow: .standard, grid: .preset(.mapFocus))
+            return Self(columns: [[.missions], [.map], [.chat, .cast, .slack, .systemHealth]], widths: [0.28, 0.44, 0.28], collapsed: [.cast, .slack, .systemHealth], hidden: [.slack], narrow: .mapFocus, grid: .preset(.mapFocus))
         }
     }
     /// Reject a corrupt/unknown schema rather than producing missing or duplicate panes.
@@ -422,6 +430,9 @@ final class ModuleLayoutStore: ObservableObject {
         base.widths = []; now.widths = []; base.filled = nil; now.filled = nil
         // Like widths, a built-in view keeps its own grid: placement there is not an edit.
         base.grid = nil; now.grid = nil
+        // Before each view had its own narrow order, every view stored the standard one.
+        // A stored view saved then is not an edit just because its narrow order is older.
+        if now.narrow == .standard { now.narrow = base.narrow }
         return base != now
     }
     private func switchTo(preset: ModulePreset?, saved: SavedView?, remember: Bool = true, cause: String) {

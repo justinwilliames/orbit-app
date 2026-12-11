@@ -88,3 +88,46 @@ final class ModuleLayoutLoopTests: XCTestCase {
         }
     }
 }
+
+/// Below the narrow breakpoint each built-in view keeps its own first module.
+@MainActor
+final class NarrowViewOrderTests: XCTestCase {
+    private func firstOpen(_ layout: ModuleLayout) -> ModuleID? {
+        let shown = ModuleGeometry.presentation(layout: layout, width: 480)
+        return shown.columns[0].first { !layout.hidden.contains($0) && !shown.collapsed.contains($0) }
+    }
+
+    func testEachViewLeadsWithItsOwnModuleWhenNarrow() {
+        XCTAssertEqual(firstOpen(.preset(.default)), .missions)
+        XCTAssertEqual(firstOpen(.preset(.comms)), .chat)
+        XCTAssertEqual(firstOpen(.preset(.mapFocus)), .map)
+        for preset in ModulePreset.allCases {
+            XCTAssertTrue(ModuleLayout.preset(preset).isValid, preset.rawValue)
+            XCTAssertTrue(ModuleGeometry.isNarrow(layout: .preset(preset), width: 480), preset.rawValue)
+        }
+    }
+
+    func testOpenNarrowModulesAreShownNotHidden() {
+        for preset in ModulePreset.allCases {
+            let layout = ModuleLayout.preset(preset), narrow = try! XCTUnwrap(layout.narrow)
+            let open = narrow.order.filter { !narrow.collapsed.contains($0) && !layout.hidden.contains($0) }
+            XCTAssertFalse(open.isEmpty, "\(preset.rawValue) opens at least one module when narrow")
+            for id in open { XCTAssertNotNil(narrow.minimumHeights[id], "\(preset.rawValue) sizes its open \(id)") }
+        }
+    }
+
+    /// A view stored before this change carries the standard narrow order. It is not an edit.
+    func testStoredViewWithOlderNarrowOrderIsNotEdited() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite("PulsarTests.narrow.order"))
+        var stored = ModuleLayout.preset(.mapFocus)
+        stored.narrow = .standard
+        defaults.set(try JSONEncoder().encode(stored), forKey: ModuleLayoutStore.storageKey)
+        defaults.set(ModulePreset.mapFocus.rawValue, forKey: ModuleLayoutStore.storageKey + ".selected")
+        let store = ModuleLayoutStore(defaults: defaults)
+        XCTAssertEqual(store.currentViewKey, ModulePreset.mapFocus.rawValue)
+        XCTAssertFalse(store.isEdited)
+        store.apply(.mapFocus)
+        XCTAssertEqual(store.layout.narrow, .mapFocus)
+        XCTAssertFalse(store.isEdited)
+    }
+}
