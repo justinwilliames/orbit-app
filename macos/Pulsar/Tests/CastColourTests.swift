@@ -97,7 +97,7 @@ final class CastColourTests: XCTestCase {
             ("CommandCentre/CommandCentreConstellation.swift", "return droneColor(for: DroneRegistry.assignedCategory(id: sectionName))"),
             ("CommandCentre/LiveMapView.swift", "FaceView(category: node.category"),
             ("CommandCentre/AgentBar.swift", "foregroundStyle(droneColor(for: line.category))"),
-            ("CommandCentre/CastStageView.swift", "tint = droneColor(for: category)"),
+            ("CommandCentre/CastStageView.swift", "FaceView(category: category, size: 120"),
             ("CommandCentre/CommandCentreView.swift", "foregroundStyle(droneColor(for: c))"),
             ("Views/Shared/SpeakingFace.swift", "FaceView(category: category"),
             ("Views/Shared/FaceView.swift", "shape.strokeBorder(droneColor(for: resolved)"),
