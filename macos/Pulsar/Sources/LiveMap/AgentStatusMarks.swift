@@ -1,5 +1,10 @@
 import SwiftUI
 
+// The map's motion rule (MapMotionLayer): every animation is finite and starts from a real event,
+// with no timer, repeat or idle movement. So each state's motion plays one cycle when the node
+// enters that state, then holds its resting look. Nothing plays for a state already present when
+// the map mounts, and a still picture of the map is the same however long it has been open.
+
 /// The status ring around a map portrait. It sits outside the cast keyline, so the drone keeps its
 /// own colour and the state reads as a second ring. Reduce Motion draws every ring still.
 struct AgentStatusRing: View {
@@ -9,59 +14,60 @@ struct AgentStatusRing: View {
     let diameter: CGFloat
     let scale: (CGFloat) -> CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var phase = false
 
     private typealias T = DesignTokens.MapStatus
     private var width: CGFloat { scale(T.ringWidth) }
     private var ring: CGFloat { diameter + 2 * (scale(T.ringGap) + width) }
 
     var body: some View {
-        ZStack {
-            switch status {
-            case .thinking:
-                Circle().stroke(cast.opacity(reduceMotion ? T.breathHigh : (phase ? T.breathHigh : T.breathLow)), lineWidth: width)
-            case .runningCommand:
-                Circle().stroke(cast.opacity(T.breathLow), lineWidth: width)
-                Circle().trim(from: 0, to: T.arcLength)
-                    .stroke(cast, style: StrokeStyle(lineWidth: width, lineCap: .round))
-                    .rotationEffect(.degrees(!reduceMotion && phase ? 270 : -90))
-            case .waitingOnHelpers(let count):
-                let dots = min(count, T.helperDotCap)
-                ForEach(0..<dots, id: \.self) { index in
-                    Circle().fill(cast).frame(width: scale(T.helperDot), height: scale(T.helperDot))
-                        .offset(y: -ring / 2 + width / 2)
-                        .rotationEffect(.degrees(Double(index) / Double(dots) * 360 + (!reduceMotion && phase ? 360 : 0)))
-                }
-            case .needsYou:
-                Circle().stroke(DesignTokens.warning, lineWidth: width)
-            case .error:
-                Circle().stroke(DesignTokens.danger, lineWidth: width)
-            case .stalled:
-                Circle().stroke(DesignTokens.warning, style: StrokeStyle(lineWidth: width, dash: T.stalledDash.map(scale)))
-            case .speaking, .done, .stopped, .idle, .waitingOutside:
-                EmptyView()
+        Color.clear.frame(width: ring, height: ring)
+            // One cycle, 0 to 1, when the state changes; the resting look is cycle 0.
+            .keyframeAnimator(initialValue: 0.0, trigger: status.kind) { content, cycle in
+                content.overlay { marks(cycle: reduceMotion ? 0 : cycle) }
+            } keyframes: { _ in
+                LinearKeyframe(1.0, duration: period)
             }
-        }
-        .frame(width: ring, height: ring)
-        .allowsHitTesting(false).accessibilityHidden(true)
-        .onAppear {
-            guard !reduceMotion, let period else { return }
-            withAnimation(animation(period)) { phase = true }
-        }
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    /// How long one loop of this state's motion lasts; nil when it holds still.
-    private var period: TimeInterval? {
+    /// How long this state's one cycle lasts.
+    private var period: TimeInterval {
         switch status {
         case .thinking: return T.breathPeriod
         case .runningCommand: return T.arcPeriod
         case .waitingOnHelpers: return T.orbitPeriod
-        default: return nil
+        default: return DesignTokens.Motion.reveal
         }
     }
-    private func animation(_ period: TimeInterval) -> Animation {
-        if case .thinking = status { return .easeInOut(duration: period / 2).repeatForever(autoreverses: true) }
-        return .linear(duration: period).repeatForever(autoreverses: false)
+
+    /// The ring at a point in its cycle. Cycle 0 and cycle 1 look the same, so it ends where it rests.
+    @ViewBuilder private func marks(cycle: Double) -> some View {
+        switch status {
+        case .thinking:
+            // One breath: down to the low strength and back.
+            let dip = sin(cycle * .pi)
+            Circle().stroke(cast.opacity(T.breathHigh - (T.breathHigh - T.breathLow) * dip), lineWidth: width)
+        case .runningCommand:
+            Circle().stroke(cast.opacity(T.breathLow), lineWidth: width)
+            Circle().trim(from: 0, to: T.arcLength)
+                .stroke(cast, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .rotationEffect(.degrees(-90 + cycle * 360))
+        case .waitingOnHelpers(let count):
+            let dots = min(count, T.helperDotCap)
+            ForEach(0..<dots, id: \.self) { index in
+                Circle().fill(cast).frame(width: scale(T.helperDot), height: scale(T.helperDot))
+                    .offset(y: -ring / 2 + width / 2)
+                    .rotationEffect(.degrees((Double(index) / Double(dots) + cycle) * 360))
+            }
+        case .needsYou:
+            Circle().stroke(DesignTokens.warning, lineWidth: width)
+        case .error:
+            Circle().stroke(DesignTokens.danger, lineWidth: width)
+        case .stalled:
+            Circle().stroke(DesignTokens.warning, style: StrokeStyle(lineWidth: width, dash: T.stalledDash.map(scale)))
+        case .speaking, .done, .stopped, .idle, .waitingOutside:
+            EmptyView()
+        }
     }
 }
 
@@ -98,26 +104,17 @@ struct AgentStatusBadge: View {
 
     var body: some View {
         if let symbol = Self.symbol(status) {
-            glyph(symbol)
+            Image(systemName: symbol).font(.system(size: scale(T.badgeGlyph), weight: .bold)).foregroundStyle(colours.glyph)
+                // Waiting outside: the hourglass turns over once when the wait starts.
+                .keyframeAnimator(initialValue: 0.0, trigger: status.kind) { glyph, turn in
+                    glyph.rotationEffect(.degrees(reduceMotion || Self.symbol(status) != "hourglass" ? 0 : turn * 180))
+                } keyframes: { _ in
+                    CubicKeyframe(1.0, duration: T.tickPeriod)
+                }
                 .frame(width: scale(T.badge), height: scale(T.badge))
                 .background(colours.fill, in: Circle())
                 .overlay(Circle().strokeBorder(DesignTokens.border, lineWidth: DesignTokens.Layout.border / 2))
                 .accessibilityHidden(true)
-        }
-    }
-
-    @ViewBuilder private func glyph(_ symbol: String) -> some View {
-        let image = Image(systemName: symbol).font(.system(size: scale(T.badgeGlyph), weight: .bold)).foregroundStyle(colours.glyph)
-        switch status {
-        case .waitingOutside where !reduceMotion:
-            // A slow tick: the hourglass turns over once a period.
-            TimelineView(.periodic(from: .now, by: T.tickPeriod)) { context in
-                let turns = Int(context.date.timeIntervalSinceReferenceDate / T.tickPeriod)
-                image.rotationEffect(.degrees(turns.isMultiple(of: 2) ? 0 : 180))
-                    .animation(DesignTokens.Motion.easeOutExpo, value: turns)
-            }
-        default:
-            image
         }
     }
 }
@@ -137,22 +134,22 @@ struct AgentNeedsYouGlyph: View {
     }
 }
 
-/// The line from a lead to a helper it waits on, pulsing while it waits.
+/// The line from a lead to a helper it waits on: lit, and it pulses once each time the number of
+/// helpers changes.
 struct AgentEdgePulse<S: Shape>: View {
     let shape: S
     let colour: Color
     let width: CGFloat
+    let trigger: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var on = false
 
     var body: some View {
-        shape.stroke(colour.opacity(reduceMotion ? DesignTokens.MapStatus.breathHigh
-                                    : (on ? DesignTokens.MapStatus.breathHigh : DesignTokens.MapStatus.breathLow)),
-                     style: StrokeStyle(lineWidth: width, lineCap: .round))
-            .allowsHitTesting(false).accessibilityHidden(true)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: DesignTokens.MapStatus.edgePulsePeriod / 2).repeatForever(autoreverses: true)) { on = true }
+        shape.stroke(colour.opacity(DesignTokens.MapStatus.breathLow), style: StrokeStyle(lineWidth: width, lineCap: .round))
+            .keyframeAnimator(initialValue: 0.0, trigger: trigger) { line, cycle in
+                line.opacity(reduceMotion ? 1 : 1 + (DesignTokens.MapStatus.breathHigh / DesignTokens.MapStatus.breathLow - 1) * sin(cycle * .pi))
+            } keyframes: { _ in
+                LinearKeyframe(1.0, duration: DesignTokens.MapStatus.edgePulsePeriod)
             }
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
