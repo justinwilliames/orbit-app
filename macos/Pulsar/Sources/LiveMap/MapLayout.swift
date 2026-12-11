@@ -378,7 +378,22 @@ struct StackedMapLayout: Equatable {
             }
             // Lines between cards that sit exactly above, below or beside each other run straight;
             // the bow fades in as the two ends move off that line.
-            let curvature = MapEdgeCurve.curvature(from: edge.start, to: end)
+            var curvature = MapEdgeCurve.curvature(from: edge.start, to: end)
+            // A straight line must still clear the words and the other cards; if it would not, keep the bow.
+            if curvature < 1 {
+                let straight = MapEdgeCurve.path(from: edge.start, to: end, leaving: edge.axis, arriving: u, reach: reach, bend: bend, curvature: curvature)
+                let bounds = straight.boundingBoxOfPath, points = MapLayoutPath.points(straight, 40)
+                let body = points.dropFirst().dropLast()
+                // The same test the layout's clear check makes, so a straight line never blocks a spacing.
+                let blocked = cards.contains { card in
+                    if edge.hub, card.kind == .pulsar { return false }
+                    let own = card.id == edge.from || card.id == edge.to
+                    let box = own ? card.words.insetBy(dx: -2, dy: -2) : card.frame.insetBy(dx: -4, dy: -4)
+                    guard box.intersects(bounds) else { return false }
+                    return own ? body.contains { box.contains($0) } : hits(points, box)
+                }
+                if blocked { curvature = 1 }
+            }
             func curve(_ bend: CGFloat) -> CGMutablePath {
                 MapEdgeCurve.path(from: edge.start, to: end, leaving: edge.axis, arriving: u, reach: reach, bend: bend, curvature: curvature)
             }
