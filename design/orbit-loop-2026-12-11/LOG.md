@@ -63,4 +63,6 @@ This is a future decision, not current scope. Both chat modules stay for now. Th
 - The Orchestrator (Pulsar) chat passes the full scenario list in `CHAT-BUGS.md` on both Claude Code and Codex.
 - The Orchestrator seat runs in the background, with no Claude Desktop prompt (the `atlas/seat-background` pull request).
 - A phone or remote path replaces what claude.ai gives today.
-- Account routing exists: a picker or rules that send a chat to the right signed-in CLI, for each Claude account and for Codex.
+- Account routing exists: a picker or rules that send a chat to the right signed-in CLI, whatever its vendor. That covers each Claude Code account, Codex and future CLIs such as Gemini, all behind the chat provider adapter.
+
+Justin added "regardless of which platform": the routing is not limited to Claude accounts.
