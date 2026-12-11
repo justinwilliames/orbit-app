@@ -18,8 +18,9 @@ struct SeatRotationSettings: Equatable {
     static let compactionLimitKey = "seatRotation.compactionLimit"
     static let lastAttemptKey = "seatRotation.lastAttemptAt"
 
-    /// Daily rotation is on by default.
-    var enabled = true
+    /// Daily rotation is off by default (security review, 11 Dec 2026): it drives a
+    /// claude.ai session on a schedule without a click. Turn it on in Setup.
+    var enabled = false
     /// Local time in Brisbane at which a new day's seat is due.
     var hour = 4
     var minute = 0

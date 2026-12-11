@@ -91,8 +91,8 @@ enum ChatHistory {
             }
             let score = titleWords * 100 + (record.title.range(of: query.trimmingCharacters(in: .whitespaces), options: options) != nil ? 50 : 0)
                 + min(matching.count, 40)
-            let snippet = best.map { snippet(in: $0.text, around: words) } ?? record.title
-            hits.append(Hit(conversationID: record.id, title: record.title, messageID: best?.id, snippet: snippet, score: score, updatedAt: record.updatedAt))
+            let excerpt = best.map { Self.snippet(in: $0.text, around: words) } ?? record.title
+            hits.append(Hit(conversationID: record.id, title: record.title, messageID: best?.id, snippet: excerpt, score: score, updatedAt: record.updatedAt))
         }
         return hits.sorted { $0.score == $1.score ? $0.updatedAt > $1.updatedAt : $0.score > $1.score }
     }

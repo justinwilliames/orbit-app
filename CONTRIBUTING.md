@@ -57,35 +57,23 @@ Most tests use fixtures. A few do not, and they are opt-in:
 6. Images of the cast must follow [design/drones/PROVENANCE.md](design/drones/PROVENANCE.md).
    No real person's likeness.
 
-CI runs on a self-hosted runner on the maintainer's Mac (label `orbit-local`), not on
-GitHub-hosted machines. Pull requests from forks do not run there: the build job only
-runs for pushes, manual runs and pull requests from branches of this repository. If you
-send a pull request from a fork, run the build and test scripts above yourself and say
-so in the pull request; a maintainer runs CI on it from a branch here.
+CI runs on GitHub-hosted runners (`macos-latest`; the package workflow's first check runs
+on `ubuntu-latest`). Pull requests from forks run the build and tests there with a
+read-only token and no secrets. The package workflow, which holds the signing key and a
+write token, never runs for a pull request or a fork.
 
-The runner for this repository lives in `~/actions-runner-orbit-app` and runs as a
-per-user launchd service. CI only runs while that Mac is awake and signed in. Check it with
-`cd ~/actions-runner-orbit-app && ./svc.sh status`.
-
-It was added on 9 Dec 2026, when this repository took over from `pulsar-by-orbit`. The old
-runner in `~/actions-runner-pulsar` still serves `pulsar-by-orbit` until that repository
-is retired. A runner folder serves one repository. To register a runner folder for this
-repository, run this. No sudo is needed: the service is a per-user launch agent.
+From 8 to 11 December 2026 CI ran on a self-hosted runner on the maintainer's Mac. That
+put a public repository's CI on a machine with work credentials, so it moved back to
+hosted runners. To retire the self-hosted runners after that change is merged, the
+maintainer runs:
 
 ```bash
-mkdir ~/actions-runner-orbit-app && cd ~/actions-runner-pulsar
-cp -R bin externals config.sh env.sh run.sh runsvc.sh safe_sleep.sh svc.sh \
-  run-helper.cmd.template run-helper.sh.template .env .path ~/actions-runner-orbit-app/
-cd ~/actions-runner-orbit-app
-./config.sh --unattended \
-  --url https://github.com/justinwilliames/orbit-app \
-  --token "$(gh api -X POST repos/justinwilliames/orbit-app/actions/runners/registration-token -q .token)" \
-  --name orbit-local-$(scutil --get LocalHostName) --labels orbit-local --work _work
-./svc.sh install && ./svc.sh start
-gh api repos/justinwilliames/orbit-app/actions/runners -q '.runners[] | "\(.name) \(.status)"'
+cd ~/actions-runner-orbit-app && ./svc.sh stop && ./svc.sh uninstall
+./config.sh remove --token "$(gh api -X POST repos/justinwilliames/orbit-app/actions/runners/remove-token -q .token)"
 ```
 
-To retire the old runner once nothing uses `pulsar-by-orbit`:
+The older runner in `~/actions-runner-pulsar` serves `justinwilliames/pulsar-by-orbit`.
+Retire it the same way once that repository's workflows no longer name it:
 
 ```bash
 cd ~/actions-runner-pulsar && ./svc.sh stop && ./svc.sh uninstall

@@ -197,7 +197,7 @@ Mission `new` becomes the request id. Parent is the spawning session, never a
 shell parent. Mission and parent persist in launches.json and actions.log.
 Both consumers seed via `-p "Reply with exactly: READY" --name <title>
 --output-format json`, parse `session_id`, then start the real brief with
-`-p --resume <id> --permission-mode acceptEdits -- <brief>` without waiting for
+`-p --resume <id> --permission-mode default -- <brief>` (acceptEdits only with the Settings opt-in) without waiting for
 the task to finish. The response reports `route: headless` and a `reason`:
 Desktop import is deferred to preserve focus. Claude Desktop 6.28899.6
 (bundled CLI 2.1.330) registers `claude`

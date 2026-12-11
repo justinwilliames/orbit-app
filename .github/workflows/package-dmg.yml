@@ -41,11 +41,11 @@ jobs:
     # Second guard, before any checkout: never act on a workflow_run that came from a
     # pull request or from another repository (a fork).
     if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
-    # 8 Dec 2026: hosted jobs stopped starting (account billing lock), so every job in this
-    # workflow runs on the self-hosted runner on Justin's Mac (label orbit-local). This
-    # workflow has no pull_request trigger, and the guard above drops workflow_run events
-    # that came from a pull request or a fork, so fork code never reaches that runner.
-    runs-on: [self-hosted, macOS, orbit-local]
+    # 11 Dec 2026 (security review): every job in this workflow is back on GitHub-hosted
+    # runners, off the self-hosted runner on the maintainer's work Mac. This workflow has no
+    # pull_request trigger, and the guard above drops workflow_run events from a pull
+    # request or a fork, so fork code never gets the write token or the signing key.
+    runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
     steps:
@@ -92,21 +92,18 @@ jobs:
     # Release tags and manual runs gate here; main runs were gated by Build Pulsar.
     if: needs.decide.outputs.should_run == 'true' && github.event_name != 'workflow_run'
     name: Gates (tests + cast)
-    runs-on: [self-hosted, macOS, orbit-local]
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ env.SOURCE_SHA }}
-      # Self-hosted: a private venv in the runner's tool cache, first on PATH, instead of
-      # installing into a system Python (the Mac's /usr/bin/python3 is 3.9).
-      - name: Python toolchain (private venv)
-        run: |
-          VENV="$RUNNER_TOOL_CACHE/pulsar-ci-venv"
-          if [ ! -x "$VENV/bin/python3" ]; then
-            uv venv --seed --python 3.12 "$VENV"
-          fi
-          echo "$VENV/bin" >> "$GITHUB_PATH"
+      - name: Python toolchain
+        # A pinned Python 3.12 from actions/setup-python, first on PATH for every later step.
+        # Packages install into it, never into a system Python.
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       # numpy as well as Pillow: without it cast-check's portrait-geometry
       # assertion prints "NOT RUN" and exits 0, which is how it never ran once.
       - name: Install Pillow + numpy
@@ -128,7 +125,10 @@ jobs:
     needs: [decide, gates]
     if: always() && needs.decide.outputs.should_run == 'true' && (needs.gates.result == 'success' || needs.gates.result == 'skipped')
     name: Build & package .dmg
-    runs-on: [self-hosted, macOS, orbit-local]
+    # Signing works unchanged on a hosted runner: the app gets an ad-hoc signature
+    # (codesign --sign -) and the .dmg an EdDSA signature from the SPARKLE_ED_PRIVATE_KEY
+    # secret. Nothing reads a keychain on the runner.
+    runs-on: macos-latest
     timeout-minutes: 25
 
     steps:
@@ -141,11 +141,11 @@ jobs:
         uses: actions/cache@v5
         with:
           path: macos/Pulsar/.build
-          # Keyed per self-hosted runner: caches saved on hosted runners hold absolute
-          # /Users/runner/... paths, and restoring one broke the Sparkle XCFramework lookup.
-          key: swiftpm-${{ runner.name }}-${{ hashFiles('macos/Pulsar/Package.swift', 'macos/Pulsar/Sources/**/*.swift') }}
+          # Hosted runners only. The "hosted" prefix keeps these apart from caches the old
+          # self-hosted runner saved (its absolute paths broke the Sparkle XCFramework lookup).
+          key: swiftpm-hosted-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/Pulsar/Package.swift', 'macos/Pulsar/Sources/**/*.swift') }}
           restore-keys: |
-            swiftpm-${{ runner.name }}-
+            swiftpm-hosted-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Resolve build version from tag (or main)
         id: version
@@ -168,8 +168,8 @@ jobs:
 
       - name: Pick the SwiftPM build system
         # Same rule as scripts/build-pulsar-app.sh: the default build system compiles MLX's
-        # .metal kernels, which needs Xcode's optional Metal Toolchain. The hosted image had
-        # it; the self-hosted Mac may not. Without it, use the native build system, which
+        # .metal kernels, which needs Xcode's optional Metal Toolchain. The hosted image has
+        # had it; a local Mac may not. Without it, use the native build system, which
         # skips .metal sources (the app ships a prebuilt mlx.metallib instead).
         run: |
           if xcrun metal --version >/dev/null 2>&1; then

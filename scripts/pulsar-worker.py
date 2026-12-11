@@ -87,7 +87,7 @@ def main():
     parser.add_argument('--command-json')
     parser.add_argument('--worktree', action='store_true')
     parser.add_argument('--executable')
-    parser.add_argument('--permission-mode', choices=['default', 'acceptEdits', 'plan'], default='acceptEdits')
+    parser.add_argument('--permission-mode', choices=['default', 'acceptEdits', 'plan'], default='default')
     parser.add_argument('--name', default='Pulsar worker')
     parser.add_argument('--local-provider', choices=['ollama', 'lmstudio'], default='ollama')
     args = parser.parse_args()

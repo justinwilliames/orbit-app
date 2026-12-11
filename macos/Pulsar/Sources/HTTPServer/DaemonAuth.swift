@@ -162,8 +162,6 @@ enum DaemonAuth {
     }
 
     /// True when a token is established and the request presents it.
-    /// Constant-time-ish comparison is not worth it here: the secret is a local
-    /// file the attacker either can read (game over regardless) or cannot.
     static func isAuthorized(_ request: Request) -> Bool {
         guard let expected = token else {
             // Fail CLOSED: no token means no protected route answers. Recovery: fix
@@ -171,7 +169,21 @@ enum DaemonAuth {
             logMissingTokenOnce()
             return false
         }
-        return rawHeader(headerName, in: request) == expected
+        guard let presented = rawHeader(headerName, in: request) else { return false }
+        return constantTimeEquals(presented, expected)
+    }
+
+    /// Compares every byte whatever the first mismatch, so response timing does not
+    /// reveal how much of a guessed token was right. A length difference still fails.
+    static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8), b = Array(rhs.utf8)
+        var difference: UInt8 = a.count == b.count ? 0 : 1
+        for index in 0..<max(a.count, b.count) {
+            let x = index < a.count ? a[index] : 0
+            let y = index < b.count ? b[index] : 0
+            difference |= x ^ y
+        }
+        return difference == 0
     }
 
     private nonisolated(unsafe) static var loggedMissingToken = false

@@ -198,7 +198,7 @@ actor SessionLauncher {
         guard request.cwd.hasPrefix("/"), insideHome(cwd), FileManager.default.fileExists(atPath: cwd.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw Invalid("cwd must be an existing directory inside your home.")
         }
-        guard ["default", "acceptEdits", "plan"].contains(request.permissionMode ?? "acceptEdits") else {
+        guard ["default", "acceptEdits", "plan"].contains(request.permissionMode ?? "default") else {
             throw Invalid("Permission mode must be default, acceptEdits or plan. Bypass permissions are not supported.")
         }
         let currentModels = Set((try? RoutingPolicy.bundled(home: home))?.models.values.map(\.model) ?? [])
@@ -225,9 +225,16 @@ actor SessionLauncher {
         if let model = request.model { args += ["--model", model] }
         return args
     }
+    /// Claude Code's own default mode unless the user opted in to acceptEdits in Settings.
+    /// A request may ask for acceptEdits, but without the opt-in it starts in default mode.
+    static func effectivePermissionMode(_ requested: String?, allowAcceptEdits: Bool) -> String {
+        guard let requested else { return "default" }
+        if requested == "acceptEdits" && !allowAcceptEdits { return "default" }
+        return requested
+    }
     static func permissionArguments(request: SessionLaunchRequest, allowedTools: [String]) -> [String] {
         // validate() rejects unsupported modes before either CLI invocation.
-        ["--permission-mode", request.permissionMode ?? "acceptEdits"] + (allowedTools.isEmpty ? [] : ["--allowedTools"] + allowedTools)
+        ["--permission-mode", request.permissionMode ?? "default"] + (allowedTools.isEmpty ? [] : ["--allowedTools"] + allowedTools)
     }
     private func projectAllowedTools(cwd: URL) throws -> [String] {
         let file = cwd.appendingPathComponent(".claude/pulsar-allow.json")
@@ -287,7 +294,7 @@ actor SessionLauncher {
         // Claim before awaiting a provider, so a crash cannot replay the overflow task.
         try write(result, to: resultURL)
         try log(event: "usage_limit", id: record.requestId, request: request, brief: brief, result: result, now: now)
-        if let completion = await overflowRouter.use(.init(prompt: brief, cwd: URL(fileURLWithPath: request.cwd), account: account, taskKind: request.taskKind ?? .reasoning, triage: request.triage ?? .init(), outward: request.outward == true, permissionMode: request.permissionMode ?? "acceptEdits"),
+        if let completion = await overflowRouter.use(.init(prompt: brief, cwd: URL(fileURLWithPath: request.cwd), account: account, taskKind: request.taskKind ?? .reasoning, triage: request.triage ?? .init(), outward: request.outward == true, permissionMode: request.permissionMode ?? "default"),
             order: policy.overflow, action: policy.limitAction) {
             result = SessionLaunchResult(status: completion.succeeded ? .completed : .failed,
                 route: completion.source.rawValue, reason: "Overflow: " + completion.source.label, account: account.name, output: completion.output)
@@ -297,7 +304,8 @@ actor SessionLauncher {
     }
 
     /// A queued request can be approved once in Missions without enabling automatic starts.
-    func processPending(enabled: Bool = true, hourlyCap: Int = 5, retryLogin: Bool = false, now: Date? = nil, approvedRequestID: String? = nil) async {
+    func processPending(enabled: Bool = true, hourlyCap: Int = 5, retryLogin: Bool = false, now: Date? = nil, approvedRequestID: String? = nil,
+                        allowAcceptEdits: Bool = false) async {
         guard !processing else { return }; processing = true
         defer { processing = false }
         do {
@@ -370,6 +378,8 @@ actor SessionLauncher {
                     request = validated
                     brief = validated.brief ?? ""
                     brief = try validate(validated, filename: id)
+                    // Pin the effective mode in the stored request, so approval, audit and resume all see it.
+                    validated.permissionMode = Self.effectivePermissionMode(validated.permissionMode, allowAcceptEdits: allowAcceptEdits)
                     // Snapshot legacy briefPath requests now: the model receives text, never a sandbox-external path.
                     validated.brief = brief
                     validated.briefPath = nil
@@ -428,7 +438,7 @@ actor SessionLauncher {
                             try write(intent, to: resultURL)
                             try log(event: "launch_intent", id: id, request: request, brief: brief, result: intent, now: now)
                             let record = LaunchedSession(requestId: id, sessionId: sessionID, title: SessionTitle.plain(validated.title), startedAt: fixedTime ?? Date(), confirmed: false,
-                                mission: validated.mission == "new" ? id : validated.mission, parent: validated.parent, account: account.name, modelRoute: selected, permissionMode: validated.permissionMode ?? "acceptEdits")
+                                mission: validated.mission == "new" ? id : validated.mission, parent: validated.parent, account: account.name, modelRoute: selected, permissionMode: validated.permissionMode ?? "default")
                             launches.append(record); launches = try persistLaunches(launches)
                             attemptedLaunch = true
                             if selected.provider != .claude {
@@ -439,7 +449,7 @@ actor SessionLauncher {
                                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: briefURL.path)
                                 var args = ["--provider", selected.provider.rawValue, "--model", selected.model,
                                     "--effort", selected.effort, "--brief-file", briefURL.path,
-                                    "--permission-mode", validated.permissionMode ?? "acceptEdits", "--name", validated.title,
+                                    "--permission-mode", validated.permissionMode ?? "default", "--name", validated.title,
                                     "--cwd", workingDirectory.path, "--id", sessionID, "--home", home.path,
                                     "--kind", validated.outward == true ? "outward" : (validated.taskKind ?? .reasoning).rawValue]
                                 if validated.worktree { args.append("--worktree") }
@@ -466,7 +476,7 @@ actor SessionLauncher {
                                 cwd: workingDirectory, timeout: 60, environment: environment)
                             if ClaudeUsageLimit.isLimit(output.output) {
                                 let policy = try ClaudeAccounts(home: home).load()
-                                if let completion = await overflowRouter.use(OverflowWork(prompt: brief, cwd: workingDirectory, account: account, taskKind: validated.taskKind ?? .reasoning, triage: validated.triage ?? .init(), outward: validated.outward == true, permissionMode: validated.permissionMode ?? "acceptEdits"),
+                                if let completion = await overflowRouter.use(OverflowWork(prompt: brief, cwd: workingDirectory, account: account, taskKind: validated.taskKind ?? .reasoning, triage: validated.triage ?? .init(), outward: validated.outward == true, permissionMode: validated.permissionMode ?? "default"),
                                     order: policy.overflow, action: policy.limitAction) {
                                     throw OverflowFinished(completion: completion)
                                 }
@@ -522,7 +532,7 @@ actor SessionLauncher {
                                 let logData = try? secureRead(directory.appendingPathComponent(id + ".cli.log"), limit: 1_048_576)
                                 if ClaudeUsageLimit.isLimit(delivery.output + String(decoding: logData ?? Data(), as: UTF8.self)) {
                                     let policy = try ClaudeAccounts(home: home).load()
-                                    if let completion = await overflowRouter.use(.init(prompt: brief, cwd: resumeDirectory, account: account, taskKind: validated.taskKind ?? .reasoning, triage: validated.triage ?? .init(), outward: validated.outward == true, permissionMode: validated.permissionMode ?? "acceptEdits"),
+                                    if let completion = await overflowRouter.use(.init(prompt: brief, cwd: resumeDirectory, account: account, taskKind: validated.taskKind ?? .reasoning, triage: validated.triage ?? .init(), outward: validated.outward == true, permissionMode: validated.permissionMode ?? "default"),
                                         order: policy.overflow, action: policy.limitAction) { throw OverflowFinished(completion: completion) }
                                     throw Invalid("Usage limit reached for Claude account \(account.label). Waiting for reset.")
                                 }
@@ -628,8 +638,14 @@ final class SessionLauncherService: ObservableObject {
     @Published private(set) var entries: [SessionLaunchQueueEntry] = []
     @Published private(set) var notices: [LaunchedSession] = []
     static let approvalSetting = "sessionLauncher.askBeforeStarting"
+    /// Opt-in, off by default: let started sessions use acceptEdits when a request asks for it.
+    static let acceptEditsSetting = "sessionLauncher.allowAcceptEdits"
+    /// Asking is the default. Sessions start without a click only after the user turns asking off.
     static func automaticStarts(defaults: UserDefaults = .standard) -> Bool {
-        !defaults.bool(forKey: approvalSetting)
+        (defaults.object(forKey: approvalSetting) as? Bool) == false
+    }
+    static func allowAcceptEdits(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: acceptEditsSetting)
     }
     let launcher: SessionLauncher
     private var task: Task<Void, Never>?
@@ -650,7 +666,7 @@ final class SessionLauncherService: ObservableObject {
                 let defaults = UserDefaults.standard
                 await launcher.processPending(enabled: Self.automaticStarts(defaults: defaults),
                     hourlyCap: defaults.object(forKey: "sessionLauncher.hourlyCap") as? Int ?? 5,
-                    retryLogin: ClaudeConnection.shared.connected)
+                    retryLogin: ClaudeConnection.shared.connected, allowAcceptEdits: Self.allowAcceptEdits(defaults: defaults))
                 error = await launcher.lastError
                 await refreshRows()
                 do { try await SafeSleep.sleep(nanoseconds: 2_000_000_000) } catch { return }
@@ -661,7 +677,7 @@ final class SessionLauncherService: ObservableObject {
         guard !snapshotMode else { return }
         await launcher.processPending(enabled: SessionLauncherService.automaticStarts(),
             hourlyCap: UserDefaults.standard.object(forKey: "sessionLauncher.hourlyCap") as? Int ?? 5,
-            retryLogin: true, approvedRequestID: id)
+            retryLogin: true, approvedRequestID: id, allowAcceptEdits: SessionLauncherService.allowAcceptEdits())
         await refreshRows()
         error = await launcher.lastError
     }
