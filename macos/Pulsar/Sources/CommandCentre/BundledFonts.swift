@@ -6,8 +6,7 @@ enum BundledFonts {
     static let faces: [String: String] = {
         var registered: [String: String] = [:]
         for name in ["inter-variable", "bricolage-500", "jetbrains-mono-variable"] {
-            guard let url = Bundle.main.url(forResource: name, withExtension: "woff2", subdirectory: "Fonts")
-                    ?? Bundle.module.url(forResource: name, withExtension: "woff2", subdirectory: "Fonts") else {
+            guard let url = PulsarResources.url(forResource: name, withExtension: "woff2", subdirectory: "Fonts") else {
                 NSLog("Pulsar fonts: %@ missing; using system font", name)
                 continue
             }

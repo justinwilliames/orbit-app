@@ -41,9 +41,8 @@ struct Icon: View {
     }
 
     static func image(_ name: Name) -> NSImage? {
-        // SwiftPM runs use Bundle.module; assembled apps lift Icons into Bundle.main.
-        guard let url = Bundle.main.url(forResource: name.rawValue, withExtension: "svg", subdirectory: "Icons")
-                ?? Bundle.module.url(forResource: name.rawValue, withExtension: "svg", subdirectory: "Icons"),
+        // Main bundle first, then Pulsar_Pulsar.bundle. Never Bundle.module: it crashes outside the build Mac.
+        guard let url = PulsarResources.url(forResource: name.rawValue, withExtension: "svg", subdirectory: "Icons"),
               let image = NSImage(contentsOf: url) else { return nil }
         image.isTemplate = true
         return image

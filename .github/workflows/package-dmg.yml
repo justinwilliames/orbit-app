@@ -1,13 +1,15 @@
 name: Package DMG
 
-# Builds an unsigned Orbit.app, wraps it in a .dmg, and (when
-# triggered by a v*.*.* tag) attaches the .dmg + appcast.xml to a GitHub
-# Release. Modelled on the orion-by-orbit build workflow.
+# Builds Orbit.app and wraps it in a .dmg as a CI check. The CI build is
+# ad-hoc signed and is NOT what users get.
 #
-# No Apple Developer ID required for now. Output is unsigned — users see a
-# Gatekeeper prompt on first launch and bypass it once with
-# `xattr -dr com.apple.quarantine /Applications/Orbit.app`
-# (documented in the README and in each release's body).
+# Releases are signed with the Developer ID and notarised by Apple on the
+# release Mac, with scripts/release-signed-dmg.sh: GitHub holds no signing
+# secrets. Users install the notarised .dmg with no Terminal step.
+#
+# CI_PUBLISH (below) stays "false" so a push to main or a v*.*.* tag never
+# replaces the signed release, the rolling 'latest' release or the public
+# update feed with an ad-hoc build.
 
 on:
   # main: run after "Build Pulsar" succeeds instead of in parallel with it. Both used
@@ -24,6 +26,9 @@ on:
   workflow_dispatch: {}
 
 env:
+  # Off: releases and the update feed are published from the release Mac with the
+  # signed, notarised .dmg (scripts/release-signed-dmg.sh). See the header.
+  CI_PUBLISH: "false"
   # The commit being packaged: the Build run's commit for workflow_run, else this one.
   SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
   # Public update feed (9 Dec 2026). This source repo is private, so its release files
@@ -271,6 +276,24 @@ jobs:
           done
           echo "Copied Misaki lexicon bundle to Contents/Resources."
 
+          # Every SwiftPM resource bundle ships whole in Contents/Resources, the main
+          # one (Pulsar_Pulsar.bundle) included. Lifting a few files out of it was not
+          # enough: code that reached Bundle.module found no bundle beside Orbit.app,
+          # fell back to this runner's .build path and crashed on every other Mac
+          # (v0.0.9 to v0.0.11). PulsarResources reads Contents/Resources first.
+          # Mirrors build-pulsar-app.sh.
+          RELEASE_DIR="${{ steps.locate.outputs.release_dir }}"
+          if [ ! -d "$RELEASE_DIR/Pulsar_Pulsar.bundle" ]; then
+            echo "::error::Pulsar_Pulsar.bundle not found in $RELEASE_DIR — the app would crash on launch"
+            exit 1
+          fi
+          for b in "$RELEASE_DIR"/*.bundle; do
+            [ -d "$b" ] || continue
+            rm -rf "$APP_PATH/Contents/Resources/$(basename "$b")"
+            cp -R "$b" "$APP_PATH/Contents/Resources/$(basename "$b")"
+            echo "Copied $(basename "$b") to Contents/Resources."
+          done
+
           # MLX's Metal shader library. `swift build` cannot compile MLX's Metal
           # kernels and fails silently, so the shaders are fetched prebuilt and
           # placed beside the executable (MLX checks the binary's own directory
@@ -403,6 +426,14 @@ jobs:
             exit 1
           fi
 
+      - name: Release check (resource bundles inside Orbit.app)
+        # Runs on the signed app, before the .dmg exists. Fails if Pulsar_Pulsar.bundle
+        # or any other bundle swift build produced is missing from Contents/Resources,
+        # or if code outside PulsarResources.swift calls Bundle.module.
+        run: |
+          set -e
+          ./scripts/check-app-resources.sh "${{ steps.bundle.outputs.app_path }}" "${{ steps.locate.outputs.release_dir }}"
+
       - name: Build .dmg via hdiutil
         id: dmg
         run: |
@@ -513,7 +544,7 @@ jobs:
           APPCAST
 
       - name: Update rolling 'latest' release
-        if: github.ref == 'refs/heads/main'
+        if: env.CI_PUBLISH == 'true' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: latest
@@ -528,30 +559,20 @@ jobs:
 
             Built from commit [`${{ env.SOURCE_SHA }}`](https://github.com/justinwilliames/orbit-app/commit/${{ env.SOURCE_SHA }}).
 
-            > [!IMPORTANT]
-            > **You MUST run a Terminal command before this app will open.**
-            > Orbit is unsigned (no Apple Developer ID yet), so macOS Gatekeeper will refuse to launch it.
+            Orbit is signed with a Developer ID and notarised by Apple. It opens with no Terminal step.
 
             ## Install
 
             ### 1. Download the .dmg below
             ### 2. Drag Orbit into Applications
-            ### 3. ⚠️ REQUIRED — run this in Terminal
-
-            ```bash
-            xattr -dr com.apple.quarantine "/Applications/Orbit.app"
-            ```
-
-            One-time per install. Right-click → **Open** also works.
-
-            ### 4. Launch from Applications
+            ### 3. Open Orbit from Applications
 
             Orbit runs from Applications. Its private-build Settings link opens this authenticated Releases page for updates.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create tagged GitHub Release with .dmg + appcast
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.CI_PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
           files: |
@@ -564,11 +585,9 @@ jobs:
           body: |
             **Orbit gives Claude Code and Codex a local voice — no speech account or API key.** Speech stays on your Mac; the first-time model download and update page use the network.
 
-            > [!IMPORTANT]
-            > **You MUST run a Terminal command before this app will open.**
-            > Orbit is unsigned (no Apple Developer ID yet), so macOS Gatekeeper will refuse to launch it.
+            Orbit is signed with a Developer ID and notarised by Apple. It opens with no Terminal step.
 
-            ## Install — three steps, do all of them
+            ## Install
 
             ### 1. Download the .dmg
 
@@ -578,23 +597,13 @@ jobs:
 
             Open the `.dmg`, drag the **Orbit** icon into the **Applications** shortcut.
 
-            ### 3. ⚠️ REQUIRED — run this in Terminal
-
-            ```bash
-            xattr -dr com.apple.quarantine "/Applications/Orbit.app"
-            ```
-
-            One-time per install. Right-click → **Open** also works, as does System Settings → Privacy & Security → "Open Anyway".
-
-            ### 4. Launch from Applications
+            ### 3. Open Orbit from Applications
 
             Orbit runs from Applications. Private-repository builds open authenticated GitHub Releases for updates.
 
             ## What this is
 
             Orbit gives Claude Code and Codex a local voice with no speech account or API key. Speech stays on your Mac; model downloads and update links use the network. It lives in your menu bar and speaks when your coding agent is done.
-
-            The `xattr` step above is required because Orbit is open-source and unsigned — no Apple Developer ID, no $99/yr tax. Run it once. You're done.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -603,7 +612,7 @@ jobs:
       # token with Contents read and write on FEED_REPO only. Without it the step warns
       # and the public feed keeps its last build.
       - name: Publish to the public update feed
-        if: steps.appcast.outcome == 'success' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: env.CI_PUBLISH == 'true' && steps.appcast.outcome == 'success' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
           GH_TOKEN: ${{ secrets.ORBIT_RELEASES_TOKEN }}
           DMG_PATH: ${{ steps.dmg.outputs.dmg_path }}
@@ -632,7 +641,7 @@ jobs:
             TAG="$GITHUB_REF_NAME"
             gh release create "$TAG" "$DMG_PATH" dist/appcast.xml -R "$FEED_REPO" \
               --target main --title "Orbit $TAG" --latest \
-              --notes "Orbit $TAG. Download the .dmg, drag Orbit into Applications, then run xattr -dr com.apple.quarantine /Applications/Orbit.app once."
+              --notes "Orbit $TAG. Download the .dmg and drag Orbit into Applications. It is signed and notarised, so it opens with no Terminal step."
           fi
           curl -fsSL -o /dev/null -w "Public feed: HTTP %{http_code}\n" \
             "https://github.com/${FEED_REPO}/releases/latest/download/appcast.xml"
