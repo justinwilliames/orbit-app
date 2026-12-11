@@ -1179,6 +1179,59 @@ final class UISnapshotHarness: XCTestCase {
     }
 
     /// Map review matrix does not need WebKit services or any real accounts.
+    /// Portrait keylines on the Agents panel, the live map and the speaking card, at review sizes.
+    func testPortraitRingShots() async throws {
+        guard ProcessInfo.processInfo.environment["PULSAR_RING_SHOTS"] == "1",
+              let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_RING_SHOTS=1 and PULSAR_UI_SNAPSHOTS to capture portrait rings")
+        }
+        destination = URL(fileURLWithPath: path).appendingPathComponent("portrait-rings")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: UISnapshotMode.isolatedHome, withIntermediateDirectories: true)
+        defer {
+            ModuleLayoutStore.shared.expand(nil)
+            ModuleLayoutStore.shared.apply(.default)
+            LiveSessionStore.shared.installUISnapshot(.init())
+            try? FileManager.default.removeItem(at: UISnapshotMode.isolatedHome)
+        }
+        _ = NSApplication.shared
+        dark = false
+        defaults.set(true, forKey: "onboarding.complete")
+        SetupStatus.snapshotValue = try await FakeCLIRunner(connected: true).readStatus()
+        ClaudeConnection.shared.accept(ClaudeCLIStatus(path: URL(fileURLWithPath: "/fixture/bin/claude"), loggedIn: true, verifiedAt: Date()))
+        let vm = DashboardViewModel()
+        let now = Date()
+        vm.playback.recentLines = [("nova", "The sample layout is ready for review."), ("nebula", "Portrait keylines now match the map."),
+            ("voyager", "Three sample sessions are open."), ("sentinel", "Checks passed on the sample branch."),
+            ("pulsar", "Everything is quiet for now.")].enumerated().map { index, line in
+                PlaybackState.SpokenLine(timestamp: now.addingTimeInterval(Double(-index * 90)), category: line.0, text: line.1)
+            }
+        let store = try makeStore(fixture: "3", missions: true)
+        let slack = SlackWebModel(), setup = SetupModel()
+        let modules = ModuleLayoutStore.shared
+        for size in [CGSize(width: 1280, height: 800), CGSize(width: 480, height: 800)] {
+            modules.apply(.default)
+            modules.expand(.cast)
+            let window = try await mount(CommandCentreView(store: store, slack: slack, setup: setup, viewModel: vm), size: size, titled: true)
+            try await capture(window, surface: "rings-agents", size: size, fixture: "Agents module expanded; five sample spoken lines")
+            dispose(window)
+            let flow = await CommandCentreFixture.flow(store.snapshot, environment: [:])
+            let map = try await mount(LiveMapView(flow: flow, metadata: store.snapshot, missions: store.missions, visible: false, open: { _ in }), size: size)
+            try await capture(map, surface: "rings-map", size: size, fixture: "PULSAR_CC_FIXTURE=3; shipping live map")
+            dispose(map)
+        }
+        let playback = PlaybackState()
+        let card = SpeakingCardModel()
+        _ = card.update(playing: SpeakingCardModel.Line(id: "rings", category: "nebula", text: "Portrait keylines now match the live map.",
+            sessionName: "Sample session", queued: 0), conditions: .init(enabled: true, appFrontmost: false, muted: false), now: now)
+        let cardView = SpeakingCardView(model: card, playback: playback, lipSync: LipSyncEngine(), portraitManager: PortraitManager(), open: {}, dismiss: {})
+        let cardSize = SpeakingCardController.measure(cardView)
+        let cardWindow = try await mount(cardView, size: cardSize)
+        try await capture(cardWindow, surface: "rings-speaking-card", size: cardSize, fixture: "Speaking card while the main window is closed")
+        dispose(cardWindow)
+        modules.expand(nil)
+    }
+
     func testLiveMapNativeProof() async throws {
         guard let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
             throw XCTSkip("Set PULSAR_UI_SNAPSHOTS to render map review fixtures")

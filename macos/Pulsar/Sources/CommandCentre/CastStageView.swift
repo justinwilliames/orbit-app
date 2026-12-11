@@ -56,14 +56,14 @@ struct CastStageView: View {
         }
     }
     private func face(_ category: String) -> some View {
-        let drone = DroneRegistry.speaker(for: category), tint = droneColor(for: category)
+        let drone = DroneRegistry.speaker(for: category)
         let speaking = speaker == category
         return VStack(spacing: 6) {
             EventButton(id: "CastStageView.viewmodel_talk", surface: "cast") { viewModel.talk(to: category) } label: {
                 FaceView(category: category, size: 120,
                     amplitude: speaking && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-                    portraitManager: viewModel.portraitManager, animated: speaking)
-                    .overlay { AvatarShape().strokeBorder(tint, lineWidth: contrast == .increased ? 4 : 2) }
+                    portraitManager: viewModel.portraitManager, animated: speaking,
+                    ringWidth: DesignTokens.portraitRing(for: contrast))
                     .frame(width: 120, height: 120)
             }
             .buttonStyle(CastHeadButtonStyle(reduceMotion: reduceMotion))

@@ -280,9 +280,9 @@ final class SpeakingCardController {
 /// revealed word by word while it plays.
 struct SpeakingCardView: View {
     static let width: CGFloat = 360
-    /// The face fills the card's height; the keyline stays thin at this size.
+    /// The face fills the card's height; the keyline matches the live map's.
     static let faceSize: CGFloat = 112
-    static let ringWidth: CGFloat = 2
+    static let ringWidth: CGFloat = DesignTokens.portraitRing
 
     let model: SpeakingCardModel
     let playback: PlaybackState

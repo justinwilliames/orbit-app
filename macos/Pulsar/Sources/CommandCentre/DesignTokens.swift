@@ -112,6 +112,15 @@ enum DesignTokens {
             .system(size: scaled(size), weight: weight, design: design)
         }
     }
+    /// The keyline around a portrait. The live map sets the weight; the Agents panel and the
+    /// speaking card match it (11 Dec 2026: rings read too thick next to the map).
+    static let portraitRing: CGFloat = 1.5
+    /// Increased contrast doubles the keyline rather than picking a new number.
+    static func portraitRing(for contrast: ColorSchemeContrast) -> CGFloat {
+        contrast == .increased ? portraitRing * 2 : portraitRing
+    }
+    /// Portraits beside the Agents panel's spoken lines: 24 pt grown by about 15%.
+    static let transcriptPortrait: CGFloat = 28
     enum FaceSize {
         static let all: [CGFloat] = [16, 24, 32, 56, 120]
         static func nearest(_ size: CGFloat) -> CGFloat { all.min(by: { abs($0 - size) < abs($1 - size) }) ?? 32 }
