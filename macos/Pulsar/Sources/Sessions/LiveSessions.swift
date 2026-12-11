@@ -115,6 +115,9 @@ struct LiveSession: Codable, Hashable, Identifiable, Sendable {
     var isArchived = false
     var isExcluded = false
     var isRetired = false
+    /// Set on a Pulsar seat that a rotation retired: the seat that replaced it ("" when the
+    /// record names none). The live map folds such a seat into the newest live seat.
+    var seatSuccessor: String? = nil
     var isRunning = false
     var isHeadless = false
     var elapsed: Double = 0
@@ -1006,7 +1009,7 @@ actor LiveSessions {
                 || row.processBusy != old.processBusy || row.runsCommand != old.runsCommand
                 || row.isHeadless != old.isHeadless || row.remoteControl != old.remoteControl
                 || row.recoverySeat != old.recoverySeat || row.isArchived != old.isArchived
-                || row.isExcluded != old.isExcluded || row.isRetired != old.isRetired
+                || row.isExcluded != old.isExcluded || row.isRetired != old.isRetired || row.seatSuccessor != old.seatSuccessor
                 || row.briefedAt != old.briefedAt || row.handedBackAt != old.handedBackAt
                 || row.hasPendingAttention != old.hasPendingAttention || row.hasOpenQuestion != old.hasOpenQuestion { return true }
             if row.state == .waiting_on_user && row.pendingToolCall != old.pendingToolCall { return true }
@@ -1661,6 +1664,7 @@ actor LiveSessions {
                 row.isArchived = record.isArchived
                 row.isExcluded = record.routine != nil || (!orchestrator && (record.isContainer || containerIDs.contains(record.id) || record.cliIDs.contains { containerIDs.contains($0) }))
                 row.isRetired = ([record.id, String(record.id.dropFirst(6))] + record.cliIDs).contains { retired.contains($0) }
+                row.seatSuccessor = orchestrator ? nil : OrchestratorSeat.successor(recordIDs: [record.id] + record.cliIDs, retiredSeats: config.retiredSeats)
                 // A desktop helper staying alive is not an in-flight turn.
                 row.isRunning = false
                 if let activity = record.lastActivityAt { row.lastActivityAt = max(row.lastActivityAt, min(activity, now)) }

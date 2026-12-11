@@ -10,7 +10,7 @@ enum LiveMapGraph {
         let missionIDs = Dictionary(missions.missions.flatMap { mission in
             (Array(mission.sessionIDs) + mission.liveSessions.map(\.id)).map { ($0, mission.id) }
         }, uniquingKeysWith: { a, b in min(a, b) })
-        var rows = live.breakdown.rows
+        var rows = mergeRotatedSeats(live.breakdown.rows, registered: flow.team?.id, now: now)
         for index in rows.indices {
             rows[index].mission = rows[index].mission ?? missionIDs[rows[index].id] ?? rows[index].cliSessionId.flatMap { missionIDs[$0] }
         }
@@ -25,6 +25,65 @@ enum LiveMapGraph {
             if !changed { break }
         }
         return rows
+    }
+
+    /// One Pulsar node, however many seats are alive (Justin, 11 Dec 2026: "make old seats merge
+    /// with new seats in the live map"). A seat is a top-level row that is the registered seat,
+    /// is marked as the seat, or that a rotation retired (`seatSuccessor`, from `retiredSeats` in
+    /// command-centre.json). The hub is the registered seat while it is live and not archived,
+    /// else the newest live seat. Every other seat leaves the map, its own status and asks with it,
+    /// and whatever it still runs hangs from the hub instead.
+    static func mergeRotatedSeats(_ rows: [LiveSession], registered: String?, now: Date = Date()) -> [LiveSession] {
+        func isSeat(_ row: LiveSession) -> Bool {
+            !row.isAgent && (row.isOrchestratorSeat || row.seatSuccessor != nil || OrchestratorSeat.sameSession(row.id, registered))
+        }
+        let seats = rows.filter(isSeat)
+        guard seats.contains(where: { $0.seatSuccessor != nil }) || seats.count > 1 else { return rows }
+        func usable(_ row: LiveSession) -> Bool { !row.isArchived && row.processGone != true }
+        func newest(_ pool: [LiveSession]) -> LiveSession? {
+            pool.max { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+        }
+        let current = seats.first { OrchestratorSeat.sameSession($0.id, registered) && usable($0) }
+        guard let hub = current ?? newest(seats.filter(usable)) ?? newest(seats.filter { !$0.isArchived }) else {
+            // Every seat is archived: none of them is drawn as Pulsar.
+            let gone = Set(seats.map(\.id))
+            return rows.filter { !gone.contains($0.id) }.map { row in
+                var row = row; if let parent = row.parentId, gone.contains(parent) { row.parentId = nil }; return row
+            }
+        }
+        let merged = Set(seats.map(\.id)).subtracting([hub.id])
+        var result: [LiveSession] = []
+        for var row in rows where !merged.contains(row.id) {
+            if row.id == hub.id {
+                row.parentId = nil
+                row.recoverySeat = OrchestratorSeat.marker
+                row.seatSuccessor = nil
+            } else if let parent = row.parentId, merged.contains(parent) {
+                row.parentId = hub.id
+            }
+            result.append(row)
+        }
+        // Parents before children, as the snapshot orders them; the hub leads, its adopted work after its own.
+        let ids = Set(result.map(\.id))
+        let children = Dictionary(grouping: result.filter { $0.parentId.map(ids.contains) == true }, by: { $0.parentId! })
+        var ordered: [LiveSession] = [], seen = Set<String>()
+        func walk(_ row: LiveSession) {
+            guard seen.insert(row.id).inserted else { return }
+            ordered.append(row)
+            (children[row.id] ?? []).forEach(walk)
+        }
+        let roots = result.filter { $0.parentId.map(ids.contains) != true }
+        (roots.filter { $0.id == hub.id } + roots.filter { $0.id != hub.id }).forEach(walk)
+        result.forEach(walk)
+        // The hub's line was worked out before it adopted the old seat's work: say it again.
+        let states = MapPresence.states(ordered, now: now)
+        if let index = ordered.firstIndex(where: { $0.id == hub.id }), let state = states[hub.id] {
+            let reason = MapPresence.reasons(ordered, states: states)[hub.id]
+            ordered[index].presenceWorking = state == .working ? true : nil
+            ordered[index].presenceReason = reason
+            if case .waitingOnAgents = state { ordered[index].waitingOn = reason ?? state.words; ordered[index].status = reason ?? state.words }
+        }
+        return ordered
     }
 
     /// The Orchestrator seat is the hub, never a session beside it. Marked on the row by

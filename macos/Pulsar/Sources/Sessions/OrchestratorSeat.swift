@@ -24,6 +24,13 @@ enum OrchestratorSeat {
         return recordIDs.contains { sameSession($0, registered) }
     }
 
+    /// The successor a rotation recorded for this record, when any of its ids is a retired seat.
+    static func successor(recordIDs: [String], retiredSeats: [String: String]) -> String? {
+        guard !retiredSeats.isEmpty else { return nil }
+        for (seat, successor) in retiredSeats where recordIDs.contains(where: { sameSession($0, seat) }) { return successor }
+        return nil
+    }
+
     /// The registered seat id, read again only when the file changes.
     static func registeredID(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
         let url = home.appendingPathComponent(".claude/command-centre.json")
