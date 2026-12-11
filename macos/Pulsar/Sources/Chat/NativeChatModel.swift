@@ -53,6 +53,16 @@ final class NativeChatModel: ObservableObject {
     @Published private(set) var remoteControlStatus = "Connecting phone access…"
     @Published private(set) var sessionID: String?
     @Published private(set) var tools: [String] = []
+    /// Claude Code's slash commands and skills from its last `system/init`, without the
+    /// ones that only work in a terminal. Empty until the first reply of a process.
+    @Published private(set) var cliCommandNames: [String] = []
+    private(set) var cliSkillNames: Set<String> = []
+    /// The Claude Code commands the slash menu offers. Before the CLI has reported its own,
+    /// a short known list stands in, so /compact and /context are findable from the start.
+    var cliSlashCommands: [ChatSlashCommand] {
+        guard provider is ClaudeCodeProvider else { return [] }
+        return ChatSlashCommand.cli(cliCommandNames.isEmpty ? ChatSlashCommand.cliFallback : cliCommandNames, skills: cliSkillNames)
+    }
     @Published private(set) var firstEventMilliseconds: Double?
     @Published private(set) var firstGlyphMilliseconds: Double?
     @Published private(set) var renderGeneration = UUID()
@@ -356,15 +366,35 @@ final class NativeChatModel: ObservableObject {
                     if transcriptUUIDs.insert(key).inserted { completeTranscriptTurn() }
                     continue
                 }
+                if object["type"] as? String == "system", object["subtype"] as? String == "compact_boundary" {
+                    // A compaction: one quiet line. A manual /compact has no other end-of-turn record.
+                    guard let uuid = object["uuid"] as? String, transcriptUUIDs.insert(uuid).inserted else { continue }
+                    entries.append(ChatEntry(id: uuid, kind: .notice, text: Self.compactedNotice))
+                    let metadata = object["compactMetadata"] as? [String: Any]
+                    if metadata?["trigger"] as? String == "manual" { completeTranscriptTurn() }
+                    continue
+                }
                 guard let uuid = object["uuid"] as? String,
                       object["isSidechain"] as? Bool != true, object["isMeta"] as? Bool != true,
+                      object["isCompactSummary"] as? Bool != true, // the summary is for Claude, not a message from the person
                       let message = object["message"] as? [String: Any] else { continue }
                 let isNew = transcriptUUIDs.insert(uuid).inserted
                 let type = object["type"] as? String
                 let blocks = message["content"] as? [[String: Any]] ?? []
-                let text = message["content"] as? String ?? blocks.compactMap {
+                var text = message["content"] as? String ?? blocks.compactMap {
                     $0["type"] as? String == "text" ? $0["text"] as? String : nil
                 }.joined(separator: "\n")
+                // A slash command Claude Code ran itself: show the command as typed and its output as the reply.
+                let local = type == "user" ? Self.localCommandRecord(text) : nil
+                if case .command(let line)? = local { text = line }
+                if case .output(let output)? = local {
+                    if isNew, !output.isEmpty {
+                        firstEvent()
+                        entries.append(ChatEntry(id: uuid, kind: .assistant, text: output, turn: renderGeneration))
+                    }
+                    if isNew { completeTranscriptTurn() }
+                    continue
+                }
                 if !isNew {
                     // Some CLI versions append revisions with the same UUID.
                     // Reconcile the row without duplicating tools/results or turns.
@@ -430,8 +460,16 @@ final class NativeChatModel: ObservableObject {
             // History: a branch has forked once the CLI names its session; a restart resumes the fork.
             if launchOptions.forkSession { launchOptions.forkSession = false; resumeAt = nil }
             tools = object["tools"] as? [String] ?? []
+            if let names = object["slash_commands"] as? [String] {
+                let terminalOnly = Set(object["terminal_slash_commands"] as? [String] ?? [])
+                cliCommandNames = names.filter { !terminalOnly.contains($0) }
+                cliSkillNames = Set(object["skills"] as? [String] ?? [])
+            }
             currentModel = object["model"] as? String ?? currentModel // chat-d
             if busy { activity = "Thinking" }
+        }
+        if type == "system", object["subtype"] as? String == "compact_boundary" {
+            entries.append(ChatEntry(kind: .notice, text: Self.compactedNotice))
         }
         if type == "stream_event", let event = object["event"] as? [String: Any] {
             firstEvent()
@@ -667,6 +705,33 @@ final class NativeChatModel: ObservableObject {
         }
         return "Claude stopped: " + reason
     }
+    static let compactedNotice = "Conversation compacted"
+
+    /// How Claude Code records a slash command it ran itself in the transcript.
+    enum LocalCommandRecord: Equatable {
+        /// The command as the person typed it, such as "/model sonnet".
+        case command(String)
+        /// What the command printed, with Claude Code's wrapper tags removed.
+        case output(String)
+    }
+
+    static func localCommandRecord(_ text: String) -> LocalCommandRecord? {
+        func inner(_ tag: String) -> String? {
+            guard let open = text.range(of: "<\(tag)>"), let close = text.range(of: "</\(tag)>", range: open.upperBound..<text.endIndex) else { return nil }
+            return String(text[open.upperBound..<close.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("<command-name>"), let name = inner("command-name"), !name.isEmpty {
+            let command = name.hasPrefix("/") ? name : "/" + name
+            let args = inner("command-args") ?? ""
+            return .command(args.isEmpty ? command : command + " " + args)
+        }
+        for tag in ["local-command-stdout", "local-command-stderr"] where trimmed.hasPrefix("<\(tag)>") {
+            return .output(inner(tag) ?? "")
+        }
+        return nil
+    }
+
     private static func same(_ a: String, _ b: String) -> Bool {
         a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
     }
