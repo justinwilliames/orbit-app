@@ -1155,6 +1155,76 @@ final class UISnapshotHarness: XCTestCase {
         try inventory.write(to: destination.appendingPathComponent("COMPACT-INDEX.md"), atomically: true, encoding: .utf8)
     }
 
+    /// One agent in each live-map state, as stills. Fixture-driven; public sample titles only.
+    /// PULSAR_STATE_SHOTS_PHASE=before names the run from origin/main, where working agents drew grey.
+    func testMapStatusStateShots() async throws {
+        guard ProcessInfo.processInfo.environment["PULSAR_STATE_SHOTS"] == "1",
+              let path = ProcessInfo.processInfo.environment["PULSAR_UI_SNAPSHOTS"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_STATE_SHOTS=1 and PULSAR_UI_SNAPSHOTS to capture map states")
+        }
+        let phase = ProcessInfo.processInfo.environment["PULSAR_STATE_SHOTS_PHASE"] ?? "after"
+        destination = URL(fileURLWithPath: path).appendingPathComponent("map-states")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        dark = false
+        let now = Date()
+        func row(_ id: String, _ title: String, _ drone: String, _ state: LiveSession.State, quiet: TimeInterval) -> LiveSession {
+            var row = LiveSession(id: id, title: title, droneCategory: drone, state: state, startedAt: now.addingTimeInterval(-3600),
+                                  lastActivityAt: now.addingTimeInterval(-quiet), isRunning: true, live: true)
+            row.status = title
+            return row
+        }
+        func bash(_ id: String, _ title: String, _ drone: String, _ command: String, quiet: TimeInterval) -> LiveSession {
+            var r = row(id, title, drone, .tool, quiet: quiet)
+            r.tool = "Bash"; r.pendingToolCall = LiveSession.ToolCall(tool: "Bash", input: ["command": command]); r.lastAction = "Running " + command
+            return r
+        }
+        var seat = row("seat", "Orchestrator", "pulsar", .tool, quiet: 0); seat.recoverySeat = "orchestrator"; seat.processBusy = true
+        let thinking = row("thinking", "Thinking: draft the guide", "nova", .thinking, quiet: 20)
+        let build = bash("build", "Build: quiet for 10 min", "voyager", "bash scripts/build.sh", quiet: 600)
+        let tests = bash("tests", "Tests: full suite", "sentinel", "swift test", quiet: 180)
+        let lead = row("lead", "Lead: waiting on helpers", "atlas", .waiting_on_user, quiet: 600)
+        let helpers = ["Check the parser", "Review the copy", "Pull the figures"].enumerated().map { index, task -> LiveSession in
+            var agent = row("lead/agent-\(index)", task, ["iris", "echo", "vector"][index], .thinking, quiet: 15)
+            agent.parentId = "lead"; agent.taskBrief = task
+            return agent
+        }
+        var monitor = row("monitor", "Watch: CI checks", "meridian", .tool, quiet: 1200)
+        monitor.tool = "Monitor"; monitor.pendingToolCall = LiveSession.ToolCall(tool: "Monitor")
+        let speaking = row("speaking", "Speaking: status line", "nebula", .thinking, quiet: 40)
+        var needs = row("needs", "Needs you: approve the plan", "echo", .waiting_on_user, quiet: 300)
+        needs.desktopNeedsUser = true; needs.desktopQuestion = true
+        let blocked = row("blocked", "Blocked: permission denied", "vector", .waiting_on_user, quiet: 900)
+        var stalled = row("stalled", "Stalled: open turn", "iris", .thinking, quiet: 720); stalled.processBusy = false
+        var done = row("done", "Done: report sent", "nova", .ended, quiet: 5); done.lastTurnEndedAt = now.addingTimeInterval(-5)
+        var stopped = row("stopped", "Stopped: cancelled run", "sentinel", .waiting_on_user, quiet: 900)
+        stopped.recoveryEvidence = SessionRecoveryEvidence(intentionallyStopped: true)
+        let idle = row("idle", "Idle: at its prompt", "voyager", .waiting_on_user, quiet: 900)
+        let metadata = AgentMapSnapshot(sections: [AgentSection(id: "sample", name: "Sample", roots: [
+            AgentNode(id: "blocked", title: "Blocked", depth: 0, role: .orchestrator, region: nil, state: .blocked, detail: "",
+                      openPRs: 0, lastActivityAt: now.timeIntervalSince1970 * 1000, children: [])])])
+        let portraits = Dictionary(uniqueKeysWithValues: DroneRegistry.drones.compactMap { drone in
+            SharedFaceImageCache.shared.image(named: drone.portraitAsset).map { (drone.category, Image(nsImage: $0)) }
+        })
+        let cases: [(String, [LiveSession])] = [
+            ("all", [seat, thinking, build, tests, lead] + helpers + [monitor, speaking, needs, blocked, stalled, done, stopped, idle]),
+            ("running-command", [seat, build, tests]),
+            ("waiting-on-helpers", [seat, lead] + helpers),
+        ]
+        for (name, rows) in cases {
+            for size in [CGSize(width: 1280, height: 800), CGSize(width: 480, height: 800)] {
+                var map = StackedMapView(rows: rows, byID: Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) }), portraits: portraits,
+                                         size: CGSize(width: size.width, height: size.height - StackedMapView.controlsHeight), stale: false,
+                                         isSeat: { $0.id == "seat" }, ask: { _ in })
+                map.metadata = metadata; map.waiting = ["needs"]; map.speaker = "speaking"; map.talking = "speaking"
+                let window = try await mount(map, size: size)
+                try await capture(window, surface: "map-states-\(phase)-\(name)", size: size,
+                                  fixture: "Fixture rows, one per state; \(phase == "before" ? "origin/main" : "this branch")")
+                dispose(window)
+            }
+        }
+    }
+
     func testMapHotfixProof() async throws {
         guard let path = ProcessInfo.processInfo.environment["PULSAR_MAP_HOTFIX_PROOF"] else { throw XCTSkip("Opt-in hotfix screenshots") }
         destination = URL(fileURLWithPath: path)

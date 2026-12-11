@@ -436,7 +436,9 @@ struct AgentRow: View {
                     AgentChips(node: node)
                 }
             }
-            .opacity(node.state == .idle || node.state == .done ? DesignTokens.Opacity.subdued : 1)
+            // Grey is for idle, and for done once it has kept its colour for a minute (11 Dec 2026).
+            .opacity(node.state == .idle || node.state == .done
+                     && Date().timeIntervalSince1970 * 1000 - node.lastActivityAt >= DesignTokens.MapStatus.doneDim * 1000 ? DesignTokens.Opacity.subdued : 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(GhostButtonStyle())
