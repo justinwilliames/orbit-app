@@ -36,6 +36,7 @@ struct NativeChatView: View {
                 Divider()
                 PermissionSummary()
                 transcript
+                if let question = model.question { ChatQuestionCard(model: model, set: question).id(question.toolUseID ?? "question") }
                 Divider()
                 ChatComposerBar(model: model, visible: visible, closeLink: closeLink, pickImages: pickImages)
             }

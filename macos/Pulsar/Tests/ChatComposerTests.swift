@@ -377,3 +377,111 @@ final class ChatComposerTests: XCTestCase {
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 }
+
+// MARK: AskUserQuestion
+
+extension ChatComposerTests {
+    private func askLines() throws -> [Data] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/ask-user-question.jsonl")
+        return try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map { Data(($0 + "\n").utf8) }
+    }
+
+    func testQuestionSetParsesTheToolInputAndEncodesAnswersTheWayTheCLIReadsThem() throws {
+        let input: [String: Any] = ["questions": [["question": "Pick one?", "header": "One", "multiSelect": false,
+                                                   "options": [["label": "A", "description": "First"], ["label": "B", "description": ""]]]]]
+        let set = try XCTUnwrap(ChatQuestionSet(input: input, toolUseID: "t1"))
+        XCTAssertEqual(set.questions.map(\.question), ["Pick one?"])
+        XCTAssertEqual(set.questions[0].options.map(\.label), ["A", "B"])
+        XCTAssertEqual(set.questions[0].options[0].detail, "First")
+        // Multi-select labels are joined with ", " (the CLI schema: "multi-select answers are comma-separated").
+        XCTAssertEqual(ChatQuestionSet.answer(selected: ["AU", "NZ"], typed: ""), "AU, NZ")
+        XCTAssertEqual(ChatQuestionSet.answer(selected: ["A"], typed: "  Something else "), "Something else", "typed text wins")
+        XCTAssertEqual(ChatQuestionSet.answer(selected: [], typed: " "), "")
+        let updated = set.updatedInput(["Pick one?": "A"])
+        XCTAssertEqual(updated["answers"] as? [String: String], ["Pick one?": "A"])
+        XCTAssertEqual((updated["questions"] as? [[String: Any]])?.count, 1, "the questions go back unchanged")
+        XCTAssertNil(ChatQuestionSet(input: ["questions": []]))
+        XCTAssertNil(ChatQuestionSet(input: "not a dictionary"))
+    }
+
+    func testAStdioQuestionIsAnsweredInChatWithAnswersInUpdatedInputAndNoPermissionCard() throws {
+        let home = try ComposerFixture.home(self)
+        let transport = ComposerFakeTransport(), permissions = PermissionCenter(home: home)
+        let model = NativeChatModel(transport: transport, cwd: home, accounts: ClaudeAccounts(home: home), permissions: permissions,
+                                    resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        model.draft = "Draft the launch email"; model.sendDraft()
+        for line in try askLines() { model.receive(line) }
+        let question = try XCTUnwrap(model.question)
+        XCTAssertEqual(question.toolUseID, "toolu_ask_1")
+        XCTAssertEqual(question.route, .control(requestID: "req_ask_1"))
+        XCTAssertEqual(question.questions.map(\.header), ["Plan", "Markets"])
+        XCTAssertTrue(question.questions[1].multiSelect)
+        XCTAssertTrue(permissions.pending.isEmpty, "the question is the card; no Allow/Deny card")
+        XCTAssertTrue(model.questionAnswerable)
+
+        model.answerQuestion(["Which plan should the email feature?": "Complete"])
+        XCTAssertNotNil(model.question, "every question needs an answer")
+        let writes = transport.writes.count
+        model.answerQuestion(["Which plan should the email feature?": "Complete", "Which markets should it go to?": "AU, NZ"])
+        XCTAssertNil(model.question)
+        XCTAssertEqual(transport.writes.count, writes + 1)
+        let reply = try XCTUnwrap(transport.writes.last)
+        XCTAssertEqual(reply["type"] as? String, "control_response")
+        let response = try XCTUnwrap(reply["response"] as? [String: Any])
+        XCTAssertEqual(response["subtype"] as? String, "success")
+        XCTAssertEqual(response["request_id"] as? String, "req_ask_1")
+        let decision = try XCTUnwrap(response["response"] as? [String: Any])
+        XCTAssertEqual(decision["behavior"] as? String, "allow")
+        let updated = try XCTUnwrap(decision["updatedInput"] as? [String: Any])
+        XCTAssertEqual(updated["answers"] as? [String: String],
+                       ["Which plan should the email feature?": "Complete", "Which markets should it go to?": "AU, NZ"])
+        XCTAssertEqual((updated["questions"] as? [[String: Any]])?.count, 2)
+        XCTAssertEqual(model.entries.last?.kind, .notice)
+        XCTAssertEqual(model.entries.last?.text, "You answered: Complete · AU, NZ")
+    }
+
+    func testACancelledOrFinishedQuestionLeavesTheCard() throws {
+        let home = try ComposerFixture.home(self)
+        let transport = ComposerFakeTransport(), model = ComposerFixture.model(transport, home: home)
+        model.draft = "Go"; model.sendDraft()
+        for line in try askLines() { model.receive(line) }
+        XCTAssertNotNil(model.question)
+        model.receive(try ComposerFixture.line(["type": "control_cancel_request", "request_id": "req_ask_1"]))
+        XCTAssertNil(model.question, "the CLI withdrew the request")
+
+        for line in try askLines().dropFirst() { model.receive(line) }
+        XCTAssertNotNil(model.question)
+        model.receive(try ComposerFixture.line(["type": "user", "message": ["role": "user", "content": [
+            ["type": "tool_result", "tool_use_id": "toolu_ask_1", "content": "User has answered your questions"]]]]))
+        XCTAssertNil(model.question, "answered elsewhere: the tool result closes the card")
+
+        for line in try askLines().dropFirst() { model.receive(line) }
+        model.newConversation()
+        XCTAssertNil(model.question)
+    }
+
+    func testTheHelperRouteDeclinesTheCallAndSendsTheAnswersAsTheNextMessage() async throws {
+        let home = try ComposerFixture.home(self)
+        let transport = ComposerFakeTransport(), permissions = PermissionCenter(home: home)
+        let model = NativeChatModel(transport: transport, cwd: home, accounts: ClaudeAccounts(home: home), permissions: permissions,
+                                    resolve: { URL(fileURLWithPath: "/fixture/claude") })
+        model.draft = "Draft the launch email"; model.sendDraft()
+        // The default route: the tool call reaches the chat, the permission request goes to the helper.
+        for line in try askLines().prefix(2) { model.receive(line) }
+        let question = try XCTUnwrap(model.question)
+        XCTAssertEqual(question.route, .pending)
+        XCTAssertTrue(model.questionAnswerable)
+        let body = try JSONSerialization.data(withJSONObject: ["session": "ask-session", "name": "Pulsar", "cwd": home.path,
+                                                               "tool_name": "AskUserQuestion", "input": ["questions": []]])
+        let helper = Task { await permissions.request(body) }
+        for _ in 0..<200 where permissions.pending.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(permissions.pending.count, 1)
+
+        model.answerQuestion(["Which plan should the email feature?": "Essentials", "Which markets should it go to?": "UK"])
+        let decision = try JSONSerialization.jsonObject(with: await helper.value) as? [String: Any]
+        XCTAssertEqual(decision?["behavior"] as? String, "deny", "the helper can only allow or deny; the answer goes as a message")
+        XCTAssertTrue(permissions.pending.isEmpty)
+        XCTAssertEqual(model.queued, ["Which plan should the email feature?\nEssentials\n\nWhich markets should it go to?\nUK"])
+        XCTAssertNil(model.question)
+    }
+}

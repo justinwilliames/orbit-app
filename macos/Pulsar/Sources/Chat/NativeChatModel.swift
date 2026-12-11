@@ -42,6 +42,8 @@ final class NativeChatModel: ObservableObject {
     @Published private(set) var entries: [ChatEntry] = []
     @Published private(set) var busy = false
     @Published private(set) var queued: [String] = []
+    /// Claude's open AskUserQuestion call, shown as a card above the composer.
+    @Published private(set) var question: ChatQuestionSet?
     /// Images waiting in the composer strip; they go with the next send.
     @Published private(set) var pendingImages: [ChatImage] = []
     @Published private(set) var status = "Ready"
@@ -510,9 +512,17 @@ final class NativeChatModel: ObservableObject {
         else { entries.append(ChatEntry(id: id, kind: .tool, text: name, detail: detail == "{}" ? "" : detail)) }
         if busy { activity = ChatToolActivity.describe(name: name, input: block["input"] as? [String: Any] ?? [:]) }
         assistantIndex = nil
+        if name == ChatQuestionSet.tool, question?.toolUseID != id, var asked = ChatQuestionSet(input: block["input"], toolUseID: id) {
+            // A stdio request for the same call may already be waiting; keep its answer channel.
+            if let open = question, open.toolUseID == nil, open.input == asked.input { asked.route = open.route }
+            question = asked
+            if busy { activity = "Waiting for your answer" }
+        }
     }
     private func toolResult(_ block: [String: Any]) {
         guard let id = block["tool_use_id"] as? String else { return }
+        // Answered here, on the phone or in the terminal: the call is over.
+        if question?.toolUseID == id { question = nil }
         let result = ChatArtifactURL.result(block["content"])
         var text = result.text
         let isArtifact = entries.contains { $0.id == id && ($0.text == "Artifact" || $0.text.hasPrefix("Artifact ·")) }
@@ -557,6 +567,16 @@ final class NativeChatModel: ObservableObject {
             return
         }
         guard permissionIDs[id] == nil else { return }
+        if tool == ChatQuestionSet.tool, var asked = ChatQuestionSet(input: input, toolUseID: request["tool_use_id"] as? String) {
+            // The chat answers its own question card; no Allow/Deny card for it.
+            if let open = question, asked.toolUseID == nil || open.toolUseID == asked.toolUseID, open.input == asked.input {
+                asked.toolUseID = open.toolUseID
+            }
+            asked.route = .control(requestID: id)
+            question = asked
+            if busy { activity = "Waiting for your answer" }
+            return
+        }
         let body: [String: Any] = ["session": sessionID ?? processSessionID, "name": "Pulsar", "cwd": cwd.path, "account": account.name,
                                    "tool_name": tool, "input": input, "can_allow_once": request["can_allow_once"] as? Bool ?? true]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return }
@@ -577,9 +597,49 @@ final class NativeChatModel: ObservableObject {
     }
     private func cancelPermission(_ id: String) {
         if let cardID = permissionIDs.removeValue(forKey: id) { permissions.withdraw(cardID) }
+        if question?.route == .control(requestID: id) { question = nil }
     }
     private func withdrawPending() {
         for id in Array(permissionIDs.keys) { cancelPermission(id) }
+        // Closing the pipe ends any open question too; the CLI never sees an answer to it.
+        if case .control = question?.route { question = nil }
+    }
+
+    // MARK: AskUserQuestion
+
+    /// The question card can send an answer: always for a stdio request; for the helper route
+    /// (the default) through a new message; never for the phone transport, where the CLI's own
+    /// terminal menu takes the answer.
+    var questionAnswerable: Bool {
+        guard let question else { return false }
+        if case .control = question.route { return connected }
+        return !usesPhoneTransport
+    }
+    var questionHint: String {
+        usesPhoneTransport ? "Answer on your phone or in the terminal; the reply shows here." : "Claude stopped before this could be answered."
+    }
+
+    /// Sends the answers. A stdio request gets them in `updatedInput.answers`, as the CLI's own
+    /// question menu would. The helper route can only allow or deny the call: the chat declines
+    /// it and sends the answers as your next message, so Claude still gets them.
+    func answerQuestion(_ answers: [String: String]) {
+        guard let asked = question, questionAnswerable, answers.count == asked.questions.count else { return }
+        question = nil
+        entries.append(ChatEntry(kind: .notice, text: "You answered: " + asked.questions.compactMap { answers[$0.question] }.joined(separator: " · ")))
+        if case .control(let id) = asked.route {
+            do {
+                try transport.write(ChatWire.line(["type": "control_response", "response": ["subtype": "success", "request_id": id,
+                    "response": ["behavior": "allow", "updatedInput": asked.updatedInput(answers)]]]))
+                if busy { activity = "Thinking" }
+            } catch { fail("Your answer couldn’t be sent. Claude was stopped safely.") }
+            return
+        }
+        let sessions = Set([sessionID, processSessionID].compactMap { $0 })
+        if let prompt = permissions.pending.first(where: { $0.tool == ChatQuestionSet.tool && sessions.contains($0.session) }) {
+            permissions.userClicked(prompt.id, choice: .deny)
+        }
+        let text = asked.summary(answers)
+        if busy { queued.append(text); queuedVoiceReplies.append(nil); queuedImages.append([]) } else { submit(text) }
     }
     func interrupt() {
         guard busy else { return }
@@ -642,6 +702,7 @@ final class NativeChatModel: ObservableObject {
         decoder = ChatJSONLines(); transcriptDecoder = ChatJSONLines()
         pendingUser = nil; turnStart = 0; optimisticUserID = nil; failedPrompt = nil; failedImages = []; lastImages = []; pendingImages = []
         conversationID = nil; parentConversationID = nil; conversationCreatedAt = nil; messageDates = [:] // history
+        question = nil
         lastAssistantUUID = nil; branchAnchors = [:]; resumeAt = nil; launchOptions.forkSession = false; scrollRequest = nil
         disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }
