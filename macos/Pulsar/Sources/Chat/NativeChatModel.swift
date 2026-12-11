@@ -39,9 +39,20 @@ final class NativeChatModel: ObservableObject {
     @Published var launchOptions = ChatLaunchOptions()
     @Published private(set) var composerFocusRequest = 0
     @Published private(set) var openedLink: ChatOpenedLink?
-    @Published private(set) var entries: [ChatEntry] = []
+    /// The transcript. Queued messages sit at the end, after everything the running turn
+    /// adds (see `keepQueuedLast`), until they are sent.
+    @Published private(set) var entries: [ChatEntry] = [] { didSet { keepQueuedLast() } }
     @Published private(set) var busy = false
-    @Published private(set) var queued: [String] = []
+    /// Messages typed while a turn runs, oldest first. Each one is already a user row in
+    /// `entries` (same id), shown as Queued until it is sent.
+    private var queue: [ChatQueuedMessage] = []
+    /// The user rows that are waiting to send, in send order. The thread marks them Queued.
+    @Published private(set) var queuedEntryIDs: [String] = []
+    /// The queued messages' text, oldest first.
+    var queued: [String] { queue.map(\.text) }
+    /// Set by `interrupt()` until the turn ends: the CLI then reports the stopped turn as an
+    /// error result (`error_during_execution`), which is not a failure here.
+    private var interrupting = false
     /// Images waiting in the composer strip; they go with the next send.
     @Published private(set) var pendingImages: [ChatImage] = []
     @Published private(set) var status = "Ready"
@@ -142,13 +153,11 @@ final class NativeChatModel: ObservableObject {
     /// The prompt of a send that failed; the chat offers Retry while this is set.
     @Published private(set) var failedPrompt: String?
     private var failedImages: [ChatImage] = []
-    private var queuedImages: [[ChatImage]] = []
     private var usesTranscript: Bool { (transport as? ChatRemoteTransport)?.usesTranscript == true }
     private var generation = UUID()
     private var assistantIndex: Int?
     private var turnStart = 0
     private var voiceReply: ((String) -> Void)?
-    private var queuedVoiceReplies: [((String) -> Void)?] = []
     private var blockTools: [Int: String] = [:]
     private var submittedAt: UInt64?
     private var eventAt: UInt64?
@@ -220,7 +229,7 @@ final class NativeChatModel: ObservableObject {
             editingEntryID = nil
             if images.isEmpty, !busy, editAndResend(entryID: editing, text: text) { return }
         }
-        if busy { queued.append(text); queuedVoiceReplies.append(nil); queuedImages.append(images); return }
+        if busy { enqueue(text, images: images, voiceReply: nil); return }
         submit(text, images: images)
     }
     /// Adds images to the composer strip, at most ChatImageAttach.maxCount per message.
@@ -239,7 +248,7 @@ final class NativeChatModel: ObservableObject {
     }
     func sendVoiceText(_ text: String, reply: @escaping (String) -> Void) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if busy { queued.append(text); queuedVoiceReplies.append(reply); queuedImages.append([]); return }
+        if busy { enqueue(text, images: [], voiceReply: reply); return }
         submit(text, voiceReply: reply)
     }
     /// Sends the failed prompt again. Its row is still in the chat, so none is added.
@@ -254,6 +263,7 @@ final class NativeChatModel: ObservableObject {
     } // chat-a
     /// Puts a sent message back in the composer to change and send again; earlier replies stay. // chat-a
     func edit(_ entryID: String) { // chat-a
+        if queuedEntryIDs.contains(entryID) { editQueued(entryID); return }
         guard let row = entries.first(where: { $0.id == entryID && $0.kind == .user }) else { return } // chat-a
         restage(row.text, row.images); editingEntryID = entryID
         status = "Editing a sent message. Sending starts a branch from there; the original stays in history."
@@ -266,7 +276,8 @@ final class NativeChatModel: ObservableObject {
         if !text.isEmpty { stage(text) }
         pendingImages = images + pendingImages.filter { pending in !images.contains(pending) }
     }
-    private func submit(_ text: String, images: [ChatImage] = [], voiceReply: ((String) -> Void)? = nil, echo: Bool = true) {
+    /// `row`: the id of a user row already in the thread (a queued message being sent).
+    private func submit(_ text: String, images: [ChatImage] = [], voiceReply: ((String) -> Void)? = nil, echo: Bool = true, row existingRow: String? = nil) {
         guard !waitingForUsageReset else { restage(text, images); return }
         if connected, connectedOptions != launchOptions { transport.stop(); reader?.cancel(); reader = nil; generation = UUID(); connected = false } // chat-b
         if !connected && !injectedTransport {
@@ -280,7 +291,11 @@ final class NativeChatModel: ObservableObject {
         setupProblem = nil // chat-d
         self.voiceReply = voiceReply; turnStart = entries.count
         pendingUser = text; lastPrompt = text; lastImages = images; overflowHandled = false
-        failedPrompt = nil; failedImages = []
+        failedPrompt = nil; failedImages = []; interrupting = false
+        if let existingRow {
+            optimisticUserID = existingRow
+            if let anchor = lastAssistantUUID { branchAnchors[existingRow] = anchor } // history: fork point
+        }
         // The sender sees their message at once, whatever the transport and before Claude answers.
         if echo {
             let row = ChatEntry(kind: .user, text: text, images: images)
@@ -403,6 +418,11 @@ final class NativeChatModel: ObservableObject {
                     continue
                 }
                 if type == "user" {
+                    if Self.isInterruptMarker(text) {
+                        // The CLI's note that the turn was stopped is not a message; it ends the turn.
+                        if interrupting { completeTranscriptTurn() }
+                        continue
+                    }
                     if !text.isEmpty {
                         if let id = optimisticUserID, let index = entries.firstIndex(where: { $0.id == id }),
                            Self.same(entries[index].text, text) {
@@ -520,22 +540,25 @@ final class NativeChatModel: ObservableObject {
             guard busy else { return } // A duplicate result must not speak twice.
             let completedReply = entries.dropFirst(turnStart).last { $0.kind == .assistant }?.text ?? ""
             let completion = voiceReply; voiceReply = nil
-            busy = false; activity = nil
-            if object["is_error"] as? Bool != true, !completedReply.isEmpty { completion?(completedReply) }
-            onTurnFinished?(completedReply, object["is_error"] as? Bool == true) // chat-d
-            status = object["is_error"] as? Bool == true ? "Claude ended the turn with an error." : "Ready"
+            // A turn the user stopped ends as an error result; it is a clean stop, not a failure.
+            let stopped = interrupting
+            let isError = object["is_error"] as? Bool == true && !stopped
+            busy = false; activity = nil; interrupting = false
+            if !isError, !stopped, !completedReply.isEmpty { completion?(completedReply) }
+            onTurnFinished?(completedReply, isError) // chat-d
+            status = stopped ? "Stopped" : isError ? "Claude ended the turn with an error." : "Ready"
             assistantIndex = nil
             persistConversation() // history: saved after each completed turn, never per token
-            if !queued.isEmpty {
-                submit(queued.removeFirst(), images: queuedImages.isEmpty ? [] : queuedImages.removeFirst(), voiceReply: queuedVoiceReplies.removeFirst())
-            }
+            sendNextQueued()
         }
     }
     private func appendText(_ text: String) {
         guard !text.isEmpty else { return }
         activity = nil
         if assistantIndex == nil {
-            entries.append(ChatEntry(kind: .assistant, text: "", turn: renderGeneration)); assistantIndex = entries.count - 1
+            let row = ChatEntry(kind: .assistant, text: "", turn: renderGeneration)
+            // Queued rows stay last, so the new reply is not necessarily the last row.
+            entries.append(row); assistantIndex = entries.firstIndex { $0.id == row.id }
         }
         entries[assistantIndex!].text += text
         addArtifacts(entries[assistantIndex!].text, requireTerminator: true)
@@ -619,15 +642,73 @@ final class NativeChatModel: ObservableObject {
     private func withdrawPending() {
         for id in Array(permissionIDs.keys) { cancelPermission(id) }
     }
+    // MARK: Queue internals
+    /// Queued rows always come last: a row the running turn adds goes in before them.
+    private func keepQueuedLast() {
+        guard !queuedEntryIDs.isEmpty else { return }
+        let waiting = Set(queuedEntryIDs)
+        guard let first = entries.firstIndex(where: { waiting.contains($0.id) }),
+              entries[first...].contains(where: { !waiting.contains($0.id) }) else { return }
+        let order = Dictionary(uniqueKeysWithValues: queuedEntryIDs.enumerated().map { ($1, $0) })
+        let streaming = assistantIndex.flatMap { $0 < entries.count ? entries[$0].id : nil }
+        let sent = entries.filter { !waiting.contains($0.id) }
+        let queuedRows = entries.filter { waiting.contains($0.id) }.sorted { order[$0.id, default: 0] < order[$1.id, default: 0] }
+        entries = sent + queuedRows
+        // Positions moved; the streaming reply is found again by id.
+        assistantIndex = streaming.flatMap { id in entries.firstIndex { $0.id == id } }
+    }
+    /// Removes a queued message and its row; nil when it already sent.
+    fileprivate func takeQueued(_ id: String) -> ChatQueuedMessage? {
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return nil }
+        let message = queue.remove(at: index)
+        queuedEntryIDs.removeAll { $0 == id }
+        entries.removeAll { $0.id == id }
+        return message
+    }
+    /// Sends the oldest queued message; its row stays where it is and becomes a sent message.
+    private func sendNextQueued() {
+        guard !busy, !queue.isEmpty else { return }
+        let next = queue.removeFirst()
+        queuedEntryIDs.removeAll { $0 == next.id }
+        submit(next.text, images: next.images, voiceReply: next.voiceReply, echo: false, row: next.id)
+        // It could not start (setup, usage limit): submit put it back in the composer.
+        if !busy, failedPrompt == nil { entries.removeAll { $0.id == next.id } }
+    }
+    private func dropQueue() {
+        let ids = Set(queuedEntryIDs)
+        queue = []; queuedEntryIDs = []
+        if !ids.isEmpty { entries.removeAll { ids.contains($0.id) } }
+    }
+    private func restoreQueue(_ messages: [ChatQueuedMessage]) {
+        for message in messages where !queue.contains(where: { $0.id == message.id }) {
+            queue.append(message); queuedEntryIDs.append(message.id)
+            if !entries.contains(where: { $0.id == message.id }) {
+                entries.append(ChatEntry(id: message.id, kind: .user, text: message.text, images: message.images))
+            }
+        }
+    }
+    /// After a failure the queue cannot send: each message goes back to the composer, in order.
+    private func restageQueue() {
+        let waiting = queue
+        guard !waiting.isEmpty else { return }
+        dropQueue()
+        let text = waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let images = waiting.flatMap(\.images)
+        if !text.isEmpty { stage(text) }
+        pendingImages = (pendingImages + images.filter { image in !pendingImages.contains(image) }).prefix(ChatImageAttach.maxCount).map { $0 }
+    }
+
+    /// Stops the running turn. The session stays, so the next message continues it, and
+    /// queued messages are sent in order once the CLI confirms the stop.
     func interrupt() {
         guard busy else { return }
-        queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; withdrawPending()
-        do { try provider.interrupt(); status = "Interrupt requested" }
-        catch { fail("Claude was stopped. Send a message to resume.") }
+        voiceReply = nil; withdrawPending(); interrupting = true
+        do { try provider.interrupt(); status = "Stopping…"; activity = "Stopping" }
+        catch { interrupting = false; fail("Claude was stopped. Send a message to resume.") }
     }
     func disconnect() {
         withdrawPending(); provider.stop(); reader?.cancel(); reader = nil
-        generation = UUID(); connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; status = "Paused · send to resume"
+        generation = UUID(); connected = false; busy = false; activity = nil; interrupting = false; dropQueue(); voiceReply = nil; status = "Paused · send to resume"
         phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from Pulsar" : "Phone access paused"
     }
     /// Explicit Settings selection is the sole account-change path.
@@ -684,8 +765,17 @@ final class NativeChatModel: ObservableObject {
         disconnect(); sessionID = nil; processSessionID = UUID().uuidString; transcriptUUIDs = []; completedTranscriptTurns = []; transcriptTurn = nil; entries = []; draft = ""; status = waitingForUsageReset ? "Waiting for usage reset · \(account.label)" : "Ready"
     }
     private func exited(_ code: Int32) {
-        let wasBusy = busy, reason = exitReason
+        let wasBusy = busy, reason = exitReason, stopped = interrupting
+        let waiting = queue
         disconnect()
+        if stopped {
+            // The CLI ended with the turn the user stopped. The session id stays, so the next
+            // send resumes it; queued messages go now.
+            restoreQueue(waiting); status = "Stopped"
+            sendNextQueued()
+            return
+        }
+        if !waiting.isEmpty { restoreQueue(waiting); restageQueue() }
         // The turn did not finish: keep the message and offer Retry, wherever the reply got to.
         if wasBusy, let lastPrompt { failedPrompt = lastPrompt; failedImages = lastImages }
         if wasBusy {
@@ -732,6 +822,10 @@ final class NativeChatModel: ObservableObject {
         return nil
     }
 
+    /// The text the CLI writes into the transcript when a turn is stopped.
+    nonisolated static func isInterruptMarker(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[Request interrupted by user")
+    }
     private static func same(_ a: String, _ b: String) -> Bool {
         a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -741,9 +835,39 @@ final class NativeChatModel: ObservableObject {
         // Closing the pipe denies any unanswered request; never retry an approval.
         for id in Array(permissionIDs.keys) { cancelPermission(id) }
         provider.stop(); reader?.cancel(); reader = nil; generation = UUID()
-        connected = false; busy = false; activity = nil; queued = []; queuedVoiceReplies = []; queuedImages = []; voiceReply = nil; status = message
+        // Queued messages are never dropped: they go back to the composer to send again.
+        restageQueue()
+        connected = false; busy = false; activity = nil; interrupting = false; voiceReply = nil; status = message
         phoneURL = nil; remoteControlStatus = workspace != nil ? "CLI chat · separate from Pulsar" : "Phone access stopped"
     }
+}
+
+/// A message typed while a turn runs. Its row is in the thread with the same id.
+struct ChatQueuedMessage {
+    let id: String
+    let text: String
+    let images: [ChatImage]
+    let voiceReply: ((String) -> Void)?
+}
+
+// MARK: - Queued messages: shown in the thread, editable and removable until they send
+extension NativeChatModel {
+    /// Adds the message to the thread now, marked Queued; it sends when the turn ends.
+    func enqueue(_ text: String, images: [ChatImage], voiceReply: ((String) -> Void)?) {
+        let row = ChatEntry(kind: .user, text: text, images: images)
+        queue.append(ChatQueuedMessage(id: row.id, text: text, images: images, voiceReply: voiceReply))
+        queuedEntryIDs.append(row.id)
+        entries.append(row)
+    }
+    /// Takes a queued message out of the thread and puts it back in the composer.
+    func editQueued(_ id: String) {
+        guard let message = takeQueued(id) else { return }
+        restage(message.text, message.images)
+        status = "Queued message moved back to the composer."
+        focusComposer()
+    }
+    /// Removes a queued message; it is never sent.
+    func removeQueued(_ id: String) { _ = takeQueued(id) }
 }
 
 /// One request to scroll the transcript to a message; the token makes a repeat request new.
@@ -764,7 +888,8 @@ extension NativeChatModel {
         guard let id = conversationID else { return }
         let previous = store.load(id)
         let previousDates = Dictionary((previous?.messages ?? []).map { ($0.id, $0.createdAt) }, uniquingKeysWith: { a, _ in a })
-        let messages = entries.map { entry -> ChatMessageRecord in
+        let queuedIDs = Set(queuedEntryIDs)
+        let messages = entries.filter { !queuedIDs.contains($0.id) }.map { entry -> ChatMessageRecord in
             let date = messageDates[entry.id] ?? previousDates[entry.id] ?? now
             messageDates[entry.id] = date
             return ChatMessageRecord(entry, at: date)
