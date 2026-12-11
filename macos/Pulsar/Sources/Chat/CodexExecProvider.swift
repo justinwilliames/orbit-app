@@ -136,7 +136,11 @@ final class CodexExecProvider: ChatProvider {
             catch { finish(.failed("Codex sent an invalid or oversized stream. Try again.")); stop() }
         case .failed(let reason): exitReason = reason
         case .exited(let code):
-            if code == 0 || interrupted { finish(mapper.finished ? nil : .turnFinished) }
+            if code == 0 || interrupted {
+                // A tool cut short by Stop gets a closing event, so its card doesn't spin.
+                if interrupted { for id in mapper.openTools() { emit(.toolFailed(id: id, detail: "Stopped")) } }
+                finish(mapper.finished ? nil : .turnFinished)
+            }
             else { finish(.failed(exitReason ?? "Codex exited (\(code)). Send again to retry.")) }
         case .writeFailed: finish(.failed("Codex I/O failed. Send again to retry.")); stop()
         case .session, .usageLimit, .remoteControl, .fallback, .transcript: break
@@ -193,6 +197,13 @@ struct CodexExecMapper {
     private var done: Set<String> = []
     private(set) var finished = false
 
+    /// Tools that started and never completed, oldest first by id.
+    mutating func openTools() -> [String] {
+        let open = started.subtracting(done).sorted()
+        done.formUnion(open)
+        return open
+    }
+
     mutating func map(_ object: [String: Any]) -> [ChatProviderEvent] {
         guard !finished else { return [] }
         switch object["type"] as? String {
@@ -214,7 +225,8 @@ struct CodexExecMapper {
             default:
                 var out = toolStarted(id: id, item: item)
                 guard done.insert(id).inserted, Self.toolSummary(item) != nil else { return out }
-                out.append(.toolFinished(id: id, detail: Self.toolDetail(item)))
+                out.append(Self.toolFailed(item) ? .toolFailed(id: id, detail: Self.toolDetail(item))
+                                                 : .toolFinished(id: id, detail: Self.toolDetail(item)))
                 return out
             }
         case "turn.completed":
@@ -233,20 +245,38 @@ struct CodexExecMapper {
         return [.toolStarted(id: id, summary: summary)]
     }
 
+    /// "<Tool>: <what>", the shape the chat's tool cards read their icon and wording from.
     static func toolSummary(_ item: [String: Any]) -> String? {
+        func line(_ value: String?) -> String? {
+            let text = (value ?? "").split(whereSeparator: \.isNewline).joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces)
+            return text.isEmpty ? nil : String(text.prefix(120))
+        }
         switch item["type"] as? String {
-        case "command_execution": return "Running " + String(((item["command"] as? String) ?? "a command").prefix(120))
-        case "file_change": return "Editing files"
-        case "mcp_tool_call": return "Using " + ((item["tool"] as? String) ?? "a tool")
-        case "web_search": return "Searching the web"
+        case "command_execution": return "Bash: " + (line(item["command"] as? String) ?? "a command")
+        case "file_change":
+            let paths = (item["changes"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
+            return "Edit: " + (line(paths.joined(separator: ", ")) ?? "files")
+        case "mcp_tool_call":
+            let name = [item["server"] as? String, item["tool"] as? String].compactMap { $0 }.joined(separator: ".")
+            return "MCP: " + (line(name) ?? "a tool")
+        case "web_search": return "WebSearch: " + (line(item["query"] as? String) ?? "the web")
         default: return nil
         }
     }
 
+    static func toolFailed(_ item: [String: Any]) -> Bool {
+        if let code = item["exit_code"] as? Int, code != 0 { return true }
+        return item["status"] as? String == "failed"
+    }
+
     static func toolDetail(_ item: [String: Any]) -> String {
         let output = String(((item["aggregated_output"] as? String) ?? "").prefix(2_000))
-        if let code = item["exit_code"] as? Int, code != 0 { return "failed: exit \(code)" + (output.isEmpty ? "" : "\n" + output) }
-        if item["status"] as? String == "failed" { return "failed: " + output }
+        if let code = item["exit_code"] as? Int, code != 0 { return "exit \(code)" + (output.isEmpty ? "" : "\n" + output) }
+        if toolFailed(item) {
+            let error = ((item["error"] as? [String: Any])?["message"] as? String) ?? (item["error"] as? String)
+            return output.isEmpty ? (safe(error) ?? "failed") : output
+        }
         return output
     }
 

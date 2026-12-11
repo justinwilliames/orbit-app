@@ -54,7 +54,7 @@ final class CodexExecProviderTests: XCTestCase {
         let events = try events("codex-exec-command")
         let started = events.filter { if case .toolStarted = $0 { true } else { false } }
         let finished = events.compactMap { if case .toolFinished(let id, let detail) = $0 { (id, detail) } else { nil } }
-        XCTAssertEqual(started, [.toolStarted(id: "item_1", summary: "Running /bin/zsh -lc 'ls -1 | head -3'")])
+        XCTAssertEqual(started, [.toolStarted(id: "item_1", summary: "Bash: /bin/zsh -lc 'ls -1 | head -3'")])
         XCTAssertEqual(finished.map(\.0), ["item_1"])
         XCTAssertTrue(finished[0].1.contains("run1.jsonl"))
         XCTAssertEqual(events.last, .turnFinished)
@@ -66,6 +66,73 @@ final class CodexExecProviderTests: XCTestCase {
                        "An item of type error is a warning, not reply text")
         XCTAssertEqual(events.last, .failed("The 'no-such-model-xyz' model is not supported when using Codex with a ChatGPT account."))
         XCTAssertEqual(events.filter { if case .failed = $0 { true } else { false } }.count, 1)
+    }
+
+    private func mapped(_ lines: [[String: Any]]) throws -> [ChatProviderEvent] {
+        var data = Data()
+        for line in lines { data.append(try JSONSerialization.data(withJSONObject: line)); data.append(10) }
+        var decoder = ChatJSONLines(), mapper = CodexExecMapper()
+        return try decoder.append(data).flatMap { mapper.map($0) }
+    }
+
+    /// Tool cards read "<Tool>: <what>" and need to know when a tool failed.
+    func testToolCardsGetToolNamedSummariesAndAFailedCase() throws {
+        let events = try mapped([
+            ["type": "item.started", "item": ["id": "c1", "type": "command_execution", "command": "false\nsecond line", "status": "in_progress"]],
+            ["type": "item.completed", "item": ["id": "c1", "type": "command_execution", "command": "false", "aggregated_output": "boom",
+                                                "exit_code": 2, "status": "failed"]],
+            ["type": "item.completed", "item": ["id": "f1", "type": "file_change", "status": "completed",
+                                                "changes": [["path": "/tmp/a.swift", "kind": "update"], ["path": "/tmp/b.swift", "kind": "add"]]]],
+            ["type": "item.completed", "item": ["id": "m1", "type": "mcp_tool_call", "server": "docs", "tool": "search", "status": "failed",
+                                                "error": ["message": "server down"]]],
+            ["type": "item.completed", "item": ["id": "w1", "type": "web_search", "query": "swift actors"]],
+            ["type": "turn.completed", "usage": [:]],
+        ])
+        XCTAssertEqual(events, [
+            .toolStarted(id: "c1", summary: "Bash: false second line"),
+            .toolFailed(id: "c1", detail: "exit 2\nboom"),
+            .toolStarted(id: "f1", summary: "Edit: /tmp/a.swift, /tmp/b.swift"),
+            .toolFinished(id: "f1", detail: ""),
+            .toolStarted(id: "m1", summary: "MCP: docs.search"),
+            .toolFailed(id: "m1", detail: "server down"),
+            .toolStarted(id: "w1", summary: "WebSearch: swift actors"),
+            .toolFinished(id: "w1", detail: ""),
+            .turnFinished,
+        ])
+    }
+
+    /// The chat treats a clean finish after Stop as "stopped" and then sends its queue.
+    func testInterruptEndsTheTurnCleanlyWithNoFailure() async throws {
+        let held = HeldCodexProcess()
+        let provider = CodexExecProvider(process: held, resolve: { URL(fileURLWithPath: "/usr/bin/true") })
+        let stream = try provider.send(ChatOutgoingMessage(text: "long job"), resume: [:])
+        var line = try JSONSerialization.data(withJSONObject: ["type": "item.started", "item":
+            ["id": "c1", "type": "command_execution", "command": "sleep 60", "status": "in_progress"]]); line.append(10)
+        held.continuation?.yield(.bytes(line))
+        try provider.interrupt()
+        XCTAssertTrue(held.interrupted)
+        held.continuation?.yield(.failed("Error: interrupted"))
+        held.continuation?.yield(.exited(130)); held.continuation?.finish()
+        var seen: [ChatProviderEvent] = []
+        for await event in stream { seen.append(event) }
+        XCTAssertEqual(seen.suffix(2), [.toolFailed(id: "c1", detail: "Stopped"), .turnFinished],
+                       "The running tool's card closes, then the turn finishes cleanly")
+        XCTAssertFalse(seen.contains { if case .failed = $0 { true } else { false } })
+    }
+
+    func testImagesGoToCodexAsFilesBeforeThePrompt() async throws {
+        let replay = ReplayCodexProcess(output: try fixture("codex-exec-ready"), exit: 0)
+        let provider = CodexExecProvider(process: replay, resolve: { URL(fileURLWithPath: "/usr/bin/true") })
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let message = ChatOutgoingMessage(text: "What colour?", attachments: [
+            ChatAttachment(id: "a", name: "red.png", mediaType: "image/png", data: png),
+            ChatAttachment(id: "b", name: "notes.pdf", mediaType: "application/pdf", data: Data([1]))])
+        for await _ in try provider.send(message, resume: [:]) {}
+        let args = replay.arguments
+        let paths = args.indices.filter { args[$0] == "-i" }.map { args[$0 + 1] }
+        XCTAssertEqual(paths.count, 1, "Only image types are passed to Codex")
+        XCTAssertTrue(paths[0].hasSuffix("image-0.png"))
+        XCTAssertEqual(Array(args.suffix(2)), ["--", "What colour?"])
     }
 
     func testCapabilitiesHidePermissionAndBranchControls() {
@@ -151,5 +218,17 @@ private final class ReplayCodexProcess: CodexExecRunning {
         return stream
     }
     func interrupt() throws {}
+    func stop() {}
+}
+
+private final class HeldCodexProcess: CodexExecRunning {
+    var continuation: AsyncStream<ChatTransportEvent>.Continuation?
+    var interrupted = false
+    func start(executable: URL, arguments: [String], cwd: URL) throws -> AsyncStream<ChatTransportEvent> {
+        let (stream, continuation) = AsyncStream<ChatTransportEvent>.makeStream()
+        self.continuation = continuation
+        return stream
+    }
+    func interrupt() throws { interrupted = true }
     func stop() {}
 }
