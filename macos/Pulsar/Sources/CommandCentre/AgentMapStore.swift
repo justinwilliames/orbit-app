@@ -273,6 +273,9 @@ struct CommandCentreConfig: Sendable {
     var chiefOfStaffSessionId: String?
     var commandCentreSessionId: String?
     var retiredSessionIds: [String] = []
+    /// Seats a rotation retired, by id, each with the seat that replaced it (`retiredSeats`,
+    /// written by `SeatRotationConfig.switched`). The live map merges these into the newest seat.
+    var retiredSeats: [String: String] = [:]
     var regions: [String] = []
     var drones: [String: String] = [:]
     /// Minutes without activity mid-turn before a session counts as stalled.
@@ -294,6 +297,10 @@ struct CommandCentreConfig: Sendable {
         c.chiefOfStaffSessionId = raw["chiefOfStaffSessionId"] as? String
         c.commandCentreSessionId = raw["commandCentreSessionId"] as? String
         c.retiredSessionIds = raw["retiredSessionIds"] as? [String] ?? []
+        for seat in raw[SeatRotationConfig.retiredSeatsKey] as? [[String: Any]] ?? [] {
+            guard let id = seat["id"] as? String, !id.isEmpty else { continue }
+            c.retiredSeats[id] = seat["successor"] as? String ?? ""
+        }
         c.regions = (raw["regions"] as? [String] ?? []).filter { !$0.isEmpty }
         c.drones = raw["drones"] as? [String: String] ?? [:]
         c.stalledAfterMinutes = (raw["stalledAfterMinutes"] as? NSNumber)?.doubleValue ?? 10

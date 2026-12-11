@@ -70,7 +70,8 @@ struct LiveMapView: View {
         let sessions = live.snapshot.sessions
         reading = MapReading(rows: sessions.isEmpty && live.updatedAt == nil ? nil : sessions,
             hops: flow == RoutingFlowSnapshot() ? nil : flow.hops,
-            seats: Set(sessions.filter(isSeat).map(\.id) + [flow.team?.id, flow.seat?.id].compactMap { $0 }),
+            // A retired seat's hops are Pulsar's too: it is drawn as part of the hub.
+            seats: Set(sessions.filter { isSeat($0) || $0.seatSuccessor != nil }.map(\.id) + [flow.team?.id, flow.seat?.id].compactMap { $0 }),
             failed: live.readerError != nil, visible: visible, stamp: reading.stamp + 1)
     }
     private var portraits: [String: Image] {
@@ -167,7 +168,7 @@ struct LiveMapView: View {
                 } else if showsList { list(current).frame(width: min(304, max(160, proxy.size.width - 64)), height: max(80, min(400, proxy.size.height - 104)))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, 48 + bannerHeight).padding(.trailing, 8) }
                 if !listOnly && !showsList && !stacked, let id = selected, let node = scene.nodes.first(where: { $0.id == id }), id == LiveMapGraph.centreID || byID[id] != nil {
-                    detail(node, row: byID[id] ?? (id == LiveMapGraph.centreID ? live.snapshot.sessions.first { $0.id == flow.team?.id } : nil), size: proxy.size)
+                    detail(node, row: byID[id] ?? (id == LiveMapGraph.centreID ? current.first(where: isSeat) ?? live.snapshot.sessions.first { $0.id == flow.team?.id } : nil), size: proxy.size)
                 }
                 if !listOnly {
                     VStack { Spacer(minLength: 0); footer(current, listOnly: false) }
