@@ -19,7 +19,7 @@ Voice is generated on your Mac. Orbit itself makes these network calls, and no o
 - **claude.ai pages** in its web panels: the claude.ai chat fallback, artifact cards and expanded artifacts, and links you open from chat. Each uses your own claude.ai sign-in, stored in Orbit's web store.
 - **Answering a task from Needs you** sends your answer through that session's claude.ai Remote Control page, only when you press Send.
 - **The Slack panel**, if you open it, loads Slack's own site with your Slack sign-in.
-- **A preview link** on a Needs you card is fetched once when you open it, if the link is a web address.
+- **A preview link** on a Needs you approval is fetched again when you approve it, to check it has not changed, if the link is a web address.
 - **The voice model**, downloaded once from Hugging Face (`huggingface.co`) when you choose to download it.
 - **Update checks** against the public release feed on GitHub (`github.com/justinwilliames/orbit-releases`). They are off in private builds.
 
