@@ -5,7 +5,7 @@ against the source in this repository.
 
 ## What Orbit sends, compared with using Claude on its own
 
-Orbit runs on your Mac. It is largely a visual layer over the Claude Code and claude.ai you already use, with built-in agents that install locally. Orbit has no login of its own and runs no server, so it holds none of your data anywhere else.
+Orbit runs on your Mac. It is largely a visual layer over the Claude Code and claude.ai you already use, with built-in agents that install locally. Orbit has no login of its own and no server of its own on the internet, so it holds none of your data anywhere else. On your Mac it runs one local daemon on `127.0.0.1:7865`, described under What stays on your machine.
 
 It uses your own Claude account and that account's terms. It does not change what Anthropic receives, and it sends no new kind of data, to no new company.
 
@@ -14,7 +14,16 @@ It does make some Claude calls for you, built from the same sessions:
 - sessions it starts from tasks you've queued
 - a daily handover note when it rotates your claude.ai session
 
-Voice is generated on your Mac. If you open the Slack panel, it loads Slack's own site with your Slack sign-in. The only other network calls are a one-time voice model download from Hugging Face, and update checks, which are off in private builds. There is no analytics or tracking.
+Voice is generated on your Mac. Orbit itself makes these network calls, and no others:
+
+- **claude.ai pages** in its web panels: the claude.ai chat fallback, artifact cards and expanded artifacts, and links you open from chat. Each uses your own claude.ai sign-in, stored in Orbit's web store.
+- **Answering a task from Needs you** sends your answer through that session's claude.ai Remote Control page, only when you press Send.
+- **The Slack panel**, if you open it, loads Slack's own site with your Slack sign-in.
+- **A preview link** on a Needs you card is fetched once when you open it, if the link is a web address.
+- **The voice model**, downloaded once from Hugging Face (`huggingface.co`) when you choose to download it.
+- **Update checks** against the public release feed on GitHub (`github.com/justinwilliames/orbit-releases`). They are off in private builds.
+
+The Claude Code and Codex command-line tools that Orbit starts make their own calls to Anthropic and OpenAI under your accounts, as they do without Orbit. There is no analytics or tracking.
 
 ## What Orbit does on its own
 
