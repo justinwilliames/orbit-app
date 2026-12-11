@@ -377,3 +377,57 @@ final class ChatComposerTests: XCTestCase {
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 }
+
+// MARK: Context meter
+
+extension ChatComposerTests {
+    func testContextMeterFormatsAndPicksTheModelsWindow() {
+        XCTAssertNil(ChatContextMeter.tokens(["input_tokens": 0, "output_tokens": 0]), "a synthetic reply reports nothing")
+        XCTAssertEqual(ChatContextMeter.tokens(["input_tokens": 2, "cache_creation_input_tokens": 40_000, "cache_read_input_tokens": 2_298, "output_tokens": 9]), 42_300)
+        let usage: [String: Any] = ["claude-opus-5-5": ["contextWindow": 1_000_000], "claude-haiku-5-5": ["contextWindow": 200_000]]
+        XCTAssertEqual(ChatContextMeter.window(usage, model: "claude-haiku-5-5"), 200_000)
+        XCTAssertEqual(ChatContextMeter.window(usage, model: "opus"), 1_000_000, "an alias falls back to the largest window")
+        XCTAssertNil(ChatContextMeter.window([:], model: nil))
+        XCTAssertEqual(ChatContextMeter.short(950), "950")
+        XCTAssertEqual(ChatContextMeter.short(42_300), "42k")
+        XCTAssertEqual(ChatContextMeter.short(1_260_000), "1.3M")
+        XCTAssertEqual(ChatContextMeter.line(tokens: 42_300, window: 200_000), "Context 21% · 42k of 200k")
+        XCTAssertEqual(ChatContextMeter.line(tokens: 120, window: 1_000_000), "Context 1% · 120 of 1.0M")
+        XCTAssertEqual(ChatContextMeter.line(tokens: 42_300, window: nil), "Context 42k")
+        XCTAssertNil(ChatContextMeter.line(tokens: nil, window: 200_000))
+        XCTAssertFalse(ChatContextMeter.warns(tokens: 150_000, window: 200_000))
+        XCTAssertTrue(ChatContextMeter.warns(tokens: 160_000, window: 200_000))
+    }
+
+    func testStreamJSONReplyAndResultFillTheMeterAndANewConversationClearsIt() throws {
+        let home = try ComposerFixture.home(self)
+        let model = ComposerFixture.model(ComposerFakeTransport(), home: home)
+        model.draft = "Hi"; model.sendDraft()
+        model.receive(try ComposerFixture.line(["type": "stream_event", "event": ["type": "message_start",
+            "message": ["usage": ["input_tokens": 3, "cache_read_input_tokens": 10_000]]]]))
+        XCTAssertEqual(model.contextTokens, 10_003)
+        model.receive(try ComposerFixture.line(["type": "assistant", "parent_tool_use_id": "helper",
+            "message": ["content": [["type": "text", "text": "helper"]], "usage": ["input_tokens": 900_000]]]))
+        XCTAssertEqual(model.contextTokens, 10_003, "a helper agent's usage is not this conversation's context")
+        model.receive(try ComposerFixture.line(["type": "assistant", "message": ["content": [["type": "text", "text": "Hello"]],
+            "usage": ["input_tokens": 5, "cache_creation_input_tokens": 2_000, "cache_read_input_tokens": 40_000]]]))
+        model.receive(try ComposerFixture.line(["type": "result", "is_error": false,
+            "modelUsage": ["claude-sonnet-5": ["contextWindow": 200_000]]]))
+        XCTAssertEqual(model.contextTokens, 42_005)
+        XCTAssertEqual(model.contextWindow, 200_000)
+        XCTAssertEqual(ChatContextMeter.line(tokens: model.contextTokens, window: model.contextWindow), "Context 21% · 42k of 200k")
+        model.newConversation()
+        XCTAssertNil(model.contextTokens)
+    }
+
+    func testTranscriptRepliesFillTheMeter() throws {
+        let home = try ComposerFixture.home(self)
+        let model = ComposerFixture.model(ComposerFakeTransport(), home: home)
+        model.receiveTranscript(try ComposerFixture.line(["type": "assistant", "uuid": "a1", "message": ["role": "assistant",
+            "content": [["type": "text", "text": "Hi"]], "usage": ["input_tokens": 1, "cache_read_input_tokens": 64_999]]]))
+        model.receiveTranscript(try ComposerFixture.line(["type": "assistant", "uuid": "s1", "isSidechain": true, "message": ["role": "assistant",
+            "content": [["type": "text", "text": "side"]], "usage": ["input_tokens": 500_000]]]))
+        XCTAssertEqual(model.contextTokens, 65_000)
+        XCTAssertEqual(ChatContextMeter.line(tokens: model.contextTokens, window: model.contextWindow), "Context 65k")
+    }
+}

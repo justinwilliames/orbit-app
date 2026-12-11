@@ -42,11 +42,11 @@ final class ChatComposerCaptureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         for isDark in [false, true] {
             dark = isDark
-            for (label, size) in [("normal", CGSize(width: 900, height: 700)), ("narrow", CGSize(width: 420, height: 700))] {
+            for (label, size) in [("wide", CGSize(width: 1280, height: 700)), ("normal", CGSize(width: 900, height: 700)), ("narrow", CGSize(width: 420, height: 700))] {
                 try await states(label, size)
             }
         }
-        XCTAssertEqual(files.count, 24, files.joined(separator: ", "))
+        XCTAssertEqual(files.count, 42, files.joined(separator: ", "))
     }
 
     private func makeModel() -> NativeChatModel {
@@ -81,6 +81,15 @@ final class ChatComposerCaptureTests: XCTestCase {
             model.draft = "/"
             let window = try await mount(model, size)
             try await capture(window, "b-04-slash-menu", width); dispose(window)
+        }
+        do { // after a reply: the context meter beside the hint, here past the warning share
+            let model = makeModel()
+            model.draft = "Plan the spring beds"; model.sendDraft()
+            model.receive(try Self.line(["type": "assistant", "message": ["content": [["type": "text", "text": "Here is a first pass at the north bed."]],
+                                         "usage": ["input_tokens": 12, "cache_read_input_tokens": 168_000]]]))
+            model.receive(try Self.line(["type": "result", "is_error": false, "modelUsage": ["claude-sonnet-5": ["contextWindow": 200_000]]]))
+            let window = try await mount(model, size)
+            try await capture(window, "b-07-context-meter", width); dispose(window)
         }
         do { // picker open, reached by typing /model and Return
             let model = makeModel()
