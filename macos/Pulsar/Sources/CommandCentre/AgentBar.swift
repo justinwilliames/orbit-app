@@ -138,7 +138,7 @@ struct AgentBar: View {
                             }.foregroundStyle(DesignTokens.textSecondary)
                         }
                         HStack(alignment: .top, spacing: 8) {
-                            AgentBarPortrait(viewModel: viewModel, category: line.category, visible: windowVisible && moduleVisible && line.id == viewModel.playback.currentId, size: 24)
+                            AgentBarPortrait(viewModel: viewModel, category: line.category, visible: windowVisible && moduleVisible && line.id == viewModel.playback.currentId, size: DesignTokens.transcriptPortrait)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     // The speaker first; the session it spoke for after it.
@@ -210,7 +210,8 @@ struct AgentBarPortrait: View {
     var body: some View {
         FaceView(category: category, size: size,
             amplitude: visible && viewModel.playback.speechAnimationActive && !reduceMotion ? viewModel.lipSync.amplitude : 0,
-            portraitManager: viewModel.portraitManager, animated: visible && viewModel.playback.speechAnimationActive)
+            portraitManager: viewModel.portraitManager, animated: visible && viewModel.playback.speechAnimationActive,
+            ringWidth: DesignTokens.portraitRing)
             .background(AgentPortraitHover(category: category, portraitManager: viewModel.portraitManager))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(AgentPortraitCard.label(for: category))
@@ -227,7 +228,7 @@ struct AgentPortraitCard: View {
     }
     var body: some View {
         VStack(spacing: 8) {
-            FaceView(category: category, size: Self.portraitSize, portraitManager: portraitManager)
+            FaceView(category: category, size: Self.portraitSize, portraitManager: portraitManager, ringWidth: DesignTokens.portraitRing)
             Text(DroneRegistry.speaker(for: category).name).font(.headline).foregroundStyle(droneColor(for: category))
             Text(DroneRegistry.role(for: category)).font(.caption).foregroundStyle(DesignTokens.textSecondary)
         }

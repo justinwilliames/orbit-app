@@ -97,7 +97,7 @@ final class CastColourTests: XCTestCase {
             ("CommandCentre/CommandCentreConstellation.swift", "return droneColor(for: DroneRegistry.assignedCategory(id: sectionName))"),
             ("CommandCentre/LiveMapView.swift", "FaceView(category: node.category"),
             ("CommandCentre/AgentBar.swift", "foregroundStyle(droneColor(for: line.category))"),
-            ("CommandCentre/CastStageView.swift", "tint = droneColor(for: category)"),
+            ("CommandCentre/CastStageView.swift", "FaceView(category: category, size: 120"),
             ("CommandCentre/CommandCentreView.swift", "foregroundStyle(droneColor(for: c))"),
             ("Views/Shared/SpeakingFace.swift", "FaceView(category: category"),
             ("Views/Shared/FaceView.swift", "shape.strokeBorder(droneColor(for: resolved)"),
@@ -185,5 +185,25 @@ final class CastColourTests: XCTestCase {
         let output = package.appendingPathComponent(".build/map-cast.png")
         try png.write(to: output)
         XCTAssertGreaterThan(png.count, 10_000)
+    }
+
+    /// One portrait keyline weight: the live map sets it, the Agents panel and the speaking card follow.
+    func testPortraitRingsShareTheLiveMapToken() throws {
+        XCTAssertEqual(DesignTokens.portraitRing, 1.5)
+        XCTAssertEqual(DesignTokens.portraitRing(for: .standard), DesignTokens.portraitRing)
+        XCTAssertEqual(DesignTokens.portraitRing(for: .increased), DesignTokens.portraitRing * 2)
+        XCTAssertEqual(SpeakingCardView.ringWidth, DesignTokens.portraitRing)
+        // Agents panel transcript portraits: 24 pt grown by about 15%.
+        XCTAssertEqual(DesignTokens.transcriptPortrait, 28)
+        let map = try source("LiveMap/StackedMap.swift")
+        XCTAssertTrue(map.contains("Circle().strokeBorder(ring.opacity(dim), lineWidth: DesignTokens.portraitRing)"))
+        let stage = try source("CommandCentre/CastStageView.swift")
+        XCTAssertTrue(stage.contains("ringWidth: DesignTokens.portraitRing(for: contrast)"))
+        XCTAssertFalse(stage.contains("strokeBorder(tint"), "The stage head draws one keyline, from FaceView")
+        let bar = try source("CommandCentre/AgentBar.swift")
+        XCTAssertTrue(bar.contains("size: DesignTokens.transcriptPortrait)"))
+        XCTAssertEqual(bar.components(separatedBy: "ringWidth: DesignTokens.portraitRing").count - 1, 2, "Transcript portrait and hover card")
+        let card = try source("Views/SpeakingCard/SpeakingCard.swift")
+        XCTAssertTrue(card.contains("ringWidth: Self.ringWidth"))
     }
 }

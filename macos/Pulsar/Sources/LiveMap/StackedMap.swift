@@ -190,7 +190,7 @@ struct StackedMapView: View, Equatable {
             if dim == 1 || portraits[category] == nil { Circle().fill(DesignTokens.raised.opacity(dim)) }
             if let image = portraits[category] { image.resizable().scaledToFill().clipShape(Circle()).opacity(dim) }
             if talks, !reduceMotion, personas, let voice { TalkingPortrait(viewModel: voice, category: category).clipShape(Circle()) }
-            Circle().strokeBorder(ring.opacity(dim), lineWidth: 1.5)
+            Circle().strokeBorder(ring.opacity(dim), lineWidth: DesignTokens.portraitRing)
         }.frame(width: frame.width, height: frame.height)
     }
     /// He says what his own seat is doing, then how many are drawn around him.
