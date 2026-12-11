@@ -16,7 +16,10 @@ release pull request (#16) lands.
 | Chat: context window meter in the composer | C | #22 | ready |
 | Read Codex session files for titles and last activity (stacked on #18) | A | #23 | ready |
 | Live map: straight edges when two nodes line up | B | pending | in progress |
-| Chat: choose Codex as the chat provider (stacked on #17) | C | pending | in progress |
+| Agents tab, live map and pop-over: one portrait ring width; Agents portraits about 15% bigger | B | pending | in progress |
+| Live map: a state for every kind of work, so only an idle agent is grey | B | pending | in progress |
+| Chat: answer Claude's multiple-choice questions in the chat | C | pending | in progress |
+| Chat: choose Codex or Claude Code from the chat header (stacked on #17) | C | #24 | ready |
 
 ## Codex parity
 
