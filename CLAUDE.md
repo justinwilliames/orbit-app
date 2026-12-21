@@ -37,6 +37,7 @@ Every spoken line is freshly written by the agent about its current work, with n
 `VoiceEngine` has ONE case: `.kokoro`. TTS synthesises to WAV via the bundled Kokoro-82M weights and plays via `afplay`. Free, unlimited, no network. If the weights are absent the app says so and offers the download — it never substitutes a voice nobody cast.
 
 - Default voice: **Daniel** (en-GB), Pulsar's character voice.
+- Settings → Voice → **Voice volume** (`PULSAR_VOICE_VOLUME`, 0 to 1, default 1) scales every spoken line in `ClockedAudioPlayer`. It is separate from mute and never touches the Mac's volume.
 - **Do not pass `--voice`** — voice is resolved per drone character, not per call.
 - `--agent <category>` tags the line to a drone; the app picks the drone's voice automatically.
 

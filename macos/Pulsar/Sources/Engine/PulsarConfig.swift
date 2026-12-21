@@ -140,6 +140,26 @@ final class PulsarConfig: @unchecked Sendable {
         return isMeetingMuted || voiceScope == .mute || ["1", "true", "yes", "on"].contains(val.lowercased())
     }
 
+    static let voiceVolumeKey = "PULSAR_VOICE_VOLUME"
+
+    /// How loud spoken lines play, 0 to 1, on top of the Mac's own volume. Separate from
+    /// mute: 0 is silent but not muted. Unset or unreadable values give full volume.
+    var voiceVolume: Double {
+        Self.clampVoiceVolume(lock.withLock { _config[Self.voiceVolumeKey] }.flatMap(Double.init) ?? 1)
+    }
+
+    /// Whole percents inside 0 to 1. Non-finite input gives full volume.
+    static func clampVoiceVolume(_ value: Double) -> Double {
+        guard value.isFinite else { return 1 }
+        return (min(max(value, 0), 1) * 100).rounded() / 100
+    }
+
+    /// Saves first, then changes the line playing now, so a line starting in between reads the new value.
+    func setVoiceVolume(_ value: Double) throws {
+        try set(Self.voiceVolumeKey, value: String(Self.clampVoiceVolume(value)))
+        LiveAudioPlayers.shared.setVolume(voiceVolume)
+    }
+
     /// Whether Potty Mouth mode is on. Default OFF (Polite). When ON, canon
     /// picks from the potty pool and bespoke /speak lines are delivered as-is
     /// (no scrubbing). When OFF, bespoke lines are scrubbed clean before being

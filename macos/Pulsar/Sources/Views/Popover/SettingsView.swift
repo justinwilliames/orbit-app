@@ -764,6 +764,8 @@ struct SettingsView: View {
                 }
             }
 
+            VoiceVolumeRow()
+
             Toggle("Show a speaking card when Orbit is in the background", isOn: $speakingCard)
             Text("The card shows who is speaking and the words as they play. It stays hidden while Orbit is in front or the voice is muted.")
                 .font(DesignTokens.Typography.system(10))

@@ -6,11 +6,27 @@ import Foundation
 final class ClockedAudioPlayer: @unchecked Sendable {
     private let lock = NSLock()
     private let player: AVAudioPlayer
-    init(url: URL) throws { player = try AVAudioPlayer(contentsOf: url) }
-    func start() -> Bool { lock.withLock { player.prepareToPlay(); return player.play() } }
+    private let config: PulsarConfig
+    private var fading = false
+    init(url: URL, config: PulsarConfig = .shared) throws {
+        player = try AVAudioPlayer(contentsOf: url)
+        self.config = config
+    }
+    /// Reads the voice volume under the lock, after registration, so a change made while the
+    /// line was being prepared is either read here or applied by `setVolume`.
+    func start() -> Bool {
+        lock.withLock {
+            player.volume = Float(config.voiceVolume)
+            player.prepareToPlay()
+            return player.play()
+        }
+    }
+    var volume: Float { lock.withLock { player.volume } }
+    /// Changes the line playing now. A fade-out already under way wins.
+    func setVolume(_ value: Double) { lock.withLock { if !fading { player.volume = Float(value) } } }
     var elapsed: TimeInterval { lock.withLock { player.currentTime } }
     var isPlaying: Bool { lock.withLock { player.isPlaying } }
-    func fadeOut() { lock.withLock { player.setVolume(0, fadeDuration: 0.15) } }
+    func fadeOut() { lock.withLock { fading = true; player.setVolume(0, fadeDuration: 0.15) } }
     func stop() { lock.withLock { player.stop() } }
 }
 
