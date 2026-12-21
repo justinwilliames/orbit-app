@@ -89,7 +89,9 @@ final class ClaudeCodeProvider: ChatProvider {
         return stream
     }
 
-    func interrupt() throws { try transport.interrupt() }
+    /// The CLI answers an interrupt with an error result (`error_during_execution`); the
+    /// mapper reports that turn as finished, not failed.
+    func interrupt() throws { mapper.interrupted = true; try transport.interrupt() }
 
     func answerPermission(id: String, allow: Bool) {
         guard let input = permissionInputs.removeValue(forKey: id) else { return }
@@ -173,8 +175,10 @@ struct ClaudeStreamMapper {
     /// Text already arrived as deltas this message; the full message that follows repeats it.
     private var streamedText = false
     private var finished = false
+    /// The user stopped this turn; its error result is a clean finish.
+    var interrupted = false
 
-    mutating func beginTurn() { streamedText = false; finished = false }
+    mutating func beginTurn() { streamedText = false; finished = false; interrupted = false }
 
     mutating func map(_ object: [String: Any]) -> [ChatProviderEvent] {
         if ClaudeUsageLimit.isLimit(object) { return [.failed("Usage limit reached. Waiting for reset.")] }
@@ -224,7 +228,8 @@ struct ClaudeStreamMapper {
             guard !finished else { break }
             finished = true
             if let session = object["session_id"] as? String { out.append(.resumeState(ClaudeCodeProvider.resumeState(session: session))) }
-            out.append(object["is_error"] as? Bool == true ? .failed("Claude ended the turn with an error.") : .turnFinished)
+            out.append(object["is_error"] as? Bool == true && !interrupted ? .failed("Claude ended the turn with an error.") : .turnFinished)
+            interrupted = false
         default: break
         }
         return out

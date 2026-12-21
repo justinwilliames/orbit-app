@@ -113,6 +113,56 @@ final class ChatComposerCaptureTests: XCTestCase {
         }
     }
 
+    /// Image in a sent bubble, two queued messages mid-turn, and the thread after an
+    /// interrupt. PULSAR_CAPTURE_LABEL names the build (before, after). Uses only the model's
+    /// public sends, so the same test renders origin/main.
+    func testCaptureQueueInterruptImageStates() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["PULSAR_COMPOSER_CAPTURE_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set PULSAR_COMPOSER_CAPTURE_DIR=<output dir> to render the queue states.")
+        }
+        let label = env["PULSAR_CAPTURE_LABEL"] ?? "after"
+        _ = NSApplication.shared
+        destination = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        home = FileManager.default.temporaryDirectory.appendingPathComponent("chat-queue-capture-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/claude-interrupt-stream.jsonl")
+        let interruptLines = try Data(contentsOf: fixture)
+        let picture = try XCTUnwrap(ChatImageAttach.prepare(Self.png()))
+        for (width, size) in [("1280", CGSize(width: 1280, height: 760)), ("420", CGSize(width: 420, height: 760))] {
+            do {
+                let model = makeModel()
+                model.attach([picture]); model.draft = "What is in this picture?"; model.sendDraft()
+                model.receive(try Self.line(["type": "assistant", "message": ["content": [["type": "text", "text": "A green square with a yellow band across it."]]]]))
+                model.receive(try Self.line(["type": "result", "is_error": false]))
+                let window = try await mount(model, size)
+                try await capture(window, "queue-interrupt-images-\(label)-1-image-sent", width); dispose(window)
+            }
+            func queuedModel() throws -> NativeChatModel {
+                let model = makeModel()
+                model.draft = "Plan the spring beds"; model.sendDraft()
+                model.receive(try Self.line(["type": "assistant", "message": ["content": [["type": "text", "text": "Here is a first pass at the north bed."]]]]))
+                model.attach([picture]); model.draft = "Also the watering, using this sketch"; model.sendDraft()
+                model.draft = "And the greenhouse"; model.sendDraft()
+                return model
+            }
+            do {
+                let model = try queuedModel()
+                let window = try await mount(model, size)
+                try await capture(window, "queue-interrupt-images-\(label)-2-queued", width); dispose(window)
+            }
+            do {
+                let model = try queuedModel()
+                model.interrupt()
+                model.receive(interruptLines)
+                let window = try await mount(model, size)
+                try await capture(window, "queue-interrupt-images-\(label)-3-after-interrupt", width); dispose(window)
+            }
+        }
+    }
+
     private static func line(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object) + Data([0x0a]) }
     private static func png() -> Data {
         let context = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8, bytesPerRow: 0,

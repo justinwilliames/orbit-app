@@ -221,6 +221,8 @@ struct ChatMessageRow: View {
     private var streaming: Bool {
         entry.kind == .assistant && model.busy && model.entries.last(where: { $0.kind == .assistant })?.id == entry.id
     }
+    /// Typed while a turn runs and not sent yet.
+    private var queued: Bool { entry.kind == .user && model.queuedEntryIDs.contains(entry.id) }
     private var actions: [ChatMessageAction] { ChatMessageActions.available(for: entry, in: model.entries, busy: model.busy) }
     private func perform(_ action: ChatMessageAction) { ChatMessageActions.perform(action, on: entry, model: model) }
     @ViewBuilder private var actionBar: some View {
@@ -244,14 +246,20 @@ struct ChatMessageRow: View {
                         Text(entry.text).textSelection(.enabled)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .background(DesignTokens.accentTint, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay {
+                                if queued {
+                                    RoundedRectangle(cornerRadius: 14).strokeBorder(DesignTokens.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                }
+                            }
+                            .opacity(queued ? 0.75 : 1)
                             .accessibilityLabel("You: " + entry.text)
                     }
-                    actionBar
+                    if queued { ChatQueuedMarker(entryID: entry.id, model: model) } else { actionBar }
                 }
             }
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
-            .modifier(ChatRowAccessibility(label: "Your message", actions: actions, perform: perform))
+            .modifier(ChatRowAccessibility(label: queued ? "Your message, queued" : "Your message", actions: queued ? [] : actions, perform: perform))
         case .assistant:
             let generation = entry.turn ?? UUID()
             VStack(alignment: .leading, spacing: 4) {
@@ -297,6 +305,33 @@ struct ChatMessageRow: View {
             Text(UserFacingText.line(entry.text)).foregroundStyle(DesignTokens.textSecondary)
                 .accessibilityLabel("Notice: " + UserFacingText.line(entry.text))
         }
+    }
+}
+
+/// Under a queued message: it sends when the current reply ends. Until then it can go back
+/// to the composer to change, or be removed.
+struct ChatQueuedMarker: View {
+    let entryID: String
+    @ObservedObject var model: NativeChatModel
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "clock").accessibilityHidden(true)
+            Text(position).fontWeight(.medium)
+            EventButton(id: "ChatQueuedMarker.edit", surface: "chat", action: { model.editQueued(entryID) }) {
+                Text("Edit")
+            }.buttonStyle(ChatQuietButtonStyle(radius: 4)).help("Move back to the composer to change it")
+            EventButton(id: "ChatQueuedMarker.remove", surface: "chat", action: { model.removeQueued(entryID) }) {
+                Text("Remove")
+            }.buttonStyle(ChatQuietButtonStyle(radius: 4)).help("Remove; it will not be sent")
+        }
+        .font(.system(size: 11)).foregroundStyle(DesignTokens.textSecondary)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(position + ". Sends when the current reply ends.")
+    }
+    private var position: String {
+        let ids = model.queuedEntryIDs
+        guard ids.count > 1, let index = ids.firstIndex(of: entryID) else { return "Queued" }
+        return "Queued \(index + 1) of \(ids.count)"
     }
 }
 

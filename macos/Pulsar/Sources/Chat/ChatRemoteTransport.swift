@@ -103,7 +103,7 @@ final class ChatRemoteTransport: ChatTransport {
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         if object?["type"] as? String == "user" {
             guard active, permissionID == nil else { pending.append(data); return }
-            let text = (object?["message"] as? [String: Any])?["content"] as? String ?? ""
+            let text = try Self.terminalText(object?["message"] as? [String: Any], attachments: workspace.directory.appendingPathComponent("attachments", isDirectory: true))
             // Bracketed paste preserves multiline input. Strip control bytes so a
             // draft cannot inject terminal navigation, approvals, or a second submit.
             let safe = text.unicodeScalars.filter { $0.value >= 32 && $0.value != 127 || $0 == "\n" || $0 == "\t" }.map(String.init).joined()
@@ -117,6 +117,28 @@ final class ChatRemoteTransport: ChatTransport {
             try terminal.write(Data((key.map { $0 + "\r" } ?? "\u{1b}").utf8))
             permissionID = nil; allowKey = nil; denyKey = nil
         }
+    }
+
+    /// What the interactive CLI is given for one user message. A terminal cannot take image
+    /// bytes, so each image is saved (0600) in the chat's attachments folder and named by path
+    /// for Claude to read; the text follows.
+    static func terminalText(_ message: [String: Any]?, attachments: URL) throws -> String {
+        if let text = message?["content"] as? String { return text }
+        let blocks = message?["content"] as? [[String: Any]] ?? []
+        var lines: [String] = []
+        for block in blocks where block["type"] as? String == "image" {
+            guard let source = block["source"] as? [String: Any], let encoded = source["data"] as? String,
+                  let data = Data(base64Encoded: encoded) else { continue }
+            let ext = (source["media_type"] as? String).flatMap { $0.split(separator: "/").last.map(String.init) } ?? "png"
+            try ChatAttachFiles.prepare(attachments)
+            let file = attachments.appendingPathComponent("image-\(UUID().uuidString.prefix(8).lowercased()).\(ext == "jpeg" ? "jpg" : ext)")
+            try data.write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            lines.append("[Attached image. Read it at \(file.path)]")
+        }
+        let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+        if !text.isEmpty { lines.append(text) }
+        return lines.joined(separator: "\n")
     }
 
     func interrupt() throws {

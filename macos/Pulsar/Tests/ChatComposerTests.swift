@@ -466,3 +466,308 @@ extension ChatComposerTests {
         XCTAssertEqual(other.entries.map(\.text), [NativeChatModel.compactedNotice])
     }
 }
+
+// MARK: - Live Claude Code turns (never in CI)
+
+/// Wraps a real transport and records every line written and every byte read, so a live
+/// turn leaves a stream-json fixture behind. Runs only with PULSAR_LIVE_CLAUDE=1.
+@MainActor
+final class LiveRecordingTransport: ChatTransport {
+    let inner: any ChatTransport
+    private(set) var writes: [Data] = []
+    private(set) var read = Data()
+    init(_ inner: any ChatTransport) { self.inner = inner }
+    func start(executable: URL, arguments: [String], cwd: URL) throws -> AsyncStream<ChatTransportEvent> {
+        let upstream = try inner.start(executable: executable, arguments: arguments, cwd: cwd)
+        let (stream, continuation) = AsyncStream<ChatTransportEvent>.makeStream()
+        Task { @MainActor [weak self] in
+            for await event in upstream {
+                if case .bytes(let data) = event { self?.read.append(data) }
+                continuation.yield(event)
+            }
+            continuation.finish()
+        }
+        return stream
+    }
+    func write(_ data: Data) throws { writes.append(data); try inner.write(data) }
+    func interrupt() throws { try inner.interrupt() }
+    func stop() { inner.stop() }
+    var lines: [[String: Any]] {
+        String(decoding: read, as: UTF8.self).split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+    }
+}
+
+@MainActor
+final class ChatLiveClaudeTests: XCTestCase {
+    private var live: Bool { ProcessInfo.processInfo.environment["PULSAR_LIVE_CLAUDE"] == "1" }
+    private var outDir: URL {
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["PULSAR_LIVE_OUT"] ?? NSTemporaryDirectory(), isDirectory: true)
+    }
+    private func liveModel() throws -> (NativeChatModel, LiveRecordingTransport) {
+        try XCTSkipUnless(live, "set PULSAR_LIVE_CLAUDE=1 to run a real Claude Code turn")
+        let work = outDir.appendingPathComponent("work", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent("chat-live-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        let transport = LiveRecordingTransport(ChatProcessTransport())
+        let claude = ProcessInfo.processInfo.environment["PULSAR_LIVE_CLAUDE_PATH"] ?? "/Users/justinwilliames/.local/bin/claude"
+        let model = NativeChatModel(transport: transport, cwd: work, accounts: ClaudeAccounts(home: state),
+                                    permissions: PermissionCenter(home: state), conversations: ChatConversationStore(directory: state),
+                                    resolve: { URL(fileURLWithPath: claude) })
+        model.launchOptions.model = "haiku"; model.launchOptions.permissionRoute = .stdio
+        return (model, transport)
+    }
+    private func waitIdle(_ model: NativeChatModel, seconds: Double) async throws {
+        let end = Date().addingTimeInterval(seconds)
+        while model.busy && Date() < end { try await SafeSleep.sleep(nanoseconds: 200_000_000) }
+    }
+    private func redSquare() throws -> ChatImage {
+        let context = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1)); context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        let png = NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!
+        return try XCTUnwrap(ChatImageAttach.prepare(png))
+    }
+
+    /// Captures what the CLI emits after an interrupt control_request mid-tool, then sends the
+    /// red square in the same process.
+    func testLiveInterruptThenImage() async throws {
+        let (model, transport) = try liveModel()
+        defer { model.disconnect() }
+        model.launchOptions.allowedTools = ["Bash(sleep:*)"]
+        model.draft = "Run the shell command `sleep 20` with the Bash tool, then say done."
+        model.sendDraft()
+        let start = Date()
+        while !transport.lines.contains(where: { ($0["type"] as? String) == "assistant" && "\($0)".contains("tool_use") }) && Date().timeIntervalSince(start) < 90 {
+            try await SafeSleep.sleep(nanoseconds: 200_000_000)
+        }
+        try await SafeSleep.sleep(nanoseconds: 2_000_000_000)
+        let beforeInterrupt = transport.read.count
+        model.interrupt()
+        try await waitIdle(model, seconds: 30)
+        try await SafeSleep.sleep(nanoseconds: 3_000_000_000)
+        try transport.read.write(to: outDir.appendingPathComponent("interrupt-stream.jsonl"))
+        try transport.read.suffix(from: beforeInterrupt).write(to: outDir.appendingPathComponent("interrupt-after.jsonl"))
+        print("LIVE interrupt status=\(model.status) failed=\(model.failedPrompt ?? "nil") session=\(model.sessionID ?? "nil")")
+
+        let mark = transport.read.count
+        model.attach([try redSquare()]); model.draft = "What colour is this image? One word."
+        model.sendDraft()
+        try await waitIdle(model, seconds: 120)
+        try transport.read.suffix(from: mark).write(to: outDir.appendingPathComponent("image-stream.jsonl"))
+        let reply = model.entries.last { $0.kind == .assistant }?.text ?? ""
+        print("LIVE image reply=\(reply) status=\(model.status)")
+    }
+
+    /// One real turn: the red square goes through sendDraft to the real CLI.
+    func testLiveImageTurn() async throws {
+        let (model, transport) = try liveModel()
+        defer { model.disconnect() }
+        model.attach([try redSquare()]); model.draft = "What colour is this image? One word."
+        model.sendDraft()
+        try await waitIdle(model, seconds: 120)
+        try transport.read.write(to: outDir.appendingPathComponent("image-only-stream.jsonl"))
+        let reply = model.entries.last { $0.kind == .assistant }?.text ?? ""
+        let cost = transport.lines.last { $0["type"] as? String == "result" }?["total_cost_usd"]
+        print("LIVE image reply=\(reply) cost=\(cost ?? "nil") status=\(model.status)")
+        XCTAssertTrue(reply.lowercased().contains("red"), reply)
+    }
+}
+
+// MARK: - Images, queued messages and interrupt (chat-queue)
+
+@MainActor
+final class ChatQueueInterruptTests: XCTestCase {
+    private var fixtureLines: [Data] {
+        get throws {
+            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/claude-interrupt-stream.jsonl")
+            return try Data(contentsOf: url).split(separator: 0x0a).filter { !$0.isEmpty }.map { Data($0) + Data([0x0a]) }
+        }
+    }
+    private func image() throws -> ChatImage { try XCTUnwrap(ChatImageAttach.prepare(ComposerFixture.png())) }
+    private func imageData(_ wire: [String: Any]?) -> [String] {
+        let blocks = (wire?["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+        return blocks.compactMap { ($0["source"] as? [String: Any])?["data"] as? String }
+    }
+    private func emit(_ transport: ComposerFakeTransport, _ object: [String: Any]) async throws {
+        transport.continuation?.yield(.bytes(try ComposerFixture.line(object)))
+        try await SafeSleep.sleep(.milliseconds(40))
+    }
+    private func start(_ test: XCTestCase) throws -> (NativeChatModel, ComposerFakeTransport) {
+        let transport = ComposerFakeTransport(), model = ComposerFixture.model(transport, home: try ComposerFixture.home(test))
+        return (model, transport)
+    }
+
+    func testImageBytesReachTheWireOnFirstSendAndShowInTheBubble() throws {
+        let (model, transport) = try start(self); defer { model.disconnect() }
+        let picture = try image()
+        model.attach([picture]); model.draft = "What colour is this?"
+        model.sendDraft()
+        XCTAssertEqual(transport.writes.count, 1)
+        XCTAssertEqual(imageData(transport.writes.first), [picture.data.base64EncodedString()], "the image's own bytes go on the first send")
+        XCTAssertEqual(ComposerFixture.text(transport.writes[0]), "What colour is this?")
+        XCTAssertEqual(model.entries.last?.images.map(\.id), [picture.id], "the sent bubble shows the image")
+        XCTAssertTrue(model.pendingImages.isEmpty)
+    }
+
+    func testRetryAfterAFailedWriteSendsTheImageAgain() async throws {
+        let (model, transport) = try start(self); defer { model.disconnect() }
+        let picture = try image()
+        model.attach([picture]); model.draft = "Describe"; model.sendDraft()
+        transport.continuation?.yield(.writeFailed)
+        try await SafeSleep.sleep(.milliseconds(50))
+        XCTAssertEqual(model.failedPrompt, "Describe")
+        model.retry()
+        XCTAssertEqual(transport.writes.count, 2)
+        XCTAssertEqual(imageData(transport.writes.last), [picture.data.base64EncodedString()], "Retry keeps the image")
+    }
+
+    func testQueuedMessagesShowInTheThreadAndSendInOrderWithTheirImages() async throws {
+        let (model, transport) = try start(self); defer { model.disconnect() }
+        model.draft = "First"; model.sendDraft()
+        try await emit(transport, ["type": "system", "subtype": "init", "session_id": "s-1"])
+        let picture = try image()
+        model.attach([picture]); model.draft = "Second, with a picture"; model.sendDraft()
+        model.draft = "Third"; model.sendDraft()
+        XCTAssertEqual(transport.writes.count, 1, "nothing more is written while the turn runs")
+        XCTAssertEqual(model.queued, ["Second, with a picture", "Third"])
+        let rows = model.entries.filter { $0.kind == .user }
+        XCTAssertEqual(rows.map(\.text), ["First", "Second, with a picture", "Third"], "queued messages are in the thread at once")
+        XCTAssertEqual(model.queuedEntryIDs, Array(rows.dropFirst().map(\.id)))
+        XCTAssertEqual(rows[1].images.map(\.id), [picture.id])
+
+        // The running turn's reply and tool rows go above the queued messages.
+        try await emit(transport, ["type": "assistant", "message": ["content": [["type": "text", "text": "Working"],
+            ["type": "tool_use", "id": "tool-1", "name": "Bash", "input": ["command": "ls"]]]]])
+        XCTAssertEqual(Array(model.entries.suffix(2).map(\.id)), model.queuedEntryIDs, "queued rows stay last")
+        XCTAssertEqual(model.entries.first { $0.kind == .assistant }?.text, "Working")
+
+        try await emit(transport, ["type": "result", "is_error": false, "session_id": "s-1"])
+        XCTAssertEqual(transport.writes.count, 2)
+        XCTAssertEqual(ComposerFixture.text(transport.writes[1]), "Second, with a picture")
+        XCTAssertEqual(imageData(transport.writes[1]), [picture.data.base64EncodedString()], "a queued image goes with its message")
+        XCTAssertEqual(model.queuedEntryIDs, [rows[2].id], "the sent one is no longer queued")
+        XCTAssertEqual(model.entries.filter { $0.kind == .user }.count, 3, "sending reuses the row; no duplicate")
+
+        try await emit(transport, ["type": "result", "is_error": false, "session_id": "s-1"])
+        XCTAssertEqual(ComposerFixture.text(transport.writes[2]), "Third")
+        XCTAssertTrue(model.queuedEntryIDs.isEmpty)
+        try await emit(transport, ["type": "result", "is_error": false, "session_id": "s-1"])
+        XCTAssertFalse(model.busy)
+        XCTAssertEqual(transport.starts.count, 1)
+    }
+
+    func testAQueuedMessageCanBeEditedOrRemovedBeforeItSends() async throws {
+        let (model, transport) = try start(self); defer { model.disconnect() }
+        model.draft = "Running"; model.sendDraft()
+        let picture = try image()
+        model.attach([picture]); model.draft = "Change me"; model.sendDraft()
+        model.draft = "Drop me"; model.sendDraft()
+        let ids = model.queuedEntryIDs
+        XCTAssertEqual(ids.count, 2)
+
+        model.removeQueued(ids[1])
+        XCTAssertFalse(model.entries.contains { $0.id == ids[1] }, "removed from the thread")
+        model.edit(ids[0]) // the message action routes a queued row to the composer
+        XCTAssertEqual(model.draft, "Change me")
+        XCTAssertEqual(model.pendingImages.map(\.id), [picture.id], "its image comes back too")
+        XCTAssertNil(model.editingEntryID, "a queued message is not a sent one being branched")
+        XCTAssertTrue(model.queuedEntryIDs.isEmpty); XCTAssertTrue(model.queued.isEmpty)
+        XCTAssertFalse(model.entries.contains { $0.id == ids[0] })
+
+        try await emit(transport, ["type": "result", "is_error": false])
+        XCTAssertEqual(transport.writes.count, 1, "edited and removed messages are never sent")
+    }
+
+    /// The fixture is what Claude Code 2.1.334 wrote after an interrupt control_request
+    /// during a Bash tool call: control_response, the stopped tool_result, the
+    /// "[Request interrupted by user for tool use]" note and an error_during_execution result.
+    func testInterruptIsACleanStopThatKeepsTheSessionAndSendsTheQueue() async throws {
+        let (model, transport) = try start(self); defer { model.disconnect() }
+        var finished: [Bool] = []
+        model.onTurnFinished = { _, isError in finished.append(isError) }
+        model.draft = "Run sleep 20"; model.sendDraft()
+        try await emit(transport, ["type": "system", "subtype": "init", "session_id": "D289E840-5752-4E29-88AD-E86A1D2CC4C6"])
+        let picture = try image()
+        model.attach([picture]); model.draft = "Then this"; model.sendDraft()
+        model.draft = "And this"; model.sendDraft()
+
+        model.interrupt()
+        XCTAssertEqual(transport.interrupts, 1)
+        XCTAssertEqual(model.queued, ["Then this", "And this"], "interrupt keeps the queue")
+        XCTAssertTrue(model.busy, "the turn ends when the CLI confirms the stop")
+
+        for line in try fixtureLines { transport.continuation?.yield(.bytes(line)) }
+        try await SafeSleep.sleep(.milliseconds(80))
+        XCTAssertEqual(finished, [false], "a stopped turn is not an error")
+        XCTAssertNil(model.failedPrompt, "no Retry: nothing failed")
+        XCTAssertFalse(model.status.localizedCaseInsensitiveContains("error"), model.status)
+        XCTAssertEqual(model.sessionID, "D289E840-5752-4E29-88AD-E86A1D2CC4C6", "the session is kept")
+        XCTAssertFalse(model.entries.contains { $0.text.contains("[Request interrupted") }, "the CLI's note is not a bubble")
+        XCTAssertEqual(transport.starts.count, 1, "the same process continues")
+        XCTAssertEqual(transport.writes.count, 2)
+        XCTAssertEqual(ComposerFixture.text(transport.writes[1]), "Then this")
+        XCTAssertEqual(imageData(transport.writes[1]), [picture.data.base64EncodedString()])
+        XCTAssertTrue(model.busy)
+
+        try await emit(transport, ["type": "result", "is_error": false, "session_id": "D289E840-5752-4E29-88AD-E86A1D2CC4C6"])
+        XCTAssertEqual(ComposerFixture.text(transport.writes[2]), "And this")
+        try await emit(transport, ["type": "result", "is_error": false])
+        XCTAssertEqual(finished, [false, false, false])
+        XCTAssertEqual(model.status, "Ready")
+    }
+
+    func testInterruptThatEndsTheProcessResumesTheSessionForTheQueue() async throws {
+        let (model, transport) = try start(self); defer { model.disconnect() }
+        model.draft = "Long job"; model.sendDraft()
+        try await emit(transport, ["type": "system", "subtype": "init", "session_id": "session-9"])
+        model.draft = "Next"; model.sendDraft()
+        model.interrupt()
+        transport.continuation?.yield(.exited(130))
+        try await SafeSleep.sleep(.milliseconds(80))
+        XCTAssertNil(model.failedPrompt)
+        XCTAssertEqual(model.sessionID, "session-9")
+        XCTAssertEqual(transport.starts.count, 2, "the queue restarts the CLI")
+        let args = try XCTUnwrap(transport.starts.last)
+        XCTAssertEqual(args.firstIndex(of: "--resume").map { args[$0 + 1] }, "session-9", "and resumes the same session")
+        XCTAssertEqual(ComposerFixture.text(try XCTUnwrap(transport.writes.last)), "Next")
+    }
+
+    func testAFailureReturnsQueuedMessagesToTheComposer() async throws {
+        let (model, transport) = try start(self); defer { model.disconnect() }
+        model.draft = "Running"; model.sendDraft()
+        let picture = try image()
+        model.attach([picture]); model.draft = "Keep me"; model.sendDraft()
+        transport.continuation?.yield(.writeFailed)
+        try await SafeSleep.sleep(.milliseconds(50))
+        XCTAssertEqual(model.draft, "Keep me")
+        XCTAssertEqual(model.pendingImages.map(\.id), [picture.id])
+        XCTAssertTrue(model.queuedEntryIDs.isEmpty)
+        XCTAssertFalse(model.entries.contains { $0.text == "Keep me" })
+    }
+
+    func testProviderMapsTheInterruptedResultAsFinished() throws {
+        var mapper = ClaudeStreamMapper()
+        mapper.beginTurn(); mapper.interrupted = true
+        let result = try XCTUnwrap(try fixtureLines.compactMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }.last)
+        XCTAssertEqual(result["subtype"] as? String, "error_during_execution")
+        XCTAssertTrue(mapper.map(result).contains(.turnFinished))
+        var plain = ClaudeStreamMapper(); plain.beginTurn()
+        XCTAssertTrue(plain.map(result).contains(.failed("Claude ended the turn with an error.")), "an error without an interrupt is still a failure")
+    }
+
+    func testPhoneTransportSavesImagesAndNamesThemInThePastedText() throws {
+        let folder = try ComposerFixture.home(self).appendingPathComponent("attachments", isDirectory: true)
+        let picture = try image()
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: try ChatWire.user("What is it?", images: [picture])) as? [String: Any])
+        let text = try ChatRemoteTransport.terminalText(wire["message"] as? [String: Any], attachments: folder)
+        let lines = text.components(separatedBy: "\n")
+        XCTAssertEqual(lines.last, "What is it?")
+        let path = try XCTUnwrap(lines.first?.components(separatedBy: "Read it at ").last?.dropLast())
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: String(path))), picture.data, "the terminal gets the image as a file")
+        XCTAssertEqual(try ChatRemoteTransport.terminalText(["content": "plain"], attachments: folder), "plain")
+        XCTAssertTrue(NativeChatModel.isInterruptMarker("[Request interrupted by user for tool use]"))
+    }
+}
