@@ -1018,3 +1018,16 @@ final class ChatImageAttachTests: XCTestCase {
         XCTAssertFalse(window.isOnAnyScreen)
     }
 }
+
+@MainActor
+extension NativeChatRemoteTests {
+    func testPlainTerminalTurnsCursorMovesIntoSpacesSoRemoteControlIsDetected() {
+        // Raw bytes from a Claude Code v2.1.345 PTY: words are separated by cursor-column moves.
+        let raw = Data("/remote-control\u{1b}[19Gis\u{1b}[22Gactive\u{1b}[29G\u{b7}\u{1b}[31GContinue at https://claude.ai/code/session_01AbC-x_9\r\n".utf8)
+        let text = ChatRemoteTransport.plainTerminal(raw)
+        XCTAssertTrue(text.lowercased().contains("/remote-control is active"), text)
+        XCTAssertEqual(ChatRemoteTransport.remoteURL(text)?.absoluteString, "https://claude.ai/code/session_01AbC-x_9")
+        // Forward moves too, and a move next to a real space leaves one space.
+        XCTAssertEqual(ChatRemoteTransport.plainTerminal(Data("a\u{1b}[3Cb \u{1b}[5Gc\u{1b}[1;31md".utf8)), "a b cd", "colour codes still vanish without a space")
+    }
+}

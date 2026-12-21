@@ -231,6 +231,10 @@ final class ChatRemoteTransport: ChatTransport {
     static func plainTerminal(_ data: Data) -> String {
         String(decoding: data, as: UTF8.self)
             .replacingOccurrences(of: "\u{1b}\\][^\u{7}\u{1b}]*(?:\u{7}|\u{1b}\\\\)", with: "", options: .regularExpression)
+            // Claude Code 2.1.345 separates words with cursor moves (CSI n C forward, CSI n G column),
+            // not spaces: "/remote-control\e[19Gis\e[22Gactive". Each move becomes one space, or the
+            // words run together and "/remote-control is active" never matches.
+            .replacingOccurrences(of: " ?\u{1b}\\[[0-9;]*[CG] ?", with: " ", options: .regularExpression)
             .replacingOccurrences(of: "\u{1b}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\r", with: "\n")
     }
