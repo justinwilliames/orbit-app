@@ -66,6 +66,9 @@ enum ChatProviderEvent: Equatable, Sendable {
     case activity(String)
     case toolStarted(id: String, summary: String)
     case toolFinished(id: String, detail: String)
+    /// The tool ran and failed (a non-zero exit or a failed status). Sent instead of
+    /// `toolFinished` for that id; `detail` is the reason and any output.
+    case toolFailed(id: String, detail: String)
     /// The provider wants a yes or no before it runs a tool.
     case permissionRequested(id: String, summary: String)
     /// The reply is complete.
