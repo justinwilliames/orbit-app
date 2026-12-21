@@ -13,6 +13,13 @@ struct ChatEntry: Identifiable, Equatable {
     var artifactTitleProvided = false
     /// Images the user sent with this message.
     var images: [ChatImage] = []
+    // Tool steps (tool cards): when the call started and ended, whether it failed, the
+    // helper-agent call it ran inside, and its result text. Nil or empty on other rows.
+    var startedAt: Date?
+    var finishedAt: Date?
+    var failed: Bool?
+    var parentToolUseID: String?
+    var output = ""
 }
 
 /// The claude.ai web chat is the default Orchestrator chat; the CLI chat is opt-in.
@@ -471,7 +478,13 @@ final class NativeChatModel: ObservableObject {
         if type == "system", object["subtype"] as? String == "compact_boundary" {
             entries.append(ChatEntry(kind: .notice, text: Self.compactedNotice))
         }
-        if type == "stream_event", let event = object["event"] as? [String: Any] {
+        // A helper agent's own events name the Task call they run inside (tool cards).
+        let parent = object["parent_tool_use_id"] as? String
+        if type == "stream_event", parent != nil, let event = object["event"] as? [String: Any] {
+            // A helper agent's streamed text is not the reply; only its tool calls are shown.
+            if event["type"] as? String == "content_block_start", let block = event["content_block"] as? [String: Any],
+               block["type"] as? String == "tool_use" { tool(block, parent: parent) }
+        } else if type == "stream_event", let event = object["event"] as? [String: Any] {
             firstEvent()
             let index = event["index"] as? Int ?? 0
             switch event["type"] as? String {
@@ -492,6 +505,8 @@ final class NativeChatModel: ObservableObject {
                 if let index = assistantIndex { addArtifacts(entries[index].text) }
             default: break
             }
+        } else if type == "assistant", let parent, let message = object["message"] as? [String: Any] {
+            for block in message["content"] as? [[String: Any]] ?? [] where block["type"] as? String == "tool_use" { tool(block, parent: parent) }
         } else if type == "assistant", let message = object["message"] as? [String: Any] {
             if let uuid = object["uuid"] as? String { lastAssistantUUID = uuid } // history: fork point
             let blocks = message["content"] as? [[String: Any]] ?? []
@@ -540,14 +555,22 @@ final class NativeChatModel: ObservableObject {
         entries[assistantIndex!].text += text
         addArtifacts(entries[assistantIndex!].text, requireTerminator: true)
     }
-    private func tool(_ block: [String: Any]) {
+    private func tool(_ block: [String: Any], parent: String? = nil) {
         guard let id = block["id"] as? String, let name = block["name"] as? String else { return }
         let input = (try? JSONSerialization.data(withJSONObject: block["input"] ?? [:], options: [.sortedKeys])) ?? Data()
         let detail = String(decoding: input, as: UTF8.self)
-        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].detail = detail }
-        else { entries.append(ChatEntry(id: id, kind: .tool, text: name, detail: detail == "{}" ? "" : detail)) }
+        if let index = entries.firstIndex(where: { $0.id == id }) {
+            // Keep a result that already arrived: the input is the first line of the detail.
+            if entries[index].finishedAt == nil || entries[index].detail.isEmpty { entries[index].detail = detail == "{}" ? "" : detail }
+            if let parent { entries[index].parentToolUseID = parent }
+        } else {
+            var entry = ChatEntry(id: id, kind: .tool, text: name, detail: detail == "{}" ? "" : detail)
+            entry.startedAt = ChatToolClock.now(); entry.parentToolUseID = parent
+            entries.append(entry)
+        }
         if busy { activity = ChatToolActivity.describe(name: name, input: block["input"] as? [String: Any] ?? [:]) }
-        assistantIndex = nil
+        // A helper agent's call is drawn inside its card; the reply being written carries on.
+        if parent == nil { assistantIndex = nil }
     }
     private func toolResult(_ block: [String: Any]) {
         guard let id = block["tool_use_id"] as? String else { return }
@@ -557,10 +580,13 @@ final class NativeChatModel: ObservableObject {
         if Self.artifactURLs(text).isEmpty, block["is_error"] as? Bool != true,
            let url = ChatArtifactURL.resultURL(block["content"], artifactTool: isArtifact) { text += "\n" + url.absoluteString }
         if let index = entries.firstIndex(where: { $0.id == id }) {
+            let failed = block["is_error"] as? Bool == true
             if !entries[index].text.hasSuffix(" · done") && !entries[index].text.hasSuffix(" · failed") {
-                entries[index].text += block["is_error"] as? Bool == true ? " · failed" : " · done"
+                entries[index].text += failed ? " · failed" : " · done"
             }
             entries[index].detail += "\n" + text
+            if entries[index].finishedAt == nil { entries[index].finishedAt = ChatToolClock.now(); entries[index].failed = failed }
+            entries[index].output += entries[index].output.isEmpty ? text : "\n" + text
         }
         addArtifacts(text, title: result.title)
         // A versioned public widget contract: JSON in tool-result text, no executable content.
