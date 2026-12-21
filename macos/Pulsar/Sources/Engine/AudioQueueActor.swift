@@ -290,6 +290,7 @@ final class LiveAudioPlayers: @unchecked Sendable {
     private var players: [ClockedAudioPlayer] = []
     func register(_ player: ClockedAudioPlayer) { lock.withLock { players.append(player) } }
     func unregister(_ player: ClockedAudioPlayer) { lock.withLock { players.removeAll { $0 === player } } }
+    func setVolume(_ value: Double) { lock.withLock { players }.forEach { $0.setVolume(value) } }
     func terminateAll() {
         let audio = lock.withLock { let copy = players; players.removeAll(); return copy }
         audio.forEach { $0.stop() }
